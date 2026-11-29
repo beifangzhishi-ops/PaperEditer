@@ -887,6 +887,43 @@ async function run(){
             }
             console.log('PASS: aligned empty row deletion, keyboard and MathLive command, desktop/mobile');return
         }
+        if(process.argv.includes('--math-fence-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    await p.evaluate(()=>{find('demo-start').body='Text $(x)$ here.\n\n:::equation fence-eq\n(x)\n:::\n\n[[embed:demo-note]]';find('demo-note').body='Note $(x)$ here.';reindex();select('demo-start');if(!editingEnabled)toggleEditMode()});
+                    const exercise=async field=>{
+                        await field.waitFor();await field.focus();
+                        const reset=(value,position)=>field.evaluate((f,{value,position})=>{f.value=value;f.position=position},{value,position});
+                        const value=()=>field.evaluate(f=>f.value);
+                        for(const [tex,key] of [['(x)',')'],['[x]',']'],['\\lbrace x\\rbrace','}']]){
+                            await reset(tex,2);const original=await value();
+                            await p.keyboard.press(key);
+                            assert.equal(await value(),original);
+                            assert.equal(await field.evaluate(f=>f.position),3);
+                            await p.keyboard.press('+');await p.keyboard.press('y');
+                            assert.equal(await value(),original+'+y');
+                        }
+                        for(const [tex,expected] of [['(x)','\\left(x\\right)'],['((x))','\\left(\\left(x\\right)\\right)'],['[x]','\\left\\lbrack x\\right\\rbrack']]){
+                            await reset('',0);
+                            for(const key of tex)await p.keyboard.press(key);
+                            assert.equal(await value(),expected);
+                            assert(await field.evaluate(f=>f.position===f.lastOffset));
+                        }
+                        await reset('x',1);await p.keyboard.press(')');assert.equal(await value(),'x)');
+                        await reset('(x)',2);
+                        assert.equal(await field.evaluate(f=>f.dispatchEvent(new InputEvent('beforeinput',{data:')',inputType:'insertText',cancelable:true,bubbles:true}))),false);
+                        assert.equal(await value(),'(x)');assert.equal(await field.evaluate(f=>f.position),3);
+                    };
+                    await exercise(p.locator('.pane .part-text math-field').first());
+                    await exercise(p.locator('[data-object="fence-eq"] math-field'));
+                    const note=p.locator('.pane .inlineAnnotation[data-token="[[embed:demo-note]]"]').first();
+                    await (mobile?note.tap():note.click());await exercise(p.locator('#dialog math-field').first());
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: existing and smart closing fences, nested fences, continued typing and unmatched close in inline, display and annotation math on desktop/mobile');return
+        }
         if(process.argv.includes('--math-space-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
