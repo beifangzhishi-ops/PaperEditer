@@ -1529,6 +1529,27 @@ async function run(){
             }
             console.log('PASS: desktop/mobile viewport lines, current-version diff mapping, deletion, wrapping, page switch and scroll');return;
         }
+        if(process.argv.includes('--math-selection-color-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                await p.evaluate(()=>{find('demo-start').body='Text $a+b+c$ end\n\n:::equation color-eq\na+b+c\n:::\n';reindex();select('demo-start');if(!editingEnabled)toggleEditMode()});
+                for(const [theme,bg,fg] of [['light','rgb(128, 172, 235)','#10213a'],['dark','rgb(61, 106, 169)','#fff']]){
+                    if(theme==='light'){await p.emulateMedia({colorScheme:'dark'});await p.waitForFunction(()=>document.documentElement.dataset.theme==='dark')}
+                    if(await p.locator('html').getAttribute('data-theme')!==theme)await headerControl(p,'themeToggle');
+                    await p.waitForFunction(theme=>document.documentElement.dataset.theme===theme,theme);
+                    await p.emulateMedia({colorScheme:theme==='light'?'dark':'light'});
+                    for(const selector of ['.pane .part-text math-field','.pane .part-equation math-field']){
+                        const field=p.locator(selector).first();await field.waitFor();
+                        await field.click();await field.evaluate(f=>{f.focus();f.selection={ranges:[[1,3]],direction:'forward'}});
+                        await p.waitForFunction(([sel,bg])=>{const f=document.querySelector(sel),r=f?.shadowRoot?.querySelector('.ML__selection');return r&&getComputedStyle(r).backgroundColor===bg},[selector,bg]);
+                        const style=await field.evaluate(f=>({bg:getComputedStyle(f.shadowRoot.querySelector('.ML__selection')).backgroundColor,fg:getComputedStyle(f).getPropertyValue('--selection-color').trim(),selection:f.getValue(f.selection.ranges[0])}));
+                        assert.equal(style.bg,bg);assert.equal(style.fg,fg);assert.equal(style.selection,'+b');
+                    }
+                }
+                assert.deepEqual(errors,[]);await context.close();
+            }
+            console.log('PASS: native math selection color in inline/display, light/dark and desktop/mobile');return;
+        }
         if(process.argv.includes('--theme-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
