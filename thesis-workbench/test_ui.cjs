@@ -1255,6 +1255,35 @@ async function run(){
             }
             console.log('PASS: compact historical annotation markers, atomic ID diff, standalone notes, live mirror and read-only history on desktop/mobile');return;
         }
+        if(process.argv.includes('--readonly-object-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    const click=mobile?'tap':'click';
+                    const body='Inline $a^2$. [[embed:demo-note]]\n\n:::equation eq-readonly\nx^2\n:::\n\n:::figure fig-readonly\nFigure\n\n![Demo](/assets/demo.png "wb-width:70 wb-id:subfig-readonly")\n:::\n\n:::table tab-readonly\nTable\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n:::';
+                    await p.evaluate(body=>{find('demo-method').body=body;find('demo-note').body=':::equation eq-note-readonly\nz^3\n:::';select('demo-method',0);if(editingEnabled)toggleEditMode();if(!floatingToolsEnabled)toggleFloatingTools()},body);
+                    const copyButton=p.locator('#floatingTools [data-tool="\u590d\u5236"]');
+                    const copy=async pattern=>{await p.waitForFunction(()=>document.querySelector('#floatingTools [data-tool="\u590d\u5236"]').getAttribute('aria-disabled')==='false');await copyButton[click]();assert.match(await p.evaluate(()=>navigator.clipboard.readText()),pattern)};
+                    const eq=p.locator('.visualCard.part-equation .partLabel');await eq[click]();assert.equal(await p.locator('.visualCard.part-equation.selectedObject').count(),1);await copy(/x\^2/);
+                    const img=p.locator('.visualCard.part-figure .resizeImage img');await img[click]();assert.equal(await p.locator('.resizeImage.selectedImage').count(),1);await copy(/:::subfigure/);
+                    const table=p.locator('.visualCard.part-table .partLabel');await table[click]();assert.equal(await p.locator('.visualCard.part-table.selectedObject').count(),1);await copy(/:::table/);
+                    await p.keyboard.press('Delete');assert.equal(await p.evaluate(()=>find('demo-method').body),body);
+                    await p.evaluate(()=>{const past=structuredClone(db);past.thesis.find(n=>n.id==='demo-method').body=past.thesis.find(n=>n.id==='demo-method').body.replace('x^2','x^1');openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Object selection'},past)});
+                    const history=p.locator('.historicalPane .historyPageDiff');
+                    for(const [selector,pattern] of [['.historyRemoved .historicalObject',/x\^1/],['.historyAdded .historicalObject',/x\^2/],['.historicalFigureImage',/:::subfigure/],['.historicalObject:has(table)',/:::table/],['.historicalMarkdown .historicalMath',/a\^2/]]){
+                        const object=history.locator(selector).first();await object[click]();assert.equal(await history.locator('.selectedHistoricalObject').count(),1);await copy(pattern);
+                        if(!mobile){await p.evaluate(()=>navigator.clipboard.writeText('stale'));await p.keyboard.press('Control+c');assert.match(await p.evaluate(()=>navigator.clipboard.readText()),pattern)}
+                        await p.keyboard.press('Delete');assert.equal(await p.evaluate(()=>find('demo-method').body),body)
+                    }
+                    await history.locator('.historicalAnnotation[data-note-id="demo-note"]').first()[click]();
+                    await p.locator('#dialog .historicalObject').first()[click]();await copy(/z\^3/);
+                    await p.evaluate(()=>dialog.close());
+                    assert.equal(await p.locator('.historyPreview [contenteditable=true],.historyPreview math-field').count(),0);
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: selectable and copyable read-only objects on current, diff and annotation pages, desktop/mobile');return;
+        }
         if(process.argv.includes('--history-copy-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);

@@ -827,7 +827,7 @@ function historyRenderedPart(p){
     return host;
 }
 function viewportDiffGroup(part,index){
-    const group=el('div','viewportDiffPart');group._viewportPart=part;group._viewportIndex=index;return group
+    const group=el('div','viewportDiffPart');group._viewportPart=part;group._viewportIndex=index;group.dataset.historyAfter=part.raw;return group
 }
 function historyDiffBody(old,now,host,previous=null){
     const signature=JSON.stringify([old||'',now||'']);
@@ -850,7 +850,7 @@ function historyDiffBody(old,now,host,previous=null){
         const key=JSON.stringify([a?.raw??null,b?.raw??null]),index=b?indexes.get(b):-1;
         let group=reusable.get(key)?.shift();
         if(group){group._viewportPart=b||a;group._viewportIndex=index;host.append(group);changed=group._historyChanged||changed;return}
-        group=viewportDiffGroup(b||a,index);group._historyPair=key;group._historyChanged=!a||!b||a.raw!==b.raw;host.append(group);
+        group=viewportDiffGroup(b||a,index);group._historyPair=key;group._historyChanged=!a||!b||a.raw!==b.raw;group.dataset.historyBefore=a?.raw||'';group.dataset.historyAfter=b?.raw||'';host.append(group);
         changed=group._historyChanged||changed;
         if(!a||!b){const node=historyRenderedPart(a||b);node.classList.add(a?'historyRemoved':'historyAdded');group.append(node);return}
         if(a.raw===b.raw){group.append(historyRenderedPart(b));return}
@@ -953,7 +953,7 @@ function renderHistoryDiff(host,h){
             const copy=section.cloneNode(true);
             for(const nested of copy.querySelectorAll('.historicalAnnotation')){nested.removeAttribute('role');nested.removeAttribute('tabindex');nested.title='批注';nested.setAttribute('aria-label','批注')}
             if(!modified)preview.append(el('p','small muted','批注内容无变化'));
-            preview.append(copy);d.append(preview);
+            preview.append(copy);d.append(preview);refreshFloatingTools();
         };
         marker.onclick=open;marker.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();open()}};
     }
@@ -1300,10 +1300,6 @@ document.fonts?.ready.then(viewportFontsChanged);
 document.fonts?.addEventListener('loadingdone',viewportFontsChanged);
 function renderHistoricalPage(pane,p,pi){
     const h=p.history,{entry}=h,toolbar=el('div','toolbar historyPageToolbar'),page=el('article','page historyPreview');
-    page.addEventListener('contextmenu',e=>{
-        if(touchContextEvent(e)||!historicalSelection(page))return;
-        e.preventDefault();menuAt(e,historicalClipboardMenu(page))
-    });
     toolbar.append(btn('切换 首页',()=>{active=0;renderNav();renderPanes()},'mobileOnly'),el('span','historyReadOnly','历史差异 · 只读'),el('div','spacer'),btn('关闭历史',()=>closeHistoricalVersion()));
     page.append(el('h2','historyPreviewHeading',entry.tag?.name||new Date(entry.time).toLocaleString()),el('p','small',entry.id.slice(0,12)+' · '+(entry.message||'')));
     const host=historyRenderHost(h);page.append(host);renderHistoryDiff(host,h);
@@ -1516,19 +1512,64 @@ async function readEditorClipboard(){
     try{return await navigator.clipboard.readText()}catch{return localClipboard}
 }
 // Historical panes are selectable rendered documents, not editable controls.
+let selectedHistoricalObject=null;
+function historicalObjectTarget(target){
+    if(!target?.closest('.historyPreview')||target.closest('.historicalAnnotation,button,select,input'))return null;
+    return target.closest('.historicalFigureImage,.historicalMath[data-tex]')||target.closest('.historicalObject');
+}
+function clearHistoricalObject(){
+    selectedHistoricalObject?.classList.remove('selectedHistoricalObject');selectedHistoricalObject=null;
+}
+function selectHistoricalObject(target){
+    clearHistoricalObject();selectedHistoricalObject=target;target.classList.add('selectedHistoricalObject');
+    getSelection()?.removeAllRanges();target.tabIndex=-1;target.focus({preventScroll:true});scheduleToolbarUpdate()
+}
+function historicalObjectClipboard(scope){
+    const node=selectedHistoricalObject;
+    if(!node?.isConnected||!scope.contains(node)||!node.getClientRects().length)return null;
+    if(node.matches('.historicalMath'))return formulaClipboardText(node.dataset.tex||'');
+    const group=node.closest('.viewportDiffPart');if(!group)return null;
+    const raw=(node.closest('.historyRemoved')?group.dataset.historyBefore:group.dataset.historyAfter)||group.dataset.historyBefore;
+    if(!raw)return null;
+    if(node.matches('.historicalFigureImage')){
+        const marks=[...raw.matchAll(figureImagePattern())],part=visualParts(raw)[0];
+        const mark=marks.find((m,i)=>figureImageId(m[3],part.id,i)===node.dataset.subfigure);
+        return mark?':::subfigure\n'+figureImageMarkup(mark[1],mark[2],mark[3],'subfig-'+uid())+'\n:::':null
+    }
+    return remapCopiedObjects(raw,null,true)
+}
 function historicalSelection(scope=document){
     const s=getSelection();if(!s?.rangeCount||s.isCollapsed)return null;
     const r=s.getRangeAt(0),node=r.startContainer,host=(node.nodeType===1?node:node.parentElement)?.closest('.historyPreview');
     return host&&scope.contains(host)&&host.contains(r.endContainer)&&host.getClientRects().length?s:null
 }
 function historicalClipboardMenu(scope){
-    const s=historicalSelection(scope),value=s?.toString();
+    const value=historicalSelection(scope)?.toString()||historicalObjectClipboard(scope);
     return [['复制',()=>writeEditorClipboard(value),!value]]
 }
 document.addEventListener('copy',e=>{
-    const s=historicalSelection();if(!s||!e.clipboardData)return;
-    const value=s.toString();e.clipboardData.setData('text/plain',value);
+    const value=historicalSelection()?.toString()||historicalObjectClipboard(document);if(!value||!e.clipboardData)return;
+    e.clipboardData.setData('text/plain',value);
     localClipboard=value;localClipboardPreferred=false;e.preventDefault();e.stopImmediatePropagation()
+},true);
+document.addEventListener('pointerdown',e=>{if(!isActionSurface(e.target))clearHistoricalObject()},true);
+document.addEventListener('focusin',e=>{if(selectedHistoricalObject&&!selectedHistoricalObject.contains(e.target)&&!isActionSurface(e.target))clearHistoricalObject()},true);
+document.addEventListener('click',e=>{
+    const target=historicalObjectTarget(e.target),scope=target?.closest('.historyPreview');
+    if(target&&!historicalSelection(scope))selectHistoricalObject(target)
+});
+document.addEventListener('contextmenu',e=>{
+    const scope=e.target.closest('.historyPreview');if(!scope)return;
+    const target=historicalObjectTarget(e.target);
+    if(!historicalSelection(scope)&&target)selectHistoricalObject(target);
+    if(touchContextEvent(e))return;
+    const items=historicalClipboardMenu(scope);if(items[0][2])return;
+    e.preventDefault();menuAt(e,items)
+});
+document.addEventListener('keydown',e=>{
+    if(!selectedHistoricalObject?.isConnected)return;
+    if(e.key==='Escape'){clearHistoricalObject();scheduleToolbarUpdate()}
+    else if(e.key==='Delete'||e.key==='Backspace'){e.preventDefault();e.stopPropagation()}
 },true);
 function editorClipboardMenu(e){
     const doc=e.target.closest('.visualDocument');
@@ -1747,12 +1788,10 @@ function localRangeArea(r){
     return a?.contains(r.endContainer)?a:null
 }
 function toolbarContext(){
-    if(!dialog.open&&panes[active]?.history){
-        const target=paneBox.children[active]?.querySelector('.historyPreview');
-        return target?{event:{target,useCurrentSelection:true},explicit:null}:null
-    }
     const scope=dialog.open?dialog:paneBox.children[active];
     if(!scope)return null;
+    const historical=scope.querySelector('.historyPreview');
+    if(historical)return {event:{target:historical,useCurrentSelection:true},explicit:null};
     const usable=t=>t?.isConnected&&scope.contains(t)&&t.getClientRects().length;
     let target=usable(toolbarTarget)?toolbarTarget:null;
     const s=getSelection(),r=s?.rangeCount?s.getRangeAt(0):null;
@@ -1832,7 +1871,7 @@ function positionFloatingTools(){
     let x=ox+(w-bar.offsetWidth)/2,y=oy+h-bar.offsetHeight-12;
     const scope=dialog.open?dialog:paneBox.children[active],s=getSelection(),r=s?.rangeCount?s.getRangeAt(0):null;
     const a=r&&(r.startContainer.nodeType===Node.ELEMENT_NODE?r.startContainer:r.startContainer.parentElement)?.closest('.richText');
-    const selected=scope?.querySelector('.selectedNoteLabel')||scope?.querySelector('.selectedImage,.selectedObject'),focus=document.activeElement;
+    const selected=scope?.querySelector('.selectedNoteLabel')||scope?.querySelector('.selectedImage,.selectedObject,.selectedHistoricalObject'),focus=document.activeElement;
     const mixed=[...(scope?.querySelectorAll('.visualDocument')||[])].map(d=>d._mixedRange?.()).find(Boolean);
     const anchor=mixed?.getBoundingClientRect()||selected?.getBoundingClientRect()||(a&&scope?.contains(a)&&(focus===a||!r.collapsed)?r.getBoundingClientRect():null)||(focus?.matches('math-field,.editableTitle')&&scope?.contains(focus)?focus.getBoundingClientRect():null);
     const visible=scope?.getBoundingClientRect();
@@ -1851,12 +1890,12 @@ function scheduleToolbarUpdate(){
     if(toolbarFrame)return;
     toolbarFrame=requestAnimationFrame(()=>{toolbarFrame=0;if(!editorComposing&&floatingToolsEnabled&&db){
         const bar=$('floatingTools');
-        bar.hidden=dialog.open&&!dialog.querySelector('.visualDocument');
+        bar.hidden=dialog.open&&!dialog.querySelector('.visualDocument,.historyPreview');
         if(bar.hidden){hideToolHint();return}
         const items=currentToolbarItems(true);
         for(const b of bar.querySelectorAll('[data-tool]')){
             const label=b.dataset.tool;
-            if(!dialog.open&&panes[active]?.history&&label!=='复制'){b.setAttribute('aria-disabled','true');continue}
+            if((dialog.open?dialog.querySelector('.historyPreview'):panes[active]?.history)&&label!=='复制'){b.setAttribute('aria-disabled','true');continue}
             if(label===MODE_TOOL){b.setAttribute('aria-disabled','false');continue}
             if(label===MORE_TOOL){b.setAttribute('aria-disabled',String(!toolbarMoreItems(items).some(i=>!i[2])));continue}
             if(!canEditControl(toolbarContext()?.event.target)&&!readOnlyActions.has(label)&&label!=='新建批注'){b.setAttribute('aria-disabled','true');continue}
@@ -1873,7 +1912,7 @@ function refreshFloatingTools(){
     document.body.classList.toggle('floatingToolsEnabled',floatingToolsEnabled);
     toggle.classList.toggle('active',floatingToolsEnabled);toggle.setAttribute('aria-pressed',String(floatingToolsEnabled));
     const label=floatingToolsEnabled?'隐藏工具栏':'显示工具栏';toggle.dataset.shortcutHint=toolbarShortcutText;toggle.setAttribute('aria-label',label);
-    bar.hidden=!floatingToolsEnabled||(dialog.open&&!dialog.querySelector('.visualDocument'));
+    bar.hidden=!floatingToolsEnabled||(dialog.open&&!dialog.querySelector('.visualDocument,.historyPreview'));
     if(!floatingToolsEnabled){hideToolHint();return}
     const host=dialog.open?dialog:document.body;if(bar.parentElement!==host)host.append(bar);
     positionFloatingTools();scheduleToolbarUpdate()
@@ -2925,7 +2964,7 @@ document.addEventListener('keydown',e=>{
     let label=Object.keys(toolShortcuts).find(k=>matches(toolShortcuts[k]));
     if(!label&&shortcutLabel(toolShortcuts['重做'])==='Ctrl+Y'&&(e.ctrlKey||e.metaKey)&&e.shiftKey&&!e.altKey&&key==='z')label='重做';
     if(!label)return;
-    if(label==='复制'&&historicalSelection()&&matches(defaultShortcuts[label]))return;
+    if(label==='复制'&&(historicalSelection()||historicalObjectClipboard(document))&&matches(defaultShortcuts[label]))return;
     if(label==='添加公式'){
         if(e.target.closest?.('input,textarea,select,math-field')||dialog.open&&!dialog.querySelector('.visualDocument')||(!dialog.open&&panes[active]?.history))return;
         e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)toolbarAction(label);return
