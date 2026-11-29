@@ -32,9 +32,14 @@ function noteParts(raw){
 // Native MathLive copies a typed LaTeX payload and a $$...$$ text fallback.
 // The context menu uses the same text envelope so even browsers which only
 // permit text clipboard access can distinguish a formula from ordinary prose.
+function formulaClipboardObject(text){
+    const raw=text.trim(),matches=[...raw.matchAll(objectPattern())];
+    return matches.length===1&&matches[0][1]==='equation'&&matches[0][0]===raw?matches[0]:null
+}
 function formulaClipboardLatex(data,text=data?.getData('text/plain')||''){
     const typed=data?.getData('application/x-latex');
     if(typed?.trim())return typed.trim();
+    const object=formulaClipboardObject(text);if(object)return object[4].trim()||null;
     const s=text.trim();
     for(const [open,close] of [['$$','$$'],['\\(','\\)'],['\\[','\\]'],['$','$']]){
         if(!s.startsWith(open)||!s.endsWith(close)||s.length<=open.length+close.length)continue;
@@ -802,14 +807,14 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         if(root.isConnected){const card=cards().find(c=>c._part===selectedPart),dest=card?.querySelector('.part-text .richText');if(dest){placeIn(dest,!!pastedEnd||!!caretPart&&!last.after?.trim());if(caret){getSelection().removeAllRanges();getSelection().addRange(caret)}if(pastedEnd)centerAfterPaste(dest)}else{root.focus({preventScroll:true});if(pastedEnd&&card)centerAfterPaste(card)}}})
     }
     function mixedMenu(r,e){
-        const items=[['剪切',async()=>{if(requireEditMode(root)){await writeEditorClipboard(mixedClipboard(r,true));replaceMixed(r,'',true)}}],['复制',()=>writeEditorClipboard(mixedClipboard(r,false))],['粘贴',async()=>{if(requireEditMode(root)){const t=await readEditorClipboard();if(t!=null){const tex=formulaClipboardLatex(null,t);replaceMixed(r,tex?inlineFormulaSource(tex):t)}}}]];
+        const items=[['剪切',async()=>{if(requireEditMode(root)){await writeEditorClipboard(mixedClipboard(r,true));replaceMixed(r,'',true)}}],['复制',()=>writeEditorClipboard(mixedClipboard(r,false))],['粘贴',async()=>{if(requireEditMode(root)){const t=await readEditorClipboard();if(t!=null){const tex=formulaClipboardLatex(null,t);replaceMixed(r,tex?formulaPasteSource(r,tex,t):t)}}}]];
         const binding=e&&root._rangeAnnotationBinding(r);if(binding)items.push(['新建批注',()=>newAnnotation(binding,e)]);
         return items
     }
     root.addEventListener('contextmenu',e=>{if(touchContextEvent(e)&&e.target.closest('.part-text .richText'))root._prepareTouchRange(e);const r=activeMixed();if(!r)return;e.preventDefault();e.stopImmediatePropagation();const items=modeMenuItems(mixedMenu(r,e),root);if(touchContextEvent(e)){touchMenuAt=Date.now();showFloatingTools(e,items)}else menuAt(e,items)},true);
     for(const type of ['copy','cut','paste'])root.addEventListener(type,e=>{
         const r=clipboardRange();if(!r||!e.clipboardData||e.target.closest('math-field'))return;e.preventDefault();e.stopImmediatePropagation();
-        if(type==='paste'){if(canEditControl(root)){const tex=formulaClipboardLatex(e.clipboardData);replaceMixed(r,tex?inlineFormulaSource(tex):e.clipboardData.getData('text/plain'))}return}
+        if(type==='paste'){if(canEditControl(root)){const text=e.clipboardData.getData('text/plain'),tex=formulaClipboardLatex(e.clipboardData,text);replaceMixed(r,tex?formulaPasteSource(r,tex,text):text)}return}
         if(type==='cut'&&!canEditControl(root))return;const text=mixedClipboard(r,type==='cut');e.clipboardData.setData('text/plain',text);localClipboard=text;localClipboardPreferred=false;if(type==='cut')replaceMixed(r,'',true)
     },true);
     root.addEventListener('keydown',e=>{
@@ -1078,12 +1083,35 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         add({kind:'equation',id,flags:'',body:tex,raw:':::equation '+id+'\n'+tex+'\n:::'},anchor);
         cards().find(c=>c._part.id===id)?.querySelector('math-field')?.executeCommand?.('selectAll')
     }
-    function pasteFormula(area,tex,anchor){
+    function formulaOnBlankLine(area,r){
+        if(!area?.closest('.part-text'))return false;
+        const block=node=>{const e=(node.nodeType===1?node:node.parentElement)?.closest('p,div,li,blockquote,h1,h2,h3,h4,h5,h6');return e&&area.contains(e)?e:area};
+        const first=block(r.startContainer),last=block(r.endContainer);
+        if(first===area&&last===area&&area.querySelector('p,div,li,blockquote,h1,h2,h3,h4,h5,h6')){
+            // A caret on the host boundary belongs to the adjacent prose block,
+            // unless the entire host is empty.
+            return !area.textContent.trim()&&!area.querySelector('math-field,[data-token],img');
+        }
+        function lineText(fragment){
+            function walk(n){if(n.nodeType===3)return n.data;if(n.nodeType===1){if(n.matches('math-field,.inlineMathAtom,[data-token],img'))return '\ufffc';if(n.matches('br'))return '\n'}return [...n.childNodes].map(walk).join('')}
+            return walk(fragment).replace(/\u200b/g,'')
+        }
+        const before=document.createRange(),after=document.createRange();
+        before.selectNodeContents(first);before.setEnd(r.startContainer,r.startOffset);
+        after.selectNodeContents(last);after.setStart(r.endContainer,r.endOffset);
+        return !lineText(before.cloneContents()).split('\n').at(-1).trim()&&!lineText(after.cloneContents()).split('\n')[0].trim()
+    }
+    function formulaPasteSource(r,tex,text){
+        const area=localRangeArea(r),blank=area?formulaOnBlankLine(area,r):selectedPieces(r,true,true).every(p=>!p.before?.trim()&&!p.after?.trim());
+        return blank?(formulaClipboardObject(text)?.[0]||formulaObjectSource(tex)):inlineFormulaSource(tex)
+    }
+    function pasteFormula(area,tex,anchor,text=''){
         if(!canEditControl(root)||!root.isConnected||!tex)return;
-        if(!area){insertPaste(formulaObjectSource(tex),anchor);root.focus({preventScroll:true});return}
+        if(!area){insertPaste(formulaClipboardObject(text)?.[0]||formulaObjectSource(tex),anchor);root.focus({preventScroll:true});return}
         annotationEdit(()=>{
             const s=getSelection(),r=s?.rangeCount&&area.contains(s.getRangeAt(0).commonAncestorContainer)?s.getRangeAt(0).cloneRange():document.createRange();
             if(!area.contains(r.commonAncestorContainer)){r.selectNodeContents(area);r.collapse(false)}
+            if(formulaOnBlankLine(area,r)){replaceMixed(r,formulaClipboardObject(text)?.[0]||formulaObjectSource(tex),false,true);return}
             const field=visualMath(tex.replace(/\r?\n/g,' '),false,()=>area.dispatchEvent(new Event('input',{bubbles:true})),internal);
             const atom=inlineMathAtom(field);
             area.focus({preventScroll:true});r.deleteContents();r.insertNode(atom);r.setStartAfter(atom);r.collapse(true);
@@ -1133,7 +1161,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         area.addEventListener('keyup',remember);area.addEventListener('pointerup',remember);
         area.addEventListener('paste',e=>{if(e.target.closest('math-field'))return;const text=e.clipboardData?.getData('text/plain')||'';
             const tex=formulaClipboardLatex(e.clipboardData,text);
-            if(tex){e.preventDefault();e.stopImmediatePropagation();pasteFormula(area,tex,p);return}
+            if(tex){e.preventDefault();e.stopImmediatePropagation();pasteFormula(area,tex,p,text);return}
             if(pasteSubfigure(text,p)){e.preventDefault();e.stopImmediatePropagation();return}
             if(pasteImage(e,p))return;
             if(rangeNoteClipboardValue(text)){e.preventDefault();e.stopImmediatePropagation();insertPaste(text,p);return}
@@ -1410,14 +1438,14 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
                 const data=new DataTransfer();data.setData('text/plain',value);
                 area.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));return
             }
-            if(tex){pasteFormula(null,tex,p);return}
+            if(tex){pasteFormula(null,tex,p,value);return}
             if(!pasteSubfigure(value,p))insertPaste(value,p)
         };
         return [['剪切',()=>copyOrCut(true),!object&&!selected&&!(math&&!math.selectionIsCollapsed)],['复制',()=>copyOrCut(false),!object&&!selected&&!math],['粘贴',paste]]
     };
     root.addEventListener('copy',e=>objectClipboard(e,false));
     root.addEventListener('cut',e=>objectClipboard(e,true));
-    root.addEventListener('paste',e=>{if(e.defaultPrevented||e.target.closest('math-field'))return;if(pasteImage(e,selectedPart))return;if(!e.target.closest('[contenteditable=true],input,textarea')){const tex=formulaClipboardLatex(e.clipboardData);if(tex){e.preventDefault();pasteFormula(null,tex,selectedPart);return}const text=e.clipboardData?.getData('text/plain');if(text){e.preventDefault();if(!pasteSubfigure(text,selectedPart))insertPaste(text,selectedPart)}}});
+    root.addEventListener('paste',e=>{if(e.defaultPrevented||e.target.closest('math-field'))return;if(pasteImage(e,selectedPart))return;if(!e.target.closest('[contenteditable=true],input,textarea')){const tex=formulaClipboardLatex(e.clipboardData);if(tex){e.preventDefault();pasteFormula(null,tex,selectedPart,e.clipboardData?.getData('text/plain')||'');return}const text=e.clipboardData?.getData('text/plain');if(text){e.preventDefault();if(!pasteSubfigure(text,selectedPart))insertPaste(text,selectedPart)}}});
     root.addEventListener('click',e=>{if(!e.target.closest('.richText,math-field,input,textarea,button,summary,a,img,.resizeHandle,.visualRef')){selectedPart=e.target.closest('.visualCard')?._part||selectedPart;root.focus({preventScroll:true})}});
     root.tabIndex=0;draw();
     return {root,getValue:value};
