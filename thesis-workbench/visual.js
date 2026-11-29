@@ -69,6 +69,15 @@ function visualMath(tex,display,onInput,note=false){
         if(e.key==='Escape'&&canEditControl(f)){e.preventDefault();e.stopPropagation();leaveMathField(f,'forward',true)}
     },true);
     f.addEventListener('move-out',e=>{if(canEditControl(f)&&leaveMathField(f,e.detail.direction,false))e.preventDefault()});
+    // A bare accent command has no operand in MathLive. Insert an explicit
+    // placeholder instead, otherwise the first typed character replaces the accent.
+    f.addEventListener('beforeinput',e=>{
+        if(e.defaultPrevented||!e.cancelable||f.mode!=='math'||!canEditControl(f)||!/^\\(?:bar|overline|vec|hat|widehat|tilde|widetilde|dot|ddot)$/.test(e.data||''))return;
+        e.preventDefault();
+        const template=e.data+'{#?}';
+        // Complete the native command first, outside its notification guard.
+        queueMicrotask(()=>{if(f.isConnected&&canEditControl(f))f.insert(template,{format:'latex',insertionMode:'replaceSelection',selectionMode:'placeholder'})});
+    });
     f.addEventListener('input',e=>{e.stopPropagation();if(!canEditControl(f))return;f._texChanged=true;f.dataset.tex=f.value;onInput(f.value)});
     f.addEventListener('paste',()=>{if(canEditControl(f))requestAnimationFrame(()=>centerAfterPaste(f))},true);
     // MathLive consumes its own contextmenu event inside the shadow DOM.
