@@ -723,7 +723,12 @@ async function checkAnnotationSelection(browser,mobile){
 async function checkAnnotationListDelete(p){
     await p.locator('#blockTab').click();
     const row=id=>p.locator('.annotationRow[data-note-id="'+id+'"]');
+    const navRow=id=>p.locator('#nav .annotationNavRow[data-node-id="'+id+'"]');
     await row('demo-note').locator('.small').click();
+    assert.equal(await row('demo-note').evaluate(e=>document.activeElement===e),true);
+    await p.evaluate(()=>{const host=document.querySelector('[data-annotation-list]');delete host.dataset.key;renderAnnotationList(host)});
+    assert.equal(await row('demo-note').evaluate(e=>document.activeElement===e),true);
+    await p.evaluate(()=>renderPanes());
     assert.equal(await row('demo-note').evaluate(e=>document.activeElement===e),true);
     await p.evaluate(()=>toggleEditMode());
     await row('demo-note').locator('.small').click();
@@ -746,6 +751,29 @@ async function checkAnnotationListDelete(p){
     assert.equal(await row('demo-note').count(),1);
     await p.evaluate(()=>undo(false));
     await p.waitForFunction(()=>db.blocks.length===2&&!db.trash.length);
+    await navRow('demo-note').locator('.navlabel').click();
+    assert.equal(await navRow('demo-note').evaluate(e=>document.activeElement===e),true);
+    await p.evaluate(()=>renderNav());
+    assert.equal(await navRow('demo-note').evaluate(e=>document.activeElement===e),true);
+    await p.evaluate(()=>toggleEditMode());
+    await p.keyboard.press('Delete');
+    assert.equal(await p.evaluate(()=>db.blocks.length===2&&!db.trash.length),true);
+    await p.evaluate(()=>toggleEditMode());
+    await p.keyboard.press('Delete');
+    await p.waitForFunction(()=>!find('demo-note')&&db.trash.length===1);
+    await p.keyboard.press('Delete');
+    assert.equal(await p.evaluate(()=>!!find('demo-free')),true);
+    await p.evaluate(()=>undo(false));
+    await p.waitForFunction(()=>db.blocks.length===2&&!db.trash.length);
+    await p.locator('#blockTab').click();
+    await row('demo-free').locator('.annotationTitle').click();
+    assert.equal(await navRow('demo-free').evaluate(e=>document.activeElement===e),true);
+    await p.locator('.pane .richText').first().click();
+    await p.keyboard.press('Delete');
+    assert.equal(await p.evaluate(()=>!!find('demo-free')&&!db.trash.length),true);
+    await navRow('demo-free').locator('.navlabel').click();
+    await p.keyboard.press('Delete');
+    await p.waitForFunction(()=>!find('demo-free')&&db.trash.length===1);
 }
 async function checkGroupedUndo(browser,mobile){
     const {p,context,errors}=await fixture(browser,mobile);
