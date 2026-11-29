@@ -30,7 +30,7 @@ function figureRowWidths(widths){
 function figureRowWidthStyle(width){return 'calc((100% - var(--figure-row-gaps, 0px)) * '+width/100+')'}
 function figureRowGapStyle(row,count){row.style.setProperty('--figure-row-gaps',Math.max(0,count-1)*10+'px')}
 function subfigureLetter(i){let s='';for(i++;i>0;i=Math.floor((i-1)/26))s=String.fromCharCode(97+(i-1)%26)+s;return s}
-let db, view='thesis', panes=[{id:null,edit:false}], active=0, open=new Set(), targets=new Map(), numbers=new Map(), aliases=new Map(), search='', dragging=null, timer, saving=false, dirty=false, conflict=false, version=0, toastTimer, longTimer;
+let db, view='thesis', panes=[{id:null,edit:false}], active=0, homeLayout=null, open=new Set(), targets=new Map(), numbers=new Map(), aliases=new Map(), search='', dragging=null, timer, saving=false, dirty=false, conflict=false, version=0, toastTimer, longTimer;
 let undoStack=[], redoStack=[];
 let trashSupported=false;
 let syncBase=null,syncBusy=false,syncNeeded=false,syncConflict=null,syncLoading=false,workspaceChanged=false;
@@ -131,18 +131,17 @@ function readPosition(){
     try{return JSON.parse(localStorage.getItem(workspaceStorageKey(READING_KEY))||'null')}catch{return null}
 }
 function panePosition(p){return {id:p.id,reading:p.reading||null}}
-function thesisPosition(p){return p?.id&&db.thesis.some(n=>n.id===p.id)?panePosition(p):null}
 function positionSnapshot(){
-    return {view,active,open:[...open],panes:panes.map(savedPane),pageFolds:pageFoldStates}
+    return {view,active,open:[...open],panes:panes.map(savedPane),pageFolds:pageFoldStates,...(homeLayout?{home:{active:homeLayout.active,panes:homeLayout.panes.map(savedPane)}}:{})}
 }
 function savedPane(p){
-    const state={...panePosition(p),thesisReading:thesisPosition(p.thesisReading)};
+    const state=panePosition(p);
     const h=p.history;
     if(h)state.history={entry:{id:h.entry.id,time:h.entry.time,message:h.entry.message,tag:h.entry.tag},objectId:h.objectId,selected:h.selected,mode:h.mode,comparison:h.comparison?{entry:h.comparison.entry?{id:h.comparison.entry.id}:null}:null,previous:h.previous?savedPane(h.previous):null,reading:h.reading||null};
     return state;
 }
 function livePane(p){
-    return {id:typeof p.id==='string'&&find(p.id)?p.id:null,edit:false,reading:p.reading||null,thesisReading:thesisPosition(p.thesisReading)};
+    return {id:typeof p.id==='string'&&find(p.id)?p.id:null,edit:false,reading:p.reading||null};
 }
 async function restoreSavedHistory(p,saved){
     if(!saved?.entry?.id||!currentWorkspace?.history)return false;
@@ -151,10 +150,20 @@ async function restoreSavedHistory(p,saved){
     p.history={entry:saved.entry,past,objectId:saved.objectId,selected:saved.selected,mode:saved.mode==='version'?'version':'diff',comparison:saved.comparison?{entry:saved.comparison.entry,doc:base||{thesis:[],blocks:[]}}:null,previous:saved.previous?livePane(saved.previous):null,reading:saved.reading||null};
     return true;
 }
+async function restoreLayout(saved){
+    const restored=saved.panes.slice(0,2).map(livePane);
+    const history=saved.panes[1]?.history;
+    if(history){
+        try{if(!await restoreSavedHistory(restored[1],history))throw new Error('History unavailable')}
+        catch(e){console.warn(e);if(history.previous)restored[1]=livePane(history.previous);else restored.splice(1,1);showToast('无法恢复历史查看位置')}
+    }
+    return {panes:restored,active:Math.max(0,Math.min(restored.length-1,Number(saved.active)||0))};
+}
+function defaultHomeLayout(){return {panes:[{id:db.thesis.find(n=>n.id==='chap:introduction')?.id||db.thesis[0]?.id||null,edit:false}],active:0}}
 function replacePane(pi,id,object=null){
     const previous=panes[pi],old=paneBox.children[pi];
     if(old&&old._readingPane===previous)capturePane(old);
-    panes[pi]={id,edit:false,object,thesisReading:thesisPosition({id})?null:thesisPosition(previous)||thesisPosition(previous?.thesisReading)};
+    panes[pi]={id,edit:false,object};
 }
 function flushReading(){
     clearTimeout(readingTimer);
@@ -333,7 +342,7 @@ function mergeSnapshots(base,local,remote,choices={}){
         const deleteEdit=original.some(n=>(!lm.has(n.id)&&rm.has(n.id)&&!syncEqual(nodeContent(n),nodeContent(rm.get(n.id))))||(!rm.has(n.id)&&lm.has(n.id)&&!syncEqual(nodeContent(n),nodeContent(lm.get(n.id)))));
         const structureConflict=deleteEdit||(!syncEqual(ol,ll)&&!syncEqual(ol,rl)&&!syncEqual(ll,rl));
         const key='structure:'+space;
-        if(structureConflict&&!choices[key])conflicts.push({key,label:(space==='thesis'?'博论树':'批注')+'：目录结构或删除冲突',local:mine,remote:theirs});
+        if(structureConflict&&!choices[key])conflicts.push({key,label:(space==='thesis'?'文档树':'批注')+'：目录结构或删除冲突',local:mine,remote:theirs});
         const selected=structureConflict?(choices[key]==='remote'?theirs:mine):syncEqual(ol,ll)?theirs:mine;
         result[space]=selected.map((n,i)=>{
             const o=om.get(n.id),a=lm.get(n.id),b=rm.get(n.id);let value;
@@ -1313,7 +1322,7 @@ function renderHistoricalPage(pane,p,pi){
     }
     if(!h.objectId){
         const scope=el('select','historySectionSelect');scope.setAttribute('aria-label','历史章节');
-        for(const [space,title] of [['thesis','博论树'],['blocks','批注']]){
+        for(const [space,title] of [['thesis','文档树'],['blocks','批注']]){
             const group=el('optgroup');group.label=title;
             for(const n of past[space]){const o=el('option','','　'.repeat(Math.max(0,Math.min(8,(n.level||1)-1)))+(n.title||'未命名'));o.value=n.id;group.append(o)}
             scope.append(group)
@@ -1439,7 +1448,7 @@ async function load(force=false){
         readingReady=false;readingInteracted=false;readingLast='';
         if(nextWorkspace?.id!==currentWorkspace?.id){
             const first=currentWorkspace===null&&!readingRestored;
-            currentWorkspace=nextWorkspace;readingReady=false;readingRestored=false;panes=[{id:null,edit:false}];active=0;open=new Set();view='thesis';search='';$('search').value='';
+            currentWorkspace=nextWorkspace;readingReady=false;readingRestored=false;panes=[{id:null,edit:false}];active=0;homeLayout=null;open=new Set();view='thesis';search='';$('search').value='';
             // Migrate the original single-workspace reading settings once.
             try{
                 if(first&&!localStorage.getItem('wb:workspace-reading-migrated')){
@@ -1462,13 +1471,9 @@ async function load(force=false){
             if(r?.pageFolds&&typeof r.pageFolds==='object')pageFoldStates=r.pageFolds;
             if(r&&Array.isArray(r.panes)&&r.panes.length){
                 view=r.view==='blocks'?'blocks':'thesis';
-                panes=r.panes.slice(0,2).map(livePane);
-                const saved=r.panes[1]?.history;
-                if(saved){
-                    try{if(!await restoreSavedHistory(panes[1],saved))throw new Error('History unavailable')}
-                    catch(e){console.warn(e);if(saved.previous)panes[1]=livePane(saved.previous);else panes.splice(1,1);showToast('无法恢复历史查看位置')}
-                }
-                active=Math.max(0,Math.min(panes.length-1,Number(r.active)||0));
+                ({panes,active}=await restoreLayout(r));
+                homeLayout=view==='blocks'&&r.home?.panes?.length?await restoreLayout(r.home):null;
+                if(view==='blocks'&&!panes[1]?.history){panes=[panes[active]];active=0}
                 open=new Set(Array.isArray(r.open)?r.open.filter(id=>find(id)):[]);
             }
         }
@@ -1488,24 +1493,31 @@ async function load(force=false){
     finally{syncLoading=false;if(dirty&&!conflict&&!workspaceChanged){clearTimeout(timer);timer=setTimeout(save,100)}}
 }
 function mobileClose(){$('sidebar').classList.remove('open');$('overlay').classList.remove('show')}
+function switchView(v){
+    if(v===view)return;
+    captureReading();
+    if(v==='blocks'){
+        homeLayout={panes,active};panes=[{id:null,edit:false}];active=0;
+    }else{
+        ({panes,active}=homeLayout||defaultHomeLayout());homeLayout=null;
+        for(const p of panes)if(!p.history&&p.id&&!find(p.id)){p.id=null;p.reading=null;p.edit=false}
+        if(!panes[0].id)panes[0].id=defaultHomeLayout().panes[0].id;
+    }
+    view=v;$('treeTab').classList.toggle('active',v==='thesis');$('blockTab').classList.toggle('active',v==='blocks');search='';$('search').value='';
+}
 function setView(v){
     $('menu').hidden=true;
-    if(panes[active]?.history?.mode==='diff')active=0;
-    else if(panes[active]?.history)closeHistoricalVersion(false);
-    captureReading();
-    view=v;$('treeTab').classList.toggle('active',v==='thesis');$('blockTab').classList.toggle('active',v==='blocks');search='';$('search').value='';
-    const p=panes[active];
-    if(v==='thesis'){
-        if(!thesisPosition(p)){
-            const saved=thesisPosition(p.thesisReading);
-            panes[active]=saved?{...saved,edit:false}:{id:db.thesis.find(n=>n.id==='chap:introduction')?.id||db.thesis[0]?.id||null,edit:false};
-            if(panes[active].id)ancestors(find(panes[active].id)).forEach(id=>open.add(id));
-        }
-    }else if(p.id!==null)replacePane(active,null);
+    switchView(v);
+    if(v==='blocks'){
+        if(panes[1]?.history)closeHistoricalVersion(false);
+        replacePane(0,null);active=0;
+    }
     renderNav();renderPanes()
 }
-function select(id,pi=active,object=null){
+function select(id,pi=null,object=null){
     if(!find(id))return;
+    switchView(spaceOf(id));
+    pi=view==='blocks'?0:(pi??active);
     if(pi===1&&panes[1]?.history?.mode==='diff')pi=0;
     if(pi>=panes.length)panes.push({id:null,edit:false});
     replacePane(pi,id,object);active=pi;view=spaceOf(id);
@@ -2083,7 +2095,7 @@ function renderNav(){
     $('newNode').hidden=view==='blocks';
     if(view==='blocks'){
         $('sideTools').replaceChildren();$('newNode').title='新建批注';
-        nav.append(btn('批注一览',()=>{if(panes[active]?.history?.mode==='diff')active=0;replacePane(active,null);renderPanes();mobileClose()},'navlabel'));
+        nav.append(btn('批注一览',()=>{setView('blocks');mobileClose()},'navlabel'));
         const query=search.trim().toLowerCase();
         for(const n of db.blocks.filter(n=>(n.title+' '+n.body).toLowerCase().includes(query))){
             const row=el('div','navrow'+(panes[active].id===n.id?' selected':''));row.dataset.nodeId=n.id;
@@ -2592,7 +2604,7 @@ function renderPanes(preserveHome=false){
         const n=find(p.id);
         if(n){
             const foldButton=btn('本页全部折叠',()=>togglePageFolds(pi),'foldAllButton pageFoldButton');foldButton.title='仅展开或折叠当前正文页';toolbar.append(foldButton);
-            const path=ancestors(n).map(id=>find(id)).filter(Boolean);const bc=el('div','breadcrumb');bc.append(el('span','',spaceOf(n.id)==='thesis'?'博论树':'批注一览'));for(const a of path){bc.append(document.createTextNode(' / '));const link=el('a','ref',label(a));link.href='#';link.addEventListener('click',e=>{e.preventDefault();select(a.id,pi)});bc.append(link)}page.append(bc);
+            const path=ancestors(n).map(id=>find(id)).filter(Boolean);const bc=el('div','breadcrumb');bc.append(el('span','',spaceOf(n.id)==='thesis'?'文档树':'批注一览'));for(const a of path){bc.append(document.createTextNode(' / '));const link=el('a','ref',label(a));link.href='#';link.addEventListener('click',e=>{e.preventDefault();select(a.id,pi)});bc.append(link)}page.append(bc);
             editor(n,page,pi);if(spaceOf(n.id)==='thesis'){for(const c of children('thesis',n.id))renderChild(c,page,pi)}
             else{const host=el('section','annotationLocationRow');host.dataset.annotationLocation=n.id;page.append(host);renderAnnotationLocation(host,n)}
         }else if(view==='blocks')blockOverview(page);else page.append(el('div','empty','从左侧目录选择章节'));
@@ -2611,14 +2623,14 @@ function renderPanes(preserveHome=false){
     if(keep&&wasSingle&&splitDesktop.matches)restorePane(home,panes[0]);
     refreshFreeNotes();
     refreshHistoricalAnnotationRanges();
-    $('dual').textContent=panes.length===2?'单页':'双页';
+    $('dual').hidden=view==='blocks';$('dual').textContent=panes.length===2?'单页':'双页';
     rememberPosition();
     scheduleToolbarUpdate();
 }
 $('treeTab').onclick=()=>setView('thesis');$('blockTab').onclick=()=>setView('blocks');
 $('drawer').onclick=()=>{$('sidebar').classList.toggle('open');$('overlay').classList.toggle('show')};$('overlay').onclick=mobileClose;
 $('search').oninput=e=>{search=e.target.value;renderNav();if(view==='blocks')refreshAnnotationLists()};$('newNode').onclick=()=>newNode(view);
-$('dual').onclick=()=>{if(panes[1]?.history){closeHistoricalVersion();return}if(panes.length===1){panes.push({id:panes[0].id,edit:false,thesisReading:thesisPosition(panes[0].thesisReading)});active=1}else{panes=[panes[active]];active=0}renderPanes();renderNav()};
+$('dual').onclick=()=>{if(view==='blocks')return;if(panes[1]?.history){closeHistoricalVersion();return}if(panes.length===1){panes.push({id:panes[0].id,edit:false});active=1}else{panes=[panes[active]];active=0}renderPanes();renderNav()};
 $('refresh').onclick=()=>{if(dialog._commitNote)closeWorkbenchDialog();if(conflict){showSyncConflict();return}if(workspaceChanged||!db){load();return}syncNow(true)};$('closeDialog').onclick=()=>closeWorkbenchDialog();
 $('saveVersion').onclick=markVersion;$('historyButton').onclick=()=>showHistory();
 $('shortcutSettings').onclick=shortcutSettings;
