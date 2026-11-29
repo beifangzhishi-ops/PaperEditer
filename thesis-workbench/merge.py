@@ -64,7 +64,7 @@ def merge_body(base, local, remote, choose):
 
 
 def block_label(body):
-    text = re.sub(r"\[\[(?:ref|eqref|embed|cite):[^\]]+\]\]", "", body)
+    text = re.sub(r"\[\[(?:ref|eqref|embed|endembed|cite):[^\]]+\]\]", "", body)
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)
     text = re.sub(r"^:::[^\n]*$", "", text, flags=re.M)
     # The visual editor limits to 36 UTF-16 units.

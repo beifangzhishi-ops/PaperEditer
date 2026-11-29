@@ -46,6 +46,12 @@ jobs:
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --paste-center-only
       - name: Selected text annotation regression tests
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --annotation-highlight-only
+      - name: Persistent annotation anchor regression tests
+        run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --annotation-anchor-only
+      - name: Annotation range clipboard and edit regression tests
+        run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --local-annotation-range-only
+      - name: Mobile cross-paragraph annotation regression tests
+        run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --reading-range-note-only
       - name: Annotation image and private object regression tests
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --annotation-images-only
       - name: Immersive image preview regression tests

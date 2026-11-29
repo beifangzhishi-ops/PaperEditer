@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import server
-from document import Document, readonly, revision, content, recover_document, annotation_locations
+from document import Document, readonly, revision, content, recover_document, annotation_locations, migrate_current_annotation_ranges, strip_legacy_annotation_ranges, validate_annotation_locations, preserve_range_anchors, collapse_empty_annotation_ranges
 from workspace import pack
 
 
@@ -22,6 +22,39 @@ class CLIHelpTests(unittest.TestCase):
         self.assertEqual(empty.stderr, b"")
         self.assertEqual(empty.stdout, explicit.stdout)
         self.assertIn(b"usage: paperedit", empty.stdout)
+
+
+class AnnotationAnchorTests(unittest.TestCase):
+    def test_cli_range_anchor_replacement(self):
+        raw = "Before [[embed:note]]old words[[endembed:note]] after"
+        result = preserve_range_anchors(raw, raw, "Before changed words after")
+        self.assertEqual(result, "Before [[embed:note]]changed words[[endembed:note]] after")
+        result = preserve_range_anchors(raw, raw, "Before  after")
+        self.assertEqual(collapse_empty_annotation_ranges(result), "Before [[embed:note]] after")
+        explicit = "Before [[embed:note]]changed[[endembed:note]] words after"
+        self.assertEqual(preserve_range_anchors(raw, raw, explicit), explicit)
+        raw = "A [[embed:note]]first\n\nlast[[endembed:note]] Z"
+        first = "A [[embed:note]]first"
+        self.assertEqual(preserve_range_anchors(raw, first, "A replacement"), "A [[embed:note]]replacement")
+
+    def test_range_anchor_validation_and_current_migration(self):
+        doc = {"thesis": [{"id": "chapter", "body": "Before [[embed:note]]Alpha $x+1$ beta\n\nSecond paragraph. Rest."}],
+               "blocks": [{"id": "note", "body": "Note", "annotation": {"owner": "chapter", "segments": [
+                   {"partOffset": 0, "mathQuote": 'Alpha '+chr(0xfffc)+'"x+1"'+chr(0xfffc)+' beta'},
+                   {"partOffset": 1, "quote": "Second paragraph."}]}}]}
+        # Only current documents receive this conversion.
+        historical = json.loads(json.dumps(doc))
+        self.assertTrue(migrate_current_annotation_ranges(doc))
+        self.assertIn("Second paragraph.[[endembed:note]] Rest.", doc["thesis"][0]["body"])
+        self.assertEqual(doc["blocks"][0]["annotation"], {"owner": "chapter"})
+        self.assertEqual(len(annotation_locations(doc)["note"]), 1)
+        validate_annotation_locations(doc)
+        self.assertFalse(migrate_current_annotation_ranges(doc))
+        self.assertTrue(strip_legacy_annotation_ranges(historical))
+        self.assertNotIn("endembed", historical["thesis"][0]["body"])
+        doc["thesis"][0]["body"] = "[[endembed:note]] orphan"
+        with self.assertRaisesRegex(ValueError, "Invalid annotation end anchor"):
+            validate_annotation_locations(doc)
 
 
 class DocumentTests(unittest.TestCase):

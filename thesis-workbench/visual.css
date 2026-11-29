@@ -267,3 +267,11 @@ body.fullscreenHeaderHidden header{display:none}
 .imagePreviewActions button{background:#0006;color:white;border:1px solid #ffffff50;border-radius:7px;padding:7px 13px}
 .imagePreviewActions button:hover,.imagePreviewActions button:focus-visible{background:#ffffff26}
 .imagePreviewStatus{min-height:1.5em;max-width:90vw;color:white;font-size:12px;text-align:center}
+
+.annotationEnd{display:none!important}
+.visualCard.annotationMathHighlight{background:var(--pe-note-bg,#fff0b3)}
+.visualCard.annotationMathSelected{background:var(--pe-active,#c8e2fa)}
+
+.historicalAnnotationEnd{display:none!important}
+::highlight(paper-history-annotation){text-decoration:underline;text-decoration-color:var(--pe-note-line,#d5a536);text-decoration-thickness:2px}
+.historicalRangeObject{box-shadow:inset 0 -2px var(--pe-note-line,#d5a536)}

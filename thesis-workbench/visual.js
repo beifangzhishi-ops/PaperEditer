@@ -198,13 +198,6 @@ function mathAtomsInRange(range,area){
         return range.compareBoundaryPoints(Range.END_TO_START,bounds)<0&&range.compareBoundaryPoints(Range.START_TO_END,bounds)>0;
     })
 }
-function annotationMathToken(atom){return '\uFFFC'+JSON.stringify(atom.querySelector('math-field')?.dataset.tex||'')+'\uFFFC'}
-function annotationQuote(range){
-    const quote=range.toString(),fragment=range.cloneContents(),atoms=fragment.querySelectorAll('.inlineMathAtom');
-    if(!atoms.length)return {quote};
-    for(const atom of atoms)atom.replaceWith(document.createTextNode(annotationMathToken(atom)));
-    return {quote,mathQuote:fragment.textContent}
-}
 function syncAnnotationMath(){
     const next=new Set(),selected=new Set();
     for(const {chip,math} of textAnnotationRanges)if(chip.isConnected)for(const atom of math||[]){
@@ -269,22 +262,23 @@ function textAnnotationAt(e){
     return textAnnotationRanges.find(({chip,range})=>chip.isConnected&&area?.contains(range.startContainer)&&[...range.getClientRects()].some(r=>e.clientX>=r.left&&e.clientX<=r.right&&e.clientY>=r.top&&e.clientY<=r.bottom))
 }
 document.addEventListener('click',e=>{
-    if(e.defaultPrevented||e.button!==0||e.shiftKey||e.ctrlKey||e.metaKey||e.altKey||!e.target.closest('.pane .richText')||e.target.closest('[data-token],math-field,a,img,button'))return;
+    if(editingEnabled||e.defaultPrevented||e.button!==0||e.shiftKey||e.ctrlKey||e.metaKey||e.altKey||!e.target.closest('.pane .richText')||e.target.closest('[data-token],math-field,a,img,button'))return;
     if(!getSelection()?.isCollapsed||e.target.closest('.visualDocument')?._mixedRange?.())return;
     const hit=textAnnotationAt(e);
     if(hit){e.preventDefault();hit.chip._openNote?.()}
 });
 function visualRef(kind,id,allowRefs=true){
     const chip=el('span','visualRef');chip.contentEditable='false';chip.dataset.token='[['+kind+':'+id+']]';
+    if(kind==='endembed'){chip.className='annotationEnd';chip.hidden=true;return chip}
     if(kind==='embed'){const n=find(id);chip.textContent='※';chip.classList.add('inlineAnnotation');chip.setAttribute('aria-label','批注');chip.title='批注不存在';if(n)setupNoteLabel(chip,id,e=>{const current=find(id);if(current)openAnnotationNote(current,chip,e)},()=>{
         const area=chip.closest('.richText');if(!area)return;
-        annotationEdit(()=>{const note=find(id);if(note){delete note.annotation;delete note.textBindings}chip.remove();area.dispatchEvent(new Event('input',{bubbles:true}))});
+        annotationEdit(()=>{const note=find(id);if(note)clearAnnotationPlacement(note);const root=chip.closest('.visualDocument');if(root?._detachRangeAnnotation)root._detachRangeAnnotation(id);else{chip.remove();area.dispatchEvent(new Event('input',{bubbles:true}))}});
     });}
     else {const t=resolve(id),note=db.blocks.find(n=>n.id===id);const text=kind==='cite'?'['+id+']':note?note.title:t?(kind==='eqref'?'('+(t.number||t.title)+')':t.number||t.title):'〔未解析：'+id+'〕';chip.textContent=text;if(note||!allowRefs)chip.classList.add('legacyNoteRef');else if(texTarget(t)){chip.title=t.title;context(chip,()=>refMenu(t),()=>resolve(id)||t);chip.addEventListener('click',e=>{e.stopPropagation();jump(id,e.shiftKey)})}}
     return chip
 }
 // Share the inline token grammar between initial rendering and clipboard insertion.
-function inlineTokenPattern(){return /(?<!\\)\$\$([\s\S]+?)\$\$|(?<!\\)\$([^\n$]+?)\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\[\[(ref|eqref|embed|cite):([^\]\n]+)\]\]/g}
+function inlineTokenPattern(){return /(?<!\\)\$\$([\s\S]+?)\$\$|(?<!\\)\$([^\n$]+?)\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\[\[(ref|eqref|embed|endembed|cite):([^\]\n]+)\]\]/g}
 function visualRich(raw,changed,compact=false,allowRefs=true){
     const host=el('div','richText'+(compact?' compact':''));host.contentEditable='true';host.spellcheck=false;host.setAttribute('role','textbox');host.setAttribute('aria-multiline','true');
     if(!allowRefs){host._noteEditor=true;host.dataset.noteEditor=""}
@@ -457,7 +451,29 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     const value=()=>parts.map(p=>p.raw).filter(x=>x.trim()).join('\n\n')+'\n';
     let lastValue=value(),draftUndo=[],draftRedo=[];
     function flush(edit=null){
-        const s=value();if(s===lastValue)return;
+        const source=value(),starts=new Map(),ends=new Set(),keep=[];
+        // Drop dangling/reversed endpoints and collapse empty intervals to points.
+        // The persistent raw parts and their hidden DOM nodes must agree.
+        const normalized=source.replace(refPattern(),(m,k,id,at)=>{
+            if(k==='embed'){starts.set(id,at+m.length);return m}
+            if(k!=='endembed')return m;
+            const start=starts.get(id),inside=start===undefined?'':source.slice(start,at).replace(refPattern(),(token,kind)=>['embed','endembed'].includes(kind)?'':token);
+            const valid=start!==undefined&&!ends.has(id)&&!!inside.trim();
+            keep.push(valid);if(valid)ends.add(id);return valid?m:''
+        });
+        if(normalized!==source){
+            let index=0;
+            for(const p of parts){
+                const card=cards().find(c=>c._part===p),nodes=[...card?.querySelectorAll('.annotationEnd')||[]];
+                let local=0;
+                p.raw=p.raw.replace(refPattern(),(m,k)=>{
+                    if(k!=='endembed')return m;
+                    const node=nodes[local++];if(keep[index++])return m;node?.remove();return ''
+                });
+            }
+        }
+        const s=value();
+        if(s===lastValue)return;
         if(dialog.contains(root)){pushEditHistory(draftUndo,lastValue,edit,60);draftRedo=[]}
         lastValue=s;onUpdate(s,edit)
     }
@@ -501,16 +517,21 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
             return [{card,p,local,raw:md(local),before:md(before),after:md(after)}]
         })
     }
-    // A contiguous selection has one annotation marker, even when its text
-    // spans several independently rendered paragraph cards.
+    // Store positions, not the text that happens to occupy them.
     root._rangeAnnotationBinding=r=>{
         const node=find(owner);
         if(internal||!node||spaceOf(owner)!=='thesis'||dialog.open||!root.closest('.pane:not(.historicalPane)'))return null;
-        const pieces=selectedPieces(r).filter(p=>p.local&&(p.local.toString()||mathAtomsInRange(p.local,p.card).length));
+        const pieces=selectedPieces(r,false,true).filter(p=>p.local);
         if(!pieces.length)return null;
-        const first=pieces[0],area=first.card.querySelector('.richText'),range=first.local.cloneRange();range.collapse(true);
-        const start=cards().indexOf(first.card),segments=pieces.map(p=>({partOffset:cards().indexOf(p.card)-start,...annotationQuote(p.local)}));
-        return {doc:root,area,range,owner:node,mode:'selection',quote:segments.map(s=>s.quote).join('\n\n'),...(segments.length>1?{segments}:segments[0].mathQuote?{mathQuote:segments[0].mathQuote}:{})}
+        const first=pieces[0],last=pieces.at(-1),area=first.card.querySelector('.richText');
+        const range=first.local.cloneRange();range.collapse(true);
+        const end=last.local.cloneRange();end.collapse(false);
+        return {doc:root,area,range,end,owner:node,mode:r.collapsed?'caret':'selection'}
+    };
+    root._detachRangeAnnotation=id=>{
+        for(const p of parts)p.raw=p.raw.replace(refPattern(),(m,k,target)=>target===id&&['embed','endembed'].includes(k)?'':m);
+        parts=parts.filter(p=>p.raw.trim());if(!parts.length)parts=[{kind:'text',raw:''}];
+        draw();flush()
     };
     function selectedRangeNotes(r,pieces=selectedPieces(r,true)){
         if(internal||!pieces.length)return [];
@@ -521,10 +542,10 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
             }
             if(!piece.local)for(const id of objectIds({body:piece.raw}))ids.add(id);
         }
-        for(const {chip,range} of textAnnotationRanges){
+        for(const {chip,range,card} of textAnnotationRanges){
             if(!chip.isConnected||!body.contains(chip)||range.collapsed)continue;
-            const piece=pieces.find(p=>p.local&&p.card.contains(range.startContainer));
-            if(!piece||piece.local.compareBoundaryPoints(Range.END_TO_START,range)>=0||piece.local.compareBoundaryPoints(Range.START_TO_END,range)<=0)continue;
+            const piece=pieces.find(p=>p.card===card);
+            if(!piece||piece.local&&(piece.local.compareBoundaryPoints(Range.END_TO_START,range)>=0||piece.local.compareBoundaryPoints(Range.START_TO_END,range)<=0))continue;
             const note=db.blocks.find(n=>n.id===chip.dataset.noteId);
             if(note&&!selected.has(note.id))selected.set(note.id,{note,piece,highlightOnly:true});
         }
@@ -769,7 +790,13 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     };
     function mixedClipboard(r,cut){
         const pieces=selectedPieces(r,true),notes=selectedRangeNotes(r,pieces),map=new Map();
-        const raw=pieces.map(p=>[notes.filter(n=>n.highlightOnly&&n.piece===p).map(n=>'[[embed:'+n.note.id+']] ').join('')+p.raw,...notes.filter(n=>n.free&&n.piece===p).map(n=>'[[embed:'+n.note.id+']]')].filter(x=>x.trim()).join('\n\n')).filter(Boolean).join('\n\n');
+        const rangeIds=new Set(textAnnotationRanges.filter(x=>body.contains(x.chip)).map(x=>x.chip.dataset.noteId));
+        const raw=pieces.map(p=>{
+            const prefix=notes.filter(n=>rangeIds.has(n.note.id)&&n.piece===p&&!pieces.some(q=>q.raw.includes('[[embed:'+n.note.id+']]'))).map(n=>'[[embed:'+n.note.id+']]').join('');
+            const suffix=notes.filter(n=>rangeIds.has(n.note.id)&&!pieces.some(q=>q.raw.includes('[[endembed:'+n.note.id+']]'))&&p===pieces.filter(q=>textAnnotationRanges.some(x=>body.contains(x.chip)&&x.chip.dataset.noteId===n.note.id&&x.card===q.card)).at(-1)).map(n=>'[[endembed:'+n.note.id+']]').join('');
+            const main=p.local?prefix+p.raw+suffix:[prefix,p.raw,suffix].filter(Boolean).join('\n\n');
+            return [main,...notes.filter(n=>n.free&&n.piece===p).map(n=>'[[embed:'+n.note.id+']]')].filter(x=>x.trim()).join('\n\n')
+        }).filter(Boolean).join('\n\n');
         return rangeNoteClipboard(cut?raw:remapCopiedObjects(raw,owner,true,map),notes,cut,map)
     }
     function replaceMixed(r,text='',cut=false,allowCaret=false){
@@ -777,9 +804,15 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         const pieces=selectedPieces(r,true,allowCaret);if(!pieces.length)return;
         const first=pieces[0],last=pieces.at(-1),i=parts.indexOf(first.p),j=parts.indexOf(last.p);if(i<0||j<i)return;
         return annotationEdit(()=>{
-        const notes=r.collapsed?[]:selectedRangeNotes(r,pieces);
+        const selected=r.collapsed?[]:selectedRangeNotes(r,pieces);
+        const coversRange=id=>{const ranges=textAnnotationRanges.filter(x=>body.contains(x.chip)&&x.chip.dataset.noteId===id).map(x=>x.range);return ranges.length&&ranges.every(x=>{const before=x.cloneRange(),after=x.cloneRange();try{before.setEnd(r.startContainer,r.startOffset);after.setStart(r.endContainer,r.endOffset)}catch{return false}const empty=a=>!a.toString().trim()&&!a.cloneContents().querySelector('math-field,img,.visualCard');return (r.compareBoundaryPoints(Range.START_TO_START,x)<=0||empty(before))&&(r.compareBoundaryPoints(Range.END_TO_END,x)>=0||empty(after))})};
+        const rangeIds=new Set(textAnnotationRanges.filter(x=>body.contains(x.chip)).map(x=>x.chip.dataset.noteId));
+        const notes=selected.filter(({note})=>!rangeIds.has(note.id)||cut&&coversRange(note.id));
         const noteIds=new Set(notes.map(n=>n.note.id));
-        const stripSelected=raw=>raw?.replace(refPattern(),(m,k,id)=>k==='embed'&&noteIds.has(id)?'':m);
+        const kept=pieces.flatMap(p=>[...p.raw.matchAll(refPattern())]).filter(m=>rangeIds.has(m[2])&&!noteIds.has(m[2]));
+        first.before=(first.before||'')+kept.filter(m=>m[1]==='embed').map(m=>m[0]).join('');
+        last.after=kept.filter(m=>m[1]==='endembed').map(m=>m[0]).join('')+(last.after||'');
+        const stripSelected=raw=>raw?.replace(refPattern(),(m,k,id)=>['embed','endembed'].includes(k)&&noteIds.has(id)?'':m);
         first.before=stripSelected(first.before);last.after=stripSelected(last.after);
         const prepared=text.trim()?prepareRangePaste(text,owner):'',replacement=prepared?parseParts(prepared):[];
         // A copied inline fragment may begin or end with meaningful spaces.
@@ -912,7 +945,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         }
     }
     function atomicAt(area,caret,forward){
-        const atoms=[...area.querySelectorAll('math-field,[data-token],img')].map(n=>n.closest('.inlineMathAtom')||n);
+        const atoms=[...area.querySelectorAll('math-field,[data-token]:not(.annotationEnd),img')].map(n=>n.closest('.inlineMathAtom')||n);
         if(!forward)atoms.reverse();
         for(const atom of atoms){
             const edge=document.createRange();edge.selectNode(atom);edge.collapse(forward);
@@ -922,7 +955,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
             if(forward){between.setStart(caret.startContainer,caret.startOffset);between.setEnd(edge.startContainer,edge.startOffset)}
             else{between.setStart(edge.startContainer,edge.startOffset);between.setEnd(caret.startContainer,caret.startOffset)}
             const frag=between.cloneContents();
-            if(!frag.textContent.replace(/\u200b/g,'')&&!frag.querySelector('math-field,[data-token],img,br'))return atom;
+            if(!frag.textContent.replace(/\u200b/g,'')&&!frag.querySelector('math-field,[data-token]:not(.annotationEnd),img,br'))return atom;
             break;
         }
         return null
@@ -1197,9 +1230,16 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     };
     root._insertAnnotation=(id,anchor)=>add({kind:'embed',ref:id,raw:'[[embed:'+id+']]'},anchor||parts.at(-1));
     root._insertBoundAnnotation=(id,binding)=>{
-        const {area,range}=binding;
+        const {area,range,end,mode}=binding;
         if(!root.isConnected||!area.isConnected||!root.contains(area)||!area.contains(range.startContainer))return false;
-        try{const r=range.cloneRange();r.collapse(true);const chip=visualRef('embed',id);r.insertNode(chip);const p=area.closest('.visualCard')?._part;if(!p||p.kind!=='text'){chip.remove();return false}p.raw=richMarkdown(area);flush();return true}catch(err){console.warn(err);return false}
+        const endArea=end&&((end.startContainer.nodeType===1?end.startContainer:end.startContainer.parentElement).closest('.richText'));
+        if(mode==='selection'&&(!endArea||!root.contains(endArea)))return false;
+        const p=area.closest('.visualCard')?._part,q=endArea?.closest('.visualCard')?._part;
+        if(p?.kind!=='text'||mode==='selection'&&q?.kind!=='text')return false;
+        try{if(mode==='selection')end.cloneRange().insertNode(visualRef('endembed',id));
+            range.cloneRange().insertNode(visualRef('embed',id));
+            p.raw=richMarkdown(area);if(q&&q!==p)q.raw=richMarkdown(endArea);flush();return true
+        }catch(err){console.warn(err);return false}
     };
     context(root,e=>root._blankMenu(e));
     function bindRich(area,p){
@@ -1231,7 +1271,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         clearMixed();body.replaceChildren();focused=null;selection=null;selectedObject=null;
         let paragraphIndex=0;
         for(const p of parts){
-            const card=el('section','visualCard');card._part=p;card.addEventListener('pointerdown',e=>{selectedPart=p;if(e.button===0&&!e.target.closest('.richText,math-field,button,input,textarea,select,.resizeHandle,.visualRef')){selectObject(p,card);if(p.kind!=='text'&&!e.target.closest('summary'))root.focus({preventScroll:true})}else if(e.button===0&&!e.target.closest('.resizeHandle'))clearObject()});
+            const card=el('section','visualCard');card._part=p;if(p.kind==='text'&&/^(?:\s*\[\[endembed:[^\]\n]+\]\]\s*)+$/.test(p.raw))card.hidden=true;card.addEventListener('pointerdown',e=>{selectedPart=p;if(e.button===0&&!e.target.closest('.richText,math-field,button,input,textarea,select,.resizeHandle,.visualRef')){selectObject(p,card);if(p.kind!=='text'&&!e.target.closest('summary'))root.focus({preventScroll:true})}else if(e.button===0&&!e.target.closest('.resizeHandle'))clearObject()});
             card._selectImage=wrap=>{selectedPart=selectedObject=p;for(const c of body.children)c.classList.remove('selectedObject');document.querySelectorAll('.selectedImage').forEach(x=>{if(x!==wrap)x.classList.remove('selectedImage')});getSelection()?.removeAllRanges();root.focus({preventScroll:true});wrap.classList.add('selectedImage')};
             card._selectWhole=()=>{selectedPart=p;selectObject(p,card);root.focus({preventScroll:true})};
             if(p.kind==='figure')card.addEventListener('contextmenu',e=>{if(!e.target.closest('.resizeImage,.richText,.visualRef,button'))card._selectWhole()},true);
@@ -1514,7 +1554,7 @@ function editor(n,host,pi,summary=null){
     if(summary){summary.append(heading);title.addEventListener('click',e=>e.stopPropagation());refreshObjectAnnotations(heading)}else host.append(heading);
     host.append(doc.root);refreshObjectAnnotations(host)
 };
-function blockLabel(body){const t=body.replace(/\[\[(?:ref|eqref|embed|cite):[^\]]+\]\]/g,'').replace(/!\[[^\]]*\]\([^)]*\)/g,'').replace(/^:::[^\n]*$/gm,'').replace(/\s+/g,' ').trim();return t.slice(0,36)||'批注'}
+function blockLabel(body){const t=body.replace(/\[\[(?:ref|eqref|embed|endembed|cite):[^\]]+\]\]/g,'').replace(/!\[[^\]]*\]\([^)]*\)/g,'').replace(/^:::[^\n]*$/gm,'').replace(/\s+/g,' ').trim();return t.slice(0,36)||'批注'}
 function setupNoteResize(d,size,onResize){
     const clamp=(v,min,max)=>Math.round(Math.max(Math.min(min,max),Math.min(v,max)));
     const apply=(w,h)=>{dialog.style.width=clamp(w,220,innerWidth-16)+'px';dialog.style.height=clamp(h,145,innerHeight-16)+'px'};
@@ -1534,46 +1574,24 @@ function refreshTextAnnotations(){
     textHighlightFrame=requestAnimationFrame(()=>{
         textHighlightFrame=0;
         if(!globalThis.CSS?.highlights||typeof Highlight==='undefined')return;
-        const ranges=[];
-        textAnnotationRanges=[];
-        for(const chip of paneBox.querySelectorAll('.richText .inlineAnnotation')){
-            const doc=chip.closest('.visualDocument'),owner=doc?._owner,id=chip.dataset.token?.slice(8,-2),note=find(id);
-            if(!owner||!note)continue;
-            const bindings=[note.annotation,...(note.textBindings||[])].filter(a=>a?.owner===owner&&(a.quote||a.mathQuote||a.segments?.some(s=>s.mathQuote))).sort((a,b)=>(b.quote||'').length-(a.quote||'').length);
-            const firstArea=chip.closest('.richText'),cards=[...doc.querySelector(':scope > .visualBody').children],start=cards.indexOf(chip.closest('.visualCard'));
-            function matchQuote(area,quote,marker,mathQuote){
-                if(!area||!(quote||mathQuote))return null;
-                const range=document.createRange();if(marker)range.setStartAfter(marker);else range.setStart(area,0);range.setEnd(area,area.childNodes.length);
-                if(mathQuote){
-                    const walker=document.createTreeWalker(area,NodeFilter.SHOW_ELEMENT|NodeFilter.SHOW_TEXT);let length=0;
-                    for(let n=walker.nextNode();n;n=walker.nextNode()){
-                        if(marker&&(marker.contains(n)||!(marker.compareDocumentPosition(n)&Node.DOCUMENT_POSITION_FOLLOWING)))continue;
-                        const atom=(n.nodeType===1?n:n.parentElement)?.closest('.inlineMathAtom');
-                        if(atom&&atom!==n)continue;
-                        if(!atom&&n.nodeType!==Node.TEXT_NODE)continue;
-                        const value=atom?annotationMathToken(atom):n.textContent,remaining=mathQuote.slice(length);
-                        if(atom){if(!remaining.startsWith(value))return null;length+=value.length;if(length===mathQuote.length){range.setEndAfter(atom);return range}}
-                        else if(value.startsWith(remaining)){range.setEnd(n,remaining.length);return range}
-                        else {if(!remaining.startsWith(value))return null;length+=value.length}
-                    }
-                    return null
+        const ranges=[];textAnnotationRanges=[];
+        for(const doc of paneBox.querySelectorAll('.visualDocument')){
+            const cards=[...doc.querySelector(':scope > .visualBody').children];
+            const ends=new Map([...doc.querySelectorAll('.annotationEnd')].filter(e=>e.closest('.visualDocument')===doc).map(e=>[e.dataset.token.slice(11,-2),e]));
+            for(const chip of doc.querySelectorAll('.inlineAnnotation')){
+                if(chip.closest('.visualDocument')!==doc)continue;
+                const id=chip.dataset.noteId,end=ends.get(id);
+                if(!end||!find(id)||!(chip.compareDocumentPosition(end)&Node.DOCUMENT_POSITION_FOLLOWING))continue;
+                const first=cards.indexOf(chip.closest('.visualCard')),last=cards.indexOf(end.closest('.visualCard'));
+                if(first<0||last<first)continue;
+                for(let i=first;i<=last;i++){
+                    const card=cards[i],area=card._part.kind==='text'?card.querySelector('.richText'):null;
+                    const range=document.createRange();
+                    if(area){range.selectNodeContents(area);if(i===first)range.setStartAfter(chip);if(i===last)range.setEndBefore(end)}
+                    else{if(i===first||i===last)continue;range.selectNode(card)}
+                    if(range.collapsed||area&&!range.toString().trim()&&!mathAtomsInRange(range,area).length)continue;
+                    ranges.push(range);textAnnotationRanges.push({chip,range,card,math:area?mathAtomsInRange(range,area):[card]})
                 }
-                if(!range.toString().startsWith(quote))return null;
-                const walker=document.createTreeWalker(area,NodeFilter.SHOW_TEXT);let length=0;
-                for(let n=walker.nextNode();n;n=walker.nextNode()){
-                    if(marker&&(marker.contains(n)||!(marker.compareDocumentPosition(n)&Node.DOCUMENT_POSITION_FOLLOWING)))continue;
-                    if(length+n.length>=quote.length){range.setEnd(n,quote.length-length);return range.toString()===quote?range:null}
-                    length+=n.length;
-                }
-                return null
-            }
-            for(const binding of bindings){
-                const segments=Array.isArray(binding.segments)&&binding.segments.length?binding.segments:[{partOffset:0,quote:binding.quote,mathQuote:binding.mathQuote}];
-                if(segments[0].partOffset!==0)continue;
-                const matched=segments.map(({partOffset,quote,mathQuote})=>matchQuote(partOffset===0?firstArea:cards[start+partOffset]?.querySelector('.part-text .richText'),quote,partOffset===0?chip:null,mathQuote));
-                // Do not paint a partial or unrelated quote when its text has changed.
-                if(matched.some(r=>!r))continue;
-                for(const range of matched){const area=(range.startContainer.nodeType===1?range.startContainer:range.startContainer.parentElement).closest('.richText');ranges.push(range);textAnnotationRanges.push({chip,range,math:mathAtomsInRange(range,area)})}break
             }
         }
         const highlight=new Highlight(...ranges);highlight.priority=-1;CSS.highlights.set('paper-annotation',highlight);syncNoteSelection();
@@ -1658,7 +1676,7 @@ function newNode(space,parent=null,body='',title='',onCreated=null,options={}){
             const value=remapCopiedObjects(doc.getValue());if(!value.trim()){dialog.close();return}
             checkpoint();const id='block-'+uid(),n={id,title:blockLabel(value),parent,level:parent?ancestors(find(parent)).length+2:1,number:'',file:'blocks/'+id+'.md',source:'',order:db.blocks.length,body:value};
             if(options.binding?.mode==='object')n.objectBindings=[{targetId:options.binding.targetId,floatOffset:{...(dialog._relativeOffset||{x:14,y:8})}}];
-            else if(options.binding)n.annotation={owner:options.binding.owner.id,mode:options.binding.mode,quote:options.binding.quote,...(options.binding.segments?{segments:options.binding.segments}:{}),...(options.binding.mathQuote?{mathQuote:options.binding.mathQuote}:{}),floatOffset:{...(dialog._relativeOffset||{x:14,y:8})}};
+            else if(options.binding)n.annotation={owner:options.binding.owner.id,floatOffset:{...(dialog._relativeOffset||{x:14,y:8})}};
             else if(options.freePlacement)n.freePlacements=[{...options.freePlacement,floatOffset:{...(dialog._relativeOffset||{x:14,y:8})}}];
             if(dialog._noteSize)n.floatSize={...dialog._noteSize};
             db.blocks.push(n);normalizeOrder(space);dialog.close();change(false);if(onCreated){onCreated(id);renderNav()}else{select(id);renderPanes()}

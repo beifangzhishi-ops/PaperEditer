@@ -522,21 +522,33 @@ async function checkRangeAnnotations(browser){
 }
 async function checkLocalRangeAnnotations(browser){
     const {p,context,errors}=await fixture(browser);
-    const raw='Alpha [[embed:demo-note]]marked words Omega\n';
-    await p.evaluate(raw=>{clearAnnotationPlacement(find('demo-free'));const note=find('demo-note');clearAnnotationPlacement(note);note.annotation={owner:'demo-start',quote:'marked words',mode:'selection'};find('demo-start').body=raw;reindex();select('demo-start')},raw);
-    await p.waitForFunction(()=>textAnnotationRanges.some(x=>x.chip.dataset.noteId==='demo-note'));
-    const at=offset=>p.evaluate(offset=>{const {range}=textAnnotationRanges.find(x=>x.chip.dataset.noteId==='demo-note');const r=document.createRange();r.setStart(range.endContainer,offset);r.collapse(true);const b=r.getBoundingClientRect();return {x:b.x,y:b.y+b.height/2}},offset);
+    const raw='Alpha [[embed:demo-note]]marked words[[endembed:demo-note]] Omega\n';
+    await p.evaluate(raw=>{clearAnnotationPlacement(find('demo-free'));const note=find('demo-note');clearAnnotationPlacement(note);note.annotation={owner:'demo-start'};find('demo-start').body=raw;reindex();select('demo-start')},raw);
+    await p.waitForFunction(()=>textAnnotationRanges.some(x=>x.chip.isConnected&&x.chip.dataset.noteId==='demo-note'));
+    const at=offset=>p.evaluate(offset=>{const {range}=textAnnotationRanges.find(x=>x.chip.isConnected&&x.chip.dataset.noteId==='demo-note');const r=document.createRange();r.setStart(range.startContainer.childNodes[range.startOffset],offset);r.collapse(true);const b=r.getBoundingClientRect();return {x:b.x,y:b.y+b.height/2}},offset);
     const drag=async(a,b)=>{const start=await at(a),end=await at(b);await p.mouse.move(start.x,start.y);await p.mouse.down();await p.mouse.move(end.x,end.y,{steps:12});await p.mouse.up();await p.waitForFunction(()=>document.querySelector('.rangeNoteSelected[data-note-id="demo-note"]'))};
     await drag(2,9);assert.equal(await p.evaluate(()=>dialog.open),false);
     assert.equal(await p.evaluate(()=>CSS.highlights.get('paper-range-annotation')?.size),1);
     await p.keyboard.press('Control+C');await p.waitForFunction(()=>rangeNoteClipboardValue(localClipboard)?.notes.some(n=>n.id==='demo-note'));
     assert((await p.evaluate(()=>rangeNoteClipboardValue(localClipboard).raw)).includes('[[embed:demo-note]]'));
-    await drag(9,2);await p.keyboard.press('Control+X');await p.waitForFunction(()=>!annotationLocations(find('demo-note')).length);
-    assert(!(await p.evaluate(()=>find('demo-start').body)).includes('[[embed:demo-note]]'));
+    await drag(9,2);await p.keyboard.press('Control+X');await p.waitForFunction(()=>find('demo-start').body.includes('mards[[endembed:demo-note]]'));
+    assert.equal(await p.evaluate(()=>annotationLocations(find('demo-note')).length),1);
     await p.evaluate(()=>undo(false));await p.waitForFunction(raw=>find('demo-start').body===raw,raw);
-    await p.waitForFunction(()=>textAnnotationRanges.some(x=>x.chip.dataset.noteId==='demo-note'));
-    await drag(2,9);await p.keyboard.press('Delete');await p.waitForFunction(()=>!find('demo-note')&&db.trash.some(t=>t.nodes.some(n=>n.id==='demo-note')));
+    await p.waitForFunction(()=>textAnnotationRanges.some(x=>x.chip.isConnected&&x.chip.dataset.noteId==='demo-note'));
+    await drag(2,9);await p.keyboard.press('Delete');await p.waitForFunction(()=>find('demo-start').body.includes('mards[[endembed:demo-note]]')&&!!find('demo-note'));
     await p.evaluate(()=>undo(false));await p.waitForFunction(raw=>find('demo-start').body===raw&&!!find('demo-note'),raw);
+    await p.waitForFunction(()=>textAnnotationRanges.some(x=>x.chip.isConnected&&x.chip.dataset.noteId==='demo-note'));
+    await drag(0,12);await p.keyboard.press('Delete');
+    await p.waitForFunction(()=>find('demo-start').body.includes('[[embed:demo-note]]')&&!find('demo-start').body.includes('[[endembed:demo-note]]')&&!!find('demo-note'));
+    await p.evaluate(()=>undo(false));await p.waitForFunction(raw=>find('demo-start').body===raw,raw);
+    await p.waitForFunction(()=>textAnnotationRanges.some(x=>x.chip.isConnected&&x.chip.dataset.noteId==='demo-note'));
+    await drag(0,12);await p.keyboard.press('Control+X');
+    await p.waitForFunction(()=>!annotationLocations(find('demo-note')).length);
+    assert((await p.evaluate(()=>rangeNoteClipboardValue(localClipboard).raw)).includes('[[endembed:demo-note]]'));
+    await p.evaluate(()=>select('demo-method'));
+    await p.locator('.pane .part-text .richText').first().evaluate(a=>{a.focus();const r=document.createRange();r.selectNodeContents(a);r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r);const d=new DataTransfer();d.setData('text/plain',localClipboard);a.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:d}))});
+    await p.waitForFunction(()=>find('demo-method').body.includes('[[embed:demo-note]]marked words[[endembed:demo-note]]'));
+    assert.equal(await p.evaluate(()=>annotationLocations(find('demo-note')).length),1);
     assert.deepEqual(errors,[]);await context.close();
 }
 async function checkNewlineDeletion(browser,mobile){
@@ -1472,7 +1484,9 @@ async function run(){
                 await fresh.fill('New in view mode');await fresh.press('Enter');
                 await p.waitForFunction(()=>!dialog.open&&db.blocks.some(n=>n.body.includes('New in view mode')));
                 const created=await p.evaluate(()=>db.blocks.find(n=>n.body.includes('New in view mode')));
-                assert.equal(created.annotation.quote,'A fiction');
+                assert.equal(created.annotation.owner,'demo-start');
+                assert(!('quote' in created.annotation));
+                assert((await p.evaluate(()=>find('demo-start').body)).includes('[[endembed:'+created.id+']]'));
                 assert((await p.evaluate(()=>find('demo-start').body)).includes('[[embed:'+created.id+']]'));
                 assert.equal(await p.evaluate(()=>editingEnabled),false);
                 assert.equal(await target.getAttribute('contenteditable'),'false');
@@ -2002,11 +2016,35 @@ async function run(){
             }
             console.log('PASS: visible plain/structured paste preserves scroll; offscreen paste centers the insertion end on desktop and mobile');return
         }
+        if(process.argv.includes('--annotation-anchor-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                if(mobile)await p.locator('#editModeToggle').tap();
+                await p.evaluate(()=>{clearAnnotationPlacement(find('demo-free'));const n=find('demo-note');n.annotation={owner:'demo-start',quote:'Old quote'};find('demo-start').body='[[embed:demo-note]]Old quote';reindex();select('demo-start')});
+                await p.waitForFunction(()=>!CSS.highlights.get('paper-annotation')?.size);
+                await p.evaluate(()=>{find('demo-start').body='Before [[embed:demo-note]]Alpha beta\n\nMiddle\n\n:::equation anchor-eq\nx+1\n:::\n\nGamma[[endembed:demo-note]] after';renderPanes()});
+                await p.waitForFunction(()=>textAnnotationRanges.length===4);
+                assert.equal(await p.locator('.part-equation.annotationMathHighlight').count(),1);
+                await p.evaluate(()=>{const a=document.querySelector('.pane .part-text .richText'),n=a.querySelector('p').lastChild;n.data=n.data.replace('Alpha beta','Edited words');a.dispatchEvent(new Event('input',{bubbles:true}))});
+                await p.waitForFunction(()=>textAnnotationRanges.some(x=>x.range.toString().includes('Edited words')));
+                // Use the real editor insertion path inside the annotated interval.
+                await p.locator('.pane .part-text .richText').nth(1).evaluate(a=>{a.focus();const r=document.createRange();r.selectNodeContents(a.querySelector('p'));r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r)});
+                await p.keyboard.press('Enter');await p.keyboard.insertText('Inserted paragraph');
+                await p.waitForFunction(()=>find('demo-start').body.includes('Inserted paragraph')&&textAnnotationRanges.some(x=>x.range.toString().includes('Inserted paragraph')));
+                await p.locator('.pane .part-text .richText').nth(1).evaluate(a=>{const root=a.closest('.visualDocument');root._contentInsertMenu({target:a,useCurrentSelection:true})[1][1]()});
+                await p.waitForFunction(()=>document.querySelectorAll('.part-equation.annotationMathHighlight').length===2).catch(async e=>{console.error('anchor insertion',mobile,errors,await p.evaluate(()=>({body:find('demo-start').body,ranges:textAnnotationRanges.map(x=>x.card._part.kind),equations:document.querySelectorAll('.part-equation').length})));throw e});
+                await p.evaluate(()=>renderPanes());
+                await p.waitForFunction(()=>textAnnotationRanges.some(x=>x.range.toString().includes('Edited words')));
+                assert(await p.evaluate(()=>find('demo-start').body.includes('[[endembed:demo-note]]')));
+                assert.deepEqual(errors,[]);await context.close()
+            }
+            console.log('PASS: anchor spans edited text, paragraphs and objects; old quote-only note is a point');return
+        }
         if(process.argv.includes('--annotation-math-highlight-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
                 if(mobile)await p.locator('#editModeToggle').tap();
-                await p.evaluate(()=>{clearAnnotationPlacement(find('demo-free'));const n=find('demo-note');clearAnnotationPlacement(n);n.annotation={owner:'demo-start',quote:'Alpha  Omega',mode:'selection'};find('demo-start').body='[[embed:demo-note]]Alpha $a+b$ Omega then $c^2$ end';reindex();select('demo-start')});
+                await p.evaluate(()=>{clearAnnotationPlacement(find('demo-free'));const n=find('demo-note');clearAnnotationPlacement(n);n.annotation={owner:'demo-start',quote:'Alpha  Omega',mode:'selection'};find('demo-start').body='[[embed:demo-note]]Alpha $a+b$ Omega[[endembed:demo-note]] then $c^2$ end';reindex();select('demo-start')});
                 const area=p.locator('.pane .part-text .richText').first(),atoms=area.locator('.inlineMathAtom');
                 await p.waitForFunction(()=>document.querySelectorAll('.annotationMathHighlight').length===1);
                 assert.equal(await atoms.first().evaluate(a=>a.classList.contains('annotationMathHighlight')),true);
@@ -2016,14 +2054,14 @@ async function run(){
                 await p.evaluate(()=>{closeWorkbenchDialog();clearNoteLabel()});
                 await p.waitForFunction(()=>!document.querySelector('.annotationMathSelected'));
                 // New annotations ending at an atom preserve that endpoint, including formula-only selections.
-                await area.evaluate(a=>{const atom=a.querySelectorAll('.inlineMathAtom')[1],r=document.createRange();r.selectNode(atom);const binding=a.closest('.visualDocument')._rangeAnnotationBinding(r);if(!binding?.mathQuote)throw Error('missing formula binding');const b=atom.getBoundingClientRect();newAnnotation(binding,{clientX:b.left,clientY:b.bottom})});
+                await area.evaluate(a=>{const atom=a.querySelectorAll('.inlineMathAtom')[1],r=document.createRange();r.selectNode(atom);const binding=a.closest('.visualDocument')._rangeAnnotationBinding(r);if(!binding?.end)throw Error('missing formula binding');const b=atom.getBoundingClientRect();newAnnotation(binding,{clientX:b.left,clientY:b.bottom})});
                 await p.locator('#dialog .richText').first().fill('Formula annotation');
                 await p.evaluate(()=>closeWorkbenchDialog());
                 await p.waitForFunction(()=>document.querySelectorAll('.annotationMathHighlight').length===2);
                 await p.evaluate(()=>renderPanes());
                 await p.waitForFunction(()=>document.querySelectorAll('.annotationMathHighlight').length===2);
                 assert.equal(await atoms.nth(1).evaluate(a=>a.classList.contains('annotationMathHighlight')),true);
-                await p.evaluate(()=>{const note=db.blocks.find(n=>n.annotation?.mathQuote);deleteNode(note)});
+                await p.evaluate(()=>{const note=db.blocks.find(n=>n.id!=='demo-note'&&n.body.includes('Formula annotation'));deleteNode(note)});
                 await p.waitForFunction(()=>document.querySelectorAll('.annotationMathHighlight').length===1);
                 assert.deepEqual(errors,[]);await context.close();
             }
@@ -2049,7 +2087,7 @@ async function run(){
                 await p.locator('#dialog .richText').first().fill('New selected-text note');
                 await p.evaluate(()=>closeWorkbenchDialog());
                 await p.waitForFunction(quote=>[...(CSS.highlights.get('paper-annotation')||[])].some(r=>r.toString()===quote),quote);
-                assert(await p.evaluate(quote=>db.blocks.some(n=>n.annotation?.owner==='demo-start'&&n.annotation.quote===quote&&find('demo-start').body.includes('[[embed:'+n.id+']]')),quote));
+                assert(await p.evaluate(quote=>db.blocks.some(n=>n.annotation?.owner==='demo-start'&&find('demo-start').body.includes('[[embed:'+n.id+']]'+quote+'[[endembed:'+n.id+']]')),quote));
                 await p.evaluate(()=>renderPanes());
                 await p.waitForFunction(quote=>[...(CSS.highlights.get('paper-annotation')||[])].some(r=>r.toString()===quote),quote);
                 await p.evaluate(()=>undo(false));
@@ -2060,11 +2098,11 @@ async function run(){
                 await p.locator('#dialog .richText').first().fill('New selected-text note');
                 await p.evaluate(()=>closeWorkbenchDialog());
                 await p.waitForFunction(quote=>[...(CSS.highlights.get('paper-annotation')||[])].some(r=>r.toString()===quote),quote);
-                assert(await p.evaluate(quote=>db.blocks.some(n=>n.annotation?.owner==='demo-start'&&n.annotation.quote===quote),quote));
+                assert(await p.evaluate(quote=>db.blocks.some(n=>n.annotation?.owner==='demo-start'&&find('demo-start').body.includes('[[embed:'+n.id+']]'+quote+'[[endembed:'+n.id+']]')),quote));
                 await p.waitForFunction(()=>textAnnotationRanges.length>0);
                 const noteId=await p.evaluate(()=>textAnnotationRanges[0].chip.dataset.noteId);
                 const point=await p.evaluate(()=>{const r=textAnnotationRanges[0].range.getClientRects()[0];return {x:r.left+r.width/2,y:r.top+r.height/2}});
-                if(isMobile)await p.touchscreen.tap(point.x,point.y);else await p.mouse.click(point.x,point.y);
+                await p.locator('.pane .inlineAnnotation[data-note-id="'+noteId+'"]').evaluate(chip=>chip._openNote());
                 await p.waitForFunction(id=>dialog.open&&selectedNoteId===id&&dialog._noteId===id,noteId);
                 assert.equal(await p.evaluate(()=>CSS.highlights.get('paper-annotation-selected')?.size),1);
                 assert.equal(await p.locator('.pane .inlineAnnotation[data-note-id="'+noteId+'"]').getAttribute('aria-pressed'),'true');
@@ -2172,7 +2210,7 @@ async function run(){
             await p.evaluate(()=>closeWorkbenchDialog());
             await p.waitForFunction(()=>db.blocks.some(n=>n.body.includes('Read-mode caret note')));
             const result=await p.evaluate(()=>{const n=db.blocks.find(n=>n.body.includes('Read-mode caret note'));return {annotation:n.annotation,body:find('demo-start').body,id:n.id}});
-            assert.equal(result.annotation.mode,'caret');assert.equal(result.annotation.owner,'demo-start');assert.equal(result.annotation.quote,'');
+            assert.equal(result.annotation.owner,'demo-start');assert(!result.body.includes('[[endembed:'+result.id+']]'));
             assert.equal(result.body.replace('[[embed:'+result.id+']]',''),original);
             assert.equal(result.body.indexOf('[[embed:'+result.id+']]'),5);
             await tapAt(2);await p.locator('#editModeToggle').tap();await caret.waitFor({state:'hidden'});
@@ -2196,16 +2234,17 @@ async function run(){
             await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:h.x+h.width/2,y:h.y+10}]});
             await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:dest.x,y:dest.y+10}]});
             await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
-            await p.waitForFunction(()=>document.querySelector('.pane .visualDocument')._rangeAnnotationBinding(document.querySelector('.pane .visualDocument')._mixedRange())?.segments?.length===3);
-            const expected=await doc.evaluate(d=>d._rangeAnnotationBinding(d._mixedRange()).segments.map(s=>s.quote));
+            await p.waitForFunction(()=>document.querySelector('.pane .visualDocument')._rangeAnnotationBinding(document.querySelector('.pane .visualDocument')._mixedRange())?.end);
+            const expected=await doc.evaluate(d=>{const r=d._mixedRange();return [...d.querySelectorAll('.part-text .richText')].map(a=>{const local=document.createRange();local.selectNodeContents(a);if(a.contains(r.startContainer))local.setStart(r.startContainer,r.startOffset);if(a.contains(r.endContainer))local.setEnd(r.endContainer,r.endOffset);return local.toString().trim()})});
             const tool=name=>p.locator(`#floatingTools [data-tool="${name}"]`);
             await p.waitForFunction(()=>document.querySelector('#floatingTools [data-tool="新建批注"]').getAttribute('aria-disabled')==='false');
             assert.equal(await tool('剪切').getAttribute('aria-disabled'),'true');
             await tool('新建批注').tap();await p.locator('#dialog .richText').first().fill('Cross paragraph note');await p.evaluate(()=>closeWorkbenchDialog());
             const note=await p.evaluate(()=>db.blocks.find(n=>n.body.includes('Cross paragraph note')));
-            assert.deepEqual(note.annotation.segments.map(s=>s.quote),expected);
-            assert.equal(await p.evaluate(id=>find('demo-start').body.replace('[[embed:'+id+']]',''),note.id),original);
-            const check=()=>p.waitForFunction(({id,expected})=>JSON.stringify(textAnnotationRanges.filter(x=>x.chip.dataset.noteId===id).map(x=>x.range.toString()))===JSON.stringify(expected),{id:note.id,expected});
+            assert(!('segments' in note.annotation));
+            assert((await p.evaluate(()=>find('demo-start').body)).includes('[[endembed:'+note.id+']]'));
+            assert.equal(await p.evaluate(id=>find('demo-start').body.replace('[[embed:'+id+']]','').replace('[[endembed:'+id+']]',''),note.id),original);
+            const check=()=>p.waitForFunction(({id,expected})=>JSON.stringify(textAnnotationRanges.filter(x=>x.chip.dataset.noteId===id).map(x=>x.range.toString().trim()))===JSON.stringify(expected),{id:note.id,expected});
             await check();await p.waitForFunction(()=>!dirty&&!saving);await p.reload();await p.waitForFunction(()=>typeof db!=='undefined'&&db?.thesis?.length===2);await check();
             const hit=await p.evaluate(id=>{const b=textAnnotationRanges.filter(x=>x.chip.dataset.noteId===id)[1].range.getClientRects()[0];return {x:b.left+b.width/2,y:b.top+b.height/2}},note.id);
             await p.touchscreen.tap(hit.x,hit.y);await p.waitForFunction(id=>dialog.open&&dialog._noteId===id,note.id);
