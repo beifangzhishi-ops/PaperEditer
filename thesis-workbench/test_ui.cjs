@@ -1823,6 +1823,40 @@ async function run(){
             assert.deepEqual(mobile.errors,[]);await mobile.context.close();
             console.log('PASS: selected formula fragment, native copy/paste to prose and math, context-menu copy/paste, independent equation, typed LaTeX and ordinary text');return
         }
+        if(process.argv.includes('--math-accent-only')){
+            const {p,context,errors}=await fixture(browser);
+            await p.evaluate(()=>{select('demo-start');if(!editingEnabled)toggleEditMode()});
+            const field=p.locator('[data-object="demo-eq"] math-field');
+            async function reset(value='a+'){
+                await field.evaluate((f,value)=>{f.value=value},value);
+                await field.click();await field.evaluate(f=>{f.focus();f.position=f.lastOffset});await p.waitForFunction(()=>document.activeElement?.matches('math-field'));
+            }
+            async function typeLatex(latex){
+                for(const c of latex)await field.press(c);
+            }
+            async function command(name,confirm){
+                await typeLatex('\\'+name);assert.equal(await field.evaluate(f=>f.mode),'latex');await field.press(confirm);
+            }
+            const value=()=>field.evaluate(f=>f.value);
+            for(const name of ['vec','bar','overline','hat','widehat','tilde','widetilde','dot','ddot']){
+                for(const confirm of ['Enter','Space']){
+                    await reset();await command(name,confirm);
+                    assert.match(await value(),/\\placeholder/);
+                    await field.press('x');
+                    assert.equal(await value(),'a+\\'+name+'{x}');
+                    await field.press('ArrowRight');
+                    await p.keyboard.type('+y');
+                    assert.equal(await value(),'a+\\'+name+'{x}+y');
+                }
+            }
+            await reset();await typeLatex('\\vec{x}');
+            assert.equal(await value(),'a+\\vec{x}');
+            await reset();await command('alpha','Enter');assert.equal(await value(),'a+\\alpha');
+            await reset();await p.locator('.mathPalette').getByRole('button',{name:'\u77e2\u91cf',exact:true}).click();
+            await field.press('x');assert.equal(await value(),'a+\\vec{x}');
+            assert.deepEqual(errors,[]);await context.close();
+            console.log('PASS: accent placeholders, Enter/Space, complete LaTeX, normal commands, cursor exit and palette');return
+        }
         if(process.argv.includes('--math-only')){
             const {p,context,errors}=await fixture(browser);
             await p.evaluate(()=>select('demo-start'));
