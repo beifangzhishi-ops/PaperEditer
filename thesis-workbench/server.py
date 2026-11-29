@@ -3,7 +3,7 @@ from pathlib import Path
 from urllib.parse import urlparse, unquote, parse_qs
 import json, hashlib, mimetypes, uuid, os, threading, re, datetime, base64, traceback, contextlib
 from workspace import Package
-from document import Document, content, object_value, create_document, EXAMPLE_IMAGE, validate_annotation_locations, path_status, path_key, registered_history_paths
+from document import Document, content, object_value, create_document, EXAMPLE_IMAGE, REF, validate_annotation_locations, path_status, path_key, registered_history_paths
 from merge import merge_content
 from local_runtime import user_dir, service_settings, validate_port_settings, bind_server, write_json, runtime_path, ensure_git, check_profile, FROZEN
 import secrets, hmac
@@ -261,6 +261,10 @@ def check(nodes,space):
             if par not in byid or par in seen:raise ValueError('Invalid parent/cycle')
             seen.add(par);par=byid[par].get('parent')
     return ids
+def valid_trash_token(token):
+    matches=list(REF.finditer(token))
+    return bool(matches) and ''.join(m[0] for m in matches)==token and all(m[1]!='cite' for m in matches)
+
 def validate_document_state(payload):
         active_ids=check(payload['thesis'],'thesis');block_ids=check(payload['blocks'],'blocks')
         if active_ids&block_ids:raise ValueError('Duplicate cross-space ID')
@@ -276,7 +280,7 @@ def validate_document_state(payload):
             if seen&check([dict(n,parent=n.get('parent') if n.get('parent') in ids else None) for n in nodes],'blocks'):raise ValueError('Duplicate trash node')
             seen|=ids
             anchors=entry.get('anchors')
-            if not isinstance(anchors,list) or any(not isinstance(a,dict) or not all(isinstance(a.get(k),str) for k in ('owner','left','right','token')) or type(a.get('at')) is not int or a['at']<len(a['left']) or not re.fullmatch(r'(?:\[\[(?:ref|eqref|embed):[^\]\n]+\]\])+',a['token']) for a in anchors):raise ValueError('Invalid trash anchors')
+            if not isinstance(anchors,list) or any(not isinstance(a,dict) or not all(isinstance(a.get(k),str) for k in ('owner','left','right','token')) or type(a.get('at')) is not int or a['at']<len(a['left']) or not valid_trash_token(a['token']) for a in anchors):raise ValueError('Invalid trash anchors')
             bindings=entry.get('bindings',[])
             if not isinstance(bindings,list) or any(not isinstance(b,dict) or not isinstance(b.get('owner'),str) or b.get('field') not in ('annotation','objectBindings','freePlacements') or not isinstance(b.get('values'),list) or not b['values'] or any(not isinstance(v,dict) for v in b['values']) or (b['field']=='annotation' and len(b['values'])!=1) for b in bindings):raise ValueError('Invalid trash bindings')
 

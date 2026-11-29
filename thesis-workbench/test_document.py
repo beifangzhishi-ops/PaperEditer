@@ -25,6 +25,12 @@ class CLIHelpTests(unittest.TestCase):
 
 
 class AnnotationAnchorTests(unittest.TestCase):
+    def test_trash_anchor_token_validation(self):
+        for token in ('[[ref:note]][[eqref:eq]][[embed:note]][[endembed:note]]', '[[endembed:note]]'):
+            self.assertTrue(server.valid_trash_token(token), token)
+        for token in ('', '[[cite:note]]', '[[embed:note]]text[[endembed:note]]', '[[endembed:]]', '[[unknown:note]]'):
+            self.assertFalse(server.valid_trash_token(token), token)
+
     def test_cli_range_anchor_replacement(self):
         raw = "Before [[embed:note]]old words[[endembed:note]] after"
         result = preserve_range_anchors(raw, raw, "Before changed words after")
@@ -80,6 +86,36 @@ class DocumentTests(unittest.TestCase):
             self.assertEqual(server.save(state)[0], 200)
         self.original = self.file.read_bytes()
         self.doc = Document(self.file, server.validate_document_state)
+
+    def test_range_annotation_trash_save_and_restore(self):
+        state = self.doc.state()
+        owner = state['thesis'][0]['id']
+        self.assertEqual(self.doc.edit([dict(op='create', space='blocks', id='range-note', title='Range note', body='Note')], state['revision'])[0], 200)
+        state = self.doc.state()
+        start, end = '[[embed:range-note]]', '[[endembed:range-note]]'
+        original = 'Before ' + start + 'selected text' + end + ' after.'
+        state['thesis'][0]['body'] = original
+        self.assertEqual(self.doc.save(state)[0], 200)
+        state = self.doc.state()
+        note = next(n for n in state['blocks'] if n['id'] == 'range-note')
+        state['blocks'].remove(note)
+        plain = 'Before selected text after.'
+        state['thesis'][0]['body'] = plain
+        anchors = [dict(owner=owner, at=at, left=plain[:at], right=plain[at:], token=token)
+                   for at, token in [(7, start), (20, end)]]
+        state['trash'].append(dict(id='deleted-range', deletedAt='2026-11-29T00:00:00Z', nodes=[note], anchors=anchors, bindings=[]))
+        self.assertEqual(self.doc.save(state)[0], 200)
+        reopened = Document(self.file, server.validate_document_state)
+        state = reopened.state()
+        self.assertEqual(state['trash'][-1]['anchors'], anchors)
+        self.assertEqual(state['thesis'][0]['body'], plain)
+        restored = state['trash'].pop()
+        state['blocks'].extend(restored['nodes'])
+        state['thesis'][0]['body'] = original
+        self.assertEqual(reopened.save(state)[0], 200)
+        self.assertEqual(reopened.state()['thesis'][0]['body'], original)
+        self.assertFalse(reopened.state()['trash'])
+        self.assertEqual(len(annotation_locations(reopened.state())['range-note']), 1)
 
     def test_migration_history_and_tag(self):
         doc = json.loads(self.file.read_bytes())
