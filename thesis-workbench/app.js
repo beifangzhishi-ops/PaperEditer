@@ -2089,8 +2089,24 @@ function paintTreeDrop(state){
     clearTreeDropPaint(state);state.marker=marker;state.paintedWhere=state.where;
     marker.style.setProperty('--drop-indent',indent);marker.classList.add('drop-'+state.where)
 }
+function bindAnnotationDelete(row,id){
+    row.tabIndex=0;
+    row.addEventListener('keydown',e=>{
+        if(e.key!=='Delete'||e.defaultPrevented||e.isComposing||e.keyCode===229||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey||e.target!==row)return;
+        e.preventDefault();e.stopPropagation();
+        if(editingEnabled&&!e.repeat)deleteNode(find(id))
+    });
+}
+function focusAnnotationNav(id){
+    const row=[...nav.querySelectorAll('.annotationNavRow')].find(row=>row.dataset.nodeId===id);
+    row?.focus({preventScroll:true})
+}
+function openAnnotationFromList(id){
+    select(id);focusAnnotationNav(id)
+}
 function renderNav(){
     if(!db)return;
+    const focusedAnnotation=document.activeElement?.matches('.annotationNavRow')?document.activeElement.dataset.nodeId:null;
     clearTreeDrop();
     nav.replaceChildren();
     $('newNode').hidden=view==='blocks';
@@ -2099,10 +2115,12 @@ function renderNav(){
         nav.append(btn('批注一览',()=>{setView('blocks');mobileClose()},'navlabel'));
         const query=search.trim().toLowerCase();
         for(const n of db.blocks.filter(n=>(n.title+' '+n.body).toLowerCase().includes(query))){
-            const row=el('div','navrow'+(panes[active].id===n.id?' selected':''));row.dataset.nodeId=n.id;
+            const row=el('div','navrow annotationNavRow'+(panes[active].id===n.id?' selected':''));row.dataset.nodeId=n.id;
             row.append(el('span','navlabel',n.title),btn('⋯',e=>menuAt(e,nodeMenu(n))));
-            row.addEventListener('click',()=>select(n.id));context(row,()=>nodeMenu(n),null,true);nav.append(row)
+            bindAnnotationDelete(row,n.id);
+            row.addEventListener('click',()=>openAnnotationFromList(n.id));context(row,()=>nodeMenu(n),null,true);nav.append(row)
         }
+        if(focusedAnnotation)focusAnnotationNav(focusedAnnotation);
         rememberPosition();return
     }
     const branches=db[view].filter(n=>children(view,n.id).length).map(n=>n.id);
@@ -2555,23 +2573,20 @@ function refreshAnnotationLists(){
 function renderAnnotationList(host){
     const index=annotationLocationIndex(),entries=db.blocks.map(n=>[n.id,n.title,n.body,annotationLocations(n,index),annotationLocations(n,index).map(p=>find(p.owner)?.title)]);
     const key=JSON.stringify([entries,db.trash.length,search]);if(host.dataset.key===key)return;host.dataset.key=key;
+    const focusedId=host.contains(document.activeElement)&&document.activeElement.matches('.annotationRow')?document.activeElement.dataset.noteId:null;
     const actions=el('div','blockOverviewActions');actions.append(btn('回收站'+(db.trash.length?' ('+db.trash.length+')':''),showTrash,'trashButton'));
     host.replaceChildren(actions);
     const list=el('div','annotationList');
     for(const n of db.blocks.filter(n=>(n.title+' '+n.body).toLowerCase().includes(search.trim().toLowerCase()))){
-        const row=el('article','blockcard annotationRow');row.dataset.noteId=n.id;row.tabIndex=0;
+        const row=el('article','blockcard annotationRow');row.dataset.noteId=n.id;bindAnnotationDelete(row,n.id);
         row.addEventListener('click',e=>{if(!e.target.closest('button'))row.focus({preventScroll:true})});
-        row.addEventListener('keydown',e=>{
-            if(e.key!=='Delete'||e.defaultPrevented||e.isComposing||e.keyCode===229||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey)return;
-            e.preventDefault();e.stopPropagation();
-            if(editingEnabled&&!e.repeat)deleteNode(find(n.id))
-        });
-        const title=btn(n.title,()=>select(n.id),'annotationTitle');
+        const title=btn(n.title,()=>openAnnotationFromList(n.id),'annotationTitle');
         row.append(title,el('div','small',n.body.replace(/:::[^\n]*/g,'').slice(0,180)||'空白批注'));
         const loc=el('div','annotationLocationRow');renderAnnotationLocation(loc,n,index);loc.append(btn('删除',()=>deleteNode(n),'annotationDelete'));loc.lastChild.disabled=!editingEnabled;row.append(loc);
         context(row,()=>nodeMenu(n),null,true);list.append(row)
     }
     host.append(list);if(!list.childNodes.length)host.append(el('div','empty','暂无批注'))
+    if(focusedId)[...list.children].find(row=>row.dataset.noteId===focusedId)?.focus({preventScroll:true})
 }
 function blockOverview(page){
     const list=el('div');list.dataset.annotationList='1';page.append(el('h1','title','批注一览'),list);renderAnnotationList(list)
@@ -2587,6 +2602,7 @@ function renderChild(n,host,pi){
 }
 function renderPanes(preserveHome=false){
     if(!db)return;
+    const focusedAnnotation=paneBox.contains(document.activeElement)&&document.activeElement.matches('.annotationRow')?document.activeElement.dataset.noteId:null;
     cancelHistoryDiffRefresh();
     const home=paneBox.firstElementChild;
     const keep=preserveHome&&home&&home._readingPane===panes[0]&&home._readingId===panes[0].id&&!panes[0].history;
@@ -2630,6 +2646,7 @@ function renderPanes(preserveHome=false){
     if(keep&&wasSingle&&splitDesktop.matches)restorePane(home,panes[0]);
     refreshFreeNotes();
     refreshHistoricalAnnotationRanges();
+    if(focusedAnnotation)[...paneBox.querySelectorAll('.annotationRow')].find(row=>row.dataset.noteId===focusedAnnotation)?.focus({preventScroll:true});
     $('dual').hidden=view==='blocks';$('dual').textContent=panes.length===2?'单页':'双页';
     rememberPosition();
     scheduleToolbarUpdate();
