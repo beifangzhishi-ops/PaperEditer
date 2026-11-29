@@ -1011,6 +1011,38 @@ async function run(){
         }
         if(process.argv.includes('--continuous-touch-range-only')){await checkContinuousTouchRange(browser);console.log('PASS: uninterrupted long-press drag in read/edit mode');return}
         if(process.argv.includes('--mobile-range-keyboard-only')){await checkContinuousTouchRange(browser);await checkMobileRangeKeyboard(browser);console.log('PASS: touch selection keyboard focus and replacement');return}
+        if(process.argv.includes('--mobile-math-delete-only')){
+            const {p,context,errors}=await fixture(browser,true);
+            try{
+                await p.evaluate(()=>{find('demo-start').body='Inline $abc$.\n\n:::equation mobile-eq\nabc\n:::';reindex();select('demo-start');if(!editingEnabled)toggleEditMode()});
+                const inline=p.locator('.pane .inlineMathAtom math-field').first(),display=p.locator('[data-object="mobile-eq"] math-field');
+                const softDelete=(field,inputType='deleteContentBackward',cancelable=true)=>field.evaluate((f,{inputType,cancelable})=>{
+                    const sink=f.shadowRoot.querySelector('[part="keyboard-sink"]');
+                    if(sink.dispatchEvent(new InputEvent('beforeinput',{inputType,bubbles:true,composed:true,cancelable})))sink.dispatchEvent(new InputEvent('input',{inputType,bubbles:true,composed:true}));
+                },{inputType,cancelable});
+                for(const field of [inline,display]){
+                    await field.tap();await field.focus();await field.evaluate(f=>{f.value='abc';f.position=f.lastOffset});
+                    await softDelete(field);assert.equal(await field.evaluate(f=>f.value),'ab');
+                    await p.keyboard.press('Backspace');assert.equal(await field.evaluate(f=>f.value),'a','physical keyboard deletes once');
+                    await field.evaluate(f=>{f.value='abc';f.position=0});
+                    await softDelete(field,'deleteContentForward');assert.equal(await field.evaluate(f=>f.value),'bc');
+                    await field.evaluate(f=>{f.value='abc';f.position=f.lastOffset});
+                    await softDelete(field,'deleteContentBackward',false);assert.equal(await field.evaluate(f=>f.value),'ab','noncancelable system input');
+                    await field.evaluate(f=>{f.value='abc';f.selection={ranges:[[1,3]],direction:'forward'}});
+                    await softDelete(field);assert.equal(await field.evaluate(f=>f.value),'a','selected atoms are deleted');
+                    await p.waitForFunction(()=>document.activeElement?.tagName==='MATH-FIELD');
+                }
+                await display.evaluate(f=>{f.value=String.raw`\begin{aligned}&a+b\\&\\&=c\end{aligned}`;const m=f._mathfield.model;f.position=m.offsetOf(Array.from({length:f.lastOffset+1},(_,i)=>m.at(i)).find(a=>a.parent?.type==='array'&&a.parentBranch?.[0]===1&&a.type==='first'))});
+                await softDelete(display);
+                await p.waitForFunction(()=>document.querySelector('[data-object="mobile-eq"] math-field').value.replace(/\s/g,'')===String.raw`\begin{aligned}&a+b\\&=c\end{aligned}`);
+                await p.waitForFunction(()=>find('demo-start').body.includes('=c'));
+                await display.evaluate(f=>f.executeCommand('undo'));
+                assert.equal(await display.evaluate(f=>f.value.replace(/\s/g,'')),String.raw`\begin{aligned}&a+b\\&\\&=c\end{aligned}`);
+                await p.evaluate(()=>toggleEditMode());const before=await display.evaluate(f=>f.value);await softDelete(display);assert.equal(await display.evaluate(f=>f.value),before);
+                assert.deepEqual(errors,[]);
+            }finally{await context.close()}
+            console.log('PASS: mobile system keyboard formula deletion, selection, empty row, undo and readonly');return
+        }
         if(process.argv.includes('--math-row-delete-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);

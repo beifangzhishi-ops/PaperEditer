@@ -69,8 +69,24 @@ function visualMath(tex,display,onInput,note=false){
     f.setAttribute('aria-label','可编辑数学公式');f.value=tex;f._texOriginal=tex;f._texChanged=false;f.dataset.tex=tex;
     if(note){f._noteEditor=true;f.dataset.noteEditor=""}
     setEditorControlMode(f);
+    // System keyboards can emit deletion input without a physical Backspace
+    // keydown. MathLive 0.111 consumes the sink's beforeinput and treats input
+    // as text insertion; translate the native sink event into its model command.
+    let keyboardRoot=null;
+    function nativeMathDelete(e){
+        if(e.defaultPrevented||e.isComposing||!canEditControl(f)||f.readOnly||!e.target.matches?.('[part="keyboard-sink"]'))return;
+        const command={deleteContentBackward:'deleteBackward',deleteContentForward:'deleteForward'}[e.inputType];
+        if(!command||e.type==='beforeinput'&&!e.cancelable)return;
+        e.preventDefault();e.stopImmediatePropagation();
+        if(e.type==='input')e.target.textContent='';
+        f.executeCommand(command)
+    }
     function configure(){if(!f.isConnected)return;try{
         setEditorControlMode(f);
+        if(f.shadowRoot&&f.shadowRoot!==keyboardRoot){
+            keyboardRoot=f.shadowRoot;
+            for(const type of ['beforeinput','input'])keyboardRoot.addEventListener(type,nativeMathDelete,true)
+        }
         f.menuItems=[];f.popoverPolicy='off';f.smartFence=true;f.smartSuperscript=true;
         f.mathModeSpace='\\,';
         f.inlineShortcuts={...f.inlineShortcuts,'>=':'\\ge','<=':'\\le','!=':'\\ne'};
