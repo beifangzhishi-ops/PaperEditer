@@ -176,6 +176,13 @@ directory. On other platforms install Git separately. No global PATH changes.
 
 ## Windows release build
 
+PaperEditer is licensed under [AGPL-3.0-only](../LICENSE).
+When distributing a binary, provide its exact corresponding source (including
+build scripts) under the license, for example by publishing a source archive
+alongside the installer at the same download location. Preserve third-party
+license notices. Modified network-accessible versions must offer corresponding
+source to remote users as required by section 13.
+
 The developer entry is `start_local.pyw` (create a shortcut named PaperEditer Dev).
 The release entry is `PaperEditer.exe`. Both use the same default user profile,
 runtime discovery and OS service lock; only one background service runs per

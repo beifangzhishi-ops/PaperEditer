@@ -10,6 +10,7 @@ resources = [(str(root / name), ".") for name in (
     "index.html", "app.js", "visual.js", "style.css", "visual.css",
     "manifest.webmanifest", "app-icon-192.png", "app-icon-512.png", "example.json")]
 resources.append((str(root / "example-data"), "example-data"))
+resources.append((str(root.parent / "LICENSE"), "licenses/PaperEditer"))
 python_license = Path(sys.base_prefix) / "LICENSE.txt"
 if python_license.is_file():
     resources.append((str(python_license), "licenses/Python"))

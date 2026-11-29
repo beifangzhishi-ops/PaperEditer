@@ -5,6 +5,7 @@
 [Setup]
 AppId={{7E84565E-6319-4A9B-913D-461C693B8ED1}
 AppName=PaperEditer
+LicenseFile=..\LICENSE
 AppVersion={#BuildVersion}
 DefaultDirName={localappdata}\Programs\PaperEditer
 DefaultGroupName=PaperEditer

@@ -19,7 +19,7 @@
 
 ## 数据与公开仓库
 
-仓库只维护编辑器代码、文档、测试和虚构示例。遵循 `.gitignore` 白名单、`CONTRIBUTING.md` 和 `SECURITY.md`；真实论文、工作区配置、私人路径、凭据、原图及历史快照不得进入 Git。保持无项目级许可证的现状。
+仓库只维护编辑器代码、文档、测试和虚构示例。遵循 `.gitignore` 白名单、`CONTRIBUTING.md` 和 `SECURITY.md`；真实论文、工作区配置、私人路径、凭据、原图及历史快照不得进入 Git。保持 AGPL-3.0-only 项目许可证及第三方许可声明；发行二进制时提供对应源代码。
 
 ## Local application runtime
 
