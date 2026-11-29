@@ -2431,30 +2431,43 @@ async function run(){
         await q.waitForFunction(()=>document.body.classList.contains('immersiveMode'));
         assert.equal(await q.locator('header').evaluate(e=>e.offsetHeight),originalHeight);
         assert.equal(await fullMobile.getAttribute('aria-pressed'),'true');
-        const fullscreenTouch=await mobile.context.newCDPSession(q);
-        async function swipe(x,y,dx,dy){
-            // Reuse the single finger's CDP touch ID across completed gestures;
-            // changing IDs can deliver stale coordinates in Chromium emulation.
-            const id=0;
-            await fullscreenTouch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y,id}]});
-            for(let i=1;i<=5;i++){
-                await fullscreenTouch.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x+dx*i/5,y:y+dy*i/5,id}]});
-                await q.waitForTimeout(35);
-            }
-            await fullscreenTouch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
-            await q.waitForTimeout(180);
+        async function swipePane(preferredY,dx,dy){
+            // The gutter can contain free annotation buttons. Hit-test the
+            // current layout so the gesture actually starts on the page.
+            const result=await q.evaluate(({preferredY,dx,dy})=>{
+                const pane=document.querySelector('.pane.activepane'),r=pane.getBoundingClientRect();
+                for(const offset of [0,-24,24,-48,48,-72,72,-96,96]){
+                    const y=preferredY+offset;
+                    for(const x of [r.left+12,r.right-12]){
+                        if(y<=r.top||y>=r.bottom||y+dy<=r.top||y+dy>=r.bottom||x+dx<=r.left||x+dx>=r.right)continue;
+                        const hit=document.elementFromPoint(x,y);
+                        if(hit!==pane&&!(hit?.matches('.page')&&pane.contains(hit)))continue;
+                        // Exercise the real bubbling touch listeners without
+                        // CDP's compositor replaying coordinates from a prior
+                        // gesture. Preserve a single touch target throughout.
+                        const touch=(px,py)=>new Touch({identifier:0,target:hit,clientX:px,clientY:py});
+                        const send=(type,t,ended=false)=>hit.dispatchEvent(new TouchEvent(type,{bubbles:true,cancelable:true,touches:ended?[]:[t],targetTouches:ended?[]:[t],changedTouches:[t]}));
+                        send('touchstart',touch(x,y));
+                        for(let i=1;i<=5;i++)send('touchmove',touch(x+dx*i/5,y+dy*i/5));
+                        send('touchend',touch(x+dx,y+dy),true);
+                        return true;
+                    }
+                }
+                return null;
+            },{preferredY,dx,dy});
+            assert(result,'No unobstructed page area for fullscreen swipe');
         }
         const h=q.locator('header'),reveal=q.locator('#revealFullscreenHeader');
-        await swipe(12,350,90,0);
+        await swipePane(350,90,0);
         assert(await h.isVisible());
-        await swipe(12,350,0,-140);
+        await swipePane(350,0,-140);
         await h.waitFor({state:'hidden'});
         assert(await reveal.isVisible());
         assert(await q.locator('#layout').evaluate(e=>e.offsetHeight>=innerHeight-2));
-        await swipe(12,220,0,140);
+        await swipePane(220,0,140);
         await h.waitFor({state:'visible'});
         assert(await q.locator('#headerActions').isVisible());
-        await swipe(12,350,0,-140);
+        await swipePane(350,0,-140);
         await h.waitFor({state:'hidden'});
         await reveal.tap();
         await h.waitFor({state:'visible'});
@@ -2468,7 +2481,7 @@ async function run(){
         await q.waitForFunction(()=>!document.body.classList.contains('immersiveMode'));
         assert.equal(await q.locator('link[rel="manifest"]').getAttribute('href'),'/manifest.webmanifest');
         await q.evaluate(()=>{delete document.documentElement.requestFullscreen;delete document.documentElement.webkitRequestFullscreen});
-        await swipe(12,350,0,-140);
+        await swipePane(350,0,-140);
         assert(await h.isVisible());
         const install=q.locator('#installApp');
         await headerControl(q,'installApp','tap');
@@ -2482,7 +2495,6 @@ async function run(){
         });
         await headerControl(q,'installApp','tap');
         await q.waitForFunction(()=>window.testInstallCalled===true);
-        await fullscreenTouch.detach();
         console.log('PASS: mobile fullscreen fallback, swipe hide/reveal, exit, install instructions and prompt');
         if(process.argv.includes('--fullscreen-only')){assert.deepEqual(mobile.errors,[]);await mobile.context.close();return}
         assert(await q.locator('header button:visible').evaluateAll(buttons=>buttons.every(b=>{const r=b.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth})));
