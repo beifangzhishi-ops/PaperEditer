@@ -1002,6 +1002,45 @@ async function run(){
             }
             console.log('PASS: compact historical annotation markers, atomic ID diff, standalone notes, live mirror and read-only history on desktop/mobile');return;
         }
+        if(process.argv.includes('--history-live-incremental-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    await p.evaluate(()=>{
+                        const n=find('demo-method');n.body='Alpha fresh omega.\n\nMath $x$ here.\n\nUnchanged $a+b$ paragraph.\n\nOther changed $y$ paragraph.';
+                        const past=structuredClone(db);past.thesis.find(x=>x.id===n.id).body=n.body.replace('fresh','old').replace('$y$','$z$');
+                        select(n.id,0);openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past,null,'diff');
+                        active=0;editingEnabled=true;renderPanes();
+                        window.diffParts=()=>[...document.querySelectorAll('.historyPageDiff .viewportDiffPart')].filter(g=>g.parentElement._viewportOwner===n.id&&g._viewportIndex>=0);
+                        window.originalParts=diffParts();window.originalMath=math;window.mathCalls=0;
+                        math=(...args)=>{window.mathCalls++;return window.originalMath(...args)};
+                    });
+                    const marks=()=>p.evaluate(()=>[...(CSS.highlights.get('paper-history-added')||[])].map(r=>r.toString()).join('|'));
+                    await p.waitForFunction(()=>CSS.highlights.get('paper-history-added')?.size>0);
+                    const area=p.locator('.pane:not(.historicalPane) .richText').first();
+                    // New typing is green immediately, whether inside a green
+                    // run or surrounded by unchanged prose.
+                    await area.fill('Alpha freNEWsh omega END.');
+                    await p.waitForFunction(()=>historyDiffTimer!==null&&[...(CSS.highlights.get('paper-history-added')||[])].map(r=>r.toString()).join('').includes('NEW'));
+                    assert.match(await marks(),/END/);assert.doesNotMatch(await marks(),/Alpha|omega/);
+                    await p.evaluate(()=>{
+                        const field=document.querySelector('.pane:not(.historicalPane) math-field');field.value='x^2';field.dispatchEvent(new Event('input',{bubbles:true}));
+                    });
+                    await p.waitForFunction(()=>historyDiffTimer!==null&&document.querySelector('.pane:not(.historicalPane) .inlineMathAtom')?.classList.contains('historyLiveAdded'));
+                    assert(await p.evaluate(()=>diffParts()[0]===originalParts[0]&&diffParts()[1]===originalParts[1]&&mathCalls===0));
+                    await p.waitForFunction(()=>historyDiffTimer===null&&diffParts()[1]!==originalParts[1]);
+                    assert(await p.evaluate(()=>diffParts()[0]!==originalParts[0]&&diffParts()[2]===originalParts[2]&&diffParts()[3]===originalParts[3]&&mathCalls===2));
+                    // A restored historical value is green provisionally, then
+                    // the completed comparison clears its highlight.
+                    await p.evaluate(()=>{const field=document.querySelector('.pane:not(.historicalPane) math-field');field.value='x';field.dispatchEvent(new Event('input',{bubbles:true}))});
+                    await p.waitForFunction(()=>historyDiffTimer!==null&&document.querySelector('.pane:not(.historicalPane) .inlineMathAtom')?.classList.contains('historyLiveAdded'));
+                    await p.waitForFunction(()=>historyDiffTimer===null&&!document.querySelector('.pane:not(.historicalPane) .inlineMathAtom')?.classList.contains('historyLiveAdded'));
+                    assert(await p.evaluate(()=>diffParts()[2]===originalParts[2]&&diffParts()[3]===originalParts[3]));
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: immediate new prose and formula marks, debounced correction, reuse unchanged and changed formula paragraphs on desktop/mobile');return;
+        }
         if(process.argv.includes('--history-idle-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);

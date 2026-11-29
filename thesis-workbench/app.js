@@ -672,7 +672,7 @@ function historyMarkdown(raw,host){
     for(const marker of fragment.querySelectorAll('[data-history-token]')){
         const t=tokens[Number(marker.dataset.historyToken)];
         if(!t){marker.remove();continue}
-        if(t.kind==='math'||t.kind==='display'){const span=el(t.kind==='display'?'div':'span','historicalMath');math(span,t.value,t.kind==='display');marker.replaceWith(span)}
+        if(t.kind==='math'||t.kind==='display'){const span=el(t.kind==='display'?'div':'span','historicalMath');span.dataset.tex=t.value;math(span,t.value,t.kind==='display');marker.replaceWith(span)}
         else if(t.kind==='embed')marker.replaceWith(historicalAnnotation(t.value));
         else marker.replaceWith(el('span','historicalRef',t.kind==='cite'?'['+t.value+']':'〔'+t.value+'〕'));
     }
@@ -807,26 +807,42 @@ function historyRenderedPart(p,showId=false){
 function viewportDiffGroup(part,index){
     const group=el('div','viewportDiffPart');group._viewportPart=part;group._viewportIndex=index;return group
 }
-function historyDiffBody(old,now,host){
-    const after=visualParts(now||'');
-    if((old||'')===(now||'')){
-        after.forEach((part,index)=>{const group=viewportDiffGroup(part,index);group.append(historyRenderedPart(part));host.append(group)});
-        return false;
+function historyDiffBody(old,now,host,previous=null){
+    const signature=JSON.stringify([old||'',now||'']);
+    const groups=previous&&previous.className===host.className?[...previous.querySelectorAll(':scope > .viewportDiffPart')]:[];
+    host._historyBodySignature=signature;
+    if(groups.length&&previous._historyBodySignature===signature){
+        host.append(...groups);return host._historyBodyChanged=previous._historyBodyChanged;
     }
-    const before=visualParts(old||'');
+    // Reuse only identical old/new pairs, including removed parts and duplicate
+    // paragraphs. Their current-version index may have changed after insertion.
+    const reusable=new Map();
+    for(const group of groups){
+        const key=group._historyPair;if(!reusable.has(key))reusable.set(key,[]);
+        reusable.get(key).push(group);
+    }
+    const after=visualParts(now||'');
     const indexes=new Map(after.map((part,index)=>[part,index]));
-    const identity=p=>p.kind==='text'?'text:'+p.raw:p.kind+':'+(p.id||p.ref);
-    const chunks=window.Diff?.diffArrays(before,after,{comparator:(a,b)=>identity(a)===identity(b),timeout:250})||[{removed:true,value:before},{added:true,value:after}];
-    let i=0,j=0,changed=false;
+    let changed=false;
     function pair(a,b){
-        const group=viewportDiffGroup(b||a,b?indexes.get(b):-1);host.append(group);
-        if(!a||!b){const node=historyRenderedPart(a||b);node.classList.add(a?'historyRemoved':'historyAdded');group.append(node);changed=true;return}
+        const key=JSON.stringify([a?.raw??null,b?.raw??null]),index=b?indexes.get(b):-1;
+        let group=reusable.get(key)?.shift();
+        if(group){group._viewportPart=b||a;group._viewportIndex=index;host.append(group);changed=group._historyChanged||changed;return}
+        group=viewportDiffGroup(b||a,index);group._historyPair=key;group._historyChanged=!a||!b||a.raw!==b.raw;host.append(group);
+        changed=group._historyChanged||changed;
+        if(!a||!b){const node=historyRenderedPart(a||b);node.classList.add(a?'historyRemoved':'historyAdded');group.append(node);return}
         if(a.raw===b.raw){group.append(historyRenderedPart(b));return}
-        changed=true;
         const x=historyRenderedPart(a),y=historyRenderedPart(b);
         if(a.kind===b.kind&&a.kind!=='equation'){historyDiffDOM(x,y,group);if(b.kind==='text')group._viewportBaselineNode=y}
         else{ x.classList.add('historyRemoved');y.classList.add('historyAdded');group.append(x,y)}
     }
+    if((old||'')===(now||'')){
+        after.forEach(part=>pair(part,part));return host._historyBodyChanged=false;
+    }
+    const before=visualParts(old||'');
+    const identity=p=>p.kind==='text'?'text:'+p.raw:p.kind+':'+(p.id||p.ref);
+    const chunks=window.Diff?.diffArrays(before,after,{comparator:(a,b)=>identity(a)===identity(b),timeout:250})||[{removed:true,value:before},{added:true,value:after}];
+    let i=0,j=0;
     for(let k=0;k<chunks.length;){
         const c=chunks[k];
         if(!c.added&&!c.removed){for(let n=0;n<c.count;n++)pair(before[i++],after[j++]);k++;continue}
@@ -841,7 +857,7 @@ function historyDiffBody(old,now,host){
             else if(a.length)pair(a.shift(),null);else pair(null,b.shift());
         }
     }
-    return changed;
+    return host._historyBodyChanged=changed;
 }
 function historyPageNotes(doc,nodes){
     const ids=new Set(nodes.flatMap(n=>[n.id,...objectIds(n)])),embedded=new Set(nodes.flatMap(n=>[...n.body.matchAll(refPattern())].filter(m=>m[1]==='embed').map(m=>m[2])));
@@ -878,6 +894,7 @@ function renderHistoryDiff(host,h){
     const oldNotes=oldDoc.blocks.filter(n=>noteIds.has(n.id)),newNotes=newDoc.blocks.filter(n=>noteIds.has(n.id));
     const signature=JSON.stringify([id,oldNodes,newNodes,oldNotes,newNotes]);
     if(host._diffSignature===signature)return;
+    const previousSections=new Map([...host.querySelectorAll(':scope > .historyDiffSection')].map(s=>[s._viewportOwner,s]));
     host._diffSignature=signature;host.replaceChildren();
     if(!id){host.append(el('p','muted','请在首页打开要比较的章节或批注。'));return}
     const basis=h.comparison?(h.comparison.entry?.id.slice(0,8)||'初始空版本')+' → '+h.entry.id.slice(0,8)+' · 行号以选中版本为准':'历史版本 → 当前版本 · 行号以当前版本为准';
@@ -890,10 +907,10 @@ function renderHistoryDiff(host,h){
             const a=before.get(key),b=after.get(key),section=el('section','historyDiffSection'),title=el('h3','historyDiffHeading');
             section._viewportOwner=key;section._viewportNote=notes;section._diffTitle=b?.title||'';
             if(!notes){let depth=0,parent=(b||a).parent;const seen=new Set();while(parent&&parent!==id&&!seen.has(parent)){seen.add(parent);parent=(after.get(parent)||before.get(parent))?.parent;depth++}section.style.marginInlineStart=Math.min(3,key===id?0:depth+1)*10+'px'}
-            if(!a||!b){title.textContent=(b||a).title||'未命名';section.classList.add(a?'historyRemoved':'historyAdded');section.append(title);historyDiffBody(a?.body||'',b?.body||'',section);changes=true}
+            if(!a||!b){title.textContent=(b||a).title||'未命名';section.classList.add(a?'historyRemoved':'historyAdded');section.append(title);historyDiffBody(a?.body||'',b?.body||'',section,previousSections.get(key));changes=true}
             else{
                 changes=historyDiffText(a.title||'',b.title||'',title)||changes;section.append(title);
-                changes=historyDiffBody(a.body,b.body,section)||changes;
+                changes=historyDiffBody(a.body,b.body,section,previousSections.get(key))||changes;
                 if(notes&&!syncEqual([a.objectBindings,a.freePlacements],[b.objectBindings,b.freePlacements])){section.append(el('p','small historyAdded','批注位置已修改'));changes=true}
             }
             host.append(section);
@@ -951,7 +968,9 @@ function historyLiveRuns(root){
         if(node.nodeType!==Node.ELEMENT_NODE||node.matches('.historyRemoved,.objectNoteMarkers,[hidden]'))return;
         added=added||node.classList.contains('historyAdded');
         if(node.matches('.inlineMathAtom,.historicalMath,.visualRef,.historicalRef,math-field,img,br')){
-            runs.push({node,start:text.length,end:text.length+1,added,atomic:true});text+=node.matches('br')?'\n':'\ufffc';return;
+            const tex=node.matches('.inlineMathAtom')?node.querySelector('math-field')?.dataset.tex:node.dataset.tex;
+            const key=tex!==undefined?'math:'+tex:node.matches('img')?'image:'+node.getAttribute('src'):null;
+            runs.push({node,start:text.length,end:text.length+1,added,atomic:true,key});text+=node.matches('br')?'\n':'\ufffc';return;
         }
         for(const child of node.childNodes)walk(child,added);
     }
@@ -959,6 +978,10 @@ function historyLiveRuns(root){
 }
 const historyMirrorParts=new WeakMap();
 const historyMirrorRuns=new WeakMap();
+function historyLiveTokens(layout){
+    if(!layout.tokens){layout.tokens=layout.text.split('');for(const run of layout.runs)if(run.key!==null&&run.key!==undefined)layout.tokens[run.start]=run.key}
+    return layout.tokens;
+}
 function mirrorHistoryAdditions(){
     const left=paneBox.firstElementChild,host=paneBox.children[1]?.querySelector('.historyPageDiff');
     for(const node of left?.querySelectorAll('.historyLiveAdded')||[])node.classList.remove('historyLiveAdded');
@@ -967,17 +990,17 @@ function mirrorHistoryAdditions(){
     const history=panes[1]?.history;
     // Only a comparison against the live document belongs to the left pane.
     if(!left||!host||history?.mode!=='diff'||history.comparison)return;
+    const pending=historyDiffTimer!==null;
     const sections=new Map([...host.querySelectorAll('.historyDiffSection')].map(s=>[s._viewportOwner,s]));
     const ranges=[];
     for(const doc of left.querySelectorAll('.visualDocument')){
-        const section=sections.get(doc._owner);if(!section)continue;
+        const section=sections.get(doc._owner);if(!section&&!pending)continue;
         const heading=[...left.querySelectorAll('.editableHeading')].find(h=>h.dataset.bindObject===doc._owner);
-        const title=heading?.querySelector('.editableTitle'),diffTitle=section.querySelector('.historyDiffHeading');
-        if(title&&title.value===section._diffTitle&&(section.matches('.historyAdded')||diffTitle?.querySelector('.historyAdded')))title.classList.add('historyLiveAdded');
+        const title=heading?.querySelector('.editableTitle'),diffTitle=section?.querySelector('.historyDiffHeading');
+        if(title&&(pending&&title.value!==section?._diffTitle||title.value===section?._diffTitle&&(section.matches('.historyAdded')||diffTitle?.querySelector('.historyAdded'))))title.classList.add('historyLiveAdded');
         const cards=[...doc.querySelector(':scope > .visualBody').children];
-        const groups=[...section.querySelectorAll(':scope > .viewportDiffPart')].filter(g=>g._viewportIndex>=0);
+        const groups=[...(section?.querySelectorAll(':scope > .viewportDiffPart')||[])].filter(g=>g._viewportIndex>=0);
         const byIndex=new Map(groups.map(g=>[g._viewportIndex,g]));
-        const pending=historyDiffTimer!==null;
         const byId=new Map(groups.filter(g=>g._viewportPart?.id).map(g=>[g._viewportPart.id,g]));
         for(const [index,card] of cards.entries()){
             const part=card._part;if(!part)continue;
@@ -988,29 +1011,40 @@ function mirrorHistoryAdditions(){
                 // A formula edit changes its source but not its atomic position.
                 const previous=historyMirrorParts.get(part);
                 group=previous?.parentElement===section?previous:part.id?byId.get(part.id):null;
-                if(!group||group._viewportPart.kind!==part.kind)continue;
+                if(group?._viewportPart.kind!==part.kind)group=null;
             }
-            historyMirrorParts.set(part,group);
-            if(!group||!group.closest('.historyAdded')&&!group.querySelector('.historyAdded'))continue;
+            if(group)historyMirrorParts.set(part,group);
+            const marked=group&&(group.closest('.historyAdded')||group.querySelector('.historyAdded'));
+            const edited=pending&&group?._viewportPart?.raw!==part.raw;
+            if(!marked&&!edited)continue;
             if(part.kind!=='text'){card.classList.add('historyLiveAdded');continue}
             const area=card.querySelector('.richText');if(!area)continue;
-            let source=historyMirrorRuns.get(group);
-            if(!source){source=historyLiveRuns(group);historyMirrorRuns.set(group,source)}
+            let source=group?historyMirrorRuns.get(group):null;
+            if(!source){source=group?historyLiveRuns(group):{text:'',runs:[]};if(group)historyMirrorRuns.set(group,source)}
             const target=historyLiveRuns(area);
-            const changes=source.text===target.text?[{value:source.text}]:window.Diff?.diffChars(source.text,target.text,{timeout:60});
-            if(!changes)continue;
+            const paint=(start,end,atomic=true)=>{
+                for(const dest of target.runs){
+                    if(dest.end<=start||dest.start>=end)continue;
+                    if(dest.atomic){if(atomic)dest.node.classList.add('historyLiveAdded');continue}
+                    const range=document.createRange();range.setStart(dest.node,Math.max(start,dest.start)-dest.start);range.setEnd(dest.node,Math.min(end,dest.end)-dest.start);ranges.push(range);
+                }
+            };
+            // Before the debounced comparison, project the last result onto
+            // the edited prose and provisionally mark every insertion. Math
+            // atoms carry their TeX identity so a changed formula is an edit
+            // even though it occupies the same single visual position.
+            const changes=edited?window.Diff?.diffArrays(historyLiveTokens(source),historyLiveTokens(target),{timeout:60}):
+                source.text===target.text?[{value:source.text}]:window.Diff?.diffChars(source.text,target.text,{timeout:60});
+            if(!changes){if(edited)paint(0,target.text.length);continue}
             let a=0,b=0;
             for(const change of changes){
                 const len=change.value.length;
-                if(!change.added&&!change.removed){
+                if(change.added&&edited)paint(b,b+len);
+                else if(!change.added&&!change.removed){
                     for(const run of source.runs){
                         if(!run.added||run.end<=a||run.start>=a+len)continue;
                         const start=b+Math.max(run.start,a)-a,end=b+Math.min(run.end,a+len)-a;
-                        for(const dest of target.runs){
-                            if(dest.end<=start||dest.start>=end)continue;
-                            if(dest.atomic){if(run.atomic)dest.node.classList.add('historyLiveAdded');continue}
-                            const range=document.createRange();range.setStart(dest.node,Math.max(start,dest.start)-dest.start);range.setEnd(dest.node,Math.min(end,dest.end)-dest.start);ranges.push(range);
-                        }
+                        paint(start,end,run.atomic);
                     }
                 }
                 if(!change.added)a+=len;if(!change.removed)b+=len;
