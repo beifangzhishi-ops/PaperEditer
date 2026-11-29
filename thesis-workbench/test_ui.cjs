@@ -336,6 +336,33 @@ async function checkMixedRange(browser,mobile){
     }
     await context.close();
 }
+async function checkContinuousTouchRange(browser){
+    for(const edit of [false,true]){
+        const {p,context,errors}=await fixture(browser,true);
+        try{
+            await p.evaluate(edit=>{find('demo-start').body='Alpha beta gamma delta epsilon zeta\n\n:::equation touch-eq\nx^2\n:::\n\nOmega end\n';reindex();select('demo-start');if(editingEnabled!==edit)toggleEditMode()},edit);
+            const doc=p.locator('.pane .visualDocument').first(),areas=doc.locator('.part-text .richText'),cdp=await context.newCDPSession(p);
+            const at=(i,offset)=>areas.nth(i).evaluate((a,j)=>{const r=document.createRange();r.setStart(a.querySelector('p').firstChild,j);r.collapse(true);const b=r.getBoundingClientRect();return {x:b.x,y:b.y+b.height/2}},offset);
+            const state=()=>doc.evaluate(d=>({text:d._mixedRange()?.toString(),keyboard:document.activeElement===d.querySelector('.rangeInput'),native:getSelection().toString()}));
+            const dispatch=(type,point)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:point?[point]:[]});
+            await areas.first().scrollIntoViewIfNeeded();
+            await dispatch('touchStart',await at(0,2));
+            await doc.locator('.rangeEnd:visible').waitFor();
+            assert.equal((await state()).text,'Alpha');
+            await dispatch('touchMove',await at(0,16));
+            await p.waitForFunction(()=>document.querySelector('.pane .visualDocument')._mixedRange()?.toString()==='Alpha beta gamma');
+            await dispatch('touchMove',await at(1,5));
+            await p.waitForFunction(()=>document.querySelector('.pane .part-equation').classList.contains('rangeSelected'));
+            await dispatch('touchEnd');
+            await p.waitForTimeout(650);
+            assert.match((await state()).text,/^Alpha[\s\S]*Omega$/);
+            assert.equal((await state()).keyboard,edit);
+            assert.equal((await state()).native.replace(/\u200b/g,''),'','only the keyboard input sentinel may be natively selected');
+            await doc.locator('.rangeEnd:visible').waitFor();
+            assert.deepEqual(errors,[]);
+        }finally{await context.close()}
+    }
+}
 async function checkMobileRangeKeyboard(browser){
     const {p,context,errors}=await fixture(browser,true);
     await p.evaluate(()=>{find('demo-start').body='Alpha beta gamma\n';reindex();select('demo-start')});
@@ -958,7 +985,8 @@ async function run(){
             }finally{await context.close()}
             console.log('PASS: mobile tap selects inline formula, display formula, image and table; copy and editing isolation');return;
         }
-        if(process.argv.includes('--mobile-range-keyboard-only')){await checkMobileRangeKeyboard(browser);console.log('PASS: touch selection keyboard focus and replacement');return}
+        if(process.argv.includes('--continuous-touch-range-only')){await checkContinuousTouchRange(browser);console.log('PASS: uninterrupted long-press drag in read/edit mode');return}
+        if(process.argv.includes('--mobile-range-keyboard-only')){await checkContinuousTouchRange(browser);await checkMobileRangeKeyboard(browser);console.log('PASS: touch selection keyboard focus and replacement');return}
         if(process.argv.includes('--math-row-delete-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);

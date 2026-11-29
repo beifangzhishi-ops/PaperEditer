@@ -56,6 +56,8 @@ jobs:
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --reading-range-note-only
       - name: Mobile caret handle regression tests
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --caret-handle-only
+      - name: Mobile continuous touch range and keyboard regression tests
+        run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --mobile-range-keyboard-only
       - name: Annotation image and private object regression tests
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --annotation-images-only
       - name: Immersive image preview regression tests

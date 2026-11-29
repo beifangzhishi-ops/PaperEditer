@@ -1952,13 +1952,14 @@ for(const id of ['menu','floatingTools','headerActions'])$(id).addEventListener(
 function context(e,items,target=null,exact=false){
     if(target)e._contextTarget=()=>typeof target==='function'?target():target;
     const get=ev=>exact?items(ev):simpleContextMenu(ev,typeof target==='function'?target():target);
-    const show=ev=>{hideFloatingTools();if(touchContextEvent(ev)){touchMenuAt=Date.now();ev.target.closest('.visualDocument')?._prepareTouchRange?.(ev);ev.useCurrentSelection=true;showFloatingTools(ev,get(ev))}else menuAt(ev,get(ev))};
+    const show=ev=>{hideFloatingTools();if(touchContextEvent(ev)){touchMenuAt=Date.now();ev.useCurrentSelection=true;showFloatingTools(ev,get(ev))}else menuAt(ev,get(ev))};
     e.addEventListener('contextmenu',ev=>{if(isActionSurface(ev.target))return;ev.preventDefault();ev.stopPropagation();clearTimeout(longTimer);show(ev)});
     let start=null;
     e.addEventListener('pointerdown',ev=>{
         if(isActionSurface(ev.target))return;
         if(ev.pointerType==='touch'&&!ev.target.closest('.resizeHandle,.noteResizeHandle')){
-            clearTimeout(longTimer);start={x:ev.clientX,y:ev.clientY,fired:false};longTimer=setTimeout(()=>{if(start)start.fired=true;touchMenuAt=Date.now();ev.target.closest('.visualDocument')?._prepareTouchRange?.(ev);ev.useCurrentSelection=true;showFloatingTools(ev,get(ev))},550);ev.stopPropagation()
+            if(ev.target.closest('.visualDocument')?._isProseTouchTarget?.(ev.target)&&window.CSS?.highlights&&window.Highlight){ev.stopPropagation();return}
+            clearTimeout(longTimer);start={x:ev.clientX,y:ev.clientY,fired:false};longTimer=setTimeout(()=>{if(start)start.fired=true;touchMenuAt=Date.now();ev.useCurrentSelection=true;showFloatingTools(ev,get(ev))},550);ev.stopPropagation()
         }
     });
     e.addEventListener('pointermove',ev=>{if(start&&Math.hypot(ev.clientX-start.x,ev.clientY-start.y)>10){clearTimeout(longTimer);start=null}});
@@ -3018,7 +3019,7 @@ function setFullscreenHeader(hide){
 function fullscreenGestureAllowed(target){
     return fullscreenActive()&&!dialog.open&&$('menu').hidden&&!$('sidebar').classList.contains('open')&&
         target?.closest?.('.pane.activepane')&&!target.closest('button,input,textarea,select,math-field,.resizeHandle,.noteResizeHandle,.visualHandle,.tablescroll,.mathscroll')&&
-        (getSelection()?.isCollapsed!==false);
+        (getSelection()?.isCollapsed!==false)&&![...target.closest('.pane').querySelectorAll('.visualDocument')].some(d=>d._isTouchRangeDragging?.());
 }
 // Measure deliberate touch motion, not changes in scrollTop caused by layout,
 // restoring a reading position, a short page, or the on-screen keyboard.

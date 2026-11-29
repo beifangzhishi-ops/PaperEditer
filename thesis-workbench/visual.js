@@ -705,7 +705,10 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         caretHandle.style.left=b.left+'px';caretHandle.style.top=b.bottom+'px';caretHandle.hidden=false
     }
     let ownsHighlight=false;
-    let touchPressSerial=0,preparedTouchSerial=0,touchTap=null,touchLongPressTimer=0,rangeTouchRelease=false,objectTouchRelease=false;
+    let touchTap=null,proseTouch=null,touchLongPressTimer=0,rangeTouchRelease=false,objectTouchRelease=false;
+    const proseTouchTarget=target=>!!target.closest('.part-text .richText')&&!target.closest('math-field,.inlineMathAtom,[data-token],img,a,button,input,textarea,select,.resizeImage,.rangeHandle');
+    root._isProseTouchTarget=proseTouchTarget;
+    root._isTouchRangeDragging=()=>!!proseTouch?.word||dragging&&!!activeMixed();
     function clearHighlight(){if(ownsHighlight&&window.CSS?.highlights){CSS.highlights.delete('paper-range');CSS.highlights.delete('paper-range-annotation');ownsHighlight=false}}
     let highlightedNotes=[];
     function clearRangeNotes(){for(const chip of highlightedNotes)chip.classList.remove('rangeNoteSelected','rangeAnnotationMathSelected');highlightedNotes=[]}
@@ -837,13 +840,15 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     root.addEventListener('pointerdown',e=>{
         if(e.target.closest('.rangeHandle'))return;
         suppressDragClick=false;
-        const touchProse=e.target.closest('.part-text .richText');
+        const touchProse=proseTouchTarget(e.target);
         if(e.pointerType==='touch'&&e.isPrimary&&e.button===0&&!isActionSurface(e.target)&&!e.target.closest('.resizeHandle,.noteResizeHandle')){
-            if(touchProse)touchPressSerial++;
             const card=e.target.closest('.visualCard'),atom=e.target.closest('.inlineMathAtom,.richText img');
             const object=!canEditControl(root)&&card?.parentElement===body&&!e.target.closest('button,input,textarea,select,a,[data-token],.objectNoteMarkers,.freeNoteMarker,.resizeImage')?(atom||(card._part.kind!=='text'&&card._part.kind!=='embed'?card:null)):null;
-            touchTap={id:e.pointerId,x:e.clientX,y:e.clientY,time:Date.now(),moved:false,prose:!!touchProse,object};
-            clearTimeout(touchLongPressTimer);touchLongPressTimer=setTimeout(()=>{if(touchTap?.id===e.pointerId)touchTap.longPress=true},450)
+            const t=touchTap={id:e.pointerId,x:e.clientX,y:e.clientY,time:Date.now(),moved:false,prose:touchProse,object};
+            clearTimeout(touchLongPressTimer);touchLongPressTimer=setTimeout(()=>{
+                if(touchTap!==t||t.moved)return;
+                t.longPress=true;if(t.prose&&proseTouch===t)prepareTouchRange(t)
+            },450);
             if(object&&e.target.closest('math-field')){e.preventDefault();e.stopImmediatePropagation();return}
         }
         if(e.button===0&&e.shiftKey){
@@ -854,20 +859,40 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         }
         if(e.button===0&&e.pointerType!=='touch'){clearMixed();if(!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.altKey)beginMouseRange(e)}
     },true);
-    root.addEventListener('pointermove',e=>{if(touchTap?.id===e.pointerId&&Math.hypot(e.clientX-touchTap.x,e.clientY-touchTap.y)>10){touchTap.moved=true;clearTimeout(touchLongPressTimer)}},true);
-    root.addEventListener('pointerup',e=>{const t=touchTap;if(!t||e.pointerId!==t.id||!e.isPrimary)return;clearTimeout(touchLongPressTimer);touchTap=null;if(!t.moved&&!t.longPress&&Date.now()-t.time<550){clearMixed();if(t.object?.isConnected&&!canEditControl(root)){clearTimeout(longTimer);e.preventDefault();e.stopImmediatePropagation();suppressDragClick=true;objectTouchRelease=true;clearNoteLabel();if(t.object.matches('.visualCard'))t.object._selectWhole();else selectInlineObject(t.object);scheduleToolbarUpdate()}}else if(t.prose&&t.longPress&&!t.moved&&preparedTouchSerial===touchPressSerial)rangeTouchRelease=true},true);
-    root.addEventListener('touchstart',()=>{rangeTouchRelease=objectTouchRelease=false},{capture:true,passive:true});
+    root.addEventListener('pointermove',e=>{if(touchTap?.id===e.pointerId&&Math.hypot(e.clientX-touchTap.x,e.clientY-touchTap.y)>10&&!touchTap.word){touchTap.moved=true;clearTimeout(touchLongPressTimer)}},true);
+    root.addEventListener('pointerup',e=>{const t=touchTap;if(!t||e.pointerId!==t.id||!e.isPrimary)return;clearTimeout(touchLongPressTimer);touchTap=null;if(!t.moved&&!t.longPress&&Date.now()-t.time<550){clearMixed();if(t.object?.isConnected&&!canEditControl(root)){clearTimeout(longTimer);e.preventDefault();e.stopImmediatePropagation();suppressDragClick=true;objectTouchRelease=true;clearNoteLabel();if(t.object.matches('.visualCard'))t.object._selectWhole();else selectInlineObject(t.object);scheduleToolbarUpdate()}}},true);
+    root.addEventListener('touchstart',e=>{
+        rangeTouchRelease=objectTouchRelease=false;
+        if(e.touches.length!==1){finishProseTouch();return}
+        if(touchTap?.prose){proseTouch=touchTap;proseTouch.identifier=e.changedTouches[0].identifier}
+    },{capture:true,passive:true});
+    // Touch events own the claimed prose gesture. Before the hold threshold,
+    // leave scrolling to Chromium; afterwards cancel its scroll default.
+    root.addEventListener('touchmove',e=>{
+        const t=proseTouch,touch=t&&[...e.changedTouches].find(x=>x.identifier===t.identifier);
+        if(!touch)return;
+        if(!t.word){if(Math.hypot(touch.clientX-t.x,touch.clientY-t.y)>10){t.moved=true;clearTimeout(touchLongPressTimer)}return}
+        e.preventDefault();e.stopPropagation();
+        if(!t.latest&&Math.hypot(touch.clientX-t.x,touch.clientY-t.y)<=10)return;
+        t.latest={x:touch.clientX,y:touch.clientY};updateProseTouch(t);
+        if(!t.frame)t.frame=requestAnimationFrame(()=>scrollProseTouch(t))
+    },{capture:true,passive:false});
     root.addEventListener('touchend',e=>{
+        if(proseTouch&&[...e.changedTouches].some(x=>x.identifier===proseTouch.identifier)){
+            const claimed=!!proseTouch.word;finishProseTouch();
+            if(claimed){e.preventDefault();suppressDragClick=true;if(canEditControl(root))focusRangeInput();return}
+        }
         if(objectTouchRelease){objectTouchRelease=false;e.preventDefault();e.stopImmediatePropagation();return}
         if(!rangeTouchRelease)return;rangeTouchRelease=false;
-        if(!canEditControl(root)||!activeMixed())return;
         // Prevent the compatibility click from focusing the original paragraph
         // after the user gesture has opened the keyboard for the logical range.
-        e.preventDefault();focusRangeInput()
+        e.preventDefault();suppressDragClick=true;if(canEditControl(root))focusRangeInput()
     },{capture:true,passive:false});
-    root.addEventListener('pointercancel',e=>{if(touchTap?.id===e.pointerId){touchTap=null;clearTimeout(touchLongPressTimer)}},true);
-    root.addEventListener('lostpointercapture',e=>{if(touchTap?.id===e.pointerId){touchTap=null;clearTimeout(touchLongPressTimer)}},true);
-    root.addEventListener('selectstart',e=>{if(touchTap?.prose&&touchTap.longPress&&!touchTap.moved&&window.CSS?.highlights&&window.Highlight&&e.cancelable)e.preventDefault()},true);
+    root.addEventListener('touchcancel',()=>finishProseTouch(),true);
+    const cancelTouchPointer=e=>{if(touchTap?.id===e.pointerId){if(!touchTap.word)touchTap.moved=true;touchTap=null;clearTimeout(touchLongPressTimer)}};
+    root.addEventListener('pointercancel',cancelTouchPointer,true);
+    root.addEventListener('lostpointercapture',cancelTouchPointer,true);
+    root.addEventListener('selectstart',e=>{if(proseTouch?.longPress&&!proseTouch.moved&&window.CSS?.highlights&&window.Highlight&&e.cancelable)e.preventDefault()},true);
     root.addEventListener('click',e=>{if(suppressDragClick||(e.shiftKey&&activeMixed())){suppressDragClick=false;e.preventDefault();e.stopImmediatePropagation()}},true);
     caretHandle.addEventListener('click',e=>{e.preventDefault();e.stopPropagation()});
     caretHandle.addEventListener('contextmenu',e=>{e.preventDefault();e.stopPropagation()});
@@ -933,20 +958,38 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         const end=ev=>{dragging=false;cancelAnimationFrame(frame);h.removeEventListener('pointermove',move);h.removeEventListener('pointerup',end);h.removeEventListener('pointercancel',end);h.removeEventListener('lostpointercapture',end);syncRange();if(ev.type==='pointerup'&&ev.pointerType==='touch')rangeTouchRelease=true};
         h.addEventListener('pointermove',move);h.addEventListener('pointerup',end);h.addEventListener('pointercancel',end);h.addEventListener('lostpointercapture',end)
     });
-    root._prepareTouchRange=e=>{
-        if(!e.target.closest('.part-text .richText'))return;
+    function prepareTouchRange(t){
         if(!window.CSS?.highlights||!window.Highlight)return;
-        if(preparedTouchSerial===touchPressSerial)return;
-        preparedTouchSerial=touchPressSerial;
+        if(t.word||t.moved||!root.isConnected)return;
         // A fresh long press starts from the current prose point, never from a
         // native selection left behind by an earlier tap or gesture.
-        clearMixed();getSelection()?.removeAllRanges();
-        const r=document.caretRangeFromPoint?.(e.clientX,e.clientY),n=r?.startContainer;
+        const r=document.caretRangeFromPoint?.(t.x,t.y),n=r?.startContainer;
         if(n?.nodeType!==Node.TEXT_NODE||!body.contains(n)||!n.textContent.trim())return;
         const segments=[...new Intl.Segmenter(undefined,{granularity:'word'}).segment(n.textContent)];
         const word=segments.find(x=>x.index<=r.startOffset&&x.index+x.segment.length>r.startOffset&&x.isWordLike);if(!word)return;
-        setRange(point(n,word.index),point(n,word.index+word.segment.length))
-    };
+        clearMixed();t.word=[point(n,word.index),point(n,word.index+word.segment.length)];
+        dragging=true;setRange(...t.word);$('menu').hidden=true
+    }
+    function updateProseTouch(t){
+        if(!root.isConnected||!body.contains(t.word[0].node)){finishProseTouch();return}
+        const scroller=root.closest('.blankNoteDialog .visualDocument,.pane')||root,rect=scroller.getBoundingClientRect();
+        const x=Math.max(0,rect.left,Math.min(innerWidth-1,rect.right-1,t.latest.x)),y=Math.max(0,rect.top,Math.min(innerHeight-1,rect.bottom-1,t.latest.y));
+        const [lo,hi]=t.word,b=pointAt(x,y,lo);if(!b)return;
+        if(compare(b,lo)<0)setRange(hi,b);
+        else if(compare(b,hi)>0)setRange(lo,b);
+        else setRange(lo,hi)
+    }
+    function scrollProseTouch(t){
+        t.frame=0;if(proseTouch!==t||!root.isConnected)return;
+        const scroller=root.closest('.blankNoteDialog .visualDocument,.pane')||root,r=scroller.getBoundingClientRect(),top=Math.max(0,r.top),bottom=Math.min(innerHeight,r.bottom),y=t.latest.y;
+        const delta=y<top+40?-Math.min(20,(top+40-y)/3):y>bottom-40?Math.min(20,(y-bottom+40)/3):0;
+        if(delta){const before=scroller.scrollTop;scroller.scrollTop+=delta;if(before!==scroller.scrollTop)updateProseTouch(t)}
+        if(proseTouch===t)t.frame=requestAnimationFrame(()=>scrollProseTouch(t))
+    }
+    function finishProseTouch(){
+        const t=proseTouch;if(!t)return;proseTouch=null;clearTimeout(touchLongPressTimer);cancelAnimationFrame(t.frame||0);
+        if(t.word){dragging=false;syncRange()}
+    }
     function mixedClipboard(r,cut){
         const pieces=selectedPieces(r,true),notes=selectedRangeNotes(r,pieces),map=new Map();
         const rangeIds=new Set(textAnnotationRanges.filter(x=>body.contains(x.chip)).map(x=>x.chip.dataset.noteId));
@@ -1007,7 +1050,14 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         const binding=e&&root._rangeAnnotationBinding(r);if(binding)items.push(['新建批注',()=>newAnnotation(binding,e)]);
         return items
     }
-    root.addEventListener('contextmenu',e=>{if(touchContextEvent(e)&&e.target.closest('.part-text .richText'))root._prepareTouchRange(e);const r=activeMixed();if(!r)return;e.preventDefault();e.stopImmediatePropagation();const items=modeMenuItems(mixedMenu(r,e),root);if(touchContextEvent(e)){touchMenuAt=Date.now();showFloatingTools(e,items)}else menuAt(e,items)},true);
+    root.addEventListener('contextmenu',e=>{
+        if(touchContextEvent(e)&&proseTouchTarget(e.target)&&window.CSS?.highlights&&window.Highlight){
+            e.preventDefault();e.stopImmediatePropagation();
+            if(proseTouch&&!proseTouch.moved){proseTouch.longPress=true;prepareTouchRange(proseTouch)}
+            return
+        }
+        const r=activeMixed();if(!r)return;e.preventDefault();e.stopImmediatePropagation();const items=modeMenuItems(mixedMenu(r,e),root);if(touchContextEvent(e)){touchMenuAt=Date.now();showFloatingTools(e,items)}else menuAt(e,items)
+    },true);
     for(const type of ['copy','cut','paste'])root.addEventListener(type,e=>{
         const r=clipboardRange();if(!r||!e.clipboardData||e.target.closest('math-field'))return;e.preventDefault();e.stopImmediatePropagation();
         if(type==='paste'){if(canEditControl(root)){const text=e.clipboardData.getData('text/plain'),tex=formulaClipboardLatex(e.clipboardData,text);if(tex)pasteFormulaRange(r,tex,text);else replaceMixed(r,text)}return}
