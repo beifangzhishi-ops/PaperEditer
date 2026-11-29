@@ -65,11 +65,12 @@ function emptyAlignedRow(field){
     return row?.every(cell=>cell?.every(a=>a.type==='first'))?row:null
 }
 function visualMath(tex,display,onInput,note=false){
-    const f=document.createElement('math-field');f.className='visualMath'+(display?' displayMath':'');f.setAttribute('contenteditable','true');f.setAttribute('math-virtual-keyboard-policy','auto');
+    const f=document.createElement('math-field');f.className='visualMath'+(display?' displayMath':'');f.setAttribute('contenteditable','true');
     f.setAttribute('aria-label','可编辑数学公式');f.value=tex;f._texOriginal=tex;f._texChanged=false;f.dataset.tex=tex;
     if(note){f._noteEditor=true;f.dataset.noteEditor=""}
     setEditorControlMode(f);
     function configure(){if(!f.isConnected)return;try{
+        setEditorControlMode(f);
         f.menuItems=[];f.popoverPolicy='off';f.smartFence=true;f.smartSuperscript=true;
         f.mathModeSpace='\\,';
         f.inlineShortcuts={...f.inlineShortcuts,'>=':'\\ge','<=':'\\le','!=':'\\ne'};
@@ -225,7 +226,7 @@ function mathPanel(field){
         }else field.insert(value,{insertionMode:'replaceSelection',selectionMode:'placeholder'});
         field.dispatchEvent(new Event('input',{bubbles:true}))
     });b.title=name;b.setAttribute('aria-label',name);b.addEventListener('pointerdown',e=>e.preventDefault());bar.append(b)}
-    const keyboard=btn('数学键盘',()=>{field.focus();window.mathVirtualKeyboard?.show()});keyboard.addEventListener('pointerdown',e=>e.preventDefault());bar.append(keyboard);return bar
+    if(!mobileMathQuery.matches){const keyboard=btn('数学键盘',()=>{field.focus();window.mathVirtualKeyboard?.show()});keyboard.addEventListener('pointerdown',e=>e.preventDefault());bar.append(keyboard)}return bar
 }
 // A note marker is a selectable reference, not an editable text character.
 const noteLabelSelector='.inlineAnnotation,.objectNoteMarker,.freeNoteMarker,.noteWindowHandle';
@@ -1403,7 +1404,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
             }else if(p.kind==='equation'){
                 const field=visualMath(p.body.trim(),true,value=>{p.body=value;objectRaw(p)},internal);content.append(field);
                 field.addEventListener('focusin',()=>{clearMixed();clearObject();selectedPart=p});
-                extra=[['公式输入工具',()=>{field.focus();showMathPalette(field)}],['数学键盘',()=>{field.focus();window.mathVirtualKeyboard?.show()}],['复制公式',()=>copy(p.body)]]
+                extra=[['公式输入工具',()=>{field.focus();showMathPalette(field)}],...(!mobileMathQuery.matches?[['数学键盘',()=>{field.focus();window.mathVirtualKeyboard?.show()}]]:[]),['复制公式',()=>copy(p.body)]]
             }else if(p.kind==='figure'){
                 const lines=p.body.split('\n'),caption=lines.shift()||'',rest=lines.join('\n').trim();
                 const cap=visualRich(caption,edit=>{p.body=richMarkdown(cap).replace(/\n+/g,' ')+'\n\n'+imageSource;objectRaw(p,edit)},true,!internal);

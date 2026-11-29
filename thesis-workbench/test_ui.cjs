@@ -1862,7 +1862,7 @@ async function run(){
             await caret();
             await p.waitForFunction(()=>document.querySelector('#toolbarMore').getAttribute('aria-disabled')==='false');
             await more.tap();await p.locator('#menu').waitFor({state:'visible'});
-            assert.deepEqual(await p.locator('#menu button').allTextContents(),['添加公式','添加独立公式','插入交叉引用']);
+            assert.deepEqual(await p.locator('#menu button').allTextContents(),['添加公式','添加独立公式','插入交叉引用','开启公式键盘']);
             const n=await area.locator('math-field').count();
             await menu(p,'添加公式').tap();assert.equal(await area.locator('math-field').count(),n+1);
             await caret();await more.tap();await menu(p,'添加独立公式').tap();
@@ -2104,11 +2104,24 @@ async function run(){
             assert.deepEqual(errors,[]);await context.close();
             const mobile=await fixture(browser,true);
             await mobile.p.evaluate(()=>{select('demo-start');if(!editingEnabled)toggleEditMode()});
-            await mobile.p.locator('.pane .part-text math-field').first().tap();
-            await mobile.p.locator('.mathPalette').waitFor({state:'visible'});
-            await mobile.p.waitForFunction(()=>window.mathVirtualKeyboard.visible);
+            const mp=mobile.p,mf=mp.locator('.pane .part-text math-field').first(),more=mp.locator('#toolbarMore');
+            await mf.tap();
+            await mp.locator('.mathPalette').waitFor({state:'visible'});
+            await mp.waitForFunction(()=>!window.mathVirtualKeyboard.visible&&document.activeElement?.mathVirtualKeyboardPolicy==='manual');
+            assert.equal(await mf.evaluate(f=>f.shadowRoot.querySelector('[part="keyboard-sink"]').inputMode),'text');
+            assert.equal(await mp.locator('.mathPalette').getByRole('button',{name:'数学键盘',exact:true}).count(),0);
+            await more.tap();await menu(mp,'开启公式键盘').tap();
+            await mp.waitForFunction(()=>window.mathVirtualKeyboard.visible);
+            assert.equal(await mf.evaluate(f=>f.mathVirtualKeyboardPolicy),'auto');
+            assert.equal(await mf.evaluate(f=>f.shadowRoot.querySelector('[part="keyboard-sink"]').inputMode),'none');
+            await more.tap();await menu(mp,'关闭公式键盘').tap();
+            await mp.waitForFunction(()=>!window.mathVirtualKeyboard.visible);
+            assert.equal(await mf.evaluate(f=>f.mathVirtualKeyboardPolicy),'manual');
+            await mp.locator('.pane .part-equation math-field').first().tap();
+            await mp.waitForFunction(()=>document.activeElement?.matches('math-field.displayMath'));
+            assert.equal(await mp.evaluate(()=>window.mathVirtualKeyboard.visible),false);
             assert.deepEqual(mobile.errors,[]);await mobile.context.close();
-            console.log('PASS: formula shortcut, native fraction, move-out, shared formula palette, object selection/delete and mobile keyboard');return
+            console.log('PASS: formula shortcut, native fraction, move-out, shared formula palette, object selection/delete and mobile keyboard toggle');return
         }
         if(process.argv.includes('--annotation-selection-only')){
             await checkAnnotationSelection(browser,false);await checkAnnotationSelection(browser,true);
@@ -2887,7 +2900,7 @@ async function run(){
         assert.equal(await mode.getAttribute('aria-pressed'),'true');
         assert.equal(await target.getAttribute('contenteditable'),'true');
         assert.equal(await q.evaluate(()=>document.activeElement?.isContentEditable),true);
-        await q.waitForFunction(()=>Array.from(document.querySelectorAll('math-field')).every(f=>!f.readOnly&&f.mathVirtualKeyboardPolicy==='auto'));
+        await q.waitForFunction(()=>Array.from(document.querySelectorAll('math-field')).every(f=>!f.readOnly&&f.mathVirtualKeyboardPolicy==='manual'));
         if(process.argv.includes('--view-mode-only')){
             await q.evaluate(()=>{document.activeElement?.blur();getSelection().removeAllRanges();scheduleToolbarUpdate()});
             await q.waitForFunction(()=>document.querySelector('#floatingTools').getBoundingClientRect().bottom>=innerHeight-25);

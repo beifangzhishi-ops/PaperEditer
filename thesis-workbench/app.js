@@ -1578,6 +1578,26 @@ let editingEnabled=!(matchMedia('(pointer:coarse)').matches||innerWidth<=760);
 const MODE_TOOL='切换查看/编辑模式';
 const MORE_TOOL='更多操作';
 const MORE_ACTIONS=new Set(['添加公式','添加独立公式','插入交叉引用']);
+const mobileMathQuery=matchMedia('(pointer:coarse), (max-width:760px)');
+let mobileMathKeyboardEnabled=false;
+function mathKeyboardPolicy(editable){return editable&&(!mobileMathQuery.matches||mobileMathKeyboardEnabled)?'auto':'manual'}
+function syncMathKeyboardInput(node,policy,editable){
+    const sink=node.shadowRoot?.querySelector('[part="keyboard-sink"]');
+    if(sink)sink.inputMode=editable&&mobileMathQuery.matches&&policy==='manual'?'text':'none'
+}
+function toggleMobileMathKeyboard(){
+    const field=document.activeElement?.closest('math-field');
+    mobileMathKeyboardEnabled=!mobileMathKeyboardEnabled;
+    for(const node of document.querySelectorAll('math-field'))setEditorControlMode(node);
+    if(!mobileMathKeyboardEnabled)window.mathVirtualKeyboard?.hide();
+    else if(field&&canEditControl(field)){field.focus();window.mathVirtualKeyboard?.show()}
+    scheduleToolbarUpdate()
+}
+function toolbarMoreItems(items){
+    const result=items.filter(i=>MORE_ACTIONS.has(i[0]));
+    if(mobileMathQuery.matches&&canEditControl(toolbarContext()?.event.target))result.push([mobileMathKeyboardEnabled?'关闭公式键盘':'开启公式键盘',toggleMobileMathKeyboard]);
+    return result
+}
 const readOnlyActions=new Set(['复制','复制交叉引用','复制批注','复制正文（含公式源码）','复制对象源码','复制公式','高级：复制源码','当前页定位','另一页打开','定位批注','查看原图','打开批注','展开内容','折叠内容','展开下级','折叠下级','保存','查看差异','复制版本 ID','恢复版本','展开版本组','折叠版本组','设置版本名称','清除版本名称']);
 // Annotation editing is independent of the global thesis editing switch.
 function canEditControl(node){return editingEnabled||!!(node?._noteEditor||node?.closest?.('.visualDocument')?._internalObjects)}
@@ -1601,11 +1621,13 @@ function setEditorControlMode(node){
         node.readOnly=!editingEnabled;
         if(editingEnabled)node.removeAttribute('inputmode');else node.setAttribute('inputmode','none')
     }else if(node.matches('math-field')){
+        const policy=mathKeyboardPolicy(editingEnabled);
         node.toggleAttribute('read-only',!editingEnabled);
-        node.setAttribute('math-virtual-keyboard-policy',editingEnabled?'auto':'manual');
+        node.setAttribute('math-virtual-keyboard-policy',policy);
         if(customElements.get('math-field')){
             node.readOnly=!editingEnabled;
-            node.mathVirtualKeyboardPolicy=editingEnabled?'auto':'manual'
+            node.mathVirtualKeyboardPolicy=policy;
+            syncMathKeyboardInput(node,policy,editingEnabled)
         }
         node.setAttribute('aria-label',editingEnabled?'可编辑数学公式':'数学公式（查看模式）');
         node.tabIndex=editingEnabled?0:-1
@@ -1799,7 +1821,7 @@ function toolbarUndo(redo){
 function toolbarMore(){
     const m=$('menu'),anchor=$('toolbarMore');
     if(!m.hidden&&m._toolbarAnchor===anchor){m.hidden=true;return}
-    menuAt({},currentToolbarItems().filter(i=>MORE_ACTIONS.has(i[0])),anchor)
+    menuAt({},toolbarMoreItems(currentToolbarItems()),anchor)
 }
 function positionToolbarMore(){
     const m=$('menu'),anchor=m._toolbarAnchor;if(m.hidden||!anchor)return;
@@ -1863,7 +1885,7 @@ function scheduleToolbarUpdate(){
             const label=b.dataset.tool;
             if(!dialog.open&&panes[active]?.history&&label!=='复制'){b.setAttribute('aria-disabled','true');continue}
             if(label===MODE_TOOL){b.setAttribute('aria-disabled','false');continue}
-            if(label===MORE_TOOL){b.setAttribute('aria-disabled',String(!items.some(i=>MORE_ACTIONS.has(i[0])&&!i[2])));continue}
+            if(label===MORE_TOOL){b.setAttribute('aria-disabled',String(!toolbarMoreItems(items).some(i=>!i[2])));continue}
             if(!canEditControl(toolbarContext()?.event.target)&&!readOnlyActions.has(label)&&label!=='新建批注'){b.setAttribute('aria-disabled','true');continue}
             if(label==='撤销'||label==='重做'){
                 const draft=dialog.open&&dialog.querySelector('.visualDocument');
