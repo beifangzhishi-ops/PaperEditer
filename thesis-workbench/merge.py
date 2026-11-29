@@ -99,7 +99,7 @@ def merge_content(base, local, remote, choices=None):
         delete_edit = any((id not in lm and id in rm and node_content(n) != node_content(rm[id])) or
                           (id not in rm and id in lm and node_content(n) != node_content(lm[id])) for id, n in om.items())
         if delete_edit or (ol != ll and ol != rl and ll != rl):
-            selected = choose("structure:" + space, ("博论树" if space == "thesis" else "知识块") + "：目录结构或删除冲突", mine, theirs)
+            selected = choose("structure:" + space, ("文档树" if space == "thesis" else "知识块") + "：目录结构或删除冲突", mine, theirs)
         else:
             selected = theirs if ol == ll else mine
         result[space] = []

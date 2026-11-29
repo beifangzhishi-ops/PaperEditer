@@ -572,6 +572,42 @@ async function checkNewlineDeletion(browser,mobile){
     await reset('Alpha\n\n:::equation keep-eq\nx^2\n:::\n\nOmega\n');await caret(1,true);await del('Delete');assert((await raw()).includes(':::equation keep-eq'));
     assert.deepEqual(errors,[]);await context.close();
 }
+async function checkIndependentHomeLayout(browser,mobile){
+    const workspace={id:'independent-layout',name:'example.json',history:true};
+    const entry={id:'a'.repeat(40),message:'Previous',time:'2026-11-26T10:00:00Z'};
+    const state=structuredClone(data.state),past=structuredClone(state);
+    past.thesis[0].body='Previous document text';
+    const shared={workspace,state,reading:{},recent:[workspace],history:[entry],versions:{[entry.id]:past}};
+    const {p,context,errors}=await fixture(browser,mobile,shared);
+    await p.evaluate(()=>{select('demo-start',0);$('dual').click();select('demo-method',1)});
+    await p.locator('#blockTab').click();
+    assert.equal(await p.locator('#panes > .pane').count(),1);
+    assert.equal(await p.locator('[data-annotation-list]').count(),1);
+    assert.equal(await p.locator('#dual').getAttribute('hidden'),'');
+    await p.evaluate(()=>select('demo-note'));
+    assert.equal(await p.locator('#panes > .pane').count(),1);
+    await p.waitForFunction(()=>positionSnapshot().home?.panes.length===2);
+    await p.waitForTimeout(650);
+    assert.deepEqual(shared.reading[workspace.id].home.panes.map(x=>x.id),['demo-start','demo-method']);
+    await p.reload();await p.waitForFunction(()=>readingReady&&view==='blocks');
+    assert.equal(await p.locator('#panes > .pane').count(),1);
+    await p.locator('#treeTab').click();
+    assert.deepEqual(await p.evaluate(()=>[active,...panes.map(x=>x.id)]),[1,'demo-start','demo-method']);
+    await p.evaluate(([entry,past])=>openHistoricalVersion(entry,past,null,'diff'),[entry,past]);
+    await p.locator('#blockTab').click();
+    assert.equal(await p.locator('#panes > .pane').count(),1);
+    assert.equal(await p.locator('.historicalPane').count(),0);
+    await p.waitForTimeout(650);
+    assert.equal(shared.reading[workspace.id].home.panes[1].history.entry.id,entry.id);
+    await p.reload();await p.waitForFunction(()=>readingReady&&view==='blocks');
+    assert.equal(await p.locator('.historicalPane').count(),0);
+    await p.locator('#treeTab').click();
+    assert.equal(await p.locator('.historicalPane').count(),1);
+    assert.equal(await p.evaluate(()=>panes[1].history.entry.id),entry.id);
+    await p.evaluate(()=>closeHistoricalVersion());
+    assert.deepEqual(await p.evaluate(()=>panes.map(x=>x.id)),['demo-start','demo-method']);
+    assert.deepEqual(errors,[]);await context.close();
+}
 async function checkTreeReturn(browser,mobile){
     const state=JSON.parse(JSON.stringify(data.state));
     state.thesis.find(n=>n.id==='demo-method').body=Array.from({length:80},(_,i)=>'Reading paragraph '+i+' with enough text to scroll.').join('\n\n');
@@ -592,7 +628,7 @@ async function checkTreeReturn(browser,mobile){
     // A switch away immediately after restoration must not overwrite the saved anchor.
     await clickTab(p,'#blockTab');
     await p.waitForTimeout(650);
-    assert.equal(shared.reading[workspace.id].panes[0].thesisReading.id,'demo-method');
+    assert.equal(shared.reading[workspace.id].home.panes[0].id,'demo-method');
     const second=await fixture(browser,!mobile,shared);
     await second.p.locator('#treeTab').click();
     await second.p.waitForFunction(()=>panes[active].id==='demo-method'&&document.querySelector('.pane.activepane').scrollTop>500);
@@ -2212,6 +2248,7 @@ async function run(){
             await q.waitForFunction(()=>find('demo-start').body==='服务器修改 <b>原文</b>'&&!dirty&&!conflict);
             assert.deepEqual(desktop.errors,[]);assert.deepEqual(mobile.errors,[]);await desktop.context.close();await mobile.context.close();console.log('PASS: desktop/mobile live refresh, independent sections and objects, highlighted conflict diff, draft reload and both resolution choices');return;
         }
+        if(process.argv.includes('--independent-layout-only')){await checkIndependentHomeLayout(browser,false);await checkIndependentHomeLayout(browser,true);console.log('PASS: independent document/annotation layouts, dual and diff restored after reload on desktop/mobile');return}
         if(process.argv.includes('--reading-switch-only')){await checkTreeReturn(browser,false);await checkTreeReturn(browser,true);console.log('PASS: tree return and shared position across desktop/mobile; explicit network jump');return}
         if(process.argv.includes('--reading-caret-only')){
             const {p,context,errors}=await fixture(browser,true);

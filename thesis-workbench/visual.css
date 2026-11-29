@@ -76,7 +76,7 @@
 #fullscreenToggle{display:grid;place-items:center;min-width:34px;flex:none}
 #fullscreenToggle[aria-pressed="true"]{background:var(--pe-active,#e6edf5);color:var(--pe-link,#245481)}
 #installApp[hidden],#revealFullscreenHeader[hidden]{display:none!important}
-#saveVersion[hidden],#historyButton[hidden]{display:none!important}
+#saveVersion[hidden],#historyButton[hidden],#dual[hidden]{display:none!important}
 .historyControls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0 12px}
 .historyList{max-height:42vh;overflow:auto;border:1px solid var(--pe-border,#e0e5ea);border-radius:8px;padding:8px}
 .historyDate{font-size:13px;margin:9px 0 4px;color:var(--pe-muted,#61747e)}
