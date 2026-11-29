@@ -54,6 +54,16 @@ function inlineFormulaSource(tex){
     return tex.includes('$')?'\\('+tex+'\\)':'$'+tex+'$'
 }
 function formulaObjectSource(tex){return ':::equation eq-'+uid()+'\n'+tex+'\n:::'}
+function emptyAlignedRow(field){
+    // MathLive 0.111's deleteRow only joins single-column multiline arrays.
+    // Inspect its caret atom to distinguish a completely empty aligned row
+    // from an empty cell beside a nonempty expression; use its row command.
+    if(!field.selectionIsCollapsed)return null;
+    const model=field._mathfield?.model,atom=model?.at(field.position),array=atom?.parent;
+    if(atom?.type!=='first'||array?.type!=='array'||!['aligned','align','align*','split'].includes(array.environmentName)||array.rowCount<=1)return null;
+    const row=array.rows[atom.parentBranch?.[0]];
+    return row?.every(cell=>cell?.every(a=>a.type==='first'))?row:null
+}
 function visualMath(tex,display,onInput,note=false){
     const f=document.createElement('math-field');f.className='visualMath'+(display?' displayMath':'');f.setAttribute('contenteditable','true');f.setAttribute('math-virtual-keyboard-policy','auto');
     f.setAttribute('aria-label','可编辑数学公式');f.value=tex;f._texOriginal=tex;f._texChanged=false;f.dataset.tex=tex;
@@ -72,6 +82,14 @@ function visualMath(tex,display,onInput,note=false){
     f.addEventListener('move-out',e=>{if(canEditControl(f)&&leaveMathField(f,e.detail.direction,false))e.preventDefault()});
     // A bare accent command has no operand in MathLive. Insert an explicit
     // placeholder instead, otherwise the first typed character replaces the accent.
+    f.addEventListener('beforeinput',e=>{
+        if(e.defaultPrevented||!e.cancelable||!canEditControl(f)||!['deleteContentBackward','deleteContentForward'].includes(e.inputType))return;
+        const row=emptyAlignedRow(f);if(!row)return;
+        e.preventDefault();
+        // The native deletion has already recorded its undo state. Wait until
+        // MathLive releases its beforeinput notification guard.
+        queueMicrotask(()=>{if(f.isConnected&&canEditControl(f)&&emptyAlignedRow(f)===row)f.executeCommand('removeRow')});
+    });
     f.addEventListener('beforeinput',e=>{
         if(e.defaultPrevented||!e.cancelable||f.mode!=='math'||!canEditControl(f)||!/^\\(?:bar|overline|vec|hat|widehat|tilde|widetilde|dot|ddot)$/.test(e.data||''))return;
         e.preventDefault();

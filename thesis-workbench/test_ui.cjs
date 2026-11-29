@@ -824,6 +824,41 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--math-row-delete-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    await p.evaluate(()=>{find('demo-start').body=':::equation row-eq\n'+String.raw`\begin{aligned}&a+b\\&\\&=c\end{aligned}`+'\n:::';reindex();select('demo-start');if(!editingEnabled)toggleEditMode()});
+                    const field=p.locator('[data-object="row-eq"] math-field');
+                    await field.waitFor();await field.focus();
+                    for(const [key,col,command] of [['Backspace',1,null],['Delete',0,null],['Backspace',1,'deleteBackward']]){
+                        await field.evaluate((f,col)=>{
+                            f.value=String.raw`\begin{aligned}&a+b\\&\\&=c\end{aligned}`;
+                            const m=f._mathfield.model;
+                            const cell=Array.from({length:f.lastOffset+1},(_,i)=>m.at(i)).find(a=>a.parent?.type==='array'&&a.parentBranch?.[0]===1&&a.parentBranch?.[1]===col&&a.type==='first');
+                            if(!cell)throw Error('Missing empty aligned cell');f.position=m.offsetOf(cell);
+                        },col);
+                        if(command)await field.evaluate((f,c)=>f.executeCommand(c),command);else await p.keyboard.press(key);
+                        await p.waitForFunction(()=>document.querySelector('[data-object="row-eq"] math-field').value.replace(/\s/g,'')===String.raw`\begin{aligned}&a+b\\&=c\end{aligned}`);
+                        await p.waitForFunction(()=>find('demo-start').body.includes('=c')&&!find('demo-start').body.includes('\\\\&\\\\'));
+                        assert.equal(await field.evaluate(f=>document.activeElement===f),true);
+                    }
+                    await field.evaluate(f=>{
+                        const m=f._mathfield.model;
+                        const cell=Array.from({length:f.lastOffset+1},(_,i)=>m.at(i)).find(a=>a.parent?.type==='array'&&a.parentBranch?.[0]===0&&a.parentBranch?.[1]===0&&a.type==='first');
+                        f.position=m.offsetOf(cell);
+                    });
+                    const before=await field.evaluate(f=>f.value);await p.keyboard.press('Backspace');
+                    assert.equal(await field.evaluate(f=>f.value),before,'empty alignment cell in nonempty row is not removed');
+                    await field.evaluate(f=>{f.value=String.raw`\begin{aligned}&a+b\\&\\&=c\end{aligned}`;const m=f._mathfield.model;f.position=m.offsetOf(Array.from({length:f.lastOffset+1},(_,i)=>m.at(i)).find(a=>a.parent?.type==='array'&&a.parentBranch?.[0]===1&&a.type==='first'))});
+                    await p.keyboard.press('Backspace');await p.waitForFunction(()=>document.querySelector('[data-object="row-eq"] math-field').value.replace(/\s/g,'')===String.raw`\begin{aligned}&a+b\\&=c\end{aligned}`);
+                    await field.evaluate(f=>f.executeCommand('undo'));
+                    assert.equal(await field.evaluate(f=>f.value.replace(/\s/g,'')),String.raw`\begin{aligned}&a+b\\&\\&=c\end{aligned}`,'undo restores the empty aligned row');
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: aligned empty row deletion, keyboard and MathLive command, desktop/mobile');return
+        }
         if(process.argv.includes('--math-space-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
