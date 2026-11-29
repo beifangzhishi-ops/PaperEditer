@@ -814,6 +814,84 @@ async function run(){
         }
         if(process.argv.includes('--close-second-pane-only')){await checkCloseSecondPane(browser,false);await checkCloseSecondPane(browser,true);console.log('PASS: close only secondary pane on desktop/mobile, retain primary selection');return}
         if(process.argv.includes('--grouped-undo-only')){await checkGroupedUndo(browser,false);await checkGroupedUndo(browser,true);console.log('PASS: grouped typing, deletion, pauses, caret movement, paragraph, paste, IME, title, note undo and redo on desktop/mobile');return}
+        if(process.argv.includes('--history-render-memory-only')){
+            const {p,context}=await fixture(browser);
+            try{
+                const cdp=await context.newCDPSession(p);
+                const measure=async()=>{
+                    await cdp.send('HeapProfiler.collectGarbage');
+                    return {...await cdp.send('Runtime.getHeapUsage'),...await cdp.send('Memory.getDOMCounters')};
+                };
+                await p.evaluate(()=>select('demo-method',0));
+                const before=await measure();
+                const content=await p.evaluate(()=>{
+                    const owner='demo-method';
+                    const paragraphs=Array.from({length:100},(_,i)=>'Paragraph '+i+': '+('The result is consistent with the observed data. '.repeat(4)));
+                    const formulas=Array.from({length:30},(_,i)=>':::equation mem-'+i+'\n'+String.raw`\frac{\alpha_i+\beta_i}{1+x_i^2}=\sum_{k=1}^n \frac{k}{n} + \sqrt{y_i}`+'\n:::');
+                    const body=[...paragraphs,...formulas].join('\n\n');
+                    const entry=i=>({id:i.toString(16).padStart(40,'0')});
+                    for(let i=1;i<=10;i++){
+                        const old=structuredClone(db),next=structuredClone(db);
+                        old.thesis.find(n=>n.id===owner).body=body;
+                        next.thesis.find(n=>n.id===owner).body=body.replace('Paragraph '+i+':','Revised paragraph '+i+':');
+                        const h={mode:'diff',entry:entry(i),past:next,comparison:{entry:entry(i+20),doc:old}};
+                        renderHistoryDiff(historyRenderHost(h),h);
+                    }
+                    let nodes=0,html=0;
+                    for(const host of historyRenderCache.values()){
+                        const walker=document.createTreeWalker(host,NodeFilter.SHOW_ALL);while(walker.nextNode())nodes++;
+                        html+=new TextEncoder().encode(host.outerHTML).length;
+                    }
+                    return {characters:body.length,entries:historyRenderCache.size,nodes,htmlBytes:html};
+                });
+                const after=await measure();
+                const delta=Object.fromEntries(Object.keys(before).filter(k=>typeof before[k]==='number'&&typeof after[k]==='number').map(k=>[k,after[k]-before[k]]));
+                console.log(JSON.stringify({content,before,after,delta}));
+                return;
+            }finally{await context.close()}
+        }
+        if(process.argv.includes('--history-render-cache-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    const result=await p.evaluate(()=>{
+                        const owner='demo-method',n=find(owner);n.body='Current text';select(owner,0);
+                        const past=structuredClone(db),base=structuredClone(db);
+                        past.thesis.find(x=>x.id===owner).body='Historical text $x^2$.';
+                        base.thesis.find(x=>x.id===owner).body='Older text.';
+                        const entry=i=>({id:i.toString(16).padStart(40,'0'),time:'2026-11-26T10:00:00Z',message:'Test'});
+                        const compare=(i,previous=null)=>openHistoricalVersion(entry(i),past,null,'diff',previous);
+                        const diff=()=>document.querySelector('.historyPageDiff');
+                        compare(1);const live=diff(),first=live.firstChild,key=historyRenderKey(panes[1].history);
+                        closeHistoricalVersion();
+                        const detached=!live.isConnected&&!live.parentNode;
+                        compare(1);const reused=diff()===live&&live.firstChild===first;
+                        n.body='Changed current text';renderHistoryDiff(live,panes[1].history);
+                        const updated=diff()===live&&live.firstChild!==first&&historyRenderCache.size===1&&live.textContent.includes('Changed');
+                        closeHistoricalVersion();n.body='Changed while closed';compare(1);
+                        const reopened=diff()===live&&live.textContent.includes('while closed')&&historyRenderCache.size===1;
+                        compare(1,{entry:entry(2),doc:base});const historical=diff(),historicalFirst=historical.firstChild;
+                        panes[1].history.mode='version';renderPanes(true);
+                        const version=document.querySelector('.historyVersionBody'),versionFirst=version.firstChild;
+                        panes[1].history.mode='diff';renderPanes(true);
+                        const pairReused=diff()===historical&&historical.firstChild===historicalFirst&&historical!==live;
+                        panes[1].history.mode='version';renderPanes(true);
+                        const versionReused=document.querySelector('.historyVersionBody')===version&&version.firstChild===versionFirst;
+                        compare(1);
+                        for(let i=3;i<=10;i++)compare(i);
+                        const lru=historyRenderCache.size===10&&historyRenderCache.get(key)===live&&![...historyRenderCache.values()].includes(historical);
+                        const countBefore=historyRenderCache.size;
+                        compare(1,{entry:entry(2),doc:base});
+                        const evicted=diff()!==historical&&historyRenderCache.size===countBefore;
+                        closeHistoricalVersion();
+                        return {detached,reused,updated,reopened,pairReused,versionReused,lru,evicted};
+                    });
+                    assert.deepEqual(result,{detached:true,reused:true,updated:true,reopened:true,pairReused:true,versionReused:true,lru:true,evicted:true});
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: rendered history LRU, live pair replacement, closed update, original and historical diff reuse on desktop/mobile');return;
+        }
         if(process.argv.includes('--history-point-only')){await checkHistoryPointDiff(browser,false);await checkHistoryPointDiff(browser,true);console.log('PASS: previous point, folded group across pagination, expanded row, initial version and live comparison on desktop/mobile');return}
         if(process.argv.includes('--figure-rows-only')){
             for(const mobile of [false,true]){
@@ -934,6 +1012,7 @@ async function run(){
                         openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past,null,'diff');
                         active=0;editingEnabled=true;renderPanes();
                         window.initialDiff=document.querySelector('.historyPageDiff').firstChild;
+                        window.initialDiffHost=document.querySelector('.historyPageDiff');window.initialRenderCacheSize=historyRenderCache.size;
                     });
                     const area=p.locator('.pane:not(.historicalPane) .richText').first();
                     await area.fill('Original paragraph. First edit');
@@ -943,6 +1022,7 @@ async function run(){
                     assert(await p.evaluate(()=>document.querySelector('.historyPageDiff').firstChild===window.initialDiff));
                     assert(!(await p.locator('.historyPageDiff').textContent()).includes('Final edit'));
                     await p.waitForFunction(()=>document.querySelector('.historyPageDiff').textContent.includes('Final edit')&&historyDiffTimer===null);
+                    assert(await p.evaluate(()=>document.querySelector('.historyPageDiff')===window.initialDiffHost&&historyRenderCache.size===window.initialRenderCacheSize));
                     await p.waitForFunction(()=>[...(CSS.highlights.get('paper-history-added')||[])].map(r=>r.toString()).join('').includes('Final edit'));
                     await area.fill('Original paragraph. Pending edit');
                     await p.evaluate(()=>document.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true})));

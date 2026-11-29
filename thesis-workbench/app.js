@@ -807,7 +807,30 @@ function historyPageNotes(doc,nodes){
     const ids=new Set(nodes.flatMap(n=>[n.id,...objectIds(n)])),embedded=new Set(nodes.flatMap(n=>[...n.body.matchAll(refPattern())].filter(m=>m[1]==='embed').map(m=>m[2])));
     return doc.blocks.filter(n=>!ids.has(n.id)&&(embedded.has(n.id)||objectNoteBindings(n).some(b=>ids.has(b.targetId))||freeNotePlacements(n).some(p=>ids.has(p.pageId))));
 }
+// Keep rendered content, not entire panes (which retain toolbar listeners,
+// reading state and snapshots). History-to-live keys deliberately omit the
+// live revision: updates replace the contents of the same cached host.
+const HISTORY_RENDER_LIMIT=10;
+const historyRenderCache=new Map();
+function historyRenderKey(h){
+    return JSON.stringify(h.mode==='diff'
+        ?[currentWorkspace?.id,'diff',panes[0]?.id,h.entry.id,h.comparison?['history',h.comparison.entry?.id??null]:['live']]
+        :[currentWorkspace?.id,'version',h.entry.id,h.selected]);
+}
+function historyRenderHost(h){
+    const key=historyRenderKey(h);
+    let host=historyRenderCache.get(key);
+    if(!host)host=el('div',h.mode==='diff'?'historyPageDiff':'historyVersionBody');
+    historyRenderCache.delete(key);historyRenderCache.set(key,host);
+    while(historyRenderCache.size>HISTORY_RENDER_LIMIT)historyRenderCache.delete(historyRenderCache.keys().next().value);
+    return host;
+}
+function detachHistoryRender(){
+    const page=paneBox.children[1]?.querySelector(':scope > .historyPreview');
+    page?.querySelector(':scope > .historyPageDiff, :scope > .historyVersionBody')?.remove();
+}
 function renderHistoryDiff(host,h){
+    if(h.comparison&&host._diffSignature!==undefined)return;
     const id=panes[0]?.id,oldDoc=h.comparison?h.comparison.doc:h.past,newDoc=h.comparison?h.past:db;
     const oldNodes=historyPageNodes(oldDoc,id),newNodes=historyPageNodes(newDoc,id);
     // A note moved into/out of this page still refers to the same note ID.
@@ -1126,7 +1149,7 @@ function renderHistoricalPage(pane,p,pi){
     toolbar.append(btn('切换 首页',()=>{active=0;renderNav();renderPanes()},'mobileOnly'),el('span','historyReadOnly',h.mode==='diff'?'历史差异 · 只读':'历史版本 · 只读'),el('div','spacer'),btn(h.mode==='diff'?'查看历史版本':'查看差异',()=>{h.mode=h.mode==='diff'?'version':'diff';h.scrollTop=0;renderPanes(true)}),btn('关闭历史',()=>closeHistoricalVersion()));
     page.append(el('h2','historyPreviewHeading',entry.tag?.name||new Date(entry.time).toLocaleString()),el('p','small',entry.id.slice(0,12)+' · '+(entry.message||'')));
     if(h.mode==='diff'){
-        const host=el('div','historyPageDiff');page.append(host);renderHistoryDiff(host,h);
+        const host=historyRenderHost(h);page.append(host);renderHistoryDiff(host,h);
         pane.append(toolbar,page);paneBox.append(pane);pane.scrollTop=h.scrollTop||0;
         pane.addEventListener('scroll',()=>{h.scrollTop=pane.scrollTop},{passive:true});return;
     }
@@ -1139,10 +1162,14 @@ function renderHistoricalPage(pane,p,pi){
         }
         scope.value=h.selected||'';scope.onchange=()=>{h.selected=scope.value;h.scrollTop=0;renderPanes(true)};page.append(scope);
     }
-    const value=h.selected?historicalValue(past,h.selected):null;
-    if(value==null)page.append(el('p','muted','此版本中不存在该对象。'));
-    else if(typeof value==='string')historicalBody(value,page);
-    else if(typeof value.body==='string'){page.append(el('h3','',value.title||'未命名'));historicalBody(value.body,page)}
+    const host=historyRenderHost(h);page.append(host);
+    if(!host._versionRendered){
+        const value=h.selected?historicalValue(past,h.selected):null;
+        if(value==null)host.append(el('p','muted','此版本中不存在该对象。'));
+        else if(typeof value==='string')historicalBody(value,host);
+        else if(typeof value.body==='string'){host.append(el('h3','',value.title||'未命名'));historicalBody(value.body,host)}
+        host._versionRendered=true;
+    }
     page.append(el('p','small muted','历史文本为只读；外部图片仍使用当前登记的资源。'));
     pane.append(toolbar,page);paneBox.append(pane);pane.scrollTop=h.scrollTop||0;
     pane.addEventListener('scroll',()=>{h.scrollTop=pane.scrollTop},{passive:true});
@@ -1287,13 +1314,14 @@ async function load(force=false){
         for(const p of panes){if(p.id&&!find(p.id))p.id=null;p.edit=false}
         if(firstReadingLoad&&!hadNavState){for(const n of all())if(children(spaceOf(n.id),n.id).length)open.add(n.id)}
         $('treeTab').classList.toggle('active',view==='thesis');$('blockTab').classList.toggle('active',view==='blocks');
+        detachHistoryRender();historyRenderCache.clear();
         paneBox.replaceChildren();
         for(const id of ['treeTab','blockTab','dual','newNode','search'])$(id).disabled=false;
         status('已加载');renderNav();renderPanes();readingReady=true;
         // Migrate a previously stored local position only if the server has none.
         if(!result.readingPosition&&r){readingInteracted=true;rememberPosition();readingInteracted=false}
         try{const draft=await draftAccess(draftKey(),null,true);if(draft?.base&&draft?.local){Object.assign(db,clone(draft.local),{revision:draft.revision});syncBase=draft.base;dirty=true;reindex();renderNav();renderPanes();await reconcile(result,draft.base,draft.local);if(conflict)showSyncConflict();else showToast('已恢复本地未保存草稿。')}}catch(e){console.warn(e);showToast('无法读取本地草稿。')}
-    }catch(e){readingReady=false;db=null;currentWorkspace=null;updateHistoryControls();readingRestored=false;nav.replaceChildren();$('sideTools').replaceChildren();$('workspaceName').textContent='PaperEditer';for(const id of ['treeTab','blockTab','dual','newNode','search'])$(id).disabled=true;status('未打开文件');paneBox.replaceChildren(el('p','empty',e.message));console.error(e)}
+    }catch(e){detachHistoryRender();historyRenderCache.clear();readingReady=false;db=null;currentWorkspace=null;updateHistoryControls();readingRestored=false;nav.replaceChildren();$('sideTools').replaceChildren();$('workspaceName').textContent='PaperEditer';for(const id of ['treeTab','blockTab','dual','newNode','search'])$(id).disabled=true;status('未打开文件');paneBox.replaceChildren(el('p','empty',e.message));console.error(e)}
     finally{syncLoading=false;if(dirty&&!conflict&&!workspaceChanged){clearTimeout(timer);timer=setTimeout(save,100)}}
 }
 function mobileClose(){$('sidebar').classList.remove('open');$('overlay').classList.remove('show')}
@@ -2362,6 +2390,7 @@ function renderPanes(preserveHome=false){
     const keep=preserveHome&&home&&home._readingPane===panes[0]&&home._readingId===panes[0].id&&!panes[0].history;
     const wasSingle=paneBox.children.length===1;
     for(const old of paneBox.children)capturePane(old);
+    detachHistoryRender();
     if(keep){
         while(paneBox.children.length>1)paneBox.lastElementChild.remove();
         home.classList.toggle('activepane',active===0);
