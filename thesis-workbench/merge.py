@@ -1,5 +1,6 @@
 """Three-way document merge, shared by the service and CLI."""
 import collections
+import copy
 import difflib
 import re
 
@@ -69,10 +70,20 @@ def block_label(body):
     text = re.sub(r"^:::[^\n]*$", "", text, flags=re.M)
     # The visual editor limits to 36 UTF-16 units.
     text = re.sub(r"\s+", " ", text).strip()
-    return text.encode("utf-16-le")[:72].decode("utf-16-le", "ignore") or "知识块"
+    return text.encode("utf-16-le")[:72].decode("utf-16-le", "ignore") or "批注"
+
+
+def strip_annotation_titles(state):
+    for n in state["blocks"]:
+        n.pop("title", None)
+    for entry in state.get("trash", []):
+        for n in entry["nodes"]:
+            n.pop("title", None)
+    return state
 
 
 def merge_content(base, local, remote, choices=None):
+    base, local, remote = (strip_annotation_titles(copy.deepcopy(s)) for s in (base, local, remote))
     choices = choices or {}
     if local == remote or base == local:
         return {"state": remote, "conflicts": []}
@@ -107,7 +118,7 @@ def merge_content(base, local, remote, choices=None):
             id = n["id"]
             o, a, b = (m.get(id) for m in (om, lm, rm))
             oc, ac, bc = map(node_content, (o, a, b))
-            prefix, label = space + ":" + id, n.get("title") or id
+            prefix, label = space + ":" + id, (block_label(n["body"]) if space == "blocks" else n.get("title")) or id
             if a is None or b is None:
                 value = node_content(n)
             elif o is None:
@@ -118,19 +129,14 @@ def merge_content(base, local, remote, choices=None):
                 value = bc
             else:
                 value = {}
-                auto_title = space == "blocks" and a["title"] == block_label(a["body"]) and b["title"] == block_label(b["body"])
                 for field in dict.fromkeys([*oc, *ac, *bc]):
                     x, y, z = (m.get(field, MISSING) for m in (oc, ac, bc))
                     if field == "body" and x != y and x != z and y != z:
                         v = merge_body(x, y, z, lambda key, l, r: choose(prefix + ":" + key, label + "：正文对象", l, r))
-                    elif field == "title" and auto_title:
-                        v = y
                     else:
                         v = select(prefix + ":" + field, label + "：" + field, x, y, z)
                     if v is not MISSING:
                         value[field] = v
-                if auto_title:
-                    value["title"] = block_label(value["body"])
             result[space].append(dict(value, parent=n.get("parent") or None, order=i, level=n["level"]))
     lt, rt = base["trash"] != local["trash"], base["trash"] != remote["trash"]
     def intersects(transaction, other):

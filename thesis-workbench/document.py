@@ -17,7 +17,7 @@ from pathlib import Path
 
 from local_runtime import user_dir, ensure_git
 from workspace import Package, json_bytes, replace_bytes, OBJECT
-from merge import merge_content
+from merge import merge_content, block_label, strip_annotation_titles
 from paragraphs import paragraph_index_valid, rebuild, paragraph_value
 
 VERSION = 3
@@ -88,7 +88,7 @@ def split_annotation_locations(doc):
                 body = re.sub(r'wb-id:([^\s"]+)', lambda m: "wb-id:" + ids[m[1]], body)
                 # Nested legacy markers belong to the original annotation; do
                 # not create extra placements by copying its text.
-                current["body"] = REF.sub(lambda m: notes[m[2]]["title"] if m[1] == "embed" and m[2] in notes else "[[" + m[1] + ":" + ids.get(m[2], m[2]) + "]]", body)
+                current["body"] = REF.sub(lambda m: block_label(notes[m[2]]["body"]) if m[1] == "embed" and m[2] in notes else "[[" + m[1] + ":" + ids.get(m[2], m[2]) + "]]", body)
                 doc["blocks"].append(current)
             if place[0] == "text":
                 _, owner, start, end = place
@@ -318,6 +318,7 @@ def create_document(filename, validator, initial=None):
             for key in (*SPACES, "trash", "originalLabels", "importReport", "assets", "sources"):
                 if key in initial:
                     doc[key] = copy.deepcopy(initial[key])
+        strip_annotation_titles(doc)
         split_annotation_locations(doc)
         migrate_current_annotation_ranges(doc)
         register_example_resource(doc)
@@ -340,7 +341,7 @@ def revision(value):
 
 
 def content(doc):
-    return {key: copy.deepcopy(doc[key]) for key in (*SPACES, "trash")}
+    return strip_annotation_titles({key: copy.deepcopy(doc[key]) for key in (*SPACES, "trash")})
 
 
 def reject_encoding_loss(old, new):
@@ -586,7 +587,7 @@ def object_value(doc, object_id):
     for space in SPACES:
         for node in doc[space]:
             if node["id"] == object_id:
-                return {"space": space, "node": copy.deepcopy(node)}
+                return {"space": space, "node": {k: copy.deepcopy(v) for k, v in node.items() if space != "blocks" or k != "title"}}
             for m in OBJECT.finditer(node["body"]):
                 if m[2] == object_id:
                     return {"space": space, "owner": node["id"], "raw": m[0], "kind": m[1]}
@@ -596,7 +597,7 @@ def object_value(doc, object_id):
 def objects(doc):
     for space in SPACES:
         for n in doc[space]:
-            yield {"id": n["id"], "kind": "section" if space == "thesis" else "block", "space": space, "title": n["title"], "parent": n.get("parent"), "body": n["body"]}
+            yield {"id": n["id"], "kind": "section" if space == "thesis" else "block", "space": space, **({"title": n["title"]} if space == "thesis" else {}), "parent": n.get("parent"), "body": n["body"]}
             for m in OBJECT.finditer(n["body"]):
                 yield {"id": m[2], "kind": m[1], "owner": n["id"], "space": space, "body": m[0]}
             for record in doc.get("paragraphs", {}).get(n["id"], []):
@@ -609,7 +610,7 @@ def apply_operations(doc, operations):
     """Atomic batch of ID-based edits. All mutations happen on a private copy."""
     if not isinstance(operations, list) or not operations or len(operations) > 1000:
         raise ValueError("Provide 1–1000 operations")
-    doc = copy.deepcopy(doc)
+    doc = strip_annotation_titles(copy.deepcopy(doc))
     def locate(id):
         for space in SPACES:
             for n in doc[space]:
@@ -655,9 +656,11 @@ def apply_operations(doc, operations):
             if any(x["id"] == id for x in objects(doc)):
                 raise ValueError("Duplicate object ID")
             body = op.get("body", "")
-            n = dict(id=id, title=op.get("title", "" if space == "thesis" else "Knowledge block"),
+            n = dict(id=id,
                      body=body, parent=op.get("parent"), order=len(doc[space]), level=1,
                      file=space + "/" + id + ".md")
+            if space == "thesis":
+                n["title"] = op.get("title", "")
             doc[space].append(n)
             normalize(space)
         elif kind == "resource":
@@ -703,7 +706,7 @@ def apply_operations(doc, operations):
                     n["body"] = n["body"][:m.start()] + replacement + n["body"][m.end():]
                 else:
                     for k in ("title", "body", "annotation", "objectBindings", "freePlacements"):
-                        if k in op:
+                        if k in op and (k != "title" or space == "thesis"):
                             value = copy.deepcopy(op[k])
                             if k == "body" and op.get("preserveAnchors", True):
                                 value = preserve_range_anchors(n["body"], n["body"], value)
@@ -1021,6 +1024,11 @@ class Document:
                 self.replace(self.filename.read_bytes(), doc)
             self.record(doc, "Initial version", "initial")
             original = copy.deepcopy(doc)
+            strip_annotation_titles(doc)
+            if doc != original:
+                self.replace(self.filename.read_bytes(), doc)
+                self.record(doc, "Remove annotation titles", "migration")
+            original = copy.deepcopy(doc)
             migrated = split_annotation_locations(doc)
             if migrate_current_annotation_ranges(doc) or migrated:
                 doc["paragraphs"] = rebuild(original, doc)
@@ -1150,6 +1158,12 @@ class Document:
                     self.replace(raw, doc)
                     raw = self.filename.read_bytes()
                 original = copy.deepcopy(doc)
+                strip_annotation_titles(doc)
+                if doc != original:
+                    self.replace(raw, doc)
+                    raw = self.filename.read_bytes()
+                    self.record(doc, "Remove annotation titles", "migration")
+                original = copy.deepcopy(doc)
                 migrated = split_annotation_locations(doc)
                 if migrate_current_annotation_ranges(doc) or migrated:
                     self.record(original, "Before migrating annotation anchors", "external")
@@ -1194,6 +1208,7 @@ class Document:
             for space in SPACES:
                 for i, n in enumerate(next_doc[space]):
                     n["order"] = i
+            strip_annotation_titles(next_doc)
             next_doc["paragraphs"] = rebuild(doc, next_doc)
             strip_legacy_annotation_ranges(next_doc)
             register_example_resource(next_doc)
@@ -1242,7 +1257,7 @@ class Document:
         with self.transaction(True) as doc:
             if expected != revision(doc):
                 return 409, {"error": "Document revision changed; synchronize before restoring"}
-            past = self.history.item(oid)
+            past = strip_annotation_titles(self.history.item(oid))
             if object_id:
                 old, current = object_value(past, object_id), object_value(doc, object_id)
                 if not old or not current:
@@ -1369,7 +1384,7 @@ class Document:
 
     def history_item(self, oid):
         with self.transaction():
-            return self.history.item(oid)
+            return strip_annotation_titles(self.history.item(oid))
 
     def tag(self, oid=None, name=None, clear=False, expected=None):
         with self.transaction() as doc:
@@ -1419,6 +1434,7 @@ def recover_document(filename, validator, oid=None):
         target = history.item(oid) if oid else head
         check_document(target, validator)
         target.pop("id", None)
+        strip_annotation_titles(target)
         raw = filename.read_bytes() if filename.exists() else None
         if raw is not None:
             try:

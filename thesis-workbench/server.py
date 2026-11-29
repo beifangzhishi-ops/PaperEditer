@@ -4,7 +4,7 @@ from urllib.parse import urlparse, unquote, parse_qs
 import json, hashlib, mimetypes, uuid, os, threading, re, datetime, base64, traceback, contextlib
 from workspace import Package
 from document import Document, content, object_value, create_document, EXAMPLE_IMAGE, REF, validate_annotation_locations, path_status, path_key, registered_history_paths
-from merge import merge_content
+from merge import merge_content, strip_annotation_titles
 from local_runtime import user_dir, service_settings, validate_port_settings, bind_server, write_json, runtime_path, ensure_git, check_profile, FROZEN
 import secrets, hmac
 from document import file_lock
@@ -163,8 +163,8 @@ def example_content():
     start['body']=start['body'].replace('Synthetic color swatches','示例图：可复制整图或子图').replace('\n:::\n\n:::table','\n\n![Second swatch](/assets/'+EXAMPLE_IMAGE+' "wb-id:demo-subfig-2")\n:::\n\n:::table')
     method['title']='示例：交叉引用与批注'
     method['body']+='\n\n普通段落，**粗体**、*斜体*，行内公式 $a^2+b^2=c^2$。\n\n章节 [[ref:demo-start]]，公式 [[eqref:demo-eq]]，图 [[ref:demo-fig]]，子图 [[ref:demo-subfig]]，表 [[ref:demo-table]]，文献 [[cite:example2026]]。\n\n[[embed:demo-independent]]\n'
-    initial['blocks'].append(dict(id='demo-independent',title='独立标签批注示例',parent=None,level=1,number='',file='blocks/demo-independent.md',source='',order=2,body='批注：选中标签或浮窗可以复制、剪切和删除。'))
-    initial['blocks'].append(dict(id='demo-object',title='对象批注示例',parent=None,level=1,number='',file='blocks/demo-object.md',source='',order=3,body='这是公式对象上的批注。',objectBindings=[{'targetId':'demo-eq','floatOffset':{'x':14,'y':8}}]))
+    initial['blocks'].append(dict(id='demo-independent',parent=None,level=1,number='',file='blocks/demo-independent.md',source='',order=2,body='批注：选中标签或浮窗可以复制、剪切和删除。'))
+    initial['blocks'].append(dict(id='demo-object',parent=None,level=1,number='',file='blocks/demo-object.md',source='',order=3,body='这是公式对象上的批注。',objectBindings=[{'targetId':'demo-eq','floatOffset':{'x':14,'y':8}}]))
     return initial
 def create_workspace(filename,blank=False):
     if isinstance(filename,str) and not filename.strip():
@@ -243,6 +243,7 @@ def state():
         for space in ['thesis','blocks']:
             out[space]=[dict(n,body=read(path(n,space))) for n in load(idx(space))]
         out['trash']=load(DATA/'trash.json') if exists(DATA/'trash.json') else []
+        strip_annotation_titles(out)
         out['revision']=sha(json.dumps(out,sort_keys=True,ensure_ascii=False))
         return out
 def check(nodes,space):
@@ -251,7 +252,7 @@ def check(nodes,space):
     for n in nodes:
         if not re.fullmatch(r'[\w:.-]{1,160}',n.get('id','')) or n['id'] in ids:raise ValueError('Duplicate or invalid ID')
         ids.add(n['id'])
-        if not isinstance(n.get('title'),str) or (space!='thesis' and not n['title'].strip()) or len(n['title'])>500:raise ValueError('Invalid title')
+        if space=='thesis' and (not isinstance(n.get('title'),str) or len(n['title'])>500):raise ValueError('Invalid title')
         if not isinstance(n.get('body'),str) or len(n['body'])>3000000:raise ValueError('Invalid body')
         p=path(n,space)
         if p in files:raise ValueError('Duplicate path')
@@ -297,6 +298,7 @@ def save_legacy(payload):
         if old['revision']!=payload.get('revision'):
             return 409,{'error':'其他网页或 Agent 已修改文件。请复制当前草稿，刷新后合并。'}
         trash=payload.get('trash',old['trash'])
+        strip_annotation_titles({**payload,'trash':trash})
         validate_document_state({**payload,'trash':trash})
         validate_annotation_locations(payload)
         for space in ['thesis','blocks']:

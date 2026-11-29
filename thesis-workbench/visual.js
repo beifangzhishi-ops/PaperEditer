@@ -314,7 +314,7 @@ function visualRef(kind,id,allowRefs=true){
         const area=chip.closest('.richText');if(!area)return;
         annotationEdit(()=>{const note=find(id);if(note)clearAnnotationPlacement(note);const root=chip.closest('.visualDocument');if(root?._detachRangeAnnotation)root._detachRangeAnnotation(id);else{chip.remove();area.dispatchEvent(new Event('input',{bubbles:true}))}});
     });}
-    else {const t=resolve(id),note=db.blocks.find(n=>n.id===id);const text=kind==='cite'?'['+id+']':note?note.title:t?(kind==='eqref'?'('+(t.number||t.title)+')':t.number||t.title):'〔未解析：'+id+'〕';chip.textContent=text;if(note||!allowRefs)chip.classList.add('legacyNoteRef');else if(texTarget(t)){chip.title=t.title;context(chip,()=>refMenu(t),()=>resolve(id)||t);chip.addEventListener('click',e=>{e.stopPropagation();jump(id,e.shiftKey)})}}
+    else {const t=resolve(id),note=db.blocks.find(n=>n.id===id);const text=kind==='cite'?'['+id+']':note?blockLabel(note.body):t?(kind==='eqref'?'('+(t.number||t.title)+')':t.number||t.title):'〔未解析：'+id+'〕';chip.textContent=text;if(note||!allowRefs)chip.classList.add('legacyNoteRef');else if(texTarget(t)){chip.title=t.title;context(chip,()=>refMenu(t),()=>resolve(id)||t);chip.addEventListener('click',e=>{e.stopPropagation();jump(id,e.shiftKey)})}}
     return chip
 }
 // Share the inline token grammar between initial rendering and clipboard insertion.
@@ -1340,7 +1340,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         let reloadActive=false;
         for(const n of all()){
             const next=rewrite(n.body);if(next===n.body)continue;
-            n.body=next;if(spaceOf(n.id)==='blocks')n.title=blockLabel(next);
+            n.body=next;
             if(n.id===owner)reloadActive=true
         }
         // Refresh other open copies of affected chapters without replacing the
@@ -1473,7 +1473,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
             card.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('application/x-workbench-part'))e.preventDefault()});
             card.addEventListener('drop',e=>{if(!e.dataTransfer.types.includes('application/x-workbench-part'))return;e.preventDefault();const from=+e.dataTransfer.getData('application/x-workbench-part'),to=parts.indexOf(p);if(from!==to&&parts[from]){const a=parts.splice(from,1)[0];parts.splice(to,0,a);draw();flush()}});
             if(p.kind==='embed'){
-                const n=find(p.ref),chip=visualRef('embed',p.ref);content.append(chip,el('span','small',' '+(n?.title||'批注不存在')));
+                const n=find(p.ref),chip=visualRef('embed',p.ref);content.append(chip,el('span','small',' '+(n?blockLabel(n.body):'批注不存在')));
                 if(n){chip._detachNote=()=>annotationEdit(()=>{clearAnnotationPlacement(n);removePart(p)});extra=noteLabelMenu(chip)}
             }else if(p.kind==='text'){
                 const area=visualRich(p.raw,edit=>{p.raw=richMarkdown(area);flush(edit)},false,!internal);bindRich(area,p);content.append(area)
@@ -1721,20 +1721,20 @@ document.addEventListener('click',e=>{if(e.pointerType!=='touch'||isActionSurfac
 document.addEventListener('selectionchange',()=>{for(const root of document.querySelectorAll('.visualDocument'))root._syncRange?.()});
 document.addEventListener('scroll',()=>{for(const root of document.querySelectorAll('.visualDocument'))root._syncRange?.()},true);
 function editor(n,host,pi,summary=null){
-    const title=el('input','editableTitle');title.value=n.title;title.placeholder='标题';title.setAttribute('aria-label','章节标题');
+    const title=el('input','editableTitle');title.value=n.title||'';title.placeholder='标题';title.setAttribute('aria-label','章节标题');
     setEditorControlMode(title);
     const heading=el(summary?'span':'div','editableHeading');heading.dataset.bindObject=n.id;if(numbers.get(n.id))heading.append(el('span','headingNumber',numbers.get(n.id)));
     function sectionMenu(){return nodeMenu(n)}
     const isBlock=spaceOf(n.id)==='blocks';
     if(!isBlock)heading.append(title);else heading.append(el('div','spacer'));
     heading.append(btn('⋯',e=>menuAt(e,sectionMenu()),'sectionMore'));context(heading,sectionMenu,()=>resolve(n.id),true);
-    const doc=visualDocument(n.body,(s,edit)=>{if(s===n.body)return;checkpoint(edit);n.body=s;if(isBlock)n.title=blockLabel(s);change(false);if(isBlock)renderNav();for(const card of doc.root.querySelectorAll('.visualCard')){const p=card._part;if(p?.id){const label=card.querySelector('.visualNum');if(label)label.textContent=resolve(p.id)?.number||''}}},n.id,pi);
+    const doc=visualDocument(n.body,(s,edit)=>{if(s===n.body)return;checkpoint(edit);n.body=s;change(false);if(isBlock)renderNav();for(const card of doc.root.querySelectorAll('.visualCard')){const p=card._part;if(p?.id){const label=card.querySelector('.visualNum');if(label)label.textContent=resolve(p.id)?.number||''}}},n.id,pi);
     bindCommittedTextInput(title,edit=>{if(!editingEnabled)return;const t=title.value.trim();if(t===n.title)return;checkpoint(edit);n.title=t;change(false);renderNav();if(summary)summary.querySelector('.childCollapsedTitle').textContent=label(n)});
     doc.root._sectionMenu=sectionMenu;
     if(summary){summary.append(heading);title.addEventListener('click',e=>e.stopPropagation());refreshObjectAnnotations(heading)}else host.append(heading);
     host.append(doc.root);refreshObjectAnnotations(host)
 };
-function blockLabel(body){const t=body.replace(/\[\[(?:ref|eqref|embed|endembed|cite):[^\]]+\]\]/g,'').replace(/!\[[^\]]*\]\([^)]*\)/g,'').replace(/^:::[^\n]*$/gm,'').replace(/\s+/g,' ').trim();return t.slice(0,36)||'批注'}
+function blockLabel(body,limit=36){const t=body.replace(/\[\[(?:ref|eqref|embed|endembed|cite):[^\]]+\]\]/g,'').replace(/!\[[^\]]*\]\([^)]*\)/g,'').replace(/^:::[^\n]*$/gm,'').replace(/\s+/g,' ').trim();return t.slice(0,limit)||'批注'}
 function setupNoteResize(d,size,onResize){
     const clamp=(v,min,max)=>Math.round(Math.max(Math.min(min,max),Math.min(v,max)));
     const apply=(w,h)=>{dialog.style.width=clamp(w,220,innerWidth-16)+'px';dialog.style.height=clamp(h,145,innerHeight-16)+'px'};
@@ -1843,14 +1843,14 @@ function openAnnotationNote(n,chip,e,objectBinding=null,freePlacement=null){
     dialog._noteValue=()=>doc.getValue();
     dialog._commitNote=()=>{
         const value=doc.getValue();dialog.close();
-        if(value!==initial){checkpoint();n.body=value;n.title=blockLabel(value);change(false);renderNav()}
+        if(value!==initial){checkpoint();n.body=value;change(false);renderNav()}
     };
     d.append(doc.root);setupNoteResize(d,n.floatSize,size=>{n.floatSize=size;change(false)});
     const handle=d.querySelector('h2');handle.classList.add('noteWindowHandle');handle.setAttribute('aria-label','选中批注浮窗');
     setupNoteLabel(handle,n.id,()=>{doc.root.querySelector('.richText,math-field')?.focus({preventScroll:true})},chip._detachNote?()=>{closeWorkbenchDialog();if(chip.isConnected)chip._detachNote()}:null,true);
     selectNoteLabel(handle);
 }
-function newNode(space,parent=null,body='',title='',onCreated=null,options={}){
+function newNode(space,parent=null,body='',onCreated=null,options={}){
     if(space!=='blocks'&&!requireEditMode())return;
     if(!dialog.open&&panes[active]?.history)return;
     if(space==='blocks'){
@@ -1858,7 +1858,7 @@ function newNode(space,parent=null,body='',title='',onCreated=null,options={}){
         const doc=visualDocument(remapCopiedObjects(body),()=>{},null);
         dialog._commitNote=()=>annotationEdit(()=>{
             const value=remapCopiedObjects(doc.getValue());if(!value.trim()){dialog.close();return}
-            checkpoint();const id='block-'+uid(),n={id,title:blockLabel(value),parent,level:parent?ancestors(find(parent)).length+2:1,number:'',file:'blocks/'+id+'.md',source:'',order:db.blocks.length,body:value};
+            checkpoint();const id='block-'+uid(),n={id,parent,level:parent?ancestors(find(parent)).length+2:1,number:'',file:'blocks/'+id+'.md',source:'',order:db.blocks.length,body:value};
             if(options.binding?.mode==='object')n.objectBindings=[{targetId:options.binding.targetId,floatOffset:{...(dialog._relativeOffset||{x:14,y:8})}}];
             else if(options.binding)n.annotation={owner:options.binding.owner.id,floatOffset:{...(dialog._relativeOffset||{x:14,y:8})}};
             else if(options.freePlacement)n.freePlacements=[{...options.freePlacement,floatOffset:{...(dialog._relativeOffset||{x:14,y:8})}}];
