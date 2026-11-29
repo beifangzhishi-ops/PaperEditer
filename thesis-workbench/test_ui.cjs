@@ -913,6 +913,41 @@ async function run(){
             }
             console.log('PASS: compact historical annotation markers, atomic ID diff, standalone notes, live mirror and read-only history on desktop/mobile');return;
         }
+        if(process.argv.includes('--history-idle-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    await p.evaluate(()=>{
+                        const n=find('demo-method');n.body='Original paragraph.';select(n.id,0);
+                        const past=structuredClone(db);
+                        openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past,null,'diff');
+                        active=0;editingEnabled=true;renderPanes();
+                        window.initialDiff=document.querySelector('.historyPageDiff').firstChild;
+                    });
+                    const area=p.locator('.pane:not(.historicalPane) .richText').first();
+                    await area.fill('Original paragraph. First edit');
+                    await p.waitForTimeout(1200);
+                    await area.fill('Original paragraph. Final edit');
+                    await p.waitForTimeout(1200);
+                    assert(await p.evaluate(()=>document.querySelector('.historyPageDiff').firstChild===window.initialDiff));
+                    assert(!(await p.locator('.historyPageDiff').textContent()).includes('Final edit'));
+                    await p.waitForFunction(()=>document.querySelector('.historyPageDiff').textContent.includes('Final edit')&&historyDiffTimer===null);
+                    await p.waitForFunction(()=>[...(CSS.highlights.get('paper-history-added')||[])].map(r=>r.toString()).join('').includes('Final edit'));
+                    await area.fill('Original paragraph. Pending edit');
+                    await p.evaluate(()=>document.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true})));
+                    await p.waitForTimeout(2400);
+                    assert(!(await p.locator('.historyPageDiff').textContent()).includes('Pending edit'));
+                    await p.evaluate(()=>document.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true})));
+                    await p.waitForFunction(()=>document.querySelector('.historyPageDiff').textContent.includes('Pending edit'));
+                    await area.fill('Original paragraph. Last edit');
+                    await p.evaluate(()=>closeHistoricalVersion());
+                    assert(await p.evaluate(()=>historyDiffTimer===null));
+                    assert.equal(await p.locator('.historyPageDiff').count(),0);
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: idle live diff, mirrored highlight, IME and pane closure on desktop/mobile');return;
+        }
         if(process.argv.includes('--history-mirror-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
@@ -1497,7 +1532,7 @@ async function run(){
             assert((await p.locator('.historyPageDiff').innerText()).includes('Historical child'));
             assert(!(await p.locator('.historyPageDiff').innerText()).includes('Historical body.'));
             await p.evaluate(()=>{find('demo-method').body='Live edited child.';change(false)});
-            assert((await p.locator('.historyPageDiff').innerText()).includes('Live edited child.'));
+            await p.waitForFunction(()=>document.querySelector('.historyPageDiff').innerText.includes('Live edited child.'));
             await p.evaluate(()=>select('demo-start',0));
             await p.getByRole('button',{name:'查看历史版本',exact:true}).click();
             assert.equal(await p.locator('.historyPageDiff').count(),0);

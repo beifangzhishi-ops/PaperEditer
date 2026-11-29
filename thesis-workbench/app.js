@@ -371,7 +371,7 @@ function applySynced(remote,merged,preserveEditor=false){
     Object.assign(db,{revision:remote.revision,originalLabels:remote.originalLabels,importReport:remote.importReport,paragraphs:remote.paragraphs});
     dirty=!syncEqual(local,syncBase);conflict=false;syncConflict=null;syncNeeded=false;version++;
     if(redraw){undoStack=[];redoStack=[];panes.forEach(p=>{if(p.id&&!find(p.id))p.id=null});open=new Set([...open].filter(id=>find(id)));reindex();renderNav();if(preserveEditor){refreshObjectLabels();refreshObjectAnnotations();refreshFreeNotes();refreshAnnotationLists()}else{renderPanes();restoreSyncCaret(caret)}}
-    refreshHistoryDiff();persistDraft();syncStatus();if(dirty){clearTimeout(timer);timer=setTimeout(save,100)}
+    if(redraw&&preserveEditor)refreshHistoryDiff();persistDraft();syncStatus();if(dirty){clearTimeout(timer);timer=setTimeout(save,100)}
 }
 async function mergePlan(base,local,remote,choices={}){
     if(!currentWorkspace?.history||syncEqual(local,remote)||syncEqual(base,local)||syncEqual(base,remote))return mergeSnapshots(base,local,remote,choices);
@@ -838,10 +838,22 @@ function renderHistoryDiff(host,h){
     }
     if(!changes)host.prepend(el('p','muted','当前页面内容一致'));
 }
+// Live comparisons follow a writing pause, not each keystroke or save.
+const HISTORY_DIFF_IDLE_MS=2200;
+let historyDiffTimer=null;
+function cancelHistoryDiffRefresh(){clearTimeout(historyDiffTimer);historyDiffTimer=null}
 function refreshHistoryDiff(){
-    const h=panes[1]?.history,host=paneBox.children[1]?.querySelector('.historyPageDiff');
-    if(h?.mode==='diff'&&host&&!h.comparison)renderHistoryDiff(host,h);
-    if(h?.mode==='diff'&&!h.comparison)scheduleViewportLines();
+    cancelHistoryDiffRefresh();
+    const h=panes[1]?.history,host=paneBox.children[1]?.querySelector('.historyPageDiff'),id=panes[0]?.id;
+    if(h?.mode!=='diff'||!host||h.comparison)return;
+    const run=()=>{
+        if(!host.isConnected||panes[1]?.history!==h||h.mode!=='diff'||h.comparison||panes[0]?.id!==id){cancelHistoryDiffRefresh();return}
+        if(editorComposing){historyDiffTimer=setTimeout(run,HISTORY_DIFF_IDLE_MS);return}
+        historyDiffTimer=null;
+        const pane=host.closest('.pane'),scroll=pane.scrollTop;
+        renderHistoryDiff(host,h);pane.scrollTop=scroll;scheduleViewportLines();
+    };
+    historyDiffTimer=setTimeout(run,HISTORY_DIFF_IDLE_MS);
 }
 // Mirror only the new side of the rendered diff, without inserting markup
 // into editable prose (which would affect selection, clipboard and saving).
@@ -980,7 +992,7 @@ viewportResize.observe(paneBox);
 function scheduleViewportLines(){if(!viewportFrame)viewportFrame=requestAnimationFrame(updateViewportLines)}
 function updateViewportLines(){
     viewportFrame=0;
-    mirrorHistoryAdditions();
+    if(historyDiffTimer===null)mirrorHistoryAdditions();
     const pages=[...paneBox.querySelectorAll(':scope > .pane > .page')];
     for(const p of viewportObservedPages)if(!pages.includes(p)){viewportResize.unobserve(p);viewportObservedPages.delete(p)}
     for(const p of pages)if(!viewportObservedPages.has(p)){viewportResize.observe(p);viewportObservedPages.add(p)}
@@ -1017,6 +1029,7 @@ function updateViewportLines(){
         }
         for(const page of pages){
             if(!page.parentElement.classList.contains('historicalPane')||!page.getClientRects().length)continue;
+            if(liveComparison&&historyDiffTimer!==null)continue;
             const history=page.parentElement._readingPane?.history;
             const compareLive=history?.mode==='diff'&&!history.comparison;
             // Batch only the genuinely mixed prose baselines. Unchanged and
@@ -1068,6 +1081,7 @@ function updateViewportLines(){
             }
         }
         for(const page of pages){
+            if(liveComparison&&historyDiffTimer!==null&&page.parentElement.classList.contains('historicalPane'))continue;
             const gutter=el('div','viewportLineGutter');gutter.setAttribute('aria-hidden','true');
             const top=page.getBoundingClientRect().top;
             for(const entry of labels.get(page)){
@@ -2328,6 +2342,7 @@ function renderChild(n,host,pi){
 }
 function renderPanes(){
     if(!db)return;
+    cancelHistoryDiffRefresh();
     for(const old of paneBox.children)capturePane(old);
     paneBox.replaceChildren();
     panes.forEach((p,pi)=>{
@@ -2910,7 +2925,7 @@ setInterval(()=>{if(!document.hidden)syncShortcuts()},1500);
 document.addEventListener('focusout',()=>setTimeout(()=>syncNow(),0),true);
 for(const type of ['beforeinput','input','keydown'])document.addEventListener(type,e=>{if(e.target.closest?.('.richText,.editableTitle,math-field,textarea'))lastEditorInput=Date.now()},true);
 document.addEventListener('compositionstart',()=>{editorComposing=true},true);
-document.addEventListener('compositionend',()=>{editorComposing=false;lastEditorInput=Date.now();if(syncNeeded)scheduleSyncRetry()},true);
+document.addEventListener('compositionend',()=>{editorComposing=false;lastEditorInput=Date.now();if(historyDiffTimer!==null)refreshHistoryDiff();if(syncNeeded)scheduleSyncRetry()},true);
 document.addEventListener('pointerdown',e=>{if(e.target.closest?.('.visualDocument,.editableTitle'))editorPointer=true},true);
 for(const type of ['pointerup','pointercancel'])window.addEventListener(type,()=>{editorPointer=false;if(syncNeeded)scheduleSyncRetry()},true);
 window.addEventListener('blur',()=>{editorPointer=false;editorComposing=false});
