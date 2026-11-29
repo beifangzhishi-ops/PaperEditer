@@ -888,7 +888,7 @@ function renderHistoryDiff(host,h){
         const before=new Map(oldList.map(n=>[n.id,n])),after=new Map(newList.map(n=>[n.id,n]));
         for(const key of new Set([...after.keys(),...before.keys()])){
             const a=before.get(key),b=after.get(key),section=el('section','historyDiffSection'),title=el('h3','historyDiffHeading');
-            section._viewportOwner=key;section._diffTitle=b?.title||'';
+            section._viewportOwner=key;section._viewportNote=notes;section._diffTitle=b?.title||'';
             if(!notes){let depth=0,parent=(b||a).parent;const seen=new Set();while(parent&&parent!==id&&!seen.has(parent)){seen.add(parent);parent=(after.get(parent)||before.get(parent))?.parent;depth++}section.style.marginInlineStart=Math.min(3,key===id?0:depth+1)*10+'px'}
             if(!a||!b){title.textContent=(b||a).title||'未命名';section.classList.add(a?'historyRemoved':'historyAdded');section.append(title);historyDiffBody(a?.body||'',b?.body||'',section);changes=true}
             else{
@@ -1020,7 +1020,7 @@ function mirrorHistoryAdditions(){
     if(ranges.length&&registry&&window.Highlight){const highlight=new Highlight(...ranges);highlight.priority=-2;registry.set('paper-history-added',highlight)}
 }
 // View-only line coordinates. Count rendered prose rows and one row per
-// atomic object, independently for each section. No document IDs or line
+// atomic object, continuously within each displayed page. No document IDs or line
 // positions are written back. Diff projects current-version row starts onto
 // its rendered text, skipping removed runs (which may change its wrapping).
 function viewportTextLayout(root,measure=true){
@@ -1094,7 +1094,7 @@ function updateViewportLines(){
     const pages=[...paneBox.querySelectorAll(':scope > .pane > .page')];
     for(const p of viewportObservedPages)if(!pages.includes(p)){viewportResize.unobserve(p);viewportObservedPages.delete(p)}
     for(const p of pages)if(!viewportObservedPages.has(p)){viewportResize.observe(p);viewportObservedPages.add(p)}
-    const live=new Map(),labels=new Map(),hidden=[];
+    const live=new Map(),labels=new Map(),hidden=[];let liveEnd=1;
     const liveComparison=panes[1]?.history?.mode==='diff'&&!panes[1].history.comparison;
     function label(page,section,owner,index,y,value){
         const list=labels.get(page),x=Math.max(0,section.getBoundingClientRect().left-page.getBoundingClientRect().left-32);
@@ -1112,9 +1112,10 @@ function updateViewportLines(){
         }
         for(const page of pages){
             if(page.parentElement.classList.contains('historicalPane'))continue;
+            let line=1;
             for(const doc of page.querySelectorAll('.visualDocument')){
-                if(!doc.getClientRects().length)continue;
-                let line=1;const parts=[];
+                if(!doc.getClientRects().length||doc.closest('details.child:not([open])'))continue;
+                const parts=[];
                 for(const [index,card] of [...doc.querySelector(':scope > .visualBody').children].entries()){
                     const part=card._part;if(!part)continue;
                     const area=part.kind==='text'?card.querySelector('.richText'):card;
@@ -1124,6 +1125,7 @@ function updateViewportLines(){
                 }
                 if(page.parentElement===paneBox.firstElementChild)live.set(doc._owner,parts)
             }
+            if(page.parentElement===paneBox.firstElementChild)liveEnd=line;
         }
         for(const page of pages){
             if(!page.parentElement.classList.contains('historicalPane')||!page.getClientRects().length)continue;
@@ -1136,8 +1138,9 @@ function updateViewportLines(){
             for(const group of page.querySelectorAll('.viewportDiffPart')){
                 const part=group._viewportPart,index=group._viewportIndex;
                 if(index<0||part.kind!=='text')continue;
-                const source=compareLive?live.get(group.parentElement._viewportOwner)?.[index]:null;
-                if(source?.part.raw===part.raw)continue;
+                // Current-page prose uses the live layout; folded sections
+                // have no current-page coordinates to measure or project.
+                if(compareLive&&!group.parentElement._viewportNote)continue;
                 const current=[...group.children].find(n=>!n.classList.contains('historyRemoved'));
                 if(!current?.querySelector('.historyRemoved'))continue;
                 const width=current.getBoundingClientRect().width;
@@ -1153,16 +1156,18 @@ function updateViewportLines(){
                 group._viewportBaseline={key,text:layout.text,rows:layout.rows.map(({offset,fragment})=>({offset,fragment}))};
             }
             for(const {probe} of probes)probe.remove();
+            // Appended note diffs continue after the live page's last line.
+            // Historical comparisons instead number their own newer page.
+            let line=compareLive?liveEnd:1;
             for(const section of page.querySelectorAll('.historyDiffSection,.viewportHistorySection')){
-                // Historical comparisons have their own newer-version line
-                // coordinates, even if individual parts match the live page.
-                let line=1;const owner=section._viewportOwner,source=compareLive?live.get(owner):null;
+                const owner=section._viewportOwner,fromLive=compareLive&&!section._viewportNote,source=fromLive?live.get(owner):null;
                 for(const group of section.querySelectorAll(':scope > .viewportDiffPart')){
                     const index=group._viewportIndex,part=group._viewportPart;
                     if(index<0){label(page,section,owner,index,viewportObjectY(group),'–');continue}
                     const current=[...group.children].find(n=>!n.classList.contains('historyRemoved'))||group;
                     let baseline=source?.[index];
                     if(baseline?.part.raw!==part.raw)baseline=null;
+                    if(fromLive&&!baseline)continue;
                     if(!baseline&&!group._viewportBaseline){
                         // Direct coordinates avoid offset projection and a
                         // different-font/width probe for unmodified content.
@@ -1173,8 +1178,9 @@ function updateViewportLines(){
                     if(!baseline)baseline={layout:group._viewportBaseline,start:line};
                     const target=part.kind==='text'?viewportTextLayout(group,false):viewportPartLayout(part,current);
                     const map=viewportOffsetMap(baseline.layout.text,target.text);
-                    line=baseline.start;
-                    for(const row of baseline.layout.rows)label(page,section,owner,index,target.yAt(map(row.offset),row.fragment),line++);
+                    let number=baseline.start;
+                    for(const row of baseline.layout.rows)label(page,section,owner,index,target.yAt(map(row.offset),row.fragment),number++);
+                    if(!fromLive)line=number;
                 }
             }
         }

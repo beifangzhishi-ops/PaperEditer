@@ -1151,6 +1151,53 @@ async function run(){
             }
             console.log('PASS: historical CJK wrapping, unchanged/added visual rows, inline math diff and cached mixed baseline on desktop/mobile');return;
         }
+        if(process.argv.includes('--page-lines-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    await p.evaluate(()=>{
+                        const root=find('demo-start'),child=find('demo-method');
+                        root.body='First paragraph.\n\nSecond paragraph.';child.body='Child paragraph.';
+                        db.thesis.push({...child,id:'demo-sibling',title:'Sibling',body:'Sibling paragraph.',order:child.order+1});
+                        select(root.id,0);
+                        const past=structuredClone(db);past.thesis.find(n=>n.id===root.id).body='Removed paragraph.\n\nFirst paragraph.\n\nSecond paragraph.';
+                        openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past,null,'diff');
+                    });
+                    const read=()=>p.evaluate(()=>{
+                        updateViewportLines();
+                        return [...document.querySelectorAll('#panes > .pane')].map(pane=>{
+                            const result={};
+                            for(const n of pane.querySelectorAll('.viewportLineNumber')){
+                                (result[n.dataset.viewportOwner]??=[]).push(...n.dataset.viewportLine.split(',').filter(x=>x!=='–').map(Number));
+                            }
+                            return result;
+                        });
+                    });
+                    const body=(page)=>['demo-start','demo-method','demo-sibling'].flatMap(id=>page[id]||[]);
+                    let [left,right]=await read();
+                    assert.deepEqual(body(left),[1,2,3,4]);assert.deepEqual(body(right),body(left));
+                    const notes=Object.entries(right).filter(([id])=>!['demo-start','demo-method','demo-sibling'].includes(id)).flatMap(([,v])=>v);
+                    assert(notes.length>0);assert.deepEqual(notes,Array.from({length:notes.length},(_,i)=>i+5));
+                    assert(await p.locator('.historicalPane .viewportLineNumber[data-viewport-line="–"]').count()>0);
+                    await p.evaluate(()=>{document.querySelector('details.child[data-section-id="demo-method"]').open=false});
+                    [left,right]=await read();assert.deepEqual(body(left),[1,2,3]);assert.deepEqual(body(right),body(left));
+                    assert.deepEqual(left['demo-sibling'],[3]);assert.deepEqual(right['demo-sibling'],[3]);assert(!right['demo-method']?.length);
+                    await p.evaluate(()=>{document.querySelector('details.child[data-section-id="demo-method"]').open=true});
+                    [left,right]=await read();assert.deepEqual(body(left),[1,2,3,4]);assert.deepEqual(body(right),body(left));
+                    await p.evaluate(()=>{
+                        const selected=structuredClone(db),base=structuredClone(db);
+                        base.thesis.find(n=>n.id==='demo-start').body='Old paragraph.';
+                        find('demo-start').body='Live paragraph.\n\nAnother live paragraph.\n\nThird live paragraph.';
+                        openHistoricalVersion({id:'b'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},selected,null,'diff',{entry:null,doc:base});
+                    });
+                    [,right]=await read();assert.deepEqual(body(right),[1,2,3,4]);
+                    await p.evaluate(()=>{closeHistoricalVersion();select('demo-method',0)});
+                    [left]=await read();assert.deepEqual(left['demo-method'],[1]);
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: continuous page lines, folded sections, live diff projection, appended notes and independent historical page on desktop/mobile');return;
+        }
         if(process.argv.includes('--viewport-lines-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);

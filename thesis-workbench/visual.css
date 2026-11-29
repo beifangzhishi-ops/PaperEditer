@@ -139,7 +139,7 @@
 .historyPageDiff .historicalMarkdown{overflow-x:auto}
 .historyPageDiff .historicalMath{overflow-x:auto}
 .historyPageDiff .historyRemoved img{opacity:.55}
-/* Screen-only chapter line gutter, independent of the editable DOM. */
+/* Screen-only page line gutter, independent of the editable DOM. */
 #panes{position:relative}
 #layout{position:relative}
 .layoutSplitHandle{position:absolute;top:0;bottom:0;width:10px;transform:translateX(-50%);z-index:7;cursor:col-resize;touch-action:none;outline:none}
