@@ -271,7 +271,7 @@ body.fullscreenHeaderHidden header{display:none}
 
 .annotationEnd{display:none!important}
 .visualCard.annotationMathHighlight{background:var(--pe-note-bg,#fff0b3)}
-.visualCard.annotationMathSelected{background:var(--pe-active,#c8e2fa)}
+.visualCard:is(.annotationMathSelected,.rangeAnnotationMathSelected){background:var(--pe-active,#c8e2fa)}
 
 .historicalAnnotationEnd{display:none!important}
 ::highlight(paper-history-annotation){text-decoration:underline;text-decoration-color:var(--pe-note-line,#d5a536);text-decoration-thickness:2px}

@@ -2079,6 +2079,27 @@ async function run(){
             }
             console.log('PASS: visible plain/structured paste preserves scroll; offscreen paste centers the insertion end on desktop and mobile');return
         }
+        if(process.argv.includes('--annotation-figure-highlight-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                const raw='Before [[embed:demo-note]]Alpha\n\n:::figure anchor-fig\nCaption\n\n![Demo](/assets/demo.png "wb-id:anchor-sub wb-width:50")\n:::\n\nGamma[[endembed:demo-note]] after';
+                await p.evaluate(raw=>{clearAnnotationPlacement(find('demo-free'));clearAnnotationPlacement(find('demo-note'));find('demo-start').body=raw;reindex();select('demo-start')},raw);
+                const card=p.locator('.pane .part-figure'),img=card.locator('img');
+                await p.waitForFunction(()=>textAnnotationRanges.length===3&&document.querySelector('.part-figure img')?.naturalWidth>0);
+                const textOnly=key=>p.evaluate(key=>{const ranges=[...(CSS.highlights.get(key)||[])];return ranges.length===2&&ranges.every(r=>!r.intersectsNode(document.querySelector('.part-figure img')))},key);
+                assert.equal(await textOnly('paper-annotation'),true,'annotation text paint must exclude the image');
+                assert.equal(await card.evaluate(c=>getComputedStyle(c).backgroundColor),'rgb(255, 240, 179)');
+                await p.evaluate(()=>selectNoteLabel(document.querySelector('.pane .inlineAnnotation[data-note-id="demo-note"]')));
+                assert.equal(await textOnly('paper-annotation-selected'),true);
+                assert.equal(await card.evaluate(c=>getComputedStyle(c).backgroundColor),'rgb(200, 226, 250)');
+                await p.evaluate(()=>clearNoteLabel());
+                await p.evaluate(()=>{find('demo-start').body=find('demo-start').body.replace('[[embed:demo-note]]','').replace('[[endembed:demo-note]]','');renderPanes()});
+                await p.waitForFunction(()=>!document.querySelector('.part-figure.annotationMathHighlight')&&!CSS.highlights.get('paper-annotation')?.size);
+                assert(await img.evaluate(i=>i.complete&&i.naturalWidth>0));
+                assert.deepEqual(errors,[]);await context.close();
+            }
+            console.log('PASS: annotated images stay outside text paint on desktop and mobile');return
+        }
         if(process.argv.includes('--annotation-anchor-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);

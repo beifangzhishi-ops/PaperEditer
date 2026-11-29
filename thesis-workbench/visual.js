@@ -215,7 +215,7 @@ function syncNoteSelection(){
         chip.setAttribute('aria-pressed',String(selected));
     }
     if(globalThis.CSS?.highlights&&typeof Highlight!=='undefined'){
-        const ranges=textAnnotationRanges.filter(x=>x.chip.isConnected&&x.chip.dataset.noteId===selectedNoteId).map(x=>x.range);
+        const ranges=textAnnotationRanges.filter(x=>x.chip.isConnected&&x.chip.dataset.noteId===selectedNoteId&&x.card._part.kind==='text').map(x=>x.range);
         if(ranges.length){const h=new Highlight(...ranges);h.priority=1;CSS.highlights.set('paper-annotation-selected',h)}
         else CSS.highlights.delete('paper-annotation-selected');
     }
@@ -626,7 +626,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         const ids=new Set(cross?selectedRangeNotes(cross).map(x=>x.note.id):[]);
         if(cross){highlightedNotes=[...(root.closest('.page')||root).querySelectorAll(noteLabelSelector)].filter(chip=>ids.has(chip.dataset.noteId));for(const chip of highlightedNotes)chip.classList.add('rangeNoteSelected')}
         if(cross)for(const {chip,math} of textAnnotationRanges)if(body.contains(chip)&&ids.has(chip.dataset.noteId))for(const atom of math||[]){atom.classList.add('rangeAnnotationMathSelected');highlightedNotes.push(atom)}
-        if(cross&&window.CSS?.highlights&&window.Highlight){CSS.highlights.set('paper-range',new Highlight(...pieces.map(x=>x.local).filter(Boolean)));const h=new Highlight(...textAnnotationRanges.filter(x=>body.contains(x.chip)&&ids.has(x.chip.dataset.noteId)).map(x=>x.range));h.priority=1;CSS.highlights.set('paper-range-annotation',h);ownsHighlight=true}else clearHighlight();
+        if(cross&&window.CSS?.highlights&&window.Highlight){CSS.highlights.set('paper-range',new Highlight(...pieces.map(x=>x.local).filter(Boolean)));const h=new Highlight(...textAnnotationRanges.filter(x=>body.contains(x.chip)&&ids.has(x.chip.dataset.noteId)&&x.card._part.kind==='text').map(x=>x.range));h.priority=1;CSS.highlights.set('paper-range-annotation',h);ownsHighlight=true}else clearHighlight();
         if(!cross||!window.CSS?.highlights||!window.Highlight||!matchMedia('(pointer:coarse)').matches||!r||r.collapsed||!pieces.length){for(const h of handles)h.hidden=true;return}
         for(let i=0;i<2;i++){
             const piece=i?pieces.at(-1):pieces[0],rr=piece.local?.cloneRange();if(rr)rr.collapse(!i);
@@ -1590,7 +1590,10 @@ function refreshTextAnnotations(){
                     if(area){range.selectNodeContents(area);if(i===first)range.setStartAfter(chip);if(i===last)range.setEndBefore(end)}
                     else{if(i===first||i===last)continue;range.selectNode(card)}
                     if(range.collapsed||area&&!range.toString().trim()&&!mathAtomsInRange(range,area).length)continue;
-                    ranges.push(range);textAnnotationRanges.push({chip,range,card,math:area?mathAtomsInRange(range,area):[card]})
+                    // Keep atomic objects in the logical range, but paint their card
+                    // background instead of a text highlight over replaced elements.
+                    if(area)ranges.push(range);
+                    textAnnotationRanges.push({chip,range,card,math:area?mathAtomsInRange(range,area):[card]})
                 }
             }
         }
