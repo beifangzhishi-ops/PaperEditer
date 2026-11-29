@@ -790,7 +790,9 @@ function historyPageNotes(doc,nodes){
 function renderHistoryDiff(host,h){
     const id=panes[0]?.id,oldDoc=h.comparison?h.comparison.doc:h.past,newDoc=h.comparison?h.past:db;
     const oldNodes=historyPageNodes(oldDoc,id),newNodes=historyPageNodes(newDoc,id);
-    const oldNotes=historyPageNotes(oldDoc,oldNodes),newNotes=historyPageNotes(newDoc,newNodes);
+    // A note moved into/out of this page still refers to the same note ID.
+    const noteIds=new Set([...historyPageNotes(oldDoc,oldNodes),...historyPageNotes(newDoc,newNodes)].map(n=>n.id));
+    const oldNotes=oldDoc.blocks.filter(n=>noteIds.has(n.id)),newNotes=newDoc.blocks.filter(n=>noteIds.has(n.id));
     const signature=JSON.stringify([id,oldNodes,newNodes,oldNotes,newNotes]);
     if(host._diffSignature===signature)return;
     host._diffSignature=signature;host.replaceChildren();
@@ -798,6 +800,7 @@ function renderHistoryDiff(host,h){
     const basis=h.comparison?(h.comparison.entry?.id.slice(0,8)||'初始空版本')+' → '+h.entry.id.slice(0,8)+' · 行号以选中版本为准':'历史版本 → 当前版本 · 行号以当前版本为准';
     host.append(el('p','small','当前首页：'+(newNodes[0]?.title||oldNodes[0]?.title||id)+' · '+basis));
     let changes=false;
+    const noteSections=new Map();
     function sections(oldList,newList,notes=false){
         const before=new Map(oldList.map(n=>[n.id,n])),after=new Map(newList.map(n=>[n.id,n]));
         for(const key of new Set([...after.keys(),...before.keys()])){
@@ -811,10 +814,28 @@ function renderHistoryDiff(host,h){
                 if(notes&&!syncEqual([a.objectBindings,a.freePlacements],[b.objectBindings,b.freePlacements])){section.append(el('p','small historyAdded','批注位置已修改'));changes=true}
             }
             host.append(section);
+            if(notes)noteSections.set(key,section);
         }
     }
     sections(oldNodes,newNodes);
     if(oldNotes.length||newNotes.length){host.append(el('h3','historyDiffHeading','本页批注'));sections(oldNotes,newNotes,true)}
+    // Connect the compact marker to the rendered diff of the same note,
+    // including a note whose text changed while its placement stayed put.
+    for(const marker of host.querySelectorAll('.historicalAnnotation')){
+        const section=noteSections.get(marker.dataset.noteId);if(!section)continue;
+        const modified=section.matches('.historyAdded,.historyRemoved')||!!section.querySelector('.historyAdded,.historyRemoved');
+        marker.classList.toggle('historicalAnnotationChanged',modified);
+        marker.title=modified?'查看批注差异（有修改）':'查看批注差异';
+        marker.setAttribute('aria-label',marker.title);marker.setAttribute('role','button');marker.tabIndex=0;
+        const open=()=>{
+            const d=showDialog('批注差异'),preview=el('div','historyPreview historyPageDiff');
+            const copy=section.cloneNode(true);
+            for(const nested of copy.querySelectorAll('.historicalAnnotation')){nested.removeAttribute('role');nested.removeAttribute('tabindex');nested.title='批注';nested.setAttribute('aria-label','批注')}
+            if(!modified)preview.append(el('p','small muted','批注内容无变化'));
+            preview.append(copy);d.append(preview);
+        };
+        marker.onclick=open;marker.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();open()}};
+    }
     if(!changes)host.prepend(el('p','muted','当前页面内容一致'));
 }
 function refreshHistoryDiff(){

@@ -876,8 +876,9 @@ async function run(){
                 try{
                     const owner='demo-method',old='Alpha stable [[embed:demo-note]] words.\n\nUnchanged [[embed:stable-note]] text.\n\n[[embed:standalone-old]]',next='Alpha stable [[embed:demo-free]] words.\n\nUnchanged [[embed:stable-note]] text.\n\n[[embed:standalone-new]]';
                     await p.evaluate(({owner,old,next})=>{
-                        find(owner).body=next;select(owner,0);
-                        const past=structuredClone(db);past.thesis.find(n=>n.id===owner).body=old;
+                        db.blocks.push({id:'stable-note',title:'Stable note',body:'Keep fresh wording here.',parent:null,level:1,order:db.blocks.length});
+                        find(owner).body=next;reindex();select(owner,0);
+                        const past=structuredClone(db);past.thesis.find(n=>n.id===owner).body=old;past.blocks.find(n=>n.id==='stable-note').body='Keep old wording here.';
                         openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past,null,'diff');
                     },{owner,old,next});
                     const section=p.locator('.historyDiffSection').first(),markers=section.locator('.historicalAnnotation');
@@ -888,6 +889,18 @@ async function run(){
                     assert.equal(await section.locator('.historyAdded .historicalAnnotation[data-note-id="standalone-new"]').count(),1);
                     assert.equal(await section.locator('.historyRemoved .historicalAnnotation[data-note-id="standalone-old"]').count(),1);
                     assert.equal(await section.locator('.historicalAnnotation[data-note-id="stable-note"]').evaluate(n=>!!n.closest('.historyAdded,.historyRemoved')),false);
+                    const stable=section.locator('.historicalAnnotation[data-note-id="stable-note"]');
+                    assert.equal(await stable.evaluate(n=>n.classList.contains('historicalAnnotationChanged')),true);
+                    await stable.click();
+                    const preview=p.locator('#dialog .historyPageDiff');
+                    assert.match(await preview.locator('.historyAdded').innerText(),/fresh/);
+                    assert.match(await preview.locator('.historyRemoved').innerText(),/old/);
+                    assert.equal(await preview.locator('[contenteditable=true],math-field').count(),0);
+                    await p.evaluate(()=>dialog.close());
+                    const removedNote=section.locator('.historicalAnnotation[data-note-id="demo-note"]');
+                    await removedNote.click();
+                    assert.equal(await preview.locator('.historyDiffSection.historyRemoved').count(),0);
+                    await p.evaluate(()=>dialog.close());
                     assert.doesNotMatch(await section.innerText(),/demo-note|demo-free|stable-note|standalone-/);
                     assert.equal(await markers.first().evaluate(n=>getComputedStyle(n).verticalAlign),'super');
                     await p.waitForFunction(()=>document.querySelector('.pane:not(.historicalPane) .inlineAnnotation.historyLiveAdded[data-token="[[embed:demo-free]]"]'));
