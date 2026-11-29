@@ -2546,7 +2546,13 @@ function renderAnnotationList(host){
     host.replaceChildren(actions);
     const list=el('div','annotationList');
     for(const n of db.blocks.filter(n=>(n.title+' '+n.body).toLowerCase().includes(search.trim().toLowerCase()))){
-        const row=el('article','blockcard annotationRow');row.dataset.noteId=n.id;
+        const row=el('article','blockcard annotationRow');row.dataset.noteId=n.id;row.tabIndex=0;
+        row.addEventListener('click',e=>{if(!e.target.closest('button'))row.focus({preventScroll:true})});
+        row.addEventListener('keydown',e=>{
+            if(e.key!=='Delete'||e.defaultPrevented||e.isComposing||e.keyCode===229||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey)return;
+            e.preventDefault();e.stopPropagation();
+            if(editingEnabled&&!e.repeat)deleteNode(find(n.id))
+        });
         const title=btn(n.title,()=>select(n.id),'annotationTitle');
         row.append(title,el('div','small',n.body.replace(/:::[^\n]*/g,'').slice(0,180)||'空白批注'));
         const loc=el('div','annotationLocationRow');renderAnnotationLocation(loc,n,index);loc.append(btn('删除',()=>deleteNode(n),'annotationDelete'));loc.lastChild.disabled=!editingEnabled;row.append(loc);

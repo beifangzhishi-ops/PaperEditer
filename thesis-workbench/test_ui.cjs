@@ -684,6 +684,33 @@ async function checkAnnotationSelection(browser,mobile){
     await p.evaluate(()=>setView('blocks'));assert.equal(await p.locator('.pane h1').innerText(),'批注一览');assert.equal(await p.locator('.graph,.blockNetwork').count(),0);
     assert.equal(await p.evaluate(()=>db.trash.length),3);assert.deepEqual(errors,[]);await context.close();
 }
+async function checkAnnotationListDelete(p){
+    await p.locator('#blockTab').click();
+    const row=id=>p.locator('.annotationRow[data-note-id="'+id+'"]');
+    await row('demo-note').locator('.small').click();
+    assert.equal(await row('demo-note').evaluate(e=>document.activeElement===e),true);
+    await p.evaluate(()=>toggleEditMode());
+    await row('demo-note').locator('.small').click();
+    await p.keyboard.press('Delete');
+    assert.equal(await p.evaluate(()=>db.blocks.length===2&&!db.trash.length),true);
+    await p.evaluate(()=>toggleEditMode());
+    await row('demo-note').locator('.small').click();
+    await p.keyboard.press('Delete');
+    await p.waitForFunction(()=>!find('demo-note')&&db.trash.length===1);
+    assert.equal(await p.evaluate(()=>find('demo-start').body.includes('[[embed:demo-note]]')),false);
+    await p.keyboard.press('Delete');
+    assert.equal(await row('demo-free').count(),1);
+    await p.evaluate(()=>undo(false));
+    await p.waitForFunction(()=>find('demo-note')&&!db.trash.length&&find('demo-start').body.includes('[[embed:demo-note]]'));
+    await row('demo-free').focus();
+    await p.keyboard.press('Delete');
+    await p.waitForFunction(()=>!find('demo-free')&&db.trash.length===1);
+    await p.locator('#search').focus();
+    await p.keyboard.press('Delete');
+    assert.equal(await row('demo-note').count(),1);
+    await p.evaluate(()=>undo(false));
+    await p.waitForFunction(()=>db.blocks.length===2&&!db.trash.length);
+}
 async function checkGroupedUndo(browser,mobile){
     const {p,context,errors}=await fixture(browser,mobile);
     await p.evaluate(()=>{find('demo-start').body='Alpha\n\nBeta\n';select('demo-start',0);if(!editingEnabled)toggleEditMode();undoStack=[];redoStack=[]});
@@ -2338,6 +2365,7 @@ async function run(){
             console.log('PASS: one child heading, collapse/rename, context insertion, no inline plus controls (desktop/mobile)');return
         }
         if(process.argv.includes('--trash-refs-only')){await checkTrashReferences(p);assert.deepEqual(errors,[]);await context.close();console.log('PASS: trash cross-reference cleanup and restore');return}
+        if(process.argv.includes('--annotation-list-delete-only')){await checkAnnotationListDelete(p);assert.deepEqual(errors,[]);await context.close();console.log('PASS: annotation list Delete, read mode, undo and focus isolation');return}
         if(process.argv.includes('--network-only')){await checkNetwork(p);assert.deepEqual(errors,[]);await context.close();console.log('PASS: block menu, relation network, note jumps and highlight');return}
         if(!process.argv.includes('--fullscreen-only')){
         const area=p.locator('.pane .part-text .richText').first();
