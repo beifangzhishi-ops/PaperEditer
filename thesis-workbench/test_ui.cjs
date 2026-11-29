@@ -649,7 +649,7 @@ async function checkIndependentHomeLayout(browser,mobile){
     assert.equal(await p.locator('#panes > .pane').count(),1);
     await p.locator('#treeTab').click();
     assert.deepEqual(await p.evaluate(()=>[active,...panes.map(x=>x.id)]),[1,'demo-start','demo-method']);
-    await p.evaluate(([entry,past])=>openHistoricalVersion(entry,past,null,'diff'),[entry,past]);
+    await p.evaluate(([entry,past])=>openHistoricalVersion(entry,past),[entry,past]);
     await p.locator('#blockTab').click();
     assert.equal(await p.locator('#panes > .pane').count(),1);
     assert.equal(await p.locator('.historicalPane').count(),0);
@@ -1117,7 +1117,7 @@ async function run(){
                         past.thesis.find(x=>x.id===owner).body='Historical text $x^2$.';
                         base.thesis.find(x=>x.id===owner).body='Older text.';
                         const entry=i=>({id:i.toString(16).padStart(40,'0'),time:'2026-11-26T10:00:00Z',message:'Test'});
-                        const compare=(i,previous=null)=>openHistoricalVersion(entry(i),past,null,'diff',previous);
+                        const compare=(i,previous=null)=>openHistoricalVersion(entry(i),past,previous);
                         const diff=()=>document.querySelector('.historyPageDiff');
                         compare(1);const live=diff(),first=live.firstChild,key=historyRenderKey(panes[1].history);
                         closeHistoricalVersion();
@@ -1128,26 +1128,22 @@ async function run(){
                         closeHistoricalVersion();n.body='Changed while closed';compare(1);
                         const reopened=diff()===live&&live.textContent.includes('while closed')&&historyRenderCache.size===1;
                         compare(1,{entry:entry(2),doc:base});const historical=diff(),historicalFirst=historical.firstChild;
-                        panes[1].history.mode='version';renderPanes(true);
-                        const version=document.querySelector('.historyVersionBody'),versionFirst=version.firstChild;
-                        panes[1].history.mode='diff';renderPanes(true);
+                        closeHistoricalVersion();compare(1,{entry:entry(2),doc:base});
                         const pairReused=diff()===historical&&historical.firstChild===historicalFirst&&historical!==live;
-                        panes[1].history.mode='version';renderPanes(true);
-                        const versionReused=document.querySelector('.historyVersionBody')===version&&version.firstChild===versionFirst;
                         compare(1);
-                        for(let i=3;i<=10;i++)compare(i);
+                        for(let i=3;i<=11;i++)compare(i);
                         const lru=historyRenderCache.size===10&&historyRenderCache.get(key)===live&&![...historyRenderCache.values()].includes(historical);
                         const countBefore=historyRenderCache.size;
                         compare(1,{entry:entry(2),doc:base});
                         const evicted=diff()!==historical&&historyRenderCache.size===countBefore;
                         closeHistoricalVersion();
-                        return {detached,reused,updated,reopened,pairReused,versionReused,lru,evicted};
+                        return {detached,reused,updated,reopened,pairReused,lru,evicted};
                     });
-                    assert.deepEqual(result,{detached:true,reused:true,updated:true,reopened:true,pairReused:true,versionReused:true,lru:true,evicted:true});
+                    assert.deepEqual(result,{detached:true,reused:true,updated:true,reopened:true,pairReused:true,lru:true,evicted:true});
                     assert.deepEqual(errors,[]);
                 }finally{await context.close()}
             }
-            console.log('PASS: rendered history LRU, live pair replacement, closed update, original and historical diff reuse on desktop/mobile');return;
+            console.log('PASS: rendered history LRU, live pair replacement, closed update, live and historical diff reuse on desktop/mobile');return;
         }
         if(process.argv.includes('--history-point-only')){await checkHistoryPointDiff(browser,false);await checkHistoryPointDiff(browser,true);console.log('PASS: previous point, folded group across pagination, expanded row, initial version and live comparison on desktop/mobile');return}
         if(process.argv.includes('--figure-rows-only')){
@@ -1225,7 +1221,7 @@ async function run(){
                         db.blocks.push({id:'stable-note',title:'Stable note',body:'Keep fresh wording here.',parent:null,level:1,order:db.blocks.length});
                         find(owner).body=next;reindex();select(owner,0);
                         const past=structuredClone(db);past.thesis.find(n=>n.id===owner).body=old;past.blocks.find(n=>n.id==='stable-note').body='Keep old wording here.';
-                        openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past,null,'diff');
+                        openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
                     },{owner,old,next});
                     const section=p.locator('.historyDiffSection').first(),markers=section.locator('.historicalAnnotation');
                     assert.equal(await markers.count(),5);
@@ -1251,9 +1247,6 @@ async function run(){
                     assert.equal(await markers.first().evaluate(n=>getComputedStyle(n).verticalAlign),'super');
                     await p.waitForFunction(()=>document.querySelector('.pane:not(.historicalPane) .inlineAnnotation.historyLiveAdded[data-token="[[embed:demo-free]]"]'));
                     assert.equal(await p.evaluate(owner=>find(owner).body,owner),next);
-                    await p.evaluate(()=>{panes[1].history.mode='version';renderPanes()});
-                    assert.equal(await p.locator('.historyPreview .historicalAnnotation').count(),3);
-                    assert.deepEqual(await p.locator('.historyPreview .historicalAnnotation').allTextContents(),Array(3).fill('\u203b'));
                     assert.deepEqual(errors,[]);
                 }finally{await context.close()}
             }
@@ -1267,7 +1260,7 @@ async function run(){
                         const n=find('demo-method'),past=structuredClone(db);
                         past.thesis.find(x=>x.id===n.id).body='Shared text old wording.';
                         n.body='Shared text new wording.';select(n.id,0);
-                        openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Copy test'},past,null,'diff');
+                        openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Copy test'},past);
                         if(!floatingToolsEnabled)toggleFloatingTools();
                     });
                     const history=p.locator('.historicalPane .historyPageDiff'),added=history.locator('.historyAdded').first();
@@ -1281,15 +1274,11 @@ async function run(){
                     assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),expected);
                     const removed=history.locator('.historyRemoved').first(),old=await selectText(removed);assert.match(old,/old/);
                     if(!mobile){await removed.click({button:'right'});await p.locator('#menu button').first().click();assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),old)}
-                    await p.evaluate(()=>{panes[1].history.mode='version';renderPanes()});
-                    const version=p.locator('.historyVersionBody .historicalMarkdown').first(),original=await selectText(version);
-                    await p.waitForFunction(()=>document.querySelector('#floatingTools [data-tool="\u590d\u5236"]').getAttribute('aria-disabled')==='false');
-                    await copyButton[mobile?'tap':'click']();assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),original);
                     assert.equal(await p.locator('.historicalPane [contenteditable=true],.historicalPane math-field').count(),0);
                     assert.deepEqual(errors,[]);
                 }finally{await context.close()}
             }
-            console.log('PASS: read-only diff and historical version selection copy, keyboard, context menu and mobile toolbar');return;
+            console.log('PASS: read-only diff selection copy, keyboard, context menu and mobile toolbar');return;
         }
         if(process.argv.includes('--history-new-paragraph-only')){
             for(const mobile of [false,true]){
@@ -1298,7 +1287,7 @@ async function run(){
                     await p.evaluate(()=>{
                         const n=find('demo-method');n.body='Original paragraph.\n\nOther paragraph.';select(n.id,0);
                         const past=structuredClone(db);past.thesis.find(x=>x.id===n.id).body='Original paragraph.\n\nOther paragraph.';
-                        openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past,null,'diff');
+                        openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
                         active=0;editingEnabled=true;renderPanes();
                     });
                     const area=p.locator('.pane:not(.historicalPane) .richText').first();
@@ -1335,7 +1324,7 @@ async function run(){
                 await p.evaluate(()=>{
                     const n=find('demo-method');n.body='Alpha $x$ omega.\n';select(n.id,0);
                     const past=structuredClone(db);past.thesis.find(x=>x.id===n.id).body='Alpha $x$ old.\n';
-                    openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past,null,'diff');
+                    openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
                     active=0;editingEnabled=true;renderPanes();undoStack=[];
                     const area=document.querySelector('.pane:not(.historicalPane) .richText');
                     area.focus();getSelection().collapse(area.querySelector('p').lastChild,7);
@@ -1373,7 +1362,7 @@ async function run(){
                     await p.evaluate(()=>{
                         const n=find('demo-method');n.body='Alpha fresh omega.\n\nMath $x$ here.\n\nUnchanged $a+b$ paragraph.\n\nOther changed $y$ paragraph.';
                         const past=structuredClone(db);past.thesis.find(x=>x.id===n.id).body=n.body.replace('fresh','old').replace('$y$','$z$');
-                        select(n.id,0);openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past,null,'diff');
+                        select(n.id,0);openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
                         active=0;editingEnabled=true;renderPanes();
                         window.diffParts=()=>[...document.querySelectorAll('.historyPageDiff .viewportDiffPart')].filter(g=>g.parentElement._viewportOwner===n.id&&g._viewportIndex>=0);
                         window.originalParts=diffParts();window.originalMath=math;window.mathCalls=0;
@@ -1412,7 +1401,7 @@ async function run(){
                     await p.evaluate(()=>{
                         const n=find('demo-method');n.body='Original paragraph.';select(n.id,0);
                         const past=structuredClone(db);
-                        openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past,null,'diff');
+                        openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
                         active=0;editingEnabled=true;renderPanes();
                         window.initialDiff=document.querySelector('.historyPageDiff').firstChild;
                         window.initialDiffHost=document.querySelector('.historyPageDiff');window.initialRenderCacheSize=historyRenderCache.size;
@@ -1505,7 +1494,7 @@ async function run(){
                     await p.evaluate(()=>{
                         const n=find('demo-method');n.body='Text $y$ here.\n\n:::equation eq-math-diff\ny\n:::\n\nDestination';select(n.id,0);
                         const past=structuredClone(db);past.thesis.find(x=>x.id===n.id).body=n.body.replace('$y$','$x$').replace('\ny\n','\nx\n');
-                        openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past,null,'diff');
+                        openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
                         active=0;editingEnabled=true;renderPanes();
                     });
                     const live=p.locator('.pane:not(.historicalPane)'),inline=live.locator('.inlineMathAtom'),eq=live.locator('[data-object="eq-math-diff"]');
@@ -1550,7 +1539,7 @@ async function run(){
                     await p.evaluate(({owner,old,next})=>{
                         const n=find(owner);n.body=next;n.title='New title';select(owner,0);
                         const past=structuredClone(db),previous=past.thesis.find(n=>n.id===owner);previous.body=old;previous.title='Old title';
-                        openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past,null,'diff');
+                        openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
                     },{owner,old,next});
                     const marks=()=>p.evaluate(()=>[...(CSS.highlights.get('paper-history-added')||[])].map(r=>r.toString()).join('|'));
                     await p.waitForFunction(()=>CSS.highlights.get('paper-history-added')?.size>0);
@@ -1563,15 +1552,11 @@ async function run(){
                     // even when the selected historical version exactly matches it.
                     await p.evaluate(({owner,old})=>{
                         const selected=structuredClone(db),base=structuredClone(db);base.thesis.find(n=>n.id===owner).body=old;
-                        openHistoricalVersion({id:'e'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},selected,null,'diff',{entry:null,doc:base});
+                        openHistoricalVersion({id:'e'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},selected,{entry:null,doc:base});
                     },{owner,old});
                     await p.waitForFunction(()=>!CSS.highlights.has('paper-history-added')&&!document.querySelector('.historyLiveAdded'));
                     assert.match((await p.locator('.historyPageDiff .historyAdded').allTextContents()).join(' '),/fresh/);
                     await p.evaluate(()=>{panes[1].history.past=panes[1].history.comparison.doc;panes[1].history.comparison=null;renderPanes()});
-                    await p.waitForFunction(()=>CSS.highlights.has('paper-history-added'));
-                    await p.evaluate(()=>{panes[1].history.mode='version';renderPanes()});
-                    await p.waitForFunction(()=>!CSS.highlights.has('paper-history-added')&&!document.querySelector('.historyLiveAdded'));
-                    await p.evaluate(()=>{panes[1].history.mode='diff';renderPanes()});
                     await p.waitForFunction(()=>CSS.highlights.has('paper-history-added'));
                     await p.evaluate(()=>closeHistoricalVersion());
                     await p.waitForFunction(()=>!CSS.highlights.has('paper-history-added')&&!document.querySelector('.historyLiveAdded'));
@@ -1589,7 +1574,7 @@ async function run(){
                         const old=structuredClone(db),next=structuredClone(db);
                         old.thesis.find(n=>n.id===owner).body=same+'\n\nStable prefix. Old wording. Stable suffix.\n\n:::equation eq-layout\nx\n:::';
                         next.thesis.find(n=>n.id===owner).body=same+'\n\nStable prefix. New $y$ wording. Stable suffix.\n\n:::equation eq-layout\ny\n:::\n\n'+same;
-                        select(owner,0);openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},next,null,'diff',{entry:null,doc:old});
+                        select(owner,0);openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},next,{entry:null,doc:old});
                         updateViewportLines();
                         const page=document.querySelector('.historicalPane .page'),groups=[...page.querySelectorAll('.viewportDiffPart')];
                         const first=groups[0],last=groups.at(-1),mixed=groups[1];
@@ -1620,7 +1605,7 @@ async function run(){
                         db.thesis.push({...child,id:'demo-sibling',title:'Sibling',body:'Sibling paragraph.',order:child.order+1});
                         select(root.id,0);
                         const past=structuredClone(db);past.thesis.find(n=>n.id===root.id).body='Removed paragraph.\n\nFirst paragraph.\n\nSecond paragraph.';
-                        openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past,null,'diff');
+                        openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
                     });
                     const read=()=>p.evaluate(()=>{
                         updateViewportLines();
@@ -1647,7 +1632,7 @@ async function run(){
                         const selected=structuredClone(db),base=structuredClone(db);
                         base.thesis.find(n=>n.id==='demo-start').body='Old paragraph.';
                         find('demo-start').body='Live paragraph.\n\nAnother live paragraph.\n\nThird live paragraph.';
-                        openHistoricalVersion({id:'b'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},selected,null,'diff',{entry:null,doc:base});
+                        openHistoricalVersion({id:'b'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},selected,{entry:null,doc:base});
                     });
                     [,right]=await read();assert.deepEqual(body(right),[1,2,3,4]);
                     await p.evaluate(()=>{closeHistoricalVersion();select('demo-method',0)});
@@ -1667,7 +1652,7 @@ async function run(){
                 await p.evaluate(({owner,next,old})=>{
                     find(owner).body=next;select(owner,0);
                     const past=structuredClone(db);past.thesis.find(n=>n.id===owner).body=old;
-                    openHistoricalVersion({id:'d'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past,null,'diff')
+                    openHistoricalVersion({id:'d'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past)
                 },{owner,next,old});
                 const read=()=>p.evaluate(owner=>[...document.querySelectorAll('#panes > .pane')].map(pane=>[...pane.querySelectorAll(`.viewportLineNumber[data-viewport-owner="${owner}"]`)].map(n=>n.dataset.viewportLine).flatMap(s=>s.split(',')).filter(s=>s!=='–').map(Number)),owner);
                 await p.waitForFunction(owner=>document.querySelectorAll(`.historicalPane .viewportLineNumber[data-viewport-owner="${owner}"]`).length>4,owner);
@@ -1699,7 +1684,7 @@ async function run(){
                     selected.thesis.find(n=>n.id===owner).body='New short paragraph.\n\nLast paragraph.';
                     base.thesis.find(n=>n.id===owner).body='Deleted paragraph.\n\nOld short paragraph.\n\nLast paragraph.';
                     find(owner).body='Long live paragraph '.repeat(180)+'\n\nLast paragraph.';
-                    openHistoricalVersion({id:'e'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},selected,null,'diff',{entry:null,doc:base});
+                    openHistoricalVersion({id:'e'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},selected,{entry:null,doc:base});
                     updateViewportLines();
                     return [...document.querySelectorAll('.historicalPane .viewportLineNumber')].map(n=>n.dataset.viewportLine);
                 },owner);
@@ -2234,12 +2219,10 @@ async function run(){
             await p.waitForFunction(()=>panes[1]?.history&&!panes[1].history.comparison);
             await p.waitForTimeout(600);assert.equal(shared.reading[workspace.id].panes[1].history.comparison,null);
             await p.reload();await p.waitForFunction(()=>readingReady&&panes[1]?.history&&!panes[1].history.comparison).catch(async e=>{console.error('restore diagnostic',shared.reading[workspace.id],desktop.errors,await p.evaluate(()=>({readingReady,panes:panes.map(p=>({id:p.id,history:p.history?.entry?.id,comparison:p.history?.comparison})),workspace:currentWorkspace,toast:document.querySelector('#toast').textContent})));throw e});
-            await p.locator('.historicalPane .historyPageToolbar button').nth(1).click();
-            await p.waitForTimeout(600);assert.equal(shared.reading[workspace.id].panes[1].history.mode,'version');
-            await p.reload();await p.waitForFunction(()=>readingReady&&panes[1]?.history?.mode==='version');
+            assert(!('mode' in shared.reading[workspace.id].panes[1].history));
             assert.deepEqual(desktop.errors,[]);assert.deepEqual(mobile.errors,[]);
             await desktop.context.close();
-            console.log('PASS: persisted historical diff, scroll anchor, desktop reload, mobile reopen, closing, live diff and version mode');return;
+            console.log('PASS: persisted historical diff, scroll anchor, desktop reload, mobile reopen, closing, live diff only');return;
         }
         if(process.argv.includes('--history-only')){
             const workspace={...data.state.workspace,history:true},a={id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',source:'editor',message:'Automatic save',tag:null},b={id:'b'.repeat(40),time:'2026-11-26T09:58:00Z',source:'editor',message:'Automatic save',tag:null},c={id:'c'.repeat(40),time:'2026-11-26T09:55:00Z',source:'agent',message:'Agent edit',tag:{id:'v',name:'Named'}};
@@ -2302,9 +2285,8 @@ async function run(){
             await p.evaluate(()=>{find('demo-method').body='Live edited child.';change(false)});
             await p.waitForFunction(()=>document.querySelector('.historyPageDiff').innerText.includes('Live edited child.'));
             await p.evaluate(()=>select('demo-start',0));
-            await p.getByRole('button',{name:'查看历史版本',exact:true}).click();
-            assert.equal(await p.locator('.historyPageDiff').count(),0);
-            assert((await p.locator('.historyPreview').innerText()).includes('Historical body.'));
+            assert.equal(await p.getByRole('button',{name:'查看历史版本',exact:true}).count(),0);
+            assert.equal(await p.locator('.historyPageDiff').count(),1);
             await p.getByRole('button',{name:'关闭历史',exact:true}).click();
             assert.equal(await p.locator('#panes > .pane').count(),1);
             await headerControl(p,'historyButton','click');

@@ -137,7 +137,7 @@ function positionSnapshot(){
 function savedPane(p){
     const state=panePosition(p);
     const h=p.history;
-    if(h)state.history={entry:{id:h.entry.id,time:h.entry.time,message:h.entry.message,tag:h.entry.tag},objectId:h.objectId,selected:h.selected,mode:h.mode,comparison:h.comparison?{entry:h.comparison.entry?{id:h.comparison.entry.id}:null}:null,previous:h.previous?savedPane(h.previous):null,reading:h.reading||null};
+    if(h)state.history={entry:{id:h.entry.id,time:h.entry.time,message:h.entry.message,tag:h.entry.tag},comparison:h.comparison?{entry:h.comparison.entry?{id:h.comparison.entry.id}:null}:null,previous:h.previous?savedPane(h.previous):null,reading:h.reading||null};
     return state;
 }
 function livePane(p){
@@ -147,7 +147,7 @@ async function restoreSavedHistory(p,saved){
     if(!saved?.entry?.id||!currentWorkspace?.history)return false;
     const workspace=currentWorkspace.id;
     const [past,base]=await Promise.all([historySnapshot(workspace,saved.entry.id),saved.comparison?.entry?.id?historySnapshot(workspace,saved.comparison.entry.id):null]);
-    p.history={entry:saved.entry,past,objectId:saved.objectId,selected:saved.selected,mode:saved.mode==='version'?'version':'diff',comparison:saved.comparison?{entry:saved.comparison.entry,doc:base||{thesis:[],blocks:[]}}:null,previous:saved.previous?livePane(saved.previous):null,reading:saved.reading||null};
+    p.history={entry:saved.entry,past,comparison:saved.comparison?{entry:saved.comparison.entry,doc:base||{thesis:[],blocks:[]}}:null,previous:saved.previous?livePane(saved.previous):null,reading:saved.reading||null};
     return true;
 }
 async function restoreLayout(saved){
@@ -656,16 +656,6 @@ async function historySnapshot(workspace,id){
     while(historySnapshots.size>6)historySnapshots.delete(historySnapshots.keys().next().value);
     try{return await pending}catch(e){if(historySnapshots.get(id)===pending)historySnapshots.delete(id);throw e}
 }
-function historicalValue(doc,id){
-    if(!id)return {thesis:doc.thesis,blocks:doc.blocks,trash:doc.trash||[]};
-    for(const n of [...doc.thesis,...doc.blocks]){
-        if(n.id===id)return n;
-        const index=doc.paragraphs?.[n.id]?.findIndex(r=>r.id===id);
-        if(index>=0)return visualParts(n.body).filter(p=>p.kind==='text')[index]?.raw??null;
-        for(const m of n.body.matchAll(objectPattern()))if(m[2]===id)return m[0];
-    }
-    return null;
-}
 // Keep the annotation identity for DOM diffing, but never display its storage ID.
 function historicalAnnotation(id){
     const marker=el('span','historicalRef historicalAnnotation','※');
@@ -692,7 +682,7 @@ function historyMarkdown(raw,host){
 function refreshHistoricalAnnotationRanges(){
     if(!globalThis.CSS?.highlights||typeof Highlight==='undefined')return;
     const ranges=[];
-    for(const host of paneBox.querySelectorAll('.historyVersionBody .viewportHistorySection,.historyPageDiff .historyDiffSection')){
+    for(const host of paneBox.querySelectorAll('.historyPageDiff .historyDiffSection')){
         for(const node of host.querySelectorAll('.historicalRangeObject'))node.classList.remove('historicalRangeObject');
         const visible=n=>!n.closest('.historyRemoved');
         const ends=new Map([...host.querySelectorAll('.historicalAnnotationEnd')].filter(visible).map(n=>[n.dataset.noteId,n]));
@@ -710,11 +700,6 @@ function refreshHistoricalAnnotationRanges(){
     }
     const highlight=new Highlight(...ranges);highlight.priority=-1;CSS.highlights.set('paper-history-annotation',highlight)
 }
-function historicalBody(raw,host){
-    const section=el('div','viewportHistorySection');
-    visualParts(raw||'').forEach((part,index)=>{const group=viewportDiffGroup(part,index);group.append(historyRenderedPart(part,true));section.append(group)});
-    host.append(section)
-}
 function closeHistoricalVersion(redraw=true){
     const h=panes[1]?.history;if(!h)return;
     readingInteracted=true;
@@ -727,12 +712,11 @@ function closeSecondPane(){
     captureReading();panes.splice(1,1);active=0;
     renderNav();renderPanes()
 }
-function openHistoricalVersion(entry,past,objectId=null,mode='diff',comparison=null){
+function openHistoricalVersion(entry,past,comparison=null){
     captureReading();
     readingInteracted=true;
     const previous=panes[1]?.history?panes[1].history.previous:panes[1]||null;
-    const selected=objectId||[...past.thesis,...past.blocks].find(n=>n.id===panes[0]?.id)?.id||past.thesis[0]?.id||past.blocks[0]?.id||null;
-    panes[1]={id:previous?.id||panes[0]?.id||null,edit:false,history:{entry,past,objectId,selected,previous,mode,comparison}};
+    panes[1]={id:previous?.id||panes[0]?.id||null,edit:false,history:{entry,past,previous,comparison}};
     if(dialog.open)dialog.close();$('menu').hidden=true;mobileClose();active=1;renderNav();renderPanes(true);
 }
 function historyPageNodes(doc,id){
@@ -806,12 +790,12 @@ function historyDiffDOM(a,b,host){
     }
     return true;
 }
-function historyRenderedPart(p,showId=false){
+function historyRenderedPart(p){
     const host=el('div','historyRenderedPart');
     if(p.kind==='text')historyMarkdown(p.raw,host);
     else if(p.kind==='embed'){const line=el('p');line.append(historicalAnnotation(p.ref));host.append(line)}
     else{
-        const box=el('section','historicalObject');box.append(el('div','small',({equation:'公式',figure:'图',table:'表'}[p.kind]||'')+(showId?' · '+p.id:'')));
+        const box=el('section','historicalObject');box.append(el('div','small',({equation:'公式',figure:'图',table:'表'}[p.kind]||'')));
         if(p.kind==='equation'){const m=el('div','mathscroll historicalMath');math(m,p.body.trim(),true);box.append(m)}
         else if(p.kind==='figure'){
             const [caption,...rest]=p.body.split('\n'),rows=figureImageRows(rest.join('\n'));
@@ -900,21 +884,19 @@ function historyPageNotes(doc,nodes){
 const HISTORY_RENDER_LIMIT=10;
 const historyRenderCache=new Map();
 function historyRenderKey(h){
-    return JSON.stringify(h.mode==='diff'
-        ?[currentWorkspace?.id,'diff',panes[0]?.id,h.entry.id,h.comparison?['history',h.comparison.entry?.id??null]:['live']]
-        :[currentWorkspace?.id,'version',h.entry.id,h.selected]);
+    return JSON.stringify([currentWorkspace?.id,'diff',panes[0]?.id,h.entry.id,h.comparison?['history',h.comparison.entry?.id??null]:['live']]);
 }
 function historyRenderHost(h){
     const key=historyRenderKey(h);
     let host=historyRenderCache.get(key);
-    if(!host)host=el('div',h.mode==='diff'?'historyPageDiff':'historyVersionBody');
+    if(!host)host=el('div','historyPageDiff');
     historyRenderCache.delete(key);historyRenderCache.set(key,host);
     while(historyRenderCache.size>HISTORY_RENDER_LIMIT)historyRenderCache.delete(historyRenderCache.keys().next().value);
     return host;
 }
 function detachHistoryRender(){
     const page=paneBox.children[1]?.querySelector(':scope > .historyPreview');
-    page?.querySelector(':scope > .historyPageDiff, :scope > .historyVersionBody')?.remove();
+    page?.querySelector(':scope > .historyPageDiff')?.remove();
 }
 function renderHistoryDiff(host,h){
     if(h.comparison&&host._diffSignature!==undefined)return;
@@ -977,9 +959,9 @@ function cancelHistoryDiffRefresh(){clearTimeout(historyDiffTimer);historyDiffTi
 function refreshHistoryDiff(){
     cancelHistoryDiffRefresh();
     const h=panes[1]?.history,host=paneBox.children[1]?.querySelector('.historyPageDiff'),id=panes[0]?.id;
-    if(h?.mode!=='diff'||!host||h.comparison)return;
+    if(!h||!host||h.comparison)return;
     const run=()=>{
-        if(!host.isConnected||panes[1]?.history!==h||h.mode!=='diff'||h.comparison||panes[0]?.id!==id){cancelHistoryDiffRefresh();return}
+        if(!host.isConnected||panes[1]?.history!==h||h.comparison||panes[0]?.id!==id){cancelHistoryDiffRefresh();return}
         if(editorComposing){historyDiffTimer=setTimeout(run,HISTORY_DIFF_IDLE_MS);return}
         historyDiffTimer=null;
         const pane=host.closest('.pane'),scroll=pane.scrollTop;
@@ -1031,7 +1013,7 @@ function mirrorHistoryAdditions(){
     registry?.delete('paper-history-added');
     const history=panes[1]?.history;
     // Only a comparison against the live document belongs to the left pane.
-    if(!left||!host||history?.mode!=='diff'||history.comparison)return;
+    if(!left||!host||!history||history.comparison)return;
     const pending=historyDiffTimer!==null;
     const sections=new Map([...host.querySelectorAll('.historyDiffSection')].map(s=>[s._viewportOwner,s]));
     const ranges=[];
@@ -1178,7 +1160,7 @@ function updateViewportLines(){
     for(const p of viewportObservedPages)if(!pages.includes(p)){viewportResize.unobserve(p);viewportObservedPages.delete(p)}
     for(const p of pages)if(!viewportObservedPages.has(p)){viewportResize.observe(p);viewportObservedPages.add(p)}
     const live=new Map(),labels=new Map(),hidden=[];let liveEnd=1;
-    const liveComparison=panes[1]?.history?.mode==='diff'&&!panes[1].history.comparison;
+    const liveComparison=panes[1]?.history&&!panes[1].history.comparison;
     function label(page,section,owner,index,y,value){
         const list=labels.get(page),x=Math.max(0,section.getBoundingClientRect().left-page.getBoundingClientRect().left-32);
         const last=list.at(-1);
@@ -1235,7 +1217,7 @@ function updateViewportLines(){
             if(!page.parentElement.classList.contains('historicalPane')||!page.getClientRects().length)continue;
             if(liveComparison&&historyDiffTimer!==null)continue;
             const history=page.parentElement._readingPane?.history;
-            const compareLive=history?.mode==='diff'&&!history.comparison;
+            const compareLive=history&&!history.comparison;
             // Batch only the genuinely mixed prose baselines. Unchanged and
             // fully added parts already have a correctly laid-out newer DOM.
             const probes=[];
@@ -1263,7 +1245,7 @@ function updateViewportLines(){
             // Appended note diffs continue after the live page's last line.
             // Historical comparisons instead number their own newer page.
             let line=compareLive?liveEnd:1;
-            for(const section of page.querySelectorAll('.historyDiffSection,.viewportHistorySection')){
+            for(const section of page.querySelectorAll('.historyDiffSection')){
                 const owner=section._viewportOwner,fromLive=compareLive&&!section._viewportNote,source=fromLive?live.get(owner):null;
                 for(const group of section.querySelectorAll(':scope > .viewportDiffPart')){
                     const index=group._viewportIndex,part=group._viewportPart;
@@ -1310,35 +1292,14 @@ function viewportFontsChanged(){viewportFontEpoch++;scheduleViewportLines()}
 document.fonts?.ready.then(viewportFontsChanged);
 document.fonts?.addEventListener('loadingdone',viewportFontsChanged);
 function renderHistoricalPage(pane,p,pi){
-    const h=p.history,{entry,past}=h,toolbar=el('div','toolbar historyPageToolbar'),page=el('article','page historyPreview');
+    const h=p.history,{entry}=h,toolbar=el('div','toolbar historyPageToolbar'),page=el('article','page historyPreview');
     page.addEventListener('contextmenu',e=>{
         if(touchContextEvent(e)||!historicalSelection(page))return;
         e.preventDefault();menuAt(e,historicalClipboardMenu(page))
     });
-    toolbar.append(btn('切换 首页',()=>{active=0;renderNav();renderPanes()},'mobileOnly'),el('span','historyReadOnly',h.mode==='diff'?'历史差异 · 只读':'历史版本 · 只读'),el('div','spacer'),btn(h.mode==='diff'?'查看历史版本':'查看差异',()=>{h.mode=h.mode==='diff'?'version':'diff';h.reading=null;renderPanes(true)}),btn('关闭历史',()=>closeHistoricalVersion()));
+    toolbar.append(btn('切换 首页',()=>{active=0;renderNav();renderPanes()},'mobileOnly'),el('span','historyReadOnly','历史差异 · 只读'),el('div','spacer'),btn('关闭历史',()=>closeHistoricalVersion()));
     page.append(el('h2','historyPreviewHeading',entry.tag?.name||new Date(entry.time).toLocaleString()),el('p','small',entry.id.slice(0,12)+' · '+(entry.message||'')));
-    if(h.mode==='diff'){
-        const host=historyRenderHost(h);page.append(host);renderHistoryDiff(host,h);
-        pane.append(toolbar,page);paneBox.append(pane);return;
-    }
-    if(!h.objectId){
-        const scope=el('select','historySectionSelect');scope.setAttribute('aria-label','历史章节');
-        for(const [space,title] of [['thesis','文档树'],['blocks','批注']]){
-            const group=el('optgroup');group.label=title;
-            for(const n of past[space]){const o=el('option','','　'.repeat(Math.max(0,Math.min(8,(n.level||1)-1)))+(n.title||'未命名'));o.value=n.id;group.append(o)}
-            scope.append(group)
-        }
-        scope.value=h.selected||'';scope.onchange=()=>{h.selected=scope.value;h.reading=null;renderPanes(true)};page.append(scope);
-    }
-    const host=historyRenderHost(h);page.append(host);
-    if(!host._versionRendered){
-        const value=h.selected?historicalValue(past,h.selected):null;
-        if(value==null)host.append(el('p','muted','此版本中不存在该对象。'));
-        else if(typeof value==='string')historicalBody(value,host);
-        else if(typeof value.body==='string'){host.append(el('h3','',value.title||'未命名'));historicalBody(value.body,host)}
-        host._versionRendered=true;
-    }
-    page.append(el('p','small muted','历史文本为只读；外部图片仍使用当前登记的资源。'));
+    const host=historyRenderHost(h);page.append(host);renderHistoryDiff(host,h);
     pane.append(toolbar,page);paneBox.append(pane);
 }
 async function restoreHistory(entry,objectId){
@@ -1382,7 +1343,7 @@ async function showHistory(objectId=null){
             }
             const [past,baseDoc]=await Promise.all([historySnapshot(workspace,entry.id),base?historySnapshot(workspace,base.id):null]);
             if(!valid()||token!==viewSequence)return;
-            openHistoricalVersion(entry,past,objectId,'diff',compareLive?null:{entry:base,doc:baseDoc||{thesis:[],blocks:[]}});
+            openHistoricalVersion(entry,past,compareLive?null:{entry:base,doc:baseDoc||{thesis:[],blocks:[]}});
         }catch(e){if(valid())showToast(e.message)}
     }
     function row(entry){
@@ -1519,7 +1480,7 @@ function select(id,pi=null,object=null){
     if(!find(id))return;
     switchView(spaceOf(id));
     pi=view==='blocks'?0:(pi??active);
-    if(pi===1&&panes[1]?.history?.mode==='diff')pi=0;
+    if(pi===1&&panes[1]?.history)pi=0;
     if(pi>=panes.length)panes.push({id:null,edit:false});
     replacePane(pi,id,object);active=pi;view=spaceOf(id);
     $('treeTab').classList.toggle('active',view==='thesis');$('blockTab').classList.toggle('active',view==='blocks');
