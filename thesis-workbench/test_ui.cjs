@@ -67,7 +67,10 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             const offset=Number(u.searchParams.get('offset')||0),limit=shared.historyPageSize||Number(u.searchParams.get('limit')||100);
             return r.fulfill({json:{items:shared.history.slice(offset,offset+limit),more:offset+limit<shared.history.length,total:shared.history.length}})
         }
-        if(shared?.history&&name==='/api/history/item')return r.fulfill({json:shared.versions[u.searchParams.get('id')]});
+        if(shared?.history&&name==='/api/history/item'){
+            const id=u.searchParams.get('id');(shared.historyItemRequests??=[]).push(id);
+            return r.fulfill({json:shared.versions[id]})
+        }
         if(shared?.history&&name==='/api/history/tag'){
             const req=r.request().postDataJSON(),entry=shared.history.find(x=>x.id===req.id)||shared.history[0];
             shared.tagCalls=(shared.tagCalls||0)+1;
@@ -708,8 +711,16 @@ async function checkHistoryPointDiff(browser,mobile){
     const open=async()=>{await headerControl(p,'historyButton',mobile?'tap':'click');await p.locator('.historyGroup').first().waitFor()};
     const close=()=>p.evaluate(()=>closeHistoricalVersion());
     const diff=(old,now)=>p.waitForFunction(([old,now])=>{const h=panes[1]?.history;return h?.entry.message===now&&h.comparison?.entry?.message===old&&document.querySelector('.historyPageDiff')?.textContent.includes('Version')},[old,now]);
-    await open();await p.locator('.historyRow.named .historyTitle').first().click();await diff('d','e');await close();
+    await p.evaluate(()=>window.historyTestHome=document.querySelector('#panes > .pane'));
+    await open();await p.locator('.historyRow.named .historyTitle').first().click();await diff('d','e');
+    assert(await p.evaluate(()=>window.historyTestHome===document.querySelector('#panes > .pane')));
+    assert.equal(shared.historyItemRequests.length,2);
+    await open();await p.locator('.historyRow.named .historyTitle').first().click();await diff('d','e');
+    assert.equal(shared.historyItemRequests.length,2);
+    assert(await p.evaluate(()=>window.historyTestHome===document.querySelector('#panes > .pane')));
+    await close();
     await open();await p.locator('.historyGroupTitle').click();await diff('a','d');
+    assert.equal(shared.historyItemRequests.length,3);
     assert((await p.locator('.historyPageDiff .historyRemoved').allTextContents()).join('').includes('A'));
     assert((await p.locator('.historyPageDiff .historyAdded').allTextContents()).join('').includes('D'));
     await p.evaluate(()=>{find('demo-start').body='Live edit';change(false)});
@@ -1507,6 +1518,7 @@ async function run(){
             await groupedRow.click({button:'right'});
             assert(await menu(p,'查看差异').isVisible());
             assert(await menu(p,'设置版本名称').isVisible());
+            assert.equal(await menu(p,'查看历史版本').count(),0);
             await menu(p,'复制版本 ID').click();
             await p.waitForFunction(id=>localClipboard===id,groupedId);
             await summary.click({button:'right'});await menu(p,'折叠版本组').click();
