@@ -59,6 +59,8 @@
 .rangeHandle[hidden]{display:none}
 .rangeInput{position:fixed;width:1px;height:1px;padding:0;border:0;opacity:0;pointer-events:none;font-size:16px;resize:none}
 .rangeInput[hidden]{display:none}
+.caretHandle{width:32px;height:32px;z-index:38}
+.caretHandle::before,.caretHandle::after{background:var(--pe-accent,#3977b5)}
 .readingCaret{position:fixed;width:2px;background:var(--pe-accent,#3977b5);z-index:4;pointer-events:none;user-select:none}
 .readingCaret[hidden]{display:none}
 .viewMode math-field:not([data-note-editor])::part(virtual-keyboard-toggle){display:none!important}

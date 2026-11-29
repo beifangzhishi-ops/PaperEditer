@@ -1502,7 +1502,7 @@ function menuAt(e,items,anchor=null){
 }
 let localClipboard=null, localClipboardPreferred=false, touchMenuAt=0,lastTouchPointerAt=0;
 function touchContextEvent(e){return e.pointerType==='touch'||e.sourceCapabilities?.firesTouchEvents||Date.now()-lastTouchPointerAt<1800}
-const isActionSurface=e=>!!e?.closest?.('#menu,#floatingTools,#headerActions,.mathPalette,.ML__keyboard');
+const isActionSurface=e=>!!e?.closest?.('#menu,#floatingTools,#headerActions,.mathPalette,.ML__keyboard,.caretHandle');
 async function writeEditorClipboard(value){
     localClipboard=value;
     try{await navigator.clipboard.writeText(value);localClipboardPreferred=false;return true}catch{localClipboardPreferred=true;showToast('已保存到编辑器剪贴板');return true}
@@ -1685,7 +1685,8 @@ function toggleEditMode(){
     else if(editFocus?.area.isConnected&&editFocus.area.isContentEditable){
         const {area,range,backward}=editFocus;clearNoteLabel();area.focus({preventScroll:true});const s=getSelection();
         if(backward)s.setBaseAndExtent(range.endContainer,range.endOffset,range.startContainer,range.startOffset);
-        else s.setBaseAndExtent(range.startContainer,range.startOffset,range.endContainer,range.endOffset)
+        else s.setBaseAndExtent(range.startContainer,range.startOffset,range.endContainer,range.endOffset);
+        area.closest('.visualDocument')?._syncRange?.()
     }
     showToast(editingEnabled?'编辑模式：点击正文或公式输入':'查看模式：已关闭正文编辑')
 }

@@ -672,6 +672,8 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     rangeInput.addEventListener('compositionstart',()=>{rangeComposing=true});
     rangeInput.addEventListener('compositionend',()=>{rangeComposing=false;commitRangeInput()});
     rangeInput.addEventListener('input',e=>{if(!rangeComposing&&!e.isComposing)commitRangeInput()});
+    const caretHandle=el('span','rangeHandle caretHandle');caretHandle.hidden=true;caretHandle.setAttribute('aria-hidden','true');root.append(caretHandle);
+    let caretDragging=false;
     // Non-editable prose cannot display a native insertion caret on touch
     // browsers. Paint one from the collapsed DOM range without making the
     // text host editable or focusing an input (which would open the IME).
@@ -686,6 +688,21 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         const b=caretBounds(r),pane=root.closest('.pane'),clip=pane?.getBoundingClientRect();
         if(!b||!clip||b.bottom<=clip.top||b.top>=clip.bottom||b.left<clip.left||b.left>clip.right)return;
         readingCaret.style.left=b.left+'px';readingCaret.style.top=b.top+'px';readingCaret.style.height=b.height+'px';readingCaret.hidden=false
+    }
+    function proseCaretArea(r){
+        if(!r?.collapsed)return null;
+        const n=r.startContainer,element=n.nodeType===1?n:n.parentElement,area=element?.closest('.part-text .richText');
+        return area&&body.contains(area)&&!element.closest('math-field,[data-token],.inlineMathAtom')?area:null
+    }
+    function syncCaretHandle(r){
+        const area=proseCaretArea(r),editable=area?.isContentEditable;
+        const visible=matchMedia('(pointer:coarse)').matches&&area&&(!dialog.open||dialog.contains(root))&&(editable?document.activeElement===area:readingCaretActive);
+        const b=visible&&caretBounds(r),pane=root.closest('.pane'),clip=(dialog.contains(root)?root:pane||root).getBoundingClientRect();
+        const top=Math.max(0,clip.top,pane?.querySelector(':scope > .toolbar')?.getBoundingClientRect().bottom||0),bottom=Math.min(innerHeight,clip.bottom);
+        if(!b||b.bottom<=top||b.bottom>=bottom||b.left<Math.max(0,clip.left)||b.left>Math.min(innerWidth,clip.right)){
+            if(!caretDragging)caretHandle.hidden=true;return
+        }
+        caretHandle.style.left=b.left+'px';caretHandle.style.top=b.bottom+'px';caretHandle.hidden=false
     }
     let ownsHighlight=false;
     let touchPressSerial=0,preparedTouchSerial=0,touchTap=null,touchLongPressTimer=0,rangeTouchRelease=false,objectTouchRelease=false;
@@ -706,12 +723,13 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         for(const atom of next)if(!highlightedMath.has(atom))atom.classList.add('rangeMathSelected');
         highlightedMath=next
     }
-    function clearMixed(){mixed=null;anchorPoint=focusPoint=null;releaseRangeInput();clearReadingCaret();for(const c of cards())c.classList.remove('rangeSelected');for(const h of handles)h.hidden=true;clearRangeNotes();syncRangeMath(null);clearHighlight()}
+    function clearMixed(){mixed=null;anchorPoint=focusPoint=null;releaseRangeInput();clearReadingCaret();caretHandle.hidden=true;for(const c of cards())c.classList.remove('rangeSelected');for(const h of handles)h.hidden=true;clearRangeNotes();syncRangeMath(null);clearHighlight()}
     root._clearMixed=clearMixed;
     function syncRange(){
         const cross=mixed&&!mixed.collapsed&&body.contains(mixed.startContainer)&&body.contains(mixed.endContainer)?mixed:null,r=cross||nativeRange(),pieces=selectedPieces(r);
         if(!cross||!canEditControl(root))releaseRangeInput();
         syncReadingCaret(r);
+        syncCaretHandle(r);
         for(const c of cards())c.classList.toggle('rangeSelected',cross&&pieces.some(x=>x.card===c&&!x.local));
         syncRangeMath(r);
         clearRangeNotes();
@@ -851,6 +869,42 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     root.addEventListener('lostpointercapture',e=>{if(touchTap?.id===e.pointerId){touchTap=null;clearTimeout(touchLongPressTimer)}},true);
     root.addEventListener('selectstart',e=>{if(touchTap?.prose&&touchTap.longPress&&!touchTap.moved&&window.CSS?.highlights&&window.Highlight&&e.cancelable)e.preventDefault()},true);
     root.addEventListener('click',e=>{if(suppressDragClick||(e.shiftKey&&activeMixed())){suppressDragClick=false;e.preventDefault();e.stopImmediatePropagation()}},true);
+    caretHandle.addEventListener('click',e=>{e.preventDefault();e.stopPropagation()});
+    caretHandle.addEventListener('contextmenu',e=>{e.preventDefault();e.stopPropagation()});
+    caretHandle.addEventListener('touchstart',e=>e.preventDefault(),{passive:false});
+    caretHandle.addEventListener('touchend',e=>{
+        e.preventDefault();const r=nativeRange()?.cloneRange(),area=proseCaretArea(r);
+        if(area?.isContentEditable){area.focus({preventScroll:true});const s=getSelection();s.removeAllRanges();s.addRange(r);remember();syncRange()}
+    },{passive:false});
+    caretHandle.addEventListener('pointerdown',e=>{
+        const initial=nativeRange(),area=proseCaretArea(initial),bounds=initial&&caretBounds(initial);
+        if(e.button!==0||!area||!bounds)return;
+        e.preventDefault();e.stopPropagation();caretDragging=true;dragging=true;$('menu').hidden=true;clearNoteLabel();
+        caretHandle.setPointerCapture(e.pointerId);
+        const dx=bounds.left-e.clientX,dy=(bounds.top+bounds.bottom)/2-e.clientY;
+        const scroller=root.closest('.blankNoteDialog .visualDocument,.pane')||root;
+        let latest=null,frame=0;
+        function update(){
+            if(!latest||!root.isConnected)return;
+            const rect=scroller.getBoundingClientRect(),top=Math.max(0,rect.top,scroller.querySelector(':scope > .toolbar')?.getBoundingClientRect().bottom||0),bottom=Math.min(innerHeight,rect.bottom);
+            const x=Math.max(0,rect.left,Math.min(innerWidth-1,rect.right-1,latest.x+dx)),y=Math.max(top+1,Math.min(bottom-1,latest.y+dy));
+            const r=document.caretRangeFromPoint?.(x,y),target=proseCaretArea(r);
+            if(!target)return;
+            if(target.isContentEditable){if(document.activeElement!==target)target.focus({preventScroll:true});focused=target;selectedPart=target.closest('.visualCard')?._part||selectedPart}
+            else readingCaretActive=true;
+            const s=getSelection();s.removeAllRanges();s.addRange(r);remember();syncRange();scheduleToolbarUpdate()
+        }
+        function scroll(){
+            frame=0;if(!caretDragging||!latest||!root.isConnected)return;
+            const rect=scroller.getBoundingClientRect(),top=Math.max(0,rect.top),bottom=Math.min(innerHeight,rect.bottom),y=latest.y+dy,margin=32;
+            const delta=y<top+margin?-Math.min(20,(top+margin-y)/3):y>bottom-margin?Math.min(20,(y-bottom+margin)/3):0;
+            if(delta){const before=scroller.scrollTop;scroller.scrollTop+=delta;if(before!==scroller.scrollTop)update()}
+            frame=requestAnimationFrame(scroll)
+        }
+        const move=ev=>{if(ev.pointerId!==e.pointerId)return;latest={x:ev.clientX,y:ev.clientY};update();if(!frame)frame=requestAnimationFrame(scroll)};
+        const end=ev=>{if(ev.pointerId!==e.pointerId)return;if(ev.type==='pointerup'&&latest){latest={x:ev.clientX,y:ev.clientY};update()}caretDragging=false;dragging=false;cancelAnimationFrame(frame);for(const type of ['pointerup','pointercancel','lostpointercapture'])caretHandle.removeEventListener(type,end);caretHandle.removeEventListener('pointermove',move);syncRange()};
+        caretHandle.addEventListener('pointermove',move);for(const type of ['pointerup','pointercancel','lostpointercapture'])caretHandle.addEventListener(type,end)
+    });
     root.addEventListener('click',e=>{
         if(canEditControl(root)||!touchContextEvent(e)||e.target.closest('math-field,[data-token],img,a,button,.rangeHandle'))return;
         const area=e.target.closest('.part-text .richText');

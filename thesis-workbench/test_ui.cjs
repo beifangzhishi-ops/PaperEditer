@@ -2655,6 +2655,23 @@ async function run(){
         }
         if(process.argv.includes('--independent-layout-only')){await checkIndependentHomeLayout(browser,false);await checkIndependentHomeLayout(browser,true);console.log('PASS: independent document/annotation layouts, dual and diff restored after reload on desktop/mobile');return}
         if(process.argv.includes('--reading-switch-only')){await checkTreeReturn(browser,false);await checkTreeReturn(browser,true);console.log('PASS: tree return and shared position across desktop/mobile; explicit network jump');return}
+        if(process.argv.includes('--caret-handle-only')){
+            const {p,context,errors}=await fixture(browser,true);
+            const original='Outside [[embed:demo-note]]Highlighted words[[endembed:demo-note]] tail.\n';
+            await p.evaluate(raw=>{const n=find('demo-note');clearAnnotationPlacement(n);n.annotation={owner:'demo-start',mode:'selection'};find('demo-start').body=raw;reindex();select('demo-start')},original);
+            const area=p.locator('.pane .part-text .richText').first(),handle=p.locator('.caretHandle:visible');
+            const point=(text,offset)=>area.evaluate((a,{text,offset})=>{const w=document.createTreeWalker(a,NodeFilter.SHOW_TEXT);let t;while(t=w.nextNode()){if(t.data.startsWith(text)){const r=document.createRange();r.setStart(t,offset);r.collapse(true);const b=caretBounds(r);return {x:b.left,y:(b.top+b.bottom)/2}}}throw Error('missing text '+text)},{text,offset});
+            const check=(text,offset)=>p.waitForFunction(({text,offset})=>{const s=getSelection();return s.isCollapsed&&s.anchorNode?.textContent.startsWith(text)&&s.anchorOffset===offset},{text,offset});
+            const cdp=await context.newCDPSession(p);
+            const drag=async(text,offset)=>{await handle.waitFor();const h=await handle.boundingBox(),from={x:h.x+h.width/2,y:h.y+15},dest=await point(text,offset),current=await p.evaluate(()=>{const b=caretBounds(getSelection().getRangeAt(0));return {x:b.left,y:(b.top+b.bottom)/2}}),to={x:dest.x+from.x-current.x,y:dest.y+from.y-current.y};await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[from]});for(let i=1;i<=5;i++)await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:from.x+(to.x-from.x)*i/5,y:from.y+(to.y-from.y)*i/5}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await check(text,offset);await handle.waitFor();assert.equal(await p.evaluate(()=>dialog.open),false)};
+            const start=await point('Outside',3);await p.touchscreen.tap(start.x,start.y);await check('Outside',3);
+            await drag('Highlighted',6);assert.equal(await p.evaluate(()=>document.activeElement?.isContentEditable),false);assert.equal(await p.evaluate(()=>find('demo-start').body),original);
+            await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));await p.locator('#editModeToggle').tap();await p.waitForFunction(()=>editingEnabled);await check('Highlighted',6);await handle.waitFor();
+            await drag('Outside',3);await drag('Highlighted',6);assert.equal(await area.evaluate(a=>document.activeElement===a),true,JSON.stringify(await p.evaluate(()=>({active:document.activeElement?.outerHTML.slice(0,200),anchor:getSelection().anchorNode?.parentElement?.outerHTML.slice(0,200),editingEnabled,handles:[...document.querySelectorAll('.caretHandle')].map(h=>({hidden:h.hidden,owner:h.parentElement._owner}))}))));
+            await p.keyboard.insertText('X');await p.waitForFunction(()=>find('demo-start').body.includes('HighliXghted words'));
+            await p.locator('#editModeToggle').tap();const hit=await point('HighliXghted',5);await p.touchscreen.tap(hit.x,hit.y);await p.waitForFunction(()=>dialog.open&&dialog._noteId==='demo-note');
+            assert.deepEqual(errors,[]);await context.close();console.log('PASS: mobile caret handle in read/edit modes, drag into annotation, edit at caret, highlight tap still opens note');return
+        }
         if(process.argv.includes('--reading-caret-only')){
             const {p,context,errors}=await fixture(browser,true);
             await p.evaluate(()=>select('demo-start'));
