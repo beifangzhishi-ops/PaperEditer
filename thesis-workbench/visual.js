@@ -461,6 +461,10 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         if(dialog.contains(root)){pushEditHistory(draftUndo,lastValue,edit,60);draftRedo=[]}
         lastValue=s;onUpdate(s,edit)
     }
+    root._reloadBody=raw=>{
+        parts=parseParts(raw);if(!parts.length)parts=[{kind:'text',raw:''}];
+        lastValue=value();selectedPart=parts[0];draw()
+    };
     function draftHistory(redo){
         endTypingUndo();
         if(!requireEditMode(root))return;
@@ -807,14 +811,14 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         if(root.isConnected){const card=cards().find(c=>c._part===selectedPart),dest=card?.querySelector('.part-text .richText');if(dest){placeIn(dest,!!pastedEnd||!!caretPart&&!last.after?.trim());if(caret){getSelection().removeAllRanges();getSelection().addRange(caret)}if(pastedEnd)centerAfterPaste(dest)}else{root.focus({preventScroll:true});if(pastedEnd&&card)centerAfterPaste(card)}}})
     }
     function mixedMenu(r,e){
-        const items=[['剪切',async()=>{if(requireEditMode(root)){await writeEditorClipboard(mixedClipboard(r,true));replaceMixed(r,'',true)}}],['复制',()=>writeEditorClipboard(mixedClipboard(r,false))],['粘贴',async()=>{if(requireEditMode(root)){const t=await readEditorClipboard();if(t!=null){const tex=formulaClipboardLatex(null,t);replaceMixed(r,tex?formulaPasteSource(r,tex,t):t)}}}]];
+        const items=[['剪切',async()=>{if(requireEditMode(root)){await writeEditorClipboard(mixedClipboard(r,true));replaceMixed(r,'',true)}}],['复制',()=>writeEditorClipboard(mixedClipboard(r,false))],['粘贴',async()=>{if(requireEditMode(root)){const t=await readEditorClipboard();if(t!=null){const tex=formulaClipboardLatex(null,t);if(tex)pasteFormulaRange(r,tex,t);else replaceMixed(r,t)}}}]];
         const binding=e&&root._rangeAnnotationBinding(r);if(binding)items.push(['新建批注',()=>newAnnotation(binding,e)]);
         return items
     }
     root.addEventListener('contextmenu',e=>{if(touchContextEvent(e)&&e.target.closest('.part-text .richText'))root._prepareTouchRange(e);const r=activeMixed();if(!r)return;e.preventDefault();e.stopImmediatePropagation();const items=modeMenuItems(mixedMenu(r,e),root);if(touchContextEvent(e)){touchMenuAt=Date.now();showFloatingTools(e,items)}else menuAt(e,items)},true);
     for(const type of ['copy','cut','paste'])root.addEventListener(type,e=>{
         const r=clipboardRange();if(!r||!e.clipboardData||e.target.closest('math-field'))return;e.preventDefault();e.stopImmediatePropagation();
-        if(type==='paste'){if(canEditControl(root)){const text=e.clipboardData.getData('text/plain'),tex=formulaClipboardLatex(e.clipboardData,text);replaceMixed(r,tex?formulaPasteSource(r,tex,text):text)}return}
+        if(type==='paste'){if(canEditControl(root)){const text=e.clipboardData.getData('text/plain'),tex=formulaClipboardLatex(e.clipboardData,text);if(tex)pasteFormulaRange(r,tex,text);else replaceMixed(r,text)}return}
         if(type==='cut'&&!canEditControl(root))return;const text=mixedClipboard(r,type==='cut');e.clipboardData.setData('text/plain',text);localClipboard=text;localClipboardPreferred=false;if(type==='cut')replaceMixed(r,'',true)
     },true);
     root.addEventListener('keydown',e=>{
@@ -1105,6 +1109,46 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         const area=localRangeArea(r),blank=area?formulaOnBlankLine(area,r):selectedPieces(r,true,true).every(p=>!p.before?.trim()&&!p.after?.trim());
         return blank?(formulaClipboardObject(text)?.[0]||formulaObjectSource(tex)):inlineFormulaSource(tex)
     }
+    function convertMovedEquationReferences(text,tex){
+        const object=formulaClipboardObject(text);
+        // Copies have a fresh ID; a still-existing equation remains a valid target.
+        if(!object||occupiedObjectIds().has(object[2])||dialog.contains(root))return;
+        const id=object[2],inline=inlineFormulaSource(tex);
+        const rewrite=raw=>raw.replace(refPattern(),(m,k,target)=>target===id&&['ref','eqref'].includes(k)?inline:m);
+        const affected=new Set(all().filter(n=>rewrite(n.body)!==n.body).map(n=>n.id));
+        if(!affected.size)return;
+        checkpoint();
+        // Keep the active editing host and caret; update its actual controls so
+        // later edits cannot restore the obsolete reference from a stale part.
+        const areas=new Set();
+        for(const chip of root.querySelectorAll('.visualRef[data-token]')){
+            const area=chip.closest('.richText');if(!area||rewrite(chip.dataset.token)===chip.dataset.token)continue;
+            chip.replaceWith(inlineMathAtom(visualMath(tex.replace(/\r?\n/g,' '),false,()=>area.dispatchEvent(new Event('input',{bubbles:true})),internal)));
+            areas.add(area)
+        }
+        for(const area of areas)area.dispatchEvent(new Event('input',{bubbles:true}));
+        let reloadActive=false;
+        for(const n of all()){
+            const next=rewrite(n.body);if(next===n.body)continue;
+            n.body=next;if(spaceOf(n.id)==='blocks')n.title=blockLabel(next);
+            if(n.id===owner)reloadActive=true
+        }
+        // Refresh other open copies of affected chapters without replacing the
+        // entire page or disturbing the history comparison.
+        for(const doc of paneBox.querySelectorAll('.pane:not(.historicalPane) .visualDocument')){
+            if(!affected.has(doc._owner)||doc===root&&!reloadActive)continue;
+            doc._reloadBody?.(find(doc._owner).body)
+        }
+        change(false);renderNav()
+    }
+    function pasteFormulaRange(r,tex,text){
+        if(!selectedPieces(r,true).length)return;
+        annotationEdit(()=>{
+            const source=formulaPasteSource(r,tex,text);
+            replaceMixed(r,source);
+            if(!formulaClipboardObject(source))convertMovedEquationReferences(text,tex)
+        })
+    }
     function pasteFormula(area,tex,anchor,text=''){
         if(!canEditControl(root)||!root.isConnected||!tex)return;
         if(!area){insertPaste(formulaClipboardObject(text)?.[0]||formulaObjectSource(tex),anchor);root.focus({preventScroll:true});return}
@@ -1115,7 +1159,9 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
             const field=visualMath(tex.replace(/\r?\n/g,' '),false,()=>area.dispatchEvent(new Event('input',{bubbles:true})),internal);
             const atom=inlineMathAtom(field);
             area.focus({preventScroll:true});r.deleteContents();r.insertNode(atom);r.setStartAfter(atom);r.collapse(true);
-            s.removeAllRanges();s.addRange(r);area.dispatchEvent(new Event('input',{bubbles:true}));remember();centerAfterPaste(area)
+            s.removeAllRanges();s.addRange(r);area.dispatchEvent(new Event('input',{bubbles:true}));
+            convertMovedEquationReferences(text,tex);
+            if(atom.isConnected){r.setStartAfter(atom);r.collapse(true);s.removeAllRanges();s.addRange(r);remember();centerAfterPaste(area)}
         })
     }
     function insertMenu(){return internal?[]:[

@@ -1148,6 +1148,62 @@ async function run(){
             }
             console.log('PASS: idle live diff, mirrored highlight, IME and pane closure on desktop/mobile');return;
         }
+        if(process.argv.includes('--equation-reference-paste-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    await p.evaluate(()=>{
+                        find('demo-start').body='Cross chapter [[eqref:move-eq]] and [[cite:move-eq]].';
+                        find('demo-method').body='Destination [[ref:move-eq]] text.\n\n:::equation move-eq\nx^2+y^2\n:::\n\nTail.';
+                        find('demo-note').body='Note [[eqref:move-eq]].';
+                        select('demo-method',0);active=0;editingEnabled=true;renderPanes();
+                    });
+                    const doc=p.locator('.pane .visualDocument').first(),area=doc.locator('.part-text .richText').first();
+                    const transfer=type=>doc.locator('[data-object="move-eq"]').evaluate((card,type)=>{
+                        card._selectWhole();const root=card.closest('.visualDocument'),d=new DataTransfer();
+                        root.dispatchEvent(new ClipboardEvent(type,{bubbles:true,cancelable:true,clipboardData:d}));return d.getData('text/plain')
+                    },type);
+                    const paste=(raw,blank=false)=>area.evaluate((a,{raw,blank})=>{
+                        a.focus();const r=document.createRange();
+                        if(blank){const b=document.createElement('div');b.append(document.createElement('br'));a.append(b);r.setStart(b,0)}
+                        else{r.selectNodeContents(a.querySelector('p'));r.collapse(false)}
+                        r.collapse(true);getSelection().removeAllRanges();getSelection().addRange(r);
+                        const d=new DataTransfer();d.setData('text/plain',raw);a.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:d}));
+                    },{raw,blank});
+                    const read=()=>p.evaluate(()=>({body:find('demo-method').body,other:find('demo-start').body,note:find('demo-note').body,exists:!!resolve('move-eq')}));
+                    const copy=await transfer('copy');assert(!copy.includes('move-eq'));await paste(copy);
+                    assert((await read()).exists);assert.match((await read()).other,/\[\[eqref:move-eq\]\]/);
+                    const cut=await transfer('cut');assert.match(cut,/:::equation move-eq/);await paste(cut,true);
+                    assert((await read()).exists);assert.match((await read()).other,/\[\[eqref:move-eq\]\]/);
+                    const cutAgain=await transfer('cut');const before=await read();assert(!before.exists);await paste(cutAgain);
+                    const result=await read();assert(!result.exists);
+                    assert.match(result.body,/Destination \$x\^2\+y\^2\$ text/);assert.equal((result.body.match(/\$x\^2\+y\^2\$/g)||[]).length,3);
+                    assert.equal(result.other,'Cross chapter $x^2+y^2$ and [[cite:move-eq]].');assert.equal(result.note,'Note $x^2+y^2$.');
+                    assert.equal(await doc.locator('[data-token="[[ref:move-eq]]"]').count(),0);
+                    assert.equal(await area.locator('.inlineMathAtom').count(),3);
+                    await p.evaluate(()=>undo(false));assert.deepEqual(await read(),before);
+                    await p.evaluate(()=>undo(true));assert.deepEqual(await read(),result);
+                    // The mixed-range clipboard handler must perform the same
+                    // conversion, including another open copy of the chapter.
+                    await p.evaluate(()=>{undo(false);undo(false);panes.push({id:'demo-start',edit:false});active=0;renderPanes()});
+                    assert((await read()).exists);
+                    const moved=await transfer('cut');
+                    await area.evaluate((a,raw)=>{
+                        a.focus();const r=document.createRange();r.selectNode(a.querySelector('.inlineMathAtom'));
+                        getSelection().removeAllRanges();getSelection().addRange(r);
+                        const d=new DataTransfer();d.setData('text/plain',raw);a.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:d}));
+                    },moved);
+                    assert(!((await read()).exists));assert.equal((await read()).other,result.other);
+                    const second=p.locator('#panes > .pane').nth(1);
+                    assert.equal(await second.locator('[data-token="[[eqref:move-eq]]"],[data-token="[[ref:move-eq]]"],[data-object="move-eq"]').count(),0);
+                    await p.evaluate(()=>{panes.splice(1);active=0;renderPanes()});
+                    await p.evaluate(()=>select('demo-start',0));
+                    assert.equal(await p.locator('.pane .visualDocument').first().locator('.inlineMathAtom').count(),1);
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: moved equation references convert with inline paste; copy, standalone ID, cross-chapter and note refs, undo/redo on desktop/mobile');return;
+        }
         if(process.argv.includes('--math-diff-paste-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
@@ -2263,10 +2319,13 @@ async function run(){
         await contextAt(p,area);await menu(p,'粘贴').click();
         await p.waitForFunction(()=>find('demo-start').body.includes('A fiction'));
         const eq=p.locator('[data-object="demo-eq"] .partLabel');
+        const equationTex=await eq.evaluate(e=>e.closest('.visualCard')._part.body.trim());
         await contextAt(p,eq);await menu(p,'剪切').click();
         await p.waitForFunction(()=>!find('demo-start').body.includes(':::equation demo-eq'));
+        const inlineBefore=await p.locator('.pane .inlineMathAtom').count();
         await contextAt(p,p.locator('.pane .part-text .richText').first());await menu(p,'粘贴').click();
-        await p.waitForFunction(()=>find('demo-start').body.includes(':::equation demo-eq'));
+        await p.waitForFunction(({tex,count})=>document.querySelectorAll('.pane .inlineMathAtom').length>count&&find('demo-start').body.includes(inlineFormulaSource(tex)),{tex:equationTex,count:inlineBefore});
+        assert.equal(await eq.count(),0);
         const image=p.locator('[data-subfigure="demo-subfig"] img');
         await contextAt(p,image);await menu(p,'复制').click();
         await p.waitForFunction(()=>localClipboard.startsWith(':::subfigure')&&!localClipboard.includes('wb-id:demo-subfig'));
