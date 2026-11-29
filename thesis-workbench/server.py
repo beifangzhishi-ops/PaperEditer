@@ -458,8 +458,22 @@ class Handler(BaseHTTPRequestHandler):
         global ACTIVE_POSTS
         if self.path=='/api/settings/stop':return self.dispatch_post()
         with POST_DRAIN:
-            if STOPPING:return self.respond(503,{'error':'Service is stopping'})
-            ACTIVE_POSTS+=1
+            stopping=STOPPING
+            if not stopping:ACTIVE_POSTS+=1
+        if stopping:
+            # Closing a TCP socket with unread request bytes can reset the
+            # connection before the client receives the 503 (notably on Windows).
+            # Consume a bounded body outside the drain lock; never execute it.
+            try:
+                remaining=int(self.headers.get('Content-Length',0))
+                if 0<remaining<=32*1024*1024:
+                    self.connection.settimeout(2)
+                    while remaining:
+                        chunk=self.rfile.read(min(remaining,65536))
+                        if not chunk:break
+                        remaining-=len(chunk)
+                return self.respond(503,{'error':'Service is stopping'})
+            except (OSError,ValueError):return
         try:
             self.dispatch_post()
         finally:

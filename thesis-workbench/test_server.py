@@ -4,6 +4,7 @@ import json
 import sqlite3
 import contextlib
 import hashlib
+from http.client import HTTPConnection
 import threading
 import urllib.request
 import urllib.parse
@@ -36,7 +37,7 @@ class WorkspaceTests(unittest.TestCase):
             return original(handler,code,data,*args,**kwargs)
         def slow_save(payload):
             entered.set()
-            if not release.wait(5):raise RuntimeError('test save not released')
+            if not release.wait(15):raise RuntimeError('test save not released')
             return 200,{'revision':'saved'}
         with patch.object(server,'STOPPING',False),patch.object(server,'ACTIVE_POSTS',0),patch.object(server,'PACKAGE',None),patch.object(server,'WORKSPACE_ERROR',None),patch.object(server.Handler,'is_admin',return_value=True),patch.object(server.Handler,'respond',respond),patch.object(server,'save',slow_save):
             with server.WorkbenchServer(('127.0.0.1',0),server.Handler) as http:
@@ -54,6 +55,21 @@ class WorkspaceTests(unittest.TestCase):
                 try:
                     save_thread.start();self.assertTrue(entered.wait(3));stop_thread.start()
                     with server.POST_DRAIN:self.assertTrue(server.POST_DRAIN.wait_for(lambda:server.STOPPING,timeout=3))
+                    # A real request may send its body separately from its headers.
+                    # Verify the entire 503 response even with a large queued body.
+                    conn=HTTPConnection('127.0.0.1',http.server_port,timeout=8)
+                    try:
+                        body=json.dumps({'revision':'old','body':'x'*512*1024}).encode()
+                        conn.putrequest('POST','/api/save')
+                        conn.putheader('Content-Type','application/json')
+                        conn.putheader('Content-Length',str(len(body)))
+                        conn.endheaders()
+                        conn.send(body)
+                        response=conn.getresponse()
+                        self.assertEqual(response.status,503)
+                        self.assertEqual(json.loads(response.read()),{'error':'Service is stopping'})
+                    finally:
+                        conn.close()
                     self.assertEqual(post('/api/save'),503)
                     self.assertFalse(stopping.is_set())
                     release.set();save_thread.join(5);stop_thread.join(5);thread.join(5)
