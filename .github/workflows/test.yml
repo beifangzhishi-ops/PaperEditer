@@ -40,6 +40,8 @@ jobs:
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --new-workspace-only
       - name: Concurrent editing and sync regression tests
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --sync-only
+      - name: Native IME composition regression
+        run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --ime-only
       - name: History UI regression tests
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --history-only
       - name: Paste caret centering regression tests

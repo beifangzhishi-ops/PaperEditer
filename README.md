@@ -50,3 +50,5 @@ node test_ui.cjs
 PaperEditer 采用 [GNU AGPL-3.0-only](LICENSE) 开源许可证。第三方依赖保留各自的许可条款。用户使用软件创作的独立文档不受本软件许可证约束。分发二进制或通过网络提供修改版时，应按许可证提供对应源代码。源代码仓库：https://github.com/beifangzhishi-ops/PaperEditer 。
 
 Windows user data defaults to `%LOCALAPPDATA%/PaperEditer`, outside the checkout. See [local-first source application](thesis-workbench/README.md#local-first-source-application) for migration and port configuration.
+
+中文等输入法组词期间由浏览器维护候选文本，确认上屏后更新正文、标题和自动保存数据；Diff、高亮、行号和工具栏在组词结束后刷新。

@@ -279,6 +279,21 @@ function visualRef(kind,id,allowRefs=true){
 }
 // Share the inline token grammar between initial rendering and clipboard insertion.
 function inlineTokenPattern(){return /(?<!\\)\$\$([\s\S]+?)\$\$|(?<!\\)\$([^\n$]+?)\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\[\[(ref|eqref|embed|endembed|cite):([^\]\n]+)\]\]/g}
+// The browser owns the provisional IME text and selection until compositionend.
+// Serialize only committed text, so model updates cannot disturb the native IME.
+function bindCommittedTextInput(host,changed){
+    let composing=false;
+    host.addEventListener('compositionstart',e=>{if(e.target===host)composing=true});
+    host.addEventListener('compositionend',e=>{
+        if(e.target!==host)return;
+        composing=false;
+        if(canEditControl(host))changed(null);
+    });
+    host.addEventListener('input',e=>{
+        if(e.target!==host||composing||e.isComposing||!canEditControl(host))return;
+        changed(typingEdit(e,host));
+    });
+}
 function visualRich(raw,changed,compact=false,allowRefs=true){
     const host=el('div','richText'+(compact?' compact':''));host.contentEditable='true';host.spellcheck=false;host.setAttribute('role','textbox');host.setAttribute('aria-multiline','true');
     if(!allowRefs){host._noteEditor=true;host.dataset.noteEditor=""}
@@ -295,7 +310,7 @@ function visualRich(raw,changed,compact=false,allowRefs=true){
     }
     if(!host.childNodes.length)host.append(el('p'));
     host.addEventListener('keydown',e=>enterAdjacentInlineMath(e,host));
-    host.addEventListener('input',e=>{if(canEditControl(host))changed(typingEdit(e,host))});
+    bindCommittedTextInput(host,changed);
     // Avoid pasting untrusted HTML; recognized structured text is handled by the parent.
     host.addEventListener('paste',e=>{if(e.defaultPrevented||e.target.closest('math-field'))return;const items=[...(e.clipboardData?.items||[])];if(items.some(x=>x.type.startsWith('image/')))return;e.preventDefault();const text=e.clipboardData?.getData('text/plain')||'';document.execCommand('insertText',false,text);changed();centerAfterPaste(host)});
     return host
@@ -1549,7 +1564,7 @@ function editor(n,host,pi,summary=null){
     if(!isBlock)heading.append(title);else heading.append(el('div','spacer'));
     heading.append(btn('⋯',e=>menuAt(e,sectionMenu()),'sectionMore'));context(heading,sectionMenu,()=>resolve(n.id),true);
     const doc=visualDocument(n.body,(s,edit)=>{if(s===n.body)return;checkpoint(edit);n.body=s;if(isBlock)n.title=blockLabel(s);change(false);if(isBlock)renderNav();for(const card of doc.root.querySelectorAll('.visualCard')){const p=card._part;if(p?.id){const label=card.querySelector('.visualNum');if(label)label.textContent=resolve(p.id)?.number||''}}},n.id,pi);
-    title.addEventListener('input',e=>{if(!editingEnabled)return;const t=title.value.trim();if(t===n.title)return;checkpoint(typingEdit(e,title));n.title=t;change(false);renderNav();if(summary)summary.querySelector('.childCollapsedTitle').textContent=label(n)});
+    bindCommittedTextInput(title,edit=>{if(!editingEnabled)return;const t=title.value.trim();if(t===n.title)return;checkpoint(edit);n.title=t;change(false);renderNav();if(summary)summary.querySelector('.childCollapsedTitle').textContent=label(n)});
     doc.root._sectionMenu=sectionMenu;
     if(summary){summary.append(heading);title.addEventListener('click',e=>e.stopPropagation());refreshObjectAnnotations(heading)}else host.append(heading);
     host.append(doc.root);refreshObjectAnnotations(host)
@@ -1573,6 +1588,7 @@ function refreshTextAnnotations(){
     if(textHighlightFrame)return;
     textHighlightFrame=requestAnimationFrame(()=>{
         textHighlightFrame=0;
+        if(editorComposing)return;
         if(!globalThis.CSS?.highlights||typeof Highlight==='undefined')return;
         const ranges=[];textAnnotationRanges=[];
         for(const doc of paneBox.querySelectorAll('.visualDocument')){

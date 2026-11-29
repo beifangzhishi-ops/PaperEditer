@@ -1172,6 +1172,7 @@ viewportResize.observe(paneBox);
 function scheduleViewportLines(){if(!viewportFrame)viewportFrame=requestAnimationFrame(updateViewportLines)}
 function updateViewportLines(){
     viewportFrame=0;
+    if(editorComposing)return;
     mirrorHistoryAdditions();
     const pages=[...paneBox.querySelectorAll(':scope > .pane > .page')];
     for(const p of viewportObservedPages)if(!pages.includes(p)){viewportResize.unobserve(p);viewportObservedPages.delete(p)}
@@ -1853,7 +1854,7 @@ function positionFloatingTools(){
 let toolbarFrame=0;
 function scheduleToolbarUpdate(){
     if(toolbarFrame)return;
-    toolbarFrame=requestAnimationFrame(()=>{toolbarFrame=0;if(floatingToolsEnabled&&db){
+    toolbarFrame=requestAnimationFrame(()=>{toolbarFrame=0;if(!editorComposing&&floatingToolsEnabled&&db){
         const bar=$('floatingTools');
         bar.hidden=dialog.open&&!dialog.querySelector('.visualDocument');
         if(bar.hidden){hideToolHint();return}
@@ -3186,7 +3187,7 @@ setInterval(()=>{if(!document.hidden)syncShortcuts()},1500);
 document.addEventListener('focusout',()=>setTimeout(()=>syncNow(),0),true);
 for(const type of ['beforeinput','input','keydown'])document.addEventListener(type,e=>{if(e.target.closest?.('.richText,.editableTitle,math-field,textarea'))lastEditorInput=Date.now()},true);
 document.addEventListener('compositionstart',()=>{editorComposing=true},true);
-document.addEventListener('compositionend',()=>{editorComposing=false;lastEditorInput=Date.now();if(historyDiffTimer!==null)refreshHistoryDiff();if(syncNeeded)scheduleSyncRetry()},true);
+document.addEventListener('compositionend',()=>{editorComposing=false;lastEditorInput=Date.now();if(historyDiffTimer!==null)refreshHistoryDiff();refreshTextAnnotations();scheduleViewportLines();scheduleToolbarUpdate();if(syncNeeded)scheduleSyncRetry()},true);
 document.addEventListener('pointerdown',e=>{if(e.target.closest?.('.visualDocument,.editableTitle'))editorPointer=true},true);
 for(const type of ['pointerup','pointercancel'])window.addEventListener(type,()=>{editorPointer=false;if(syncNeeded)scheduleSyncRetry()},true);
 window.addEventListener('blur',()=>{editorPointer=false;editorComposing=false});

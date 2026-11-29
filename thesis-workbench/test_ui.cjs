@@ -1147,6 +1147,43 @@ async function run(){
             }
             console.log('PASS: new paragraphs retain live diff marks after debounce on desktop/mobile');return;
         }
+        if(process.argv.includes('--ime-only')){
+            const {p,context,errors}=await fixture(browser,false);
+            try{
+                await p.evaluate(()=>{
+                    const n=find('demo-method');n.body='Alpha $x$ omega.\n';select(n.id,0);
+                    const past=structuredClone(db);past.thesis.find(x=>x.id===n.id).body='Alpha $x$ old.\n';
+                    openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past,null,'diff');
+                    active=0;editingEnabled=true;renderPanes();undoStack=[];
+                    const area=document.querySelector('.pane:not(.historicalPane) .richText');
+                    area.focus();getSelection().collapse(area.querySelector('p').lastChild,7);
+                    window.imeHost=area;window.imeEnded=0;
+                    area.addEventListener('compositionend',()=>window.imeEnded++);
+                });
+                const cdp=await context.newCDPSession(p);
+                const raw=()=>p.evaluate(()=>find('demo-method').body);
+                const compose=text=>cdp.send('Input.imeSetComposition',{text,selectionStart:text.length,selectionEnd:text.length});
+                for(let i=0;i<12;i++){
+                    const before=await raw();
+                    const ended=await p.evaluate(()=>window.imeEnded);
+                    for(const text of ['b','bi','bia','biao']){
+                        await compose(text);
+                        assert.equal(await raw(),before);
+                        assert(await p.evaluate(()=>editorComposing&&document.activeElement===imeHost&&imeHost.isConnected));
+                    }
+                    if(i===0){await p.waitForTimeout(2400);assert.equal(await raw(),before);assert.equal(await p.evaluate(()=>window.imeEnded),ended)}
+                    await cdp.send('Input.insertText',{text:'\u8868'});
+                    await p.waitForFunction(before=>find('demo-method').body!==before,before);
+                    assert.equal(await raw(),before.replace(/ omega\.(\u8868*)/,' omega.$1\u8868'));
+                    assert.equal(await p.evaluate(()=>window.imeEnded),ended+1);
+                }
+                await p.waitForFunction(()=>historyDiffTimer===null);
+                assert(await p.evaluate(()=>document.activeElement===imeHost&&imeHost.isConnected&&!editorComposing));
+                assert.equal(await p.evaluate(()=>undoStack.length),12);
+                assert.deepEqual(errors,[]);
+            }finally{await context.close()}
+            console.log('PASS: native Chromium IME, repeated composition, committed-only model, diff and undo');return;
+        }
         if(process.argv.includes('--history-live-incremental-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
