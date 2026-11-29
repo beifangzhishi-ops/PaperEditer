@@ -1705,6 +1705,7 @@ const toolPaths={
     copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
     paste:'<rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="3" width="6" height="4" rx="1" fill="white"/><path d="M9 13h6m-6 4h6"/>',
     note:'<path d="M20 15a3 3 0 0 1-3 3H9l-5 3V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3zM9 10h6m-3-3v6"/>',
+    noteDelete:'<path d="M20 15a3 3 0 0 1-3 3H9l-5 3V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3zM9 10h6"/>',
     insert:'<path d="M5 3h10l4 4v13H5zM15 3v5h4M9 14h6m-3-3v6"/>',
     undo:'<path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/>',
     redo:'<path d="m15 14 5-5-5-5m5 5H10a6 6 0 0 0 0 12h3"/>',
@@ -1800,7 +1801,8 @@ function toolbarContext(){
     const rangeTarget=r&&(r.startContainer.nodeType===Node.ELEMENT_NODE?r.startContainer:r.startContainer.parentElement)?.closest('.richText');
     const mixedDoc=[...scope.querySelectorAll('.visualDocument')].find(d=>d._mixedRange?.());
     const selected=scope.querySelector('.selectedNoteLabel')||scope.querySelector('.selectedImage,.selectedObject,.selectedInlineObject'),focus=document.activeElement;
-    if(selected?.classList.contains('selectedNoteLabel')&&usable(selected))target=selected;
+    if(focus?.matches('.annotationRow')&&usable(focus))target=focus;
+    else if(selected?.classList.contains('selectedNoteLabel')&&usable(selected))target=selected;
     else if(mixedDoc&&usable(mixedDoc))target=localRangeArea(mixedDoc._mixedRange())||mixedDoc;
     else if(selected&&usable(selected))target=selected;
     else if(usable(rangeTarget)&&(!target||target.closest('.richText')===rangeTarget||focus===rangeTarget))target=rangeTarget;
@@ -1817,7 +1819,11 @@ function toolbarContext(){
 function currentToolbarItems(preview=false){
     const c=toolbarContext();
     if(c)c.event.preview=preview;
-    return c?simpleContextMenu(c.event,c.explicit):[]
+    if(!c)return [];
+    const items=simpleContextMenu(c.event,c.explicit);
+    const row=!dialog.open&&document.activeElement?.closest('.annotationRow');
+    if(row&&paneBox.children[active]?.contains(row)&&find(row.dataset.noteId)&&!items.some(i=>i[0]==='删除批注'))items.push(['删除批注',()=>deleteNode(find(row.dataset.noteId)),!editingEnabled]);
+    return items
 }
 function toolbarAction(label){
     if(!canEditControl(toolbarContext()?.event.target)&&!readOnlyActions.has(label)&&label!=='新建批注'){requireEditMode();return}
@@ -1939,7 +1945,7 @@ function showFloatingTools(e,items){
 function initFloatingTools(){
     const bar=$('floatingTools');
     const mode=toolIcon(btn('',toggleEditMode),'eye',MODE_TOOL);mode.id='editModeToggle';bar.append(mode);
-    for(const [name,label] of [['cut','剪切'],['copy','复制'],['paste','粘贴'],['note','新建批注']])bar.append(toolIcon(btn('',()=>toolbarAction(label)),name,label));
+    for(const [name,label] of [['cut','剪切'],['copy','复制'],['paste','粘贴'],['note','新建批注'],['noteDelete','删除批注']])bar.append(toolIcon(btn('',()=>toolbarAction(label)),name,label));
     bar.append(toolIcon(btn('',()=>toolbarUndo(false)),'undo','撤销'),toolIcon(btn('',()=>toolbarUndo(true)),'redo','重做'));
     const more=toolIcon(btn('',toolbarMore),'more',MORE_TOOL);more.id='toolbarMore';more.setAttribute('aria-haspopup','menu');bar.append(more);
     for(const b of bar.querySelectorAll('button'))b.dataset.tool=b.getAttribute('aria-label');

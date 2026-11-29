@@ -941,6 +941,30 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--annotation-toolbar-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                const del=p.locator('#floatingTools [data-tool="删除批注"]');
+                const press=async locator=>mobile?locator.tap():locator.click();
+                await p.evaluate(()=>{if(!floatingToolsEnabled)toggleFloatingTools();if(!editingEnabled)toggleEditMode()});
+                await del.waitFor({state:'visible'});
+                assert.equal(await del.evaluate(b=>b.previousElementSibling.dataset.tool),'新建批注');
+                await p.waitForFunction(()=>document.querySelector('#floatingTools [data-tool="删除批注"]').getAttribute('aria-disabled')==='true');
+                await press(p.locator('.pane .inlineAnnotation[data-note-id="demo-note"]').first());
+                await p.waitForFunction(()=>document.querySelector('#floatingTools [data-tool="删除批注"]').getAttribute('aria-disabled')==='false');
+                await press(del);
+                await p.waitForFunction(()=>!find('demo-note')&&db.trash.length===1&&!find('demo-start').body.includes('[[embed:demo-note]]'));
+                await p.evaluate(()=>undo(false));
+                await p.waitForFunction(()=>find('demo-note')&&!db.trash.length);
+                await p.evaluate(()=>setView('blocks'));
+                await p.locator('.annotationRow[data-note-id="demo-note"]').focus();
+                await p.waitForFunction(()=>document.querySelector('#floatingTools [data-tool="删除批注"]').getAttribute('aria-disabled')==='false');
+                await press(del);
+                await p.waitForFunction(()=>!find('demo-note')&&db.trash.length===1&&!!find('demo-free'));
+                assert.deepEqual(errors,[]);await context.close();
+            }
+            console.log('PASS: desktop/mobile annotation deletion toolbar, adjacency, disabled state, trash and undo');return
+        }
         if(process.argv.includes('--mode-selection-only')){await checkModeSelection(browser);await checkMobileRangeKeyboard(browser);console.log('PASS: desktop and mobile selection survives enabling edit mode');return}
         if(process.argv.includes('--mobile-formula-scroll-only')){
             const {p,context,errors}=await fixture(browser,true);
