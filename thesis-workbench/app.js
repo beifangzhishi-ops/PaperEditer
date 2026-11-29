@@ -897,6 +897,7 @@ function refreshHistoryDiff(){
         renderHistoryDiff(host,h);pane.scrollTop=scroll;scheduleViewportLines();
     };
     historyDiffTimer=setTimeout(run,HISTORY_DIFF_IDLE_MS);
+    scheduleViewportLines();
 }
 // Mirror only the new side of the rendered diff, without inserting markup
 // into editable prose (which would affect selection, clipboard and saving).
@@ -916,6 +917,8 @@ function historyLiveRuns(root){
     }
     walk(root,!!root.closest('.historyAdded'));return {text,runs};
 }
+const historyMirrorParts=new WeakMap();
+const historyMirrorRuns=new WeakMap();
 function mirrorHistoryAdditions(){
     const left=paneBox.firstElementChild,host=paneBox.children[1]?.querySelector('.historyPageDiff');
     for(const node of left?.querySelectorAll('.historyLiveAdded')||[])node.classList.remove('historyLiveAdded');
@@ -934,14 +937,26 @@ function mirrorHistoryAdditions(){
         const cards=[...doc.querySelector(':scope > .visualBody').children];
         const groups=[...section.querySelectorAll(':scope > .viewportDiffPart')].filter(g=>g._viewportIndex>=0);
         const byIndex=new Map(groups.map(g=>[g._viewportIndex,g]));
+        const pending=historyDiffTimer!==null;
+        const byId=new Map(groups.filter(g=>g._viewportPart?.id).map(g=>[g._viewportPart.id,g]));
         for(const [index,card] of cards.entries()){
             const part=card._part;if(!part)continue;
-            const group=byIndex.get(index);
-            if(group?._viewportPart?.raw!==part.raw)continue;
+            let group=byIndex.get(index);
+            if(group?._viewportPart?.raw!==part.raw){
+                if(!pending)continue;
+                // Reuse the last rendered comparison for the same live part.
+                // A formula edit changes its source but not its atomic position.
+                const previous=historyMirrorParts.get(part);
+                group=previous?.parentElement===section?previous:part.id?byId.get(part.id):null;
+                if(!group||group._viewportPart.kind!==part.kind)continue;
+            }
+            historyMirrorParts.set(part,group);
             if(!group||!group.closest('.historyAdded')&&!group.querySelector('.historyAdded'))continue;
             if(part.kind!=='text'){card.classList.add('historyLiveAdded');continue}
             const area=card.querySelector('.richText');if(!area)continue;
-            const source=historyLiveRuns(group),target=historyLiveRuns(area);
+            let source=historyMirrorRuns.get(group);
+            if(!source){source=historyLiveRuns(group);historyMirrorRuns.set(group,source)}
+            const target=historyLiveRuns(area);
             const changes=source.text===target.text?[{value:source.text}]:window.Diff?.diffChars(source.text,target.text,{timeout:60});
             if(!changes)continue;
             let a=0,b=0;
@@ -1035,7 +1050,7 @@ viewportResize.observe(paneBox);
 function scheduleViewportLines(){if(!viewportFrame)viewportFrame=requestAnimationFrame(updateViewportLines)}
 function updateViewportLines(){
     viewportFrame=0;
-    if(historyDiffTimer===null)mirrorHistoryAdditions();
+    mirrorHistoryAdditions();
     const pages=[...paneBox.querySelectorAll(':scope > .pane > .page')];
     for(const p of viewportObservedPages)if(!pages.includes(p)){viewportResize.unobserve(p);viewportObservedPages.delete(p)}
     for(const p of pages)if(!viewportObservedPages.has(p)){viewportResize.observe(p);viewportObservedPages.add(p)}

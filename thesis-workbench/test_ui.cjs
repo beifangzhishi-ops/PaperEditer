@@ -1039,6 +1039,50 @@ async function run(){
             }
             console.log('PASS: idle live diff, mirrored highlight, IME and pane closure on desktop/mobile');return;
         }
+        if(process.argv.includes('--math-diff-paste-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    await p.evaluate(()=>{
+                        const n=find('demo-method');n.body='Text $y$ here.\n\n:::equation eq-math-diff\ny\n:::\n\nDestination';select(n.id,0);
+                        const past=structuredClone(db);past.thesis.find(x=>x.id===n.id).body=n.body.replace('$y$','$x$').replace('\ny\n','\nx\n');
+                        openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past,null,'diff');
+                        active=0;editingEnabled=true;renderPanes();
+                    });
+                    const live=p.locator('.pane:not(.historicalPane)'),inline=live.locator('.inlineMathAtom'),eq=live.locator('[data-object="eq-math-diff"]');
+                    await p.waitForFunction(()=>document.querySelector('.inlineMathAtom.historyLiveAdded')&&document.querySelector('[data-object="eq-math-diff"].historyLiveAdded'));
+                    await p.evaluate(()=>{
+                        window.oldDiff=document.querySelector('.historyPageDiff').firstChild;
+                        for(const f of document.querySelectorAll('.pane:not(.historicalPane) math-field')){f.value='z^2';f.dispatchEvent(new Event('input',{bubbles:true}))}
+                    });
+                    await p.waitForTimeout(150);
+                    assert(await p.evaluate(()=>historyDiffTimer!==null&&document.querySelector('.historyPageDiff').firstChild===window.oldDiff));
+                    assert.equal(await inline.evaluate(a=>a.classList.contains('historyLiveAdded')),true);
+                    assert.equal(await eq.evaluate(a=>a.classList.contains('historyLiveAdded')),true);
+                    await p.waitForFunction(()=>historyDiffTimer===null&&document.querySelector('.historyPageDiff').firstChild!==window.oldDiff);
+                    await p.waitForFunction(()=>document.querySelector('.inlineMathAtom.historyLiveAdded')&&document.querySelector('[data-object="eq-math-diff"].historyLiveAdded'));
+                    await p.evaluate(()=>closeHistoricalVersion());
+                    const areas=live.locator('.part-text .richText'),dest=areas.last();
+                    const raw=await eq.evaluate(c=>c._part.raw);
+                    await dest.evaluate((a,raw)=>{
+                        a.focus();const r=document.createRange();r.selectNodeContents(a.querySelector('p'));r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r);
+                        const d=new DataTransfer();d.setData('text/plain',raw);a.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:d}));
+                    },raw);
+                    assert.equal(await dest.locator('.inlineMathAtom math-field').evaluate(f=>f.value),'z^2');
+                    assert.equal(await live.locator('.part-equation').count(),1);
+                    // A blank paragraph in a prose host is a standalone destination.
+                    await dest.evaluate(a=>{
+                        const blank=document.createElement('div');blank.append(document.createElement('br'));a.append(blank);a.focus();const r=document.createRange();r.setStart(blank,0);r.collapse(true);getSelection().removeAllRanges();getSelection().addRange(r);
+                        const d=new DataTransfer();d.setData('text/plain','$a+b$');a.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:d}));
+                    });
+                    assert.equal(await live.locator('.part-equation').count(),2);
+                    assert.equal(await live.locator('.part-equation math-field').last().evaluate(f=>f.value),'a+b');
+                    assert.match(await p.evaluate(()=>find('demo-method').body),/Destination\$z\^2\$/);
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: formula highlight survives idle diff, whole equation to inline, inline to blank standalone line on desktop/mobile');return;
+        }
         if(process.argv.includes('--history-mirror-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
