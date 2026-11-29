@@ -341,8 +341,10 @@ async function checkMobileRangeKeyboard(browser){
     const longPress=async(offset=2)=>{await area.scrollIntoViewIfNeeded();await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[await at(offset)]});await doc.locator('.rangeEnd:visible').waitFor();await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})};
     const focused=()=>doc.evaluate(d=>document.activeElement===d.querySelector('.rangeInput'));
     await longPress();assert.equal(await focused(),false,'reading selection does not focus a keyboard input');
+    const readingRange=await doc.evaluate(d=>d._mixedRange()?.toString());
     await p.waitForTimeout(550);await p.locator('#editModeToggle').tap();
-    await longPress();assert.equal(await focused(),true,'edit long-press release focuses keyboard input');
+    assert.equal(await focused(),true,'switching to edit mode focuses the selection input');
+    assert.equal(await doc.evaluate(d=>d._mixedRange()?.toString()),readingRange);
     const handle=await doc.locator('.rangeEnd:visible').boundingBox(),dest=await at(10);
     await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:handle.x+handle.width/2,y:handle.y+10}]});
     await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:dest.x,y:dest.y+10}]});
@@ -362,6 +364,29 @@ async function checkMobileRangeKeyboard(browser){
     await p.waitForFunction(()=>find('demo-start').body.trim()==='gamma');
     await p.waitForTimeout(550);await longPress();await p.locator('#editModeToggle').tap();
     assert.equal(await focused(),false,'switching to reading mode releases the input');
+    assert.deepEqual(errors,[]);await context.close()
+}
+async function checkModeSelection(browser){
+    const {p,context,errors}=await fixture(browser);
+    const original='Alpha start\n\n:::equation selection-eq\nx^2\n:::\n\nOmega end\n';
+    await p.evaluate(raw=>{find('demo-start').body=raw;reindex();select('demo-start');if(editingEnabled)toggleEditMode()},original);
+    const doc=p.locator('.pane .visualDocument').first(),areas=doc.locator('.part-text .richText'),mode=p.locator('#editModeToggle');
+    if(!await mode.isVisible())await p.locator('#headerActions').click();
+    const at=(i,offset)=>areas.nth(i).evaluate((a,i)=>{const r=document.createRange();r.setStart(a.querySelector('p').firstChild,i);r.collapse(true);const b=r.getBoundingClientRect();return {x:b.x,y:b.y+b.height/2}},offset);
+    const drag=async(i,a,j,b)=>{const start=await at(i,a),end=await at(j,b);await p.mouse.move(start.x,start.y);await p.mouse.down();await p.mouse.move(end.x,end.y,{steps:15});await p.mouse.up()};
+    await drag(0,5,0,0);
+    assert.equal(await p.evaluate(()=>getSelection().toString()),'Alpha');
+    await mode.click();
+    assert.equal(await p.evaluate(()=>getSelection().toString()),'Alpha');
+    assert(await areas.first().evaluate(a=>a===document.activeElement&&getSelection().anchorOffset===5&&getSelection().focusOffset===0));
+    await p.keyboard.insertText('Beta');await p.waitForFunction(()=>find('demo-start').body.startsWith('Beta start'));
+    await p.evaluate(()=>undo(false));await p.waitForFunction(raw=>find('demo-start').body===raw,original);
+    await mode.click();await drag(0,6,1,5);
+    assert.equal(await doc.locator('.part-equation.rangeSelected').count(),1);
+    await mode.click();
+    assert.equal(await doc.locator('.part-equation.rangeSelected').count(),1);
+    assert(await doc.evaluate(d=>!!d._mixedRange()&&document.activeElement===d));
+    await p.keyboard.press('Delete');await p.waitForFunction(()=>find('demo-start').body==='Alpha  end\n');
     assert.deepEqual(errors,[]);await context.close()
 }
 async function checkSelectAllRange(browser){
@@ -883,6 +908,7 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--mode-selection-only')){await checkModeSelection(browser);await checkMobileRangeKeyboard(browser);console.log('PASS: desktop and mobile selection survives enabling edit mode');return}
         if(process.argv.includes('--mobile-range-keyboard-only')){await checkMobileRangeKeyboard(browser);console.log('PASS: touch selection keyboard focus and replacement');return}
         if(process.argv.includes('--math-row-delete-only')){
             for(const mobile of [false,true]){

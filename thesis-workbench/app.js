@@ -1648,18 +1648,20 @@ function syncEditMode(){
     scheduleToolbarUpdate()
 }
 function toggleEditMode(){
-    let mobileFocus=null;
-    if(!editingEnabled&&matchMedia('(pointer:coarse), (max-width:760px)').matches&&!dialog.open&&!panes[active]?.history){
+    let editFocus=null,mixedFocus=null;
+    if(!editingEnabled&&!dialog.open&&!panes[active]?.history){
+        const mobile=matchMedia('(pointer:coarse), (max-width:760px)').matches;
         const pane=paneBox.children[active],box=pane?.getBoundingClientRect(),s=getSelection();
         const mixedDoc=[...(pane?.querySelectorAll('.visualDocument')||[])].find(d=>d._mixedRange?.());
-        const r=mixedDoc?._mixedRange()?.cloneRange()||(s?.rangeCount?s.getRangeAt(0).cloneRange():null);
-        const area=r&&(r.endContainer.nodeType===1?r.endContainer:r.endContainer.parentElement)?.closest('.part-text .richText');
-        if(area&&pane?.contains(area)&&area.getClientRects().length){r.collapse(false);mobileFocus={area,range:r}}
-        else if(box){
+        const r=s?.rangeCount?s.getRangeAt(0).cloneRange():null;
+        const area=localRangeArea(r);
+        if(mixedDoc)mixedFocus=mixedDoc;
+        else if(area&&pane?.contains(area)&&area.getClientRects().length&&(!r.collapsed||mobile)){
+            editFocus={area,range:r,backward:s.anchorNode===r.endContainer&&s.anchorOffset===r.endOffset&&!r.collapsed}
+        }else if(mobile&&box){
             const candidates=[...pane.querySelectorAll('.part-text .richText')].filter(a=>{const b=a.getBoundingClientRect();return b.height&&b.bottom>Math.max(box.top,0)&&b.top<Math.min(box.bottom,innerHeight)});
-            const target=candidates[0];if(target){const b=target.getBoundingClientRect(),y=Math.max(b.top+1,box.top+1,pane.querySelector(':scope > .toolbar')?.getBoundingClientRect().bottom+1||0);const hit=document.caretRangeFromPoint?.(b.left+4,y+8);const range=hit&&target.contains(hit.startContainer)?hit:document.createRange();if(range!==hit){range.selectNodeContents(target);range.collapse(true)}mobileFocus={area:target,range}}
+            const target=candidates[0];if(target){const b=target.getBoundingClientRect(),y=Math.max(b.top+1,box.top+1,pane.querySelector(':scope > .toolbar')?.getBoundingClientRect().bottom+1||0);const hit=document.caretRangeFromPoint?.(b.left+4,y+8);const range=hit&&target.contains(hit.startContainer)?hit:document.createRange();if(range!==hit){range.selectNodeContents(target);range.collapse(true)}editFocus={area:target,range}}
         }
-        mixedDoc?._clearMixed?.();
     }
     if(editingEnabled){
         const focus=document.activeElement;
@@ -1670,8 +1672,11 @@ function toggleEditMode(){
     $('menu').hidden=true;hideToolHint();syncEditMode();
     // Focus synchronously inside the mode button's user gesture so mobile
     // browsers are allowed to open the system keyboard.
-    if(mobileFocus?.area.isConnected&&mobileFocus.area.isContentEditable){
-        const {area,range}=mobileFocus;clearNoteLabel();area.focus({preventScroll:true});const s=getSelection();s.removeAllRanges();s.addRange(range)
+    if(mixedFocus?.isConnected)mixedFocus._focusMixedForEdit?.();
+    else if(editFocus?.area.isConnected&&editFocus.area.isContentEditable){
+        const {area,range,backward}=editFocus;clearNoteLabel();area.focus({preventScroll:true});const s=getSelection();
+        if(backward)s.setBaseAndExtent(range.endContainer,range.endOffset,range.startContainer,range.startOffset);
+        else s.setBaseAndExtent(range.startContainer,range.startOffset,range.endContainer,range.endOffset)
     }
     showToast(editingEnabled?'编辑模式：点击正文或公式输入':'查看模式：已关闭正文编辑')
 }

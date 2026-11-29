@@ -660,6 +660,14 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         if(!canEditControl(root)||!activeMixed()||!root.isConnected)return;
         rangeInput.hidden=false;rangeInput.value='\u200b';rangeInput.focus({preventScroll:true});rangeInput.select()
     }
+    root._focusMixedForEdit=()=>{
+        const r=activeMixed();if(!r||!canEditControl(root))return;
+        if(!mixed){
+            const s=getSelection();
+            setRange(point(s.anchorNode,s.anchorOffset),point(s.focusNode,s.focusOffset))
+        }else root.focus({preventScroll:true});
+        if(matchMedia('(pointer:coarse), (max-width:760px)').matches)focusRangeInput()
+    };
     function commitRangeInput(){
         const r=activeMixed(),text=rangeInput.value.replace(/\u200b/g,'');
         if(r&&canEditControl(root)&&text)replaceMixed(r,text)
