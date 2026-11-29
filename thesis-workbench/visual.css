@@ -54,15 +54,19 @@
 .visualCard.rangeSelected{outline:2px solid #315fc6;outline-offset:1px;background:var(--pe-range-tint,#315fc614)}
 .inlineAnnotation.rangeNoteSelected,.objectNoteMarker.rangeNoteSelected,.freeNoteMarker.rangeNoteSelected{outline:2px solid #315fc6!important;outline-offset:2px;background:var(--pe-active,#dbeaf6)!important;border-radius:3px}
 .rangeHandle{position:fixed;width:24px;height:28px;z-index:45;transform:translateX(-50%);touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
-.rangeHandle::before{content:'';display:block;width:3px;height:9px;background:#315fc6;margin:0 auto}
-.rangeHandle::after{content:'';display:block;width:16px;height:16px;background:#315fc6;border-radius:50%;margin:0 auto;border:1px solid var(--pe-paper,white)}
+.rangeHandle::before{content:'';position:absolute;left:50%;top:0;transform:translateX(-50%);width:2px;height:10px;background:#315fc6}
+.rangeHandle::after{content:'';position:absolute;left:50%;top:9px;transform:translateX(-50%);box-sizing:border-box;width:18px;height:18px;background:#315fc6;border-radius:50%;border:1px solid var(--pe-paper,white)}
 .rangeHandle[hidden]{display:none}
 .rangeInput{position:fixed;width:1px;height:1px;padding:0;border:0;opacity:0;pointer-events:none;font-size:16px;resize:none}
 .rangeInput[hidden]{display:none}
 .caretHandle{width:32px;height:32px;z-index:38}
 .caretHandle::before,.caretHandle::after{background:var(--pe-accent,#3977b5)}
-.readingCaret{position:fixed;width:2px;background:var(--pe-accent,#3977b5);z-index:4;pointer-events:none;user-select:none}
+.readingCaret{position:fixed;width:2px;transform:translateX(-50%);background:var(--pe-accent,#3977b5);z-index:4;pointer-events:none;user-select:none}
 .readingCaret[hidden]{display:none}
+@media(pointer:coarse){
+    .visualMath[read-only]::part(container){pointer-events:auto;touch-action:pan-x pan-y}
+    .visualMath[read-only]::part(content){overflow-x:auto;scrollbar-width:none;touch-action:pan-x pan-y}
+}
 .viewMode math-field:not([data-note-editor])::part(virtual-keyboard-toggle){display:none!important}
 /* A single formula toolbar, shared by inline and numbered formula fields.
    It lives outside editable content and never becomes part of the document. */

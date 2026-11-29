@@ -912,6 +912,27 @@ async function run(){
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
         if(process.argv.includes('--mode-selection-only')){await checkModeSelection(browser);await checkMobileRangeKeyboard(browser);console.log('PASS: desktop and mobile selection survives enabling edit mode');return}
+        if(process.argv.includes('--mobile-formula-scroll-only')){
+            const {p,context,errors}=await fixture(browser,true);
+            try{
+                const body='Before.\n\n:::equation eq-scroll\n'+Array(30).fill('x^2').join('+')+'\n:::\n\nAfter.';
+                await p.evaluate(body=>{find('demo-method').body=body;select('demo-method',0);if(editingEnabled)toggleEditMode()},body);
+                const field=p.locator('.part-equation math-field');
+                await field.scrollIntoViewIfNeeded();
+                await p.waitForFunction(()=>{const f=document.querySelector('.part-equation math-field'),c=f.shadowRoot?.querySelector('[part=content]');return c&&c.scrollWidth>c.clientWidth+100});
+                const info=()=>field.evaluate(f=>{const c=f.shadowRoot.querySelector('[part=content]'),r=c.getBoundingClientRect();return {left:r.left,right:r.right,y:(r.top+r.bottom)/2,scroll:c.scrollLeft,width:c.clientWidth,total:c.scrollWidth,touch:getComputedStyle(c).touchAction,containerTouch:getComputedStyle(c.parentElement).touchAction}});
+                const before=await info(),cdp=await context.newCDPSession(p);
+                const swipe=async(a,b)=>{await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:a,y:before.y}]});for(let i=1;i<=8;i++){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:a+(b-a)*i/8,y:before.y}]});await p.waitForTimeout(30)}await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})};
+                await swipe(before.right-25,before.left+25);
+                await p.waitForFunction(()=>document.querySelector('.part-equation math-field').shadowRoot.querySelector('[part=content]').scrollLeft>40).catch(async e=>{console.log('scroll',before,await info());throw e});
+                assert.equal(await p.locator('.part-equation.selectedObject').count(),0);
+                await p.touchscreen.tap((before.left+before.right)/2,before.y);
+                await p.waitForFunction(()=>document.querySelector('.part-equation.selectedObject'));
+                assert.equal(await p.evaluate(()=>find('demo-method').body),body);
+                assert.deepEqual(errors,[]);
+            }finally{await context.close()}
+            console.log('PASS: native mobile readonly formula swipe and tap selection');return
+        }
         if(process.argv.includes('--mobile-object-tap-only')){
             const {p,context,errors}=await fixture(browser,true);
             try{
@@ -2665,6 +2686,10 @@ async function run(){
             const cdp=await context.newCDPSession(p);
             const drag=async(text,offset)=>{await handle.waitFor();const h=await handle.boundingBox(),from={x:h.x+h.width/2,y:h.y+15},dest=await point(text,offset),current=await p.evaluate(()=>{const b=caretBounds(getSelection().getRangeAt(0));return {x:b.left,y:(b.top+b.bottom)/2}}),to={x:dest.x+from.x-current.x,y:dest.y+from.y-current.y};await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[from]});for(let i=1;i<=5;i++)await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:from.x+(to.x-from.x)*i/5,y:from.y+(to.y-from.y)*i/5}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await check(text,offset);await handle.waitFor();assert.equal(await p.evaluate(()=>dialog.open),false)};
             const start=await point('Outside',3);await p.touchscreen.tap(start.x,start.y);await check('Outside',3);
+            await handle.waitFor();
+            const icon=await handle.evaluate(h=>{const stem=getComputedStyle(h,'::before'),knob=getComputedStyle(h,'::after'),r=h.getBoundingClientRect(),c=h.parentElement.querySelector('.readingCaret').getBoundingClientRect();return {stem:parseFloat(stem.left)+parseFloat(stem.width)/2+new DOMMatrix(stem.transform).m41,knob:parseFloat(knob.left)+parseFloat(knob.width)/2+new DOMMatrix(knob.transform).m41,center:r.width/2,caretCenter:c.left+c.width/2,handleCenter:r.left+r.width/2}});
+            assert.equal(icon.stem,icon.center);assert.equal(icon.knob,icon.center);assert(Math.abs(icon.caretCenter-icon.handleCenter)<0.5,JSON.stringify(icon));
+
             await drag('Highlighted',6);assert.equal(await p.evaluate(()=>document.activeElement?.isContentEditable),false);assert.equal(await p.evaluate(()=>find('demo-start').body),original);
             await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));await p.locator('#editModeToggle').tap();await p.waitForFunction(()=>editingEnabled);await check('Highlighted',6);await handle.waitFor();
             await drag('Outside',3);await drag('Highlighted',6);assert.equal(await area.evaluate(a=>document.activeElement===a),true,JSON.stringify(await p.evaluate(()=>({active:document.activeElement?.outerHTML.slice(0,200),anchor:getSelection().anchorNode?.parentElement?.outerHTML.slice(0,200),editingEnabled,handles:[...document.querySelectorAll('.caretHandle')].map(h=>({hidden:h.hidden,owner:h.parentElement._owner}))}))));
