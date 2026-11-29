@@ -349,13 +349,25 @@ function richMarkdown(host,fragment=false){
 let verticalCaretX=null;
 function caretBounds(range){
     const r=[...range.getClientRects()].find(r=>r.height>0)||range.getBoundingClientRect();
-    return r.height>0?r:null
+    if(r.height>0)return r;
+    // Chromium can return an empty rect at a collapsed boundary next to an
+    // atomic inline formula. Measure that boundary, not the whole paragraph.
+    if(range.collapsed){
+        const n=range.startContainer,offset=range.startOffset;
+        const adjacent=n.nodeType===Node.ELEMENT_NODE?[n.childNodes[offset-1],n.childNodes[offset]]:[offset===0?n.previousSibling:null,offset===n.length?n.nextSibling:null];
+        for(const node of adjacent){
+            if(node?.nodeType!==Node.ELEMENT_NODE||!node.matches('.inlineMathAtom,[contenteditable=false]'))continue;
+            const rect=node.getBoundingClientRect();if(rect.height>0)return rect
+        }
+    }
+    return null
 }
 // Reveal the insertion end only when it leaves the visible editing pane.
 // Re-measure after layout, and cancel if the user moves the caret.
 function centerAfterPaste(target){
     if(!target?.isConnected)return;
-    const sel=getSelection(),range=sel?.rangeCount&&target.contains(sel.getRangeAt(0).commonAncestorContainer)?sel.getRangeAt(0).cloneRange():null;
+    const math=target.matches('math-field')?target:null,mathPosition=math?.position;
+    const sel=getSelection(),range=!math&&sel?.rangeCount&&target.contains(sel.getRangeAt(0).commonAncestorContainer)?sel.getRangeAt(0).cloneRange():null;
     if(range)range.collapse(false);
     const scroller=target.closest('dialog')||target.closest('.pane');
     if(!scroller)return;
@@ -364,7 +376,9 @@ function centerAfterPaste(target){
     function center(){
         if(!target.isConnected||scroller._pasteCenter!==ticket)return;
         if(range){const s=getSelection();if(!s?.rangeCount||s.focusNode!==range.endContainer||s.focusOffset!==range.endOffset)return}
-        const rect=(range&&caretBounds(range))||target.getBoundingClientRect();
+        if(math&&(document.activeElement!==math||math.position!==mathPosition))return;
+        const rect=range?caretBounds(range):math?math.getElementInfo?.(math.position)?.bounds||math.getBoundingClientRect():target.getBoundingClientRect();
+        if(!rect)return;
         const box=scroller.getBoundingClientRect(),toolbar=scroller.querySelector(':scope > .toolbar'),viewport=window.visualViewport;
         const top=Math.max(box.top,toolbar?.getBoundingClientRect().bottom||box.top,viewport?.offsetTop||0);
         const viewportBottom=Math.min(box.bottom,(viewport?.offsetTop||0)+(viewport?.height||innerHeight));
@@ -1543,7 +1557,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
                 if(value==null)showToast('无法读取剪贴板，请使用系统粘贴');return
             }
             const tex=formulaClipboardLatex(null,value);
-            if(math?.isConnected){math.focus();math.insert(tex||value,{insertionMode:'replaceSelection',...(tex?{format:'latex'}:{})});math.dispatchEvent(new Event('input',{bubbles:true}));centerAfterPaste(math);return}
+            if(math?.isConnected){math.focus({preventScroll:true});math.insert(tex||value,{insertionMode:'replaceSelection',...(tex?{format:'latex'}:{})});math.dispatchEvent(new Event('input',{bubbles:true}));centerAfterPaste(math);return}
             if(area&&restore()){
                 // Reuse the normal paste handlers, including object/ref parsing.
                 const data=new DataTransfer();data.setData('text/plain',value);

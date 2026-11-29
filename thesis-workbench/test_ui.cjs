@@ -2179,6 +2179,19 @@ async function run(){
             assert.deepEqual(mobile.errors,[]);await mobile.context.close();
             console.log('PASS: direct save tag, grouping, inline rename, rendered scoped diff, live updates, restore, mobile history');return
         }
+        if(process.argv.includes('--formula-paste-scroll-only')||process.argv.includes('--paste-center-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                await p.evaluate(()=>{if(!editingEnabled)toggleEditMode();const n=find('demo-method');n.body='Long paragraph '+('some words '.repeat(450))+' end.\n\n\n\n:::equation source-eq\n\\frac{a}{b}\n:::\n\n'+('Tail paragraph\n\n'.repeat(35));select(n.id,0)});
+                const area=p.locator('.pane.activepane .part-text .richText').first();
+                const before=await area.evaluate(a=>{const pane=a.closest('.pane');pane._restoringReading=false;a.focus({preventScroll:true});const r=document.createRange(),t=a.querySelector('p').firstChild;r.setStart(t,t.length-5);r.collapse(true);getSelection().removeAllRanges();getSelection().addRange(r);pane.scrollTop+=caretBounds(r).top-pane.querySelector('.toolbar').getBoundingClientRect().bottom-100;return pane.scrollTop});
+                await area.evaluate(a=>{const d=new DataTransfer();d.setData('application/x-latex','\\frac{a}{b}');d.setData('text/plain','$$ \\frac{a}{b} $$');a.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:d}))});
+                await p.waitForTimeout(500);
+                const result=await area.evaluate(a=>{const pane=a.closest('.pane'),atom=a.querySelector('.inlineMathAtom'),s=getSelection();return {scroll:pane.scrollTop,atom:atom?.getBoundingClientRect().toJSON(),area:a.getBoundingClientRect().toJSON(),caret:caretBounds(s.getRangeAt(0))?.toJSON(),top:pane.querySelector('.toolbar').getBoundingClientRect().bottom,bottom:pane.getBoundingClientRect().bottom}});
+                assert(result.atom&&result.atom.top>=result.top&&result.atom.bottom<=result.bottom,JSON.stringify(result));assert(Math.abs(result.scroll-before)<=3,JSON.stringify({mobile,before,...result}));assert.deepEqual(errors,[]);await context.close()
+            }
+            console.log('PASS: inline formula paste preserves visible insertion scroll on desktop and mobile');if(process.argv.includes('--formula-paste-scroll-only'))return
+        }
         if(process.argv.includes('--paste-center-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
