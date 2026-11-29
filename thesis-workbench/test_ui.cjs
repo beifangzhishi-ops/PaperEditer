@@ -2311,7 +2311,7 @@ async function run(){
             assert.deepEqual(mobile.errors,[]);await mobile.context.close();
             console.log('PASS: direct save tag, grouping, inline rename, rendered scoped diff, live updates, restore, mobile history');return
         }
-        if(process.argv.includes('--formula-paste-scroll-only')||process.argv.includes('--paste-center-only')){
+        if(process.argv.includes('--formula-paste-scroll-only')||process.argv.includes('--paste-viewport-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
                 await p.evaluate(()=>{if(!editingEnabled)toggleEditMode();const n=find('demo-method');n.body='Long paragraph '+('some words '.repeat(450))+' end.\n\n\n\n:::equation source-eq\n\\frac{a}{b}\n:::\n\n'+('Tail paragraph\n\n'.repeat(35));select(n.id,0)});
@@ -2324,7 +2324,7 @@ async function run(){
             }
             console.log('PASS: inline formula paste preserves visible insertion scroll on desktop and mobile');if(process.argv.includes('--formula-paste-scroll-only'))return
         }
-        if(process.argv.includes('--paste-center-only')){
+        if(process.argv.includes('--paste-viewport-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
                 await p.evaluate(()=>{if(!editingEnabled)toggleEditMode();const n=find('demo-method');n.body=Array.from({length:25},(_,i)=>'Paragraph '+i+' '+('some words '.repeat(15))).join('\n\n');select(n.id,0)});
@@ -2334,11 +2334,22 @@ async function run(){
                 await checkUnchanged(await paste(' pasted end'));
                 assert((await p.evaluate(()=>find('demo-method').body)).includes('pasted end'));
                 await checkUnchanged(await paste(':::equation paste-visible-eq\nx^2\n:::\n\nShort pasted paragraph'));
-                await paste(':::equation paste-center-eq\nx^2\n:::\n\n'+Array.from({length:30},(_,i)=>'Long pasted paragraph '+i+' '+('some words '.repeat(15))).join('\n\n')+'\n\nLast pasted paragraph');
-                await p.waitForFunction(()=>{const s=getSelection(),r=s.rangeCount&&s.getRangeAt(0),rect=r&&caretBounds(r),pane=document.querySelector('.pane.activepane'),box=pane.getBoundingClientRect(),top=pane.querySelector('.toolbar').getBoundingClientRect().bottom;return rect&&s.anchorNode.textContent.includes('Last pasted paragraph')&&Math.abs((rect.top+rect.bottom)/2-(top+box.bottom)/2)<30}).catch(async e=>{console.error('Paste diagnostic',mobile,errors,await p.evaluate(()=>{const s=getSelection(),r=s.rangeCount&&s.getRangeAt(0),rect=r&&caretBounds(r),pane=document.querySelector('.pane.activepane');return {anchor:s.anchorNode?.textContent?.slice(-200),offset:s.anchorOffset,rect:rect?.toJSON(),scroll:pane.scrollTop,height:pane.scrollHeight,client:pane.clientHeight,pane:pane.getBoundingClientRect().toJSON(),toolbar:pane.querySelector('.toolbar').getBoundingClientRect().toJSON(),body:find('demo-method').body.slice(-300)}}));throw e});
+                const before=await paste(':::equation paste-long-eq\nx^2\n:::\n\n'+Array.from({length:30},(_,i)=>'Long pasted paragraph '+i+' '+('some words '.repeat(15))).join('\n\n')+'\n\nLast pasted paragraph');
+                await p.waitForTimeout(500);
+                const result=await p.evaluate(()=>{const pane=document.querySelector('.pane.activepane'),s=getSelection(),r=s.getRangeAt(0),rect=caretBounds(r);return {scroll:pane.scrollTop,anchor:s.anchorNode.textContent,offset:s.anchorOffset,offscreen:rect.top>=pane.getBoundingClientRect().bottom}});
+                assert(result.anchor.includes('Last pasted paragraph')&&result.offscreen,JSON.stringify(result));
+                assert(Math.abs(result.scroll-before)<=3,JSON.stringify({mobile,before,...result}));
+                const plainBefore=await paste(' long plain paste '+('words '.repeat(1500)));
+                await p.waitForTimeout(500);
+                assert(Math.abs(await p.evaluate(()=>document.querySelector('.pane.activepane').scrollTop)-plainBefore)<=3);
+                assert((await p.evaluate(()=>find('demo-method').body)).includes('long plain paste'));
+                const manualBefore=await paste(' another paste');
+                await p.evaluate(()=>{const pane=document.querySelector('.pane.activepane');pane.dispatchEvent(new WheelEvent('wheel',{bubbles:true,deltaY:150}));pane.scrollTop+=150});
+                await p.waitForTimeout(400);
+                assert(await p.evaluate(before=>document.querySelector('.pane.activepane').scrollTop>before+100,manualBefore));
                 assert.deepEqual(errors,[]);await context.close()
             }
-            console.log('PASS: visible plain/structured paste preserves scroll; offscreen paste centers the insertion end on desktop and mobile');return
+            console.log('PASS: plain/structured paste preserves viewport even when the insertion end is offscreen on desktop and mobile');return
         }
         if(process.argv.includes('--annotation-figure-highlight-only')){
             for(const mobile of [false,true]){
