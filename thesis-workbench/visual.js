@@ -66,13 +66,25 @@ function visualMath(tex,display,onInput,note=false){
     }catch(err){/* Wait for MathLive to mount its internal editor. */}}
     customElements.whenDefined('math-field').then(()=>requestAnimationFrame(configure));
     f.addEventListener('focusin',()=>{configure();if(canEditControl(f))showMathPalette(f)});
+    // MathLive smartFence closes structured fences itself, but treats an
+    // existing standalone closing delimiter as a new fence. Skip that atom
+    // instead of inserting another one when typing the same delimiter.
+    function skipExistingClose(key){
+        const closing={')':[')','\\rparen'],']':[']','\\rbrack'],'}':['\\}','\\rbrace']}[key];
+        if(!Array.isArray(closing)||f.mode!=='math'||!canEditControl(f)||!f.selectionIsCollapsed||f.position>=f.lastOffset)return false;
+        const next=f.getValue(f.position,f.position+1,'latex');
+        if(!closing.includes(next))return false;
+        f.position+=1;return true
+    }
     f.addEventListener('keydown',e=>{
+        if(!e.defaultPrevented&&!e.isComposing&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&skipExistingClose(e.key)){e.preventDefault();e.stopPropagation();return}
         if(e.key==='Escape'&&canEditControl(f)){e.preventDefault();e.stopPropagation();leaveMathField(f,'forward',true)}
     },true);
     f.addEventListener('move-out',e=>{if(canEditControl(f)&&leaveMathField(f,e.detail.direction,false))e.preventDefault()});
     // A bare accent command has no operand in MathLive. Insert an explicit
     // placeholder instead, otherwise the first typed character replaces the accent.
     f.addEventListener('beforeinput',e=>{
+        if(!e.defaultPrevented&&e.cancelable&&!e.isComposing&&e.inputType==='insertText'&&skipExistingClose(e.data)){e.preventDefault();return}
         if(e.defaultPrevented||!e.cancelable||f.mode!=='math'||!canEditControl(f)||!/^\\(?:bar|overline|vec|hat|widehat|tilde|widetilde|dot|ddot)$/.test(e.data||''))return;
         e.preventDefault();
         const template=e.data+'{#?}';
