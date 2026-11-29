@@ -650,6 +650,22 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     }
     const handles=[el('span','rangeHandle rangeStart'),el('span','rangeHandle rangeEnd')];
     for(const h of handles){h.hidden=true;root.append(h);h.setAttribute('aria-hidden','true')}
+    // A logical range spans separate editing hosts. Give the soft keyboard an
+    // input target without creating a native selection in the document.
+    const rangeInput=el('textarea','rangeInput');rangeInput.hidden=true;rangeInput.tabIndex=-1;rangeInput.setAttribute('aria-label','Selection input');root.append(rangeInput);
+    let rangeComposing=false;
+    function releaseRangeInput(){if(rangeInput.hidden)return;rangeComposing=false;rangeInput.value='';if(document.activeElement===rangeInput)rangeInput.blur();rangeInput.hidden=true}
+    function focusRangeInput(){
+        if(!canEditControl(root)||!activeMixed()||!root.isConnected)return;
+        rangeInput.hidden=false;rangeInput.value='\u200b';rangeInput.focus({preventScroll:true});rangeInput.select()
+    }
+    function commitRangeInput(){
+        const r=activeMixed(),text=rangeInput.value.replace(/\u200b/g,'');
+        if(r&&canEditControl(root)&&text)replaceMixed(r,text)
+    }
+    rangeInput.addEventListener('compositionstart',()=>{rangeComposing=true});
+    rangeInput.addEventListener('compositionend',()=>{rangeComposing=false;commitRangeInput()});
+    rangeInput.addEventListener('input',e=>{if(!rangeComposing&&!e.isComposing)commitRangeInput()});
     // Non-editable prose cannot display a native insertion caret on touch
     // browsers. Paint one from the collapsed DOM range without making the
     // text host editable or focusing an input (which would open the IME).
@@ -666,7 +682,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         readingCaret.style.left=b.left+'px';readingCaret.style.top=b.top+'px';readingCaret.style.height=b.height+'px';readingCaret.hidden=false
     }
     let ownsHighlight=false;
-    let touchPressSerial=0,preparedTouchSerial=0,touchTap=null,touchLongPressTimer=0;
+    let touchPressSerial=0,preparedTouchSerial=0,touchTap=null,touchLongPressTimer=0,rangeTouchRelease=false;
     function clearHighlight(){if(ownsHighlight&&window.CSS?.highlights){CSS.highlights.delete('paper-range');CSS.highlights.delete('paper-range-annotation');ownsHighlight=false}}
     let highlightedNotes=[];
     function clearRangeNotes(){for(const chip of highlightedNotes)chip.classList.remove('rangeNoteSelected','rangeAnnotationMathSelected');highlightedNotes=[]}
@@ -684,10 +700,11 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         for(const atom of next)if(!highlightedMath.has(atom))atom.classList.add('rangeMathSelected');
         highlightedMath=next
     }
-    function clearMixed(){mixed=null;anchorPoint=focusPoint=null;clearReadingCaret();for(const c of cards())c.classList.remove('rangeSelected');for(const h of handles)h.hidden=true;clearRangeNotes();syncRangeMath(null);clearHighlight()}
+    function clearMixed(){mixed=null;anchorPoint=focusPoint=null;releaseRangeInput();clearReadingCaret();for(const c of cards())c.classList.remove('rangeSelected');for(const h of handles)h.hidden=true;clearRangeNotes();syncRangeMath(null);clearHighlight()}
     root._clearMixed=clearMixed;
     function syncRange(){
         const cross=mixed&&!mixed.collapsed&&body.contains(mixed.startContainer)&&body.contains(mixed.endContainer)?mixed:null,r=cross||nativeRange(),pieces=selectedPieces(r);
+        if(!cross||!canEditControl(root))releaseRangeInput();
         syncReadingCaret(r);
         for(const c of cards())c.classList.toggle('rangeSelected',cross&&pieces.some(x=>x.card===c&&!x.local));
         syncRangeMath(r);
@@ -703,6 +720,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
             if(!b){h.hidden=true;continue}const x=rr?b.left:i?b.right:b.left,y=rr?b.bottom:i?b.bottom:b.top;
             h.hidden=x<0||x>innerWidth||y<0||y>innerHeight;h.style.left=Math.max(9,Math.min(innerWidth-9,x))+'px';h.style.top=y+'px'
         }
+        rangeInput.style.left=handles[1].style.left;rangeInput.style.top=handles[1].style.top;
     }
     root._syncRange=syncRange;
     function setRange(a,b){
@@ -810,7 +828,15 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         if(e.button===0&&e.pointerType!=='touch'){clearMixed();if(!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.altKey)beginMouseRange(e)}
     },true);
     root.addEventListener('pointermove',e=>{if(touchTap?.id===e.pointerId&&Math.hypot(e.clientX-touchTap.x,e.clientY-touchTap.y)>10){touchTap.moved=true;clearTimeout(touchLongPressTimer)}},true);
-    root.addEventListener('pointerup',e=>{const t=touchTap;if(!t||e.pointerId!==t.id||!e.isPrimary)return;clearTimeout(touchLongPressTimer);touchTap=null;if(!t.moved&&!t.longPress&&Date.now()-t.time<550)clearMixed()},true);
+    root.addEventListener('pointerup',e=>{const t=touchTap;if(!t||e.pointerId!==t.id||!e.isPrimary)return;clearTimeout(touchLongPressTimer);touchTap=null;if(!t.moved&&!t.longPress&&Date.now()-t.time<550)clearMixed();else if(t.prose&&t.longPress&&!t.moved&&preparedTouchSerial===touchPressSerial)rangeTouchRelease=true},true);
+    root.addEventListener('touchstart',()=>{rangeTouchRelease=false},{capture:true,passive:true});
+    root.addEventListener('touchend',e=>{
+        if(!rangeTouchRelease)return;rangeTouchRelease=false;
+        if(!canEditControl(root)||!activeMixed())return;
+        // Prevent the compatibility click from focusing the original paragraph
+        // after the user gesture has opened the keyboard for the logical range.
+        e.preventDefault();focusRangeInput()
+    },{capture:true,passive:false});
     root.addEventListener('pointercancel',e=>{if(touchTap?.id===e.pointerId){touchTap=null;clearTimeout(touchLongPressTimer)}},true);
     root.addEventListener('lostpointercapture',e=>{if(touchTap?.id===e.pointerId){touchTap=null;clearTimeout(touchLongPressTimer)}},true);
     root.addEventListener('selectstart',e=>{if(touchTap?.prose&&touchTap.longPress&&!touchTap.moved&&window.CSS?.highlights&&window.Highlight&&e.cancelable)e.preventDefault()},true);
@@ -840,7 +866,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
             frame=requestAnimationFrame(autoscroll)
         };
         const move=ev=>{latest={x:ev.clientX,y:ev.clientY};update();if(!frame)frame=requestAnimationFrame(autoscroll)};
-        const end=()=>{dragging=false;cancelAnimationFrame(frame);h.removeEventListener('pointermove',move);h.removeEventListener('pointerup',end);h.removeEventListener('pointercancel',end);h.removeEventListener('lostpointercapture',end);syncRange()};
+        const end=ev=>{dragging=false;cancelAnimationFrame(frame);h.removeEventListener('pointermove',move);h.removeEventListener('pointerup',end);h.removeEventListener('pointercancel',end);h.removeEventListener('lostpointercapture',end);syncRange();if(ev.type==='pointerup'&&ev.pointerType==='touch')rangeTouchRelease=true};
         h.addEventListener('pointermove',move);h.addEventListener('pointerup',end);h.addEventListener('pointercancel',end);h.addEventListener('lostpointercapture',end)
     });
     root._prepareTouchRange=e=>{
@@ -972,7 +998,12 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         }else if(b.node===body)next=list[b.offset+(forward?0:-1)];else if(card)next=list[list.indexOf(card)+(forward?1:-1)];
         if(next){e.preventDefault();e.stopImmediatePropagation();setKeyboardRange(a,edge(next,next._part.kind==='text'?!forward:forward));next.scrollIntoView({block:'nearest'})}
     },true);
-    root.addEventListener('beforeinput',e=>{if(activeMixed()&&!dragging&&canEditControl(root)&&e.inputType?.startsWith('insert')&&!e.isComposing){e.preventDefault();if(e.inputType==='insertText'&&e.data)replaceMixed(activeMixed(),e.data)}},true);
+    root.addEventListener('beforeinput',e=>{
+        const r=activeMixed();if(!r||dragging||!canEditControl(root)||e.isComposing||rangeComposing)return;
+        if(e.inputType?.startsWith('delete')){e.preventDefault();replaceMixed(r);return}
+        if(e.target===rangeInput)return;
+        if(e.inputType?.startsWith('insert')){e.preventDefault();if(e.inputType==='insertText'&&e.data)replaceMixed(r,e.data)}
+    },true);
     function selectObject(p,card){
         selectedObject=p.kind==='text'?null:p;
         document.querySelectorAll('.selectedImage').forEach(x=>x.classList.remove('selectedImage'));

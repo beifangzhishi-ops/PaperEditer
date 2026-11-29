@@ -333,6 +333,37 @@ async function checkMixedRange(browser,mobile){
     }
     await context.close();
 }
+async function checkMobileRangeKeyboard(browser){
+    const {p,context,errors}=await fixture(browser,true);
+    await p.evaluate(()=>{find('demo-start').body='Alpha beta gamma\n';reindex();select('demo-start')});
+    const doc=p.locator('.pane .visualDocument').first(),area=doc.locator('.part-text .richText').first(),cdp=await context.newCDPSession(p);
+    const at=offset=>area.evaluate((a,i)=>{const r=document.createRange();r.setStart(a.querySelector('p').firstChild,i);r.collapse(true);const b=r.getBoundingClientRect();return {x:b.x,y:b.y+b.height/2}},offset);
+    const longPress=async(offset=2)=>{await area.scrollIntoViewIfNeeded();await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[await at(offset)]});await doc.locator('.rangeEnd:visible').waitFor();await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})};
+    const focused=()=>doc.evaluate(d=>document.activeElement===d.querySelector('.rangeInput'));
+    await longPress();assert.equal(await focused(),false,'reading selection does not focus a keyboard input');
+    await p.waitForTimeout(550);await p.locator('#editModeToggle').tap();
+    await longPress();assert.equal(await focused(),true,'edit long-press release focuses keyboard input');
+    const handle=await doc.locator('.rangeEnd:visible').boundingBox(),dest=await at(10);
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:handle.x+handle.width/2,y:handle.y+10}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:dest.x,y:dest.y+10}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    assert.equal(await focused(),true,'drag release restores keyboard input');
+    assert.equal(await doc.evaluate(d=>d._mixedRange()?.toString()),'Alpha beta');
+    await cdp.send('Input.insertText',{text:'Replacement'});
+    await p.waitForFunction(()=>find('demo-start').body==='Replacement gamma\n');
+    assert.equal(await doc.evaluate(d=>!!d._mixedRange()),false);
+    await p.waitForTimeout(550);await longPress();
+    await cdp.send('Input.imeSetComposition',{text:'zhong',selectionStart:5,selectionEnd:5});
+    assert.equal(await p.evaluate(()=>find('demo-start').body),'Replacement gamma\n','composition preview does not modify the document');
+    await cdp.send('Input.insertText',{text:'\u4e2d\u6587'});
+    await p.waitForFunction(()=>find('demo-start').body==='\u4e2d\u6587 gamma\n');
+    await p.waitForTimeout(550);await longPress(1);
+    await doc.locator('.rangeInput').evaluate(a=>a.dispatchEvent(new InputEvent('beforeinput',{inputType:'deleteContentBackward',bubbles:true,cancelable:true})));
+    await p.waitForFunction(()=>find('demo-start').body.trim()==='gamma');
+    await p.waitForTimeout(550);await longPress();await p.locator('#editModeToggle').tap();
+    assert.equal(await focused(),false,'switching to reading mode releases the input');
+    assert.deepEqual(errors,[]);await context.close()
+}
 async function checkSelectAllRange(browser){
     const {p,context,errors}=await fixture(browser);
     const original='Alpha start $a+b$\n\n:::equation all-eq\nx^2\n:::\n\n:::figure all-fig\nA figure\n\n![Swatches](/assets/demo.png)\n:::\n\n[[embed:demo-free]]\n\nOmega end\n';
@@ -852,6 +883,7 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--mobile-range-keyboard-only')){await checkMobileRangeKeyboard(browser);console.log('PASS: touch selection keyboard focus and replacement');return}
         if(process.argv.includes('--math-row-delete-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
