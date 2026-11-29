@@ -15,6 +15,8 @@ PACKAGE=None
 CONFIG=user_dir()/'settings.json'
 RUNTIME=None
 STOPPING=False
+POST_DRAIN=threading.Condition()
+ACTIVE_POSTS=0
 WORKSPACE_ERROR=None
 LOCK=threading.RLock()
 CHANGE_EVENT=threading.Condition()
@@ -366,6 +368,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not RUNTIME or not re.fullmatch(r'[a-f0-9]{64}',nonce):return self.respond(404,{'error':'Not found'})
                 proof=hmac.new(RUNTIME['token'].encode(),nonce.encode(),hashlib.sha256).hexdigest()
                 return self.respond(200,{'instance':RUNTIME['instance'],'proof':proof})
+            if STOPPING and p.startswith('/api/'):
+                return self.respond(503,{'error':'Service is stopping'})
             if p=='/api/settings/service':
                 if not self.is_admin():return self.respond(403,{'error':'Open local launcher for service settings'})
                 with LOCK:return self.respond(200,{'service':service_settings(settings_load()),'port':RUNTIME['port'],'dataDir':str(user_dir()),'buildType':RUNTIME.get('buildType','source')})
@@ -425,6 +429,7 @@ class Handler(BaseHTTPRequestHandler):
             if p in ['/','/index.html','/app.js','/visual.js','/style.css','/visual.css','/app-icon-192.png','/app-icon-512.png']:return self.file(ROOT/('index.html' if p=='/' else p[1:]),ROOT)
             return self.respond(404,{'error':'Not found'})
         except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):pass
+        except TimeoutError as e:self.respond(503,{'error':str(e)})
         except Exception as e: traceback.print_exc();self.respond(500,{'error':str(e)})
     def upload_image(self,data,staged=False):
         if len(data)>20*1024*1024:raise ValueError('Image too large')
@@ -448,9 +453,20 @@ class Handler(BaseHTTPRequestHandler):
                     temp=target.with_suffix('.tmp');temp.write_bytes(data);os.replace(temp,target)
         return self.respond(200,{'url':'/assets/'+name})
     def do_POST(self):
+        global ACTIVE_POSTS
+        if self.path=='/api/settings/stop':return self.dispatch_post()
+        with POST_DRAIN:
+            if STOPPING:return self.respond(503,{'error':'Service is stopping'})
+            ACTIVE_POSTS+=1
+        try:
+            self.dispatch_post()
+        finally:
+            with POST_DRAIN:
+                ACTIVE_POSTS-=1
+                POST_DRAIN.notify_all()
+    def dispatch_post(self):
         global STOPPING
         try:
-            if STOPPING:return self.respond(503,{'error':'Service is stopping'})
             if self.headers.get('Origin'):
                 origin=urlparse(self.headers['Origin'])
                 if origin.netloc.lower()!=self.headers.get('Host','').lower():return self.respond(403,{'error':'Origin mismatch'})
@@ -464,10 +480,15 @@ class Handler(BaseHTTPRequestHandler):
             payload=json.loads(self.rfile.read(n))
             if self.path=='/api/settings/stop':
                 if not self.is_admin():return self.respond(403,{'error':'Local launcher required'})
-                with LOCK:
+                with POST_DRAIN:
+                    first=not STOPPING
                     STOPPING=True
+                    POST_DRAIN.notify_all()
+                    POST_DRAIN.wait_for(lambda:ACTIVE_POSTS==0)
+                try:
                     self.respond(200,{'ok':True})
-                threading.Thread(target=self.server.shutdown,daemon=True).start()
+                finally:
+                    if first:threading.Thread(target=self.server.shutdown,daemon=True).start()
                 return
             if self.path=='/api/settings/service':
                 if not self.is_admin():return self.respond(403,{'error':'Open local launcher for service settings'})
@@ -545,6 +566,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/api/upload':
                 return self.upload_image(base64.b64decode(payload['data'],validate=True))
             return self.respond(404,{'error':'Not found'})
+        except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):pass
+        except TimeoutError as e:self.respond(503,{'error':str(e)})
         except Exception as e:traceback.print_exc();self.respond(400,{'error':str(e)})
 class WorkbenchServer(ThreadingHTTPServer):
     request_queue_size=128
@@ -557,10 +580,13 @@ def scan_workspaces():
     while not STOPPING:
         try:
             with LOCK:
+                if STOPPING:return
                 if isinstance(PACKAGE,Document):
-                    before=PACKAGE._known_head;PACKAGE.scan()
+                    before=PACKAGE._known_head;PACKAGE.scan(lock_timeout=0)
                     if PACKAGE._known_head!=before:notify_change()
             previous_error=None
+        except TimeoutError:
+            pass
         except Exception as e:
             if str(e)!=previous_error:
                 previous_error=str(e);print('Document scan:',previous_error,flush=True)

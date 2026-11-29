@@ -33,7 +33,7 @@ function subfigureLetter(i){let s='';for(i++;i>0;i=Math.floor((i-1)/26))s=String
 let db, view='thesis', panes=[{id:null,edit:false}], active=0, homeLayout=null, open=new Set(), targets=new Map(), numbers=new Map(), aliases=new Map(), search='', dragging=null, timer, saving=false, dirty=false, conflict=false, version=0, toastTimer, longTimer;
 let undoStack=[], redoStack=[];
 let trashSupported=false;
-let syncBase=null,syncBusy=false,syncNeeded=false,syncConflict=null,syncLoading=false,workspaceChanged=false;
+let syncBase=null,syncBusy=false,syncNeeded=false,syncConflict=null,syncLoading=false,workspaceChanged=false,reconnecting=false;
 let syncSignalPending=false,syncRetryTimer=null,lastEditorInput=0,editorComposing=false,editorPointer=false,imageUploads=0;
 const SYNC_IDLE_MS=650;
 let draftDB=null,draftQueue=Promise.resolve(),draftWarning=false,draftRunning=false;
@@ -299,7 +299,11 @@ const resolve=id=>targets.get(id)||aliases.get(id);
 const texTarget=t=>!!t&&spaceOf(t.owner)==='thesis'&&!!(t.number||db.originalLabels?.[t.id]||db.thesis.some(n=>[...n.body.matchAll(refPattern())].some(m=>['ref','eqref'].includes(m[1])&&m[2]===t.id)));
 function showToast(t){$('toast').textContent=t;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,3000)}
 function status(t){$('status').textContent=t}
-async function api(url,body){const r=await fetch(url,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-PaperEditer-Workspace':currentWorkspace?.id||''},body:JSON.stringify(body)});let v=await r.json();if(!r.ok)throw Object.assign(new Error(v.error||'HTTP '+r.status),{status:r.status});return v}
+async function api(url,body){
+    let r;try{r=await fetch(url,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-PaperEditer-Workspace':currentWorkspace?.id||''},body:JSON.stringify(body)})}catch(e){throw Object.assign(e,{temporary:true})}
+    let v;try{v=await r.json()}catch(e){throw Object.assign(new Error('HTTP '+r.status),{status:r.status,temporary:r.ok||[502,503,504].includes(r.status)})}
+    if(!r.ok)throw Object.assign(new Error(v.error||'HTTP '+r.status),{status:r.status,temporary:[502,503,504].includes(r.status)});return v
+}
 function editableSnapshot(){return clone({thesis:db.thesis,blocks:db.blocks,trash:db.trash||[]})}
 // Three-way reconciliation. Stable node IDs, not whole-document last-writer-wins.
 function syncEqual(a,b){
@@ -408,7 +412,8 @@ function persistDraft(){
     draftPending.set(key,value);if(draftRunning)return;draftRunning=true;
     draftQueue=(async()=>{while(draftPending.size){const [key,value]=draftPending.entries().next().value;draftPending.delete(key);try{await draftAccess(key,value)}catch(e){console.warn(e);if(!draftWarning){draftWarning=true;showToast('浏览器无法保存本地草稿，请不要关闭页面。')}}}})().finally(()=>{draftRunning=false});
 }
-function syncStatus(){status(workspaceChanged?'工作区已切换 · 请刷新':conflict?'保存冲突 · 点击刷新处理':dirty?'待保存':'已同步')}
+function syncStatus(){status(workspaceChanged?'工作区已切换 · 请刷新':conflict?'保存冲突 · 点击刷新处理':reconnecting?(dirty?'等待重连 · 草稿保留':'等待重连'):dirty?'待保存':'已同步')}
+function waitForReconnect(){reconnecting=true;syncNeeded=true;persistDraft();syncStatus()}
 function applySynced(remote,merged,preserveEditor=false){
     const before=editableSnapshot();syncBase=clone({thesis:remote.thesis,blocks:remote.blocks,trash:remote.trash||[]});
     const local=clone(merged),redraw=!syncEqual(before,local);
@@ -537,9 +542,10 @@ async function syncNow(force=false){
         const r=await api('/api/state?since='+encodeURIComponent(db.revision)+'&workspace='+encodeURIComponent(workspace||'directory'));
         if(syncLoading||workspace!==currentWorkspace?.id)return;
         if(r.workspace?.id!==workspace){workspaceChanged=true;persistDraft();syncStatus();return}
-        if(r.unchanged||r.revision===db.revision){syncNeeded=false;return}
+        const wasReconnecting=reconnecting;reconnecting=false;
+        if(r.unchanged||r.revision===db.revision){syncNeeded=false;if(wasReconnecting)syncStatus();return}
         await reconcile(r,syncBase,editableSnapshot(),!force);
-    }catch(e){if(e.status>=500)status('文档异常 · 草稿保留');if(force)showToast(e.message);else console.warn(e)}
+    }catch(e){if(e.temporary){waitForReconnect();return}if(e.status>=500)status('文档异常 · 草稿保留');if(force)showToast(e.message);else console.warn(e)}
     finally{syncBusy=false;if(syncSignalPending&&!conflict&&!workspaceChanged)scheduleSyncRetry(0);else if(dirty&&!conflict&&!workspaceChanged&&!syncNeeded){clearTimeout(timer);timer=setTimeout(save,100)}}
 }
 let annotationEditBefore=null,annotationEditCheckpointed=false;
@@ -605,8 +611,8 @@ async function save(){
         const r=await api('/api/save',snapshot);
         db.revision=r.revision;if(r.paragraphs)db.paragraphs=r.paragraphs;syncBase={thesis:snapshot.thesis,blocks:snapshot.blocks,trash:snapshot.trash};
         dirty=v!==version;persistDraft();status(dirty?'待保存':'已保存');
-    }catch(e){if(e.status===409){syncNeeded=true;status('等待同步 · 请结束当前输入');persistDraft()}else{status('保存失败 · 草稿保留');showToast(e.message);console.warn(e)}}
-    finally{saving=false;if(syncNeeded||syncSignalPending)syncNow();else if(dirty&&!conflict&&v!==version){clearTimeout(timer);timer=setTimeout(save,850)}}
+    }catch(e){if(e.temporary){waitForReconnect()}else if(e.status===409){syncNeeded=true;status('等待同步 · 请结束当前输入');persistDraft()}else{status('保存失败 · 草稿保留');showToast(e.message);console.warn(e)}}
+    finally{saving=false;if(reconnecting)return;if(syncNeeded||syncSignalPending)syncNow();else if(dirty&&!conflict&&v!==version){clearTimeout(timer);timer=setTimeout(save,850)}}
 }
 let markingVersion=false;
 function updateHistoryControls(){
@@ -624,6 +630,7 @@ async function flushDocument(){
         if(syncNeeded)await syncNow(true);
         else if(dirty)await save();
         else return true;
+        if(reconnecting)return false;
     }
     if(conflict)showSyncConflict();else if(dirty)showToast('请先完成当前修改的保存');
     return !dirty&&!conflict&&!workspaceChanged;
@@ -636,7 +643,7 @@ async function markVersion(){
         if(!await flushDocument())return;
         const r=await api('/api/history/tag',{revision:db.revision});
         status('已保存版本');showToast('已保存版本：'+r.tag.name);
-    }catch(e){showToast(e.message)}
+    }catch(e){if(e.temporary){waitForReconnect();showToast('等待重连，连接恢复后可重新保存版本。')}else showToast(e.message)}
     finally{markingVersion=false}
 }
 function historyURL(endpoint,params={}){
@@ -1423,7 +1430,7 @@ async function load(force=false){
         $('workspaceName').textContent=currentWorkspace?.name||'PaperEditer';$('workspaceName').title=currentWorkspace?.name||'PaperEditer';
         db=clone(result);trashSupported=Array.isArray(result.trash);db.trash=db.trash||[];dirty=false;conflict=false;undoStack=[];redoStack=[];
         updateHistoryControls();
-        syncBase=editableSnapshot();syncConflict=null;syncNeeded=false;workspaceChanged=false;
+        syncBase=editableSnapshot();syncConflict=null;syncNeeded=false;workspaceChanged=false;reconnecting=false;
         reindex();
         const r=result.readingPosition||readPosition();
         const firstReadingLoad=!readingRestored||!!result.readingPosition;
@@ -3199,6 +3206,7 @@ window.addEventListener('blur',()=>{editorPointer=false;editorComposing=false});
 let syncEvents;
 if(typeof EventSource==='function'){syncEvents=new EventSource('/api/events');syncEvents.addEventListener('change',signalSync)}
 setInterval(()=>syncNow(),1500); // Fallback for buffered proxies, offline edits and reconnects.
+window.addEventListener('online',()=>syncNow());
 window.addEventListener('beforeunload',e=>{captureReading();flushReading();if(dirty){e.preventDefault();e.returnValue=''}});
 document.addEventListener('DOMContentLoaded',async()=>{
     if(typeof editor!=='function'||typeof newNode!=='function'||!window.marked||!window.DOMPurify){

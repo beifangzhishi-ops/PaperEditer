@@ -26,6 +26,41 @@ class WorkspaceTests(unittest.TestCase):
         self.context.start()
         self.addCleanup(self.context.stop)
 
+    def test_stop_drains_posts_even_if_client_disconnects(self):
+        entered=threading.Event();release=threading.Event();stopping=threading.Event()
+        original=server.Handler.respond
+        def respond(handler,code,data,*args,**kwargs):
+            if handler.path=='/api/settings/stop' and code==200:
+                stopping.set()
+                raise ConnectionAbortedError('simulated lost stop response')
+            return original(handler,code,data,*args,**kwargs)
+        def slow_save(payload):
+            entered.set()
+            if not release.wait(5):raise RuntimeError('test save not released')
+            return 200,{'revision':'saved'}
+        with patch.object(server,'STOPPING',False),patch.object(server,'ACTIVE_POSTS',0),patch.object(server,'PACKAGE',None),patch.object(server,'WORKSPACE_ERROR',None),patch.object(server.Handler,'is_admin',return_value=True),patch.object(server.Handler,'respond',respond),patch.object(server,'save',slow_save):
+            with server.WorkbenchServer(('127.0.0.1',0),server.Handler) as http:
+                thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+                url=f'http://127.0.0.1:{http.server_port}'
+                def post(path):
+                    req=urllib.request.Request(url+path,data=b'{"revision":"old"}',headers={'Content-Type':'application/json'})
+                    try:
+                        with urllib.request.urlopen(req,timeout=8) as r:return r.status
+                    except urllib.error.HTTPError as r:return r.code
+                    except OSError:return None
+                results=[]
+                save_thread=threading.Thread(target=lambda:results.append(post('/api/save')),daemon=True)
+                stop_thread=threading.Thread(target=lambda:post('/api/settings/stop'),daemon=True)
+                try:
+                    save_thread.start();self.assertTrue(entered.wait(3));stop_thread.start()
+                    with server.POST_DRAIN:self.assertTrue(server.POST_DRAIN.wait_for(lambda:server.STOPPING,timeout=3))
+                    self.assertEqual(post('/api/save'),503)
+                    self.assertFalse(stopping.is_set())
+                    release.set();save_thread.join(5);stop_thread.join(5);thread.join(5)
+                    self.assertEqual(results,[200]);self.assertTrue(stopping.is_set());self.assertFalse(thread.is_alive())
+                finally:
+                    release.set();http.shutdown();thread.join(5)
+
     def test_create_and_open_builtin_example(self):
         from document import EXAMPLE_IMAGE, EXAMPLE_IMAGE_PATH, objects
         root=Path(self.tmp.name)

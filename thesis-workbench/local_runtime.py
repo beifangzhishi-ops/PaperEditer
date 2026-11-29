@@ -229,7 +229,7 @@ def stop():
         if not record:
             return False
         req = urllib.request.Request(record["url"] + "/api/settings/stop", data=b"{}", headers={"X-PaperEditer-Admin": record["token"], "Content-Type": "application/json"})
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=15) as response:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=120) as response:
             json.load(response)
         with file_lock(directory / "service.lock", timeout=20):
             pass

@@ -1128,12 +1128,12 @@ class Document:
         return oid
 
     @contextlib.contextmanager
-    def transaction(self, write=False):
+    def transaction(self, write=False, lock_timeout=15):
         existing = getattr(self.local, "doc", None)
         if existing is not None:
             yield existing
             return
-        with self.lock, file_lock(self.lockpath):
+        with self.lock, file_lock(self.lockpath, timeout=lock_timeout):
             assert_history_path(self.id, self.filename)
             raw = self.filename.read_bytes()
             if raw == self._cached_raw:
@@ -1377,8 +1377,8 @@ class Document:
                 raise ValueError("Document revision changed; synchronize before tagging")
             return self.history.tag(oid or self.history.head(), name, clear)
 
-    def scan(self):
-        with self.transaction(True) as doc:
+    def scan(self, lock_timeout=15):
+        with self.transaction(True, lock_timeout=lock_timeout) as doc:
             hashes = {}
             for name, filename in doc["assets"].items():
                 path = Path(filename)

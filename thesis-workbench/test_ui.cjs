@@ -30,6 +30,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             return r.fulfill({json:shortcutStore.shortcuts});
         }
         if(name==='/api/state'){
+            if(shared?.unavailable)return r.fulfill({status:503,json:{error:'Service is stopping'}});
             const state=currentState();if(u.searchParams.get('since')===state.revision&&u.searchParams.get('workspace')===state.workspace.id)return r.fulfill({json:{unchanged:true,revision:state.revision,workspace:state.workspace}});
             return r.fulfill({json:state});
         }
@@ -57,6 +58,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             return r.fulfill({json:shared.workspace})
         }
         if(name==='/api/save'){
+            if(shared?.unavailable)return r.fulfill({status:503,json:{error:'Service is stopping'}});
             const payload=r.request().postDataJSON(),state=currentState();
             if(payload.revision!==state.revision||r.request().headers()['x-paperediter-workspace']!==state.workspace.id)return r.fulfill({status:409,json:{error:'版本冲突'}});
             const revision='mock-'+(shared?(shared.rev=(shared.rev||0)+1):++rev),next={...state,...payload,revision};
@@ -72,6 +74,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             return r.fulfill({json:shared.versions[id]})
         }
         if(shared?.history&&name==='/api/history/tag'){
+            if(shared.unavailable)return r.fulfill({status:503,json:{error:'Service is stopping'}});
             const req=r.request().postDataJSON(),entry=shared.history.find(x=>x.id===req.id)||shared.history[0];
             shared.tagCalls=(shared.tagCalls||0)+1;
             if(req.clear)entry.tag=null;else entry.tag={id:'mock-tag',name:req.name||entry.tag?.name||'2026-11-26 10:00:00'};
@@ -2498,6 +2501,29 @@ async function run(){
                 assert.deepEqual(errors,[]);await context.close();
             }
             console.log('PASS: selected text annotation highlights, rerender and undo on desktop/mobile');return
+        }
+        if(process.argv.includes('--reconnect-only')){
+            for(const mobile of [false,true]){
+                const shared={workspace:{...data.state.workspace,history:true},state:structuredClone(data.state),reading:{},recent:[],history:[{id:'test-head',tag:null}]};
+                const {p,context,errors}=await fixture(browser,mobile,shared);
+                try{
+                    shared.unavailable=true;
+                    await p.evaluate(async()=>{find('demo-start').body+='\nLocal offline edit.';change(true);clearTimeout(timer);await save()});
+                    await p.waitForFunction(()=>reconnecting&&dirty&&document.querySelector('#status').textContent.includes('等待重连'));
+                    await p.evaluate(()=>draftQueue);
+                    assert.equal(await p.evaluate(async()=>!!(await draftAccess(draftKey(),null,true))?.local.thesis.find(n=>n.id==='demo-start').body.includes('Local offline edit.')),true);
+                    shared.unavailable=false;
+                    await p.waitForFunction(()=>!reconnecting&&!dirty&&find('demo-start').body.includes('Local offline edit.'));
+                    assert(shared.state.thesis.find(n=>n.id==='demo-start').body.includes('Local offline edit.'));
+                    shared.unavailable=true;await p.evaluate(()=>markVersion());
+                    await p.waitForFunction(()=>reconnecting);
+                    shared.unavailable=false;
+                    await p.waitForFunction(()=>!reconnecting&&!syncNeeded);
+                    await p.evaluate(()=>markVersion());assert.equal(shared.tagCalls,1);
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: desktop/mobile automatic reconnect, draft recovery and manual version retry');return;
         }
         if(process.argv.includes('--sync-only')){
             const shared={workspace:data.state.workspace,state:structuredClone(data.state),reading:{},recent:[]};
