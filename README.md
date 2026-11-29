@@ -1,5 +1,7 @@
 # PaperEditer
 
+**v1.0.0** · [正式发行版 / Releases](https://github.com/beifangzhishi-ops/PaperEditer/releases) · [开发分支 / dev](https://github.com/beifangzhishi-ops/PaperEditer/tree/dev)
+
 面向论文写作和知识整理的本地可视化工作台。Local-first visual thesis and knowledge editor.
 
 ## 功能

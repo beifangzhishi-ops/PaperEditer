@@ -206,6 +206,8 @@ PyInstaller 6.22.3 and Inno Setup 6.3+:
     python test_process_runtime.py
     ISCC.exe PaperEditer.iss
 
+The installer name includes the release version. Keep the installer version
+and npm package version in sync with the release tag.
 Only program resources are included; no user settings, history, documents,
 logs or test outputs are packaged. The installer creates a user-level
 shortcut and optionally starts the service on sign-in, preserves the user

@@ -1,6 +1,6 @@
 ; Inno Setup 6.3+; all persistent user data is outside {app}.
 #ifndef BuildVersion
-#define BuildVersion "0.1.0"
+#define BuildVersion "1.0.0"
 #endif
 [Setup]
 AppId={{7E84565E-6319-4A9B-913D-461C693B8ED1}
@@ -13,7 +13,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=dist
-OutputBaseFilename=PaperEditer-Setup-x64
+OutputBaseFilename=PaperEditer-{#BuildVersion}-Setup-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
