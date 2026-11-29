@@ -1761,17 +1761,29 @@ async function run(){
                 const note=p.locator('#dialog .part-text .richText').first();
                 assert.equal(await note.getAttribute('contenteditable'),'true');
                 await note.fill('Edited in view mode');
-                await note.press('Enter');
+                async function finishNote(area){
+                    await area.press('End');await area.press('Enter');
+                    if(mobile){
+                        assert(await p.evaluate(()=>dialog.open));
+                        await p.keyboard.insertText('Second line');
+                        assert.match(await p.evaluate(()=>dialog.querySelector('.visualDocument').innerText),/\n+Second line/);
+                        const outside=await p.evaluate(()=>{const r=dialog.getBoundingClientRect();return r.top>8?{x:Math.round(r.left+r.width/2),y:4}:r.bottom<innerHeight-8?{x:Math.round(r.left+r.width/2),y:innerHeight-4}:r.left>8?{x:4,y:Math.round(r.top+r.height/2)}:{x:innerWidth-4,y:Math.round(r.top+r.height/2)}});
+                        await p.touchscreen.tap(outside.x,outside.y);
+                    }
+                }
+                await finishNote(note);
                 await p.waitForFunction(id=>!dialog.open&&find(id).body.includes('Edited in view mode'),noteId);
+                if(mobile)assert.match(await p.evaluate(id=>find(id).body,noteId),/\n+Second line/);
                 assert.equal(await p.evaluate(()=>find('demo-start').body),original);
                 await target.evaluate(a=>{const r=document.createRange(),t=a.querySelector('p').firstChild;r.setStart(t,0);r.setEnd(t,9);getSelection().removeAllRanges();getSelection().addRange(r);scheduleToolbarUpdate()});
                 await p.waitForFunction(()=>document.querySelector('#floatingTools [data-tool="新建批注"]').getAttribute('aria-disabled')==='false');
                 assert.equal(await tool('剪切').getAttribute('aria-disabled'),'true');
                 await tool('新建批注').click();
                 const fresh=p.locator('#dialog .part-text .richText').first();
-                await fresh.fill('New in view mode');await fresh.press('Enter');
+                await fresh.fill('New in view mode');await finishNote(fresh);
                 await p.waitForFunction(()=>!dialog.open&&db.blocks.some(n=>n.body.includes('New in view mode')));
                 const created=await p.evaluate(()=>db.blocks.find(n=>n.body.includes('New in view mode')));
+                if(mobile)assert.match(created.body,/\n+Second line/);
                 assert.equal(created.annotation.owner,'demo-start');
                 assert(!('quote' in created.annotation));
                 assert((await p.evaluate(()=>find('demo-start').body)).includes('[[endembed:'+created.id+']]'));
