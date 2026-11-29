@@ -133,8 +133,23 @@ function readPosition(){
 function panePosition(p){return {id:p.id,reading:p.reading||null}}
 function thesisPosition(p){return p?.id&&db.thesis.some(n=>n.id===p.id)?panePosition(p):null}
 function positionSnapshot(){
-    const live=panes.map(p=>p.history?p.history.previous:p).filter(Boolean);
-    return {view,active:Math.min(panes[active]?.history?0:active,live.length-1),open:[...open],panes:live.map(p=>({...panePosition(p),thesisReading:thesisPosition(p.thesisReading)})),pageFolds:pageFoldStates}
+    return {view,active,open:[...open],panes:panes.map(savedPane),pageFolds:pageFoldStates}
+}
+function savedPane(p){
+    const state={...panePosition(p),thesisReading:thesisPosition(p.thesisReading)};
+    const h=p.history;
+    if(h)state.history={entry:{id:h.entry.id,time:h.entry.time,message:h.entry.message,tag:h.entry.tag},objectId:h.objectId,selected:h.selected,mode:h.mode,comparison:h.comparison?{entry:h.comparison.entry?{id:h.comparison.entry.id}:null}:null,previous:h.previous?savedPane(h.previous):null,reading:h.reading||null};
+    return state;
+}
+function livePane(p){
+    return {id:typeof p.id==='string'&&find(p.id)?p.id:null,edit:false,reading:p.reading||null,thesisReading:thesisPosition(p.thesisReading)};
+}
+async function restoreSavedHistory(p,saved){
+    if(!saved?.entry?.id||!currentWorkspace?.history)return false;
+    const workspace=currentWorkspace.id;
+    const [past,base]=await Promise.all([historySnapshot(workspace,saved.entry.id),saved.comparison?.entry?.id?historySnapshot(workspace,saved.comparison.entry.id):null]);
+    p.history={entry:saved.entry,past,objectId:saved.objectId,selected:saved.selected,mode:saved.mode==='version'?'version':'diff',comparison:saved.comparison?{entry:saved.comparison.entry,doc:base||{thesis:[],blocks:[]}}:null,previous:saved.previous?livePane(saved.previous):null,reading:saved.reading||null};
+    return true;
 }
 function replacePane(pi,id,object=null){
     const previous=panes[pi],old=paneBox.children[pi];
@@ -162,7 +177,22 @@ function readingInteraction(e){if(e.target.closest?.('#panes,#nav,#sideTools,#tr
 for(const type of ['pointerdown','wheel','touchstart','keydown'])document.addEventListener(type,readingInteraction,{capture:true,passive:true});
 function capturePane(pane){
     const p=pane._readingPane;
-    if(!p||p.history||pane._readingId!==p.id||pane._restoringReading||!pane.clientHeight)return;
+    if(!p||!pane.isConnected||pane._readingId!==p.id||pane._restoringReading||!pane.clientHeight)return;
+    if(p.history){
+        const h=p.history;
+        if(pane._historyReadingKey!==historyRenderKey(h))return;
+        const top=pane.getBoundingClientRect().top;
+        const parts=[...pane.querySelectorAll('.viewportDiffPart')];
+        const part=parts.find(c=>c.getBoundingClientRect().bottom>top+8);
+        let anchor=null;
+        if(part&&pane.scrollTop>0){
+            const section=part.closest('.historyDiffSection'),rect=part.getBoundingClientRect();
+            const siblings=section?[...section.querySelectorAll('.viewportDiffPart')]:parts;
+            anchor={owner:section?._viewportOwner||null,index:siblings.indexOf(part),fraction:(top-rect.top)/Math.max(1,rect.height)};
+        }
+        h.reading={top:pane.scrollTop,anchor};
+        return;
+    }
     const top=pane.getBoundingClientRect().top;
     const cards=[...pane.querySelectorAll('.visualCard')].filter(c=>c.getClientRects().length);
     const card=cards.find(c=>c.getBoundingClientRect().bottom>top+8);
@@ -178,18 +208,26 @@ function captureReading(){
     rememberPosition();
 }
 function restorePane(pane,p){
-    const r=p.reading;
+    const r=p.history?p.history.reading:p.reading;
     if(!r||!pane.clientHeight)return;
     const originalTop=Number(r.top)||0;
     pane._restoringReading=true;
     const apply=()=>{
         if(!pane.isConnected||!pane._restoringReading)return;
-        const a=r.anchor,doc=a&&[...pane.querySelectorAll('.visualDocument')].find(d=>d._owner===a.owner);
+        const a=r.anchor;
+        if(p.history){
+            const section=a?.owner?[...pane.querySelectorAll('.historyDiffSection')].find(d=>d._viewportOwner===a.owner):pane;
+            const part=a&&section?.querySelectorAll('.viewportDiffPart')[a.index];
+            const rect=part?.getBoundingClientRect();
+            pane.scrollTop=rect?pane.scrollTop+rect.top-pane.getBoundingClientRect().top+(Number(a.fraction)||0)*rect.height:originalTop;
+            return;
+        }
+        const doc=a&&[...pane.querySelectorAll('.visualDocument')].find(d=>d._owner===a.owner);
         const cards=doc?[...doc.querySelectorAll('.visualCard')]:[];
         const card=a&&(a.object?cards.find(c=>c.dataset.object===a.object):cards[a.index]);
         pane.scrollTop=card?pane.scrollTop+card.getBoundingClientRect().top-pane.getBoundingClientRect().top-(Number(a.offset)||0):originalTop;
     };
-    const finish=()=>{if(!pane._restoringReading)return;pane._restoringReading=false;capturePane(pane);rememberPosition()};
+    const finish=()=>{if(!pane._restoringReading)return;pane._restoringReading=false};
     const cancel=()=>finish();
     for(const type of ['wheel','touchstart','pointerdown','keydown'])pane.addEventListener(type,cancel,{once:true,passive:true});
     apply();requestAnimationFrame(()=>{apply();requestAnimationFrame(apply)});
@@ -648,6 +686,7 @@ function historicalBody(raw,host){
 }
 function closeHistoricalVersion(redraw=true){
     const h=panes[1]?.history;if(!h)return;
+    readingInteracted=true;
     if(h.previous)panes[1]=h.previous;else panes.splice(1,1);
     active=0;
     if(redraw){renderNav();renderPanes()}
@@ -659,6 +698,7 @@ function closeSecondPane(){
 }
 function openHistoricalVersion(entry,past,objectId=null,mode='diff',comparison=null){
     captureReading();
+    readingInteracted=true;
     const previous=panes[1]?.history?panes[1].history.previous:panes[1]||null;
     const selected=objectId||[...past.thesis,...past.blocks].find(n=>n.id===panes[0]?.id)?.id||past.thesis[0]?.id||past.blocks[0]?.id||null;
     panes[1]={id:previous?.id||panes[0]?.id||null,edit:false,history:{entry,past,objectId,selected,previous,mode,comparison}};
@@ -1146,12 +1186,11 @@ document.fonts?.ready.then(viewportFontsChanged);
 document.fonts?.addEventListener('loadingdone',viewportFontsChanged);
 function renderHistoricalPage(pane,p,pi){
     const h=p.history,{entry,past}=h,toolbar=el('div','toolbar historyPageToolbar'),page=el('article','page historyPreview');
-    toolbar.append(btn('切换 首页',()=>{active=0;renderNav();renderPanes()},'mobileOnly'),el('span','historyReadOnly',h.mode==='diff'?'历史差异 · 只读':'历史版本 · 只读'),el('div','spacer'),btn(h.mode==='diff'?'查看历史版本':'查看差异',()=>{h.mode=h.mode==='diff'?'version':'diff';h.scrollTop=0;renderPanes(true)}),btn('关闭历史',()=>closeHistoricalVersion()));
+    toolbar.append(btn('切换 首页',()=>{active=0;renderNav();renderPanes()},'mobileOnly'),el('span','historyReadOnly',h.mode==='diff'?'历史差异 · 只读':'历史版本 · 只读'),el('div','spacer'),btn(h.mode==='diff'?'查看历史版本':'查看差异',()=>{h.mode=h.mode==='diff'?'version':'diff';h.reading=null;renderPanes(true)}),btn('关闭历史',()=>closeHistoricalVersion()));
     page.append(el('h2','historyPreviewHeading',entry.tag?.name||new Date(entry.time).toLocaleString()),el('p','small',entry.id.slice(0,12)+' · '+(entry.message||'')));
     if(h.mode==='diff'){
         const host=historyRenderHost(h);page.append(host);renderHistoryDiff(host,h);
-        pane.append(toolbar,page);paneBox.append(pane);pane.scrollTop=h.scrollTop||0;
-        pane.addEventListener('scroll',()=>{h.scrollTop=pane.scrollTop},{passive:true});return;
+        pane.append(toolbar,page);paneBox.append(pane);return;
     }
     if(!h.objectId){
         const scope=el('select','historySectionSelect');scope.setAttribute('aria-label','历史章节');
@@ -1160,7 +1199,7 @@ function renderHistoricalPage(pane,p,pi){
             for(const n of past[space]){const o=el('option','','　'.repeat(Math.max(0,Math.min(8,(n.level||1)-1)))+(n.title||'未命名'));o.value=n.id;group.append(o)}
             scope.append(group)
         }
-        scope.value=h.selected||'';scope.onchange=()=>{h.selected=scope.value;h.scrollTop=0;renderPanes(true)};page.append(scope);
+        scope.value=h.selected||'';scope.onchange=()=>{h.selected=scope.value;h.reading=null;renderPanes(true)};page.append(scope);
     }
     const host=historyRenderHost(h);page.append(host);
     if(!host._versionRendered){
@@ -1171,8 +1210,7 @@ function renderHistoricalPage(pane,p,pi){
         host._versionRendered=true;
     }
     page.append(el('p','small muted','历史文本为只读；外部图片仍使用当前登记的资源。'));
-    pane.append(toolbar,page);paneBox.append(pane);pane.scrollTop=h.scrollTop||0;
-    pane.addEventListener('scroll',()=>{h.scrollTop=pane.scrollTop},{passive:true});
+    pane.append(toolbar,page);paneBox.append(pane);
 }
 async function restoreHistory(entry,objectId){
     if(!confirm('恢复此'+(objectId?'对象':'文档')+'版本？当前版本仍会保留在历史中。'))return;
@@ -1305,12 +1343,18 @@ async function load(force=false){
             if(r?.pageFolds&&typeof r.pageFolds==='object')pageFoldStates=r.pageFolds;
             if(r&&Array.isArray(r.panes)&&r.panes.length){
                 view=r.view==='blocks'?'blocks':'thesis';
-                panes=r.panes.slice(0,2).map(p=>({id:typeof p.id==='string'&&find(p.id)?p.id:null,edit:false,reading:p.reading||null,thesisReading:thesisPosition(p.thesisReading)}));
+                panes=r.panes.slice(0,2).map(livePane);
+                const saved=r.panes[1]?.history;
+                if(saved){
+                    try{if(!await restoreSavedHistory(panes[1],saved))throw new Error('History unavailable')}
+                    catch(e){console.warn(e);if(saved.previous)panes[1]=livePane(saved.previous);else panes.splice(1,1);showToast('无法恢复历史查看位置')}
+                }
                 active=Math.max(0,Math.min(panes.length-1,Number(r.active)||0));
                 open=new Set(Array.isArray(r.open)?r.open.filter(id=>find(id)):[]);
             }
         }
-        if(view==='thesis'&&!panes[active].id)panes[active].id=db.thesis.find(n=>n.id==='chap:introduction')?.id||db.thesis[0]?.id||null;
+        const live=panes[panes[active]?.history?0:active];
+        if(view==='thesis'&&!live.id)live.id=db.thesis.find(n=>n.id==='chap:introduction')?.id||db.thesis[0]?.id||null;
         for(const p of panes){if(p.id&&!find(p.id))p.id=null;p.edit=false}
         if(firstReadingLoad&&!hadNavState){for(const n of all())if(children(spaceOf(n.id),n.id).length)open.add(n.id)}
         $('treeTab').classList.toggle('active',view==='thesis');$('blockTab').classList.toggle('active',view==='blocks');
@@ -2402,8 +2446,8 @@ function renderPanes(preserveHome=false){
     }else paneBox.replaceChildren();
     panes.forEach((p,pi)=>{
         if(keep&&pi===0)return;
-        const pane=el('section','pane'+(pi===active?' activepane':''));pane._readingPane=p;pane._readingId=p.id;pane.addEventListener('scroll',()=>{capturePane(pane);rememberPosition()},{passive:true});pane.addEventListener('pointerdown',()=>{if(active!==pi){active=pi;for(let i=0;i<paneBox.children.length;i++)paneBox.children[i].classList.toggle('activepane',i===pi);renderNav()}});
-        if(p.history){pane.classList.add('historicalPane');renderHistoricalPage(pane,p,pi);return}
+        const pane=el('section','pane'+(pi===active?' activepane':''));pane._readingPane=p;pane._readingId=p.id;pane.addEventListener('scroll',()=>{if(pane._restoringReading)return;capturePane(pane);rememberPosition()},{passive:true});pane.addEventListener('pointerdown',()=>{if(active!==pi){captureReading();active=pi;for(let i=0;i<paneBox.children.length;i++)paneBox.children[i].classList.toggle('activepane',i===pi);renderNav()}});
+        if(p.history){pane.classList.add('historicalPane');pane._historyReadingKey=historyRenderKey(p.history);renderHistoricalPage(pane,p,pi);return}
         const toolbar=el('div','toolbar');const page=el('article','page');
         if(panes.length>1)toolbar.append(btn('切换 '+(pi===0?'右页':'左页'),()=>{active=pi===0?1:0;renderNav();renderPanes()},'mobileOnly'));
         const n=find(p.id);
@@ -2424,6 +2468,7 @@ function renderPanes(preserveHome=false){
         if(toolbar.childNodes.length)pane.append(toolbar);pane.append(page);paneBox.append(pane);updatePageFoldButton(pi);restorePane(pane,p)
     });
     applySplitWidths();
+    if(panes[1]?.history)restorePane(paneBox.children[1],panes[1]);
     if(keep&&wasSingle&&splitDesktop.matches)restorePane(home,panes[0]);
     refreshFreeNotes();
     $('dual').textContent=panes.length===2?'单页':'双页';

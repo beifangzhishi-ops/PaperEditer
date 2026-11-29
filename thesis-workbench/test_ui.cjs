@@ -1567,6 +1567,60 @@ async function run(){
             console.log('PASS: shared shortcuts migration, desktop/mobile live sync, stale save conflict, failed save, clearing, reload and reset');
             if(process.argv.includes('--shortcuts-only'))return;
         }
+        if(process.argv.includes('--history-reading-only')){
+            const workspace={id:'history-reading',name:'example.json',history:true};
+            const a={id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',source:'agent',message:'Selected',tag:null};
+            const b={...a,id:'b'.repeat(40),message:'Base'};
+            const past=structuredClone(data.state),base=structuredClone(data.state);
+            const body=Array.from({length:60},(_,i)=>'Paragraph '+i+' '+('Long example text for a responsive reading position. '.repeat(5))).join('\n\n');
+            past.thesis[0].body=body;past.thesis[1].body=body;
+            base.thesis[0].body=body.replace('Paragraph 3','Changed paragraph 3');
+            base.thesis[1].body=body;
+            const state=structuredClone(past);state.thesis[0].body=body.replace('Paragraph 5','Live paragraph 5');
+            const shared={workspace,state,reading:{},recent:[workspace],history:[a,b],versions:{[a.id]:past,[b.id]:base}};
+            const desktop=await fixture(browser,false,shared),p=desktop.p;
+            await p.evaluate(()=>{select('demo-start',0)});
+            await headerControl(p,'historyButton');
+            await p.locator('.historyRow[data-commit="'+a.id+'"] .historyTitle').click();
+            const right=p.locator('.historicalPane');
+            await right.waitFor();
+            await right.evaluate(x=>{x.scrollTop=2200});
+            await p.waitForFunction(()=>panes[1]?.history?.reading?.top>1000);
+            await p.waitForTimeout(600);
+            const saved=structuredClone(shared.reading[workspace.id]);
+            assert.equal(saved.active,1);assert.equal(saved.panes.length,2);
+            assert.equal(saved.panes[1].history.entry.id,a.id);
+            assert.equal(saved.panes[1].history.comparison.entry.id,b.id);
+            assert(!('past' in saved.panes[1].history));assert(!('doc' in saved.panes[1].history.comparison));
+            const anchor=saved.panes[1].history.reading.anchor;assert(anchor);
+            await p.reload();await p.waitForFunction(()=>readingReady&&panes[1]?.history?.comparison?.entry?.id==='b'.repeat(40));
+            await p.waitForFunction(top=>Math.abs(document.querySelector('.historicalPane').scrollTop-top)<25,saved.panes[1].history.reading.top);
+            const mobile=await fixture(browser,true,shared),q=mobile.p;
+            await q.waitForFunction(()=>readingReady&&document.querySelector('.historicalPane.activepane'));
+            await q.waitForFunction(a=>{
+                const pane=document.querySelector('.historicalPane'),section=[...pane.querySelectorAll('.historyDiffSection')].find(x=>x._viewportOwner===a.owner),part=section?.querySelectorAll('.viewportDiffPart')[a.index];
+                if(!part)return false;
+                const rect=part.getBoundingClientRect();
+                return Math.abs((pane.getBoundingClientRect().top-rect.top)/Math.max(1,rect.height)-a.fraction)<.15;
+            },anchor);
+            await q.locator('.historicalPane .historyPageToolbar button').last().tap();
+            await q.waitForTimeout(600);
+            assert.equal(shared.reading[workspace.id].panes.length,1);
+            assert.deepEqual(mobile.errors,[]);await mobile.context.close();
+            await p.reload();await p.waitForFunction(()=>readingReady&&panes.length===1);
+            await headerControl(p,'historyButton');
+            await p.locator('.historyRow[data-commit="'+a.id+'"] .historyMore').click();
+            await p.locator('#menu button').first().click();
+            await p.waitForFunction(()=>panes[1]?.history&&!panes[1].history.comparison);
+            await p.waitForTimeout(600);assert.equal(shared.reading[workspace.id].panes[1].history.comparison,null);
+            await p.reload();await p.waitForFunction(()=>readingReady&&panes[1]?.history&&!panes[1].history.comparison).catch(async e=>{console.error('restore diagnostic',shared.reading[workspace.id],desktop.errors,await p.evaluate(()=>({readingReady,panes:panes.map(p=>({id:p.id,history:p.history?.entry?.id,comparison:p.history?.comparison})),workspace:currentWorkspace,toast:document.querySelector('#toast').textContent})));throw e});
+            await p.locator('.historicalPane .historyPageToolbar button').nth(1).click();
+            await p.waitForTimeout(600);assert.equal(shared.reading[workspace.id].panes[1].history.mode,'version');
+            await p.reload();await p.waitForFunction(()=>readingReady&&panes[1]?.history?.mode==='version');
+            assert.deepEqual(desktop.errors,[]);assert.deepEqual(mobile.errors,[]);
+            await desktop.context.close();
+            console.log('PASS: persisted historical diff, scroll anchor, desktop reload, mobile reopen, closing, live diff and version mode');return;
+        }
         if(process.argv.includes('--history-only')){
             const workspace={...data.state.workspace,history:true},a={id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',source:'editor',message:'Automatic save',tag:null},b={id:'b'.repeat(40),time:'2026-11-26T09:58:00Z',source:'editor',message:'Automatic save',tag:null},c={id:'c'.repeat(40),time:'2026-11-26T09:55:00Z',source:'agent',message:'Agent edit',tag:{id:'v',name:'Named'}};
             const past=structuredClone(data.state);past.thesis[0].body='Historical body.\n\n:::equation history-eq\nx^2\n:::';
@@ -1619,7 +1673,9 @@ async function run(){
             assert(await p.locator('.historyPageDiff .historyRemoved strong').count()>0);
             assert.equal(await p.locator('.historyPreview [contenteditable=true],.historyPreview math-field').count(),0);
             assert.equal(await p.evaluate(()=>find('demo-start').body),liveBody);
-            assert.equal(await p.evaluate(()=>positionSnapshot().panes.length),1);
+            assert.equal(await p.evaluate(()=>positionSnapshot().panes.length),2);
+            assert.equal(await p.evaluate(()=>positionSnapshot().panes[1].history.entry.id),c.id);
+            assert.equal(await p.evaluate(()=>positionSnapshot().panes[1].history.comparison),null);
             await p.locator('#nav [data-node-id="demo-method"] .navlabel').click();
             assert((await p.locator('.historyPageDiff').innerText()).includes('Historical child'));
             assert(!(await p.locator('.historyPageDiff').innerText()).includes('Historical body.'));
