@@ -50,3 +50,6 @@
 :root[data-theme="dark"] ::selection {background:#315fc6;color:white}
 
 .workspaceRecordActions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px;max-width:110px}.workspaceRecordAction{width:auto;padding:4px 7px;font-size:12px}.workspaceRecordActions .workspaceForget{padding:4px 7px}.workspaceRecentList h3{margin:8px 0 4px}.workspaceFileActions{flex-wrap:wrap}
+.historyPreview :is(.historicalObject,.historicalMath,.historicalFigureImage){cursor:pointer}
+.historyPreview span.historicalMath{display:inline-block;vertical-align:middle;max-width:100%}
+.historyPreview .selectedHistoricalObject{outline:2px solid var(--pe-accent,#3977b5);outline-offset:1px;border-radius:4px}
