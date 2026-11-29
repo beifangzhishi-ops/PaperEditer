@@ -605,6 +605,11 @@ function historicalValue(doc,id){
     }
     return null;
 }
+// Keep the annotation identity for DOM diffing, but never display its storage ID.
+function historicalAnnotation(id){
+    const marker=el('span','historicalRef historicalAnnotation','※');
+    marker.dataset.noteId=id;marker.title='批注';marker.setAttribute('aria-label','批注');return marker;
+}
 function historyMarkdown(raw,host){
     if(!raw?.trim())return;
     const tokens=[];
@@ -616,7 +621,8 @@ function historyMarkdown(raw,host){
         const t=tokens[Number(marker.dataset.historyToken)];
         if(!t){marker.remove();continue}
         if(t.kind==='math'||t.kind==='display'){const span=el(t.kind==='display'?'div':'span','historicalMath');math(span,t.value,t.kind==='display');marker.replaceWith(span)}
-        else marker.replaceWith(el('span','historicalRef',t.kind==='cite'?'['+t.value+']':t.kind==='embed'?'※ '+t.value:'〔'+t.value+'〕'));
+        else if(t.kind==='embed')marker.replaceWith(historicalAnnotation(t.value));
+        else marker.replaceWith(el('span','historicalRef',t.kind==='cite'?'['+t.value+']':'〔'+t.value+'〕'));
     }
     for(const a of fragment.querySelectorAll('a'))a.removeAttribute('href');
     host.append(fragment)
@@ -717,7 +723,7 @@ function historyDiffDOM(a,b,host){
 function historyRenderedPart(p,showId=false){
     const host=el('div','historyRenderedPart');
     if(p.kind==='text')historyMarkdown(p.raw,host);
-    else if(p.kind==='embed')host.append(el('p','historicalRef','※ '+p.ref));
+    else if(p.kind==='embed'){const line=el('p');line.append(historicalAnnotation(p.ref));host.append(line)}
     else{
         const box=el('section','historicalObject');box.append(el('div','small',({equation:'公式',figure:'图',table:'表'}[p.kind]||'')+(showId?' · '+p.id:'')));
         if(p.kind==='equation'){const m=el('div','mathscroll historicalMath');math(m,p.body.trim(),true);box.append(m)}

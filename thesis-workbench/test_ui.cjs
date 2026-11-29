@@ -870,6 +870,36 @@ async function run(){
             }
             console.log('PASS: figure rows, break insertion/deletion, drag reorder, resize, persistence, history, mobile and single-image deletion');return
         }
+        if(process.argv.includes('--history-annotation-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    const owner='demo-method',old='Alpha stable [[embed:demo-note]] words.\n\nUnchanged [[embed:stable-note]] text.\n\n[[embed:standalone-old]]',next='Alpha stable [[embed:demo-free]] words.\n\nUnchanged [[embed:stable-note]] text.\n\n[[embed:standalone-new]]';
+                    await p.evaluate(({owner,old,next})=>{
+                        find(owner).body=next;select(owner,0);
+                        const past=structuredClone(db);past.thesis.find(n=>n.id===owner).body=old;
+                        openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past,null,'diff');
+                    },{owner,old,next});
+                    const section=p.locator('.historyDiffSection').first(),markers=section.locator('.historicalAnnotation');
+                    assert.equal(await markers.count(),5);
+                    assert.deepEqual(await markers.allTextContents(),Array(5).fill('\u203b'));
+                    assert.equal(await section.locator('.historicalAnnotation[data-note-id="demo-note"].historyRemoved').count(),1);
+                    assert.equal(await section.locator('.historicalAnnotation[data-note-id="demo-free"].historyAdded').count(),1);
+                    assert.equal(await section.locator('.historyAdded .historicalAnnotation[data-note-id="standalone-new"]').count(),1);
+                    assert.equal(await section.locator('.historyRemoved .historicalAnnotation[data-note-id="standalone-old"]').count(),1);
+                    assert.equal(await section.locator('.historicalAnnotation[data-note-id="stable-note"]').evaluate(n=>!!n.closest('.historyAdded,.historyRemoved')),false);
+                    assert.doesNotMatch(await section.innerText(),/demo-note|demo-free|stable-note|standalone-/);
+                    assert.equal(await markers.first().evaluate(n=>getComputedStyle(n).verticalAlign),'super');
+                    await p.waitForFunction(()=>document.querySelector('.pane:not(.historicalPane) .inlineAnnotation.historyLiveAdded[data-token="[[embed:demo-free]]"]'));
+                    assert.equal(await p.evaluate(owner=>find(owner).body,owner),next);
+                    await p.evaluate(()=>{panes[1].history.mode='version';renderPanes()});
+                    assert.equal(await p.locator('.historyPreview .historicalAnnotation').count(),3);
+                    assert.deepEqual(await p.locator('.historyPreview .historicalAnnotation').allTextContents(),Array(3).fill('\u203b'));
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: compact historical annotation markers, atomic ID diff, standalone notes, live mirror and read-only history on desktop/mobile');return;
+        }
         if(process.argv.includes('--history-mirror-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);

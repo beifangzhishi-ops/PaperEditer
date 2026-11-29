@@ -123,6 +123,9 @@
 .historyPreview .historicalMarkdown img{max-width:100%;height:auto}
 .historyPreview .historicalObject{border:1px solid var(--pe-border,#dce3e9);border-radius:6px;margin:12px 0;padding:10px;overflow:auto}
 .historyPreview .historicalRef{color:var(--pe-link,#516d8a);font-size:.9em}
+.historyPreview .historicalAnnotation{display:inline;color:var(--pe-note-text,#a77a19);padding:0 2px;font-size:.85em;font-weight:600;line-height:inherit;vertical-align:super;white-space:nowrap}
+.historyPreview .historicalAnnotation.historyAdded,.historyPreview .historyAdded .historicalAnnotation{color:var(--pe-added-text,#176237);background:var(--pe-added-bg,#e0f2e6)}
+.historyPreview .historicalAnnotation.historyRemoved,.historyPreview .historyRemoved .historicalAnnotation{color:var(--pe-removed-text,#9c3030);background:var(--pe-removed-bg,#f9e2e2);text-decoration:line-through}
 .historyPreview table{border-collapse:collapse;max-width:100%}
 .historyPreview td,.historyPreview th{border:1px solid var(--pe-border,#dce3e9);padding:5px 8px}
 .historyPageDiff{line-height:1.85;overflow-wrap:anywhere}
