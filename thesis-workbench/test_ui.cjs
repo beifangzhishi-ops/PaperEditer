@@ -883,6 +883,28 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--mobile-object-tap-only')){
+            const {p,context,errors}=await fixture(browser,true);
+            try{
+                const body='Alpha $x^2$ beta $y^3$.\n\n:::equation eq-tap\nz^4\n:::\n\n:::figure fig-tap\nCaption\n\n![Demo](/assets/demo.png "wb-width:70 wb-id:subfig-tap")\n:::\n\n:::table tab-tap\nTable\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n:::';
+                await p.evaluate(body=>{find('demo-start').body=body;reindex();select('demo-start');if(!floatingToolsEnabled)toggleFloatingTools()},body);
+                const copy=p.locator('#floatingTools [data-tool="\u590d\u5236"]');
+                const checkCopy=async pattern=>{await p.waitForFunction(()=>document.querySelector('#floatingTools [data-tool="\u590d\u5236"]').getAttribute('aria-disabled')==='false');await p.evaluate(()=>navigator.clipboard.writeText('stale'));await copy.tap();await p.waitForFunction(async source=>new RegExp(source).test(await navigator.clipboard.readText()),pattern.source)};
+                const atoms=p.locator('.pane .inlineMathAtom');
+                await atoms.first().locator('math-field').tap();assert.equal(await atoms.first().evaluate(n=>n.classList.contains('selectedInlineObject')),true);await checkCopy(/x\^2/);
+                assert.equal(await p.evaluate(()=>document.activeElement.tagName==='MATH-FIELD'||document.activeElement.isContentEditable),false);
+                await atoms.nth(1).locator('math-field').tap();assert.equal(await p.locator('.selectedInlineObject').count(),1);await checkCopy(/y\^3/);
+                await p.keyboard.press('Control+c');assert.match(await p.evaluate(()=>navigator.clipboard.readText()),/y\^3/);
+                await p.locator('.part-equation math-field').tap();assert.equal(await p.locator('.part-equation.selectedObject').count(),1);await checkCopy(/z\^4/);
+                await p.locator('.part-figure .resizeImage img').tap();assert.equal(await p.locator('.resizeImage.selectedImage').count(),1);await checkCopy(/:::subfigure/);
+                await p.locator('.part-table td .richText').first().tap();assert.equal(await p.locator('.part-table.selectedObject').count(),1);await checkCopy(/:::table/);
+                await p.keyboard.press('Delete');assert.equal(await p.evaluate(()=>find('demo-start').body),body);
+                await atoms.first().locator('math-field').tap();await p.locator('.part-text .richText').first().tap({position:{x:5,y:5}});assert.equal(await p.locator('.selectedInlineObject').count(),0);
+                await p.evaluate(()=>toggleEditMode());await atoms.first().locator('math-field').tap();assert.equal(await p.locator('.selectedInlineObject').count(),0);await p.waitForFunction(()=>document.activeElement.tagName==='MATH-FIELD');
+                assert.deepEqual(errors,[]);
+            }finally{await context.close()}
+            console.log('PASS: mobile tap selects inline formula, display formula, image and table; copy and editing isolation');return;
+        }
         if(process.argv.includes('--mobile-range-keyboard-only')){await checkMobileRangeKeyboard(browser);console.log('PASS: touch selection keyboard focus and replacement');return}
         if(process.argv.includes('--math-row-delete-only')){
             for(const mobile of [false,true]){
