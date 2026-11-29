@@ -1817,6 +1817,7 @@ async function run(){
                 await p.evaluate(()=>{workspaceChanged=false;dirty=false;conflict=false;syncStatus()});
                 await p.waitForFunction(()=>document.querySelector('#status').textContent==='已同步');
                 assert(await p.locator('#status').isVisible());
+                assert(await p.locator('header > #fullscreenToggle').isVisible());
                 assert(await p.locator('#headerMorePanel').isHidden());
                 const states=await p.evaluate(()=>['已加载','已同步','待保存','保存中','已保存','已保存版本','保存冲突'].map(value=>{
                     status(value);
@@ -1845,6 +1846,7 @@ async function run(){
                 assert.equal(metrics.header,54);
                 assert.equal(await p.locator('#headerStatusDetail').innerText(),await p.locator('#status').innerText());
                 assert(await p.locator('#openWorkspace').isVisible());
+                assert.equal(await p.locator('#headerMorePanel #fullscreenToggle').count(),0);
                 assert.equal(await p.locator('#historyButton').isVisible(),history);
                 await p.keyboard.press('Escape');assert(!await p.locator('#headerMorePanel').isVisible());
                 await p.locator('#headerMore').tap();
@@ -2830,10 +2832,13 @@ async function run(){
         assert.deepEqual(errors,[]);await context.close();
         console.log(process.argv.includes('--fullscreen-only')?'PASS: desktop native fullscreen and browser exit':'PASS: desktop editing and native fullscreen');
         const mobile=await fixture(browser,true),q=mobile.p;
-        const fullMobile=q.locator('#fullscreenToggle');
+        const fullMobile=q.locator('header > #fullscreenToggle');
+        assert(await fullMobile.isVisible());
+        assert(await q.locator('#headerMorePanel').isHidden());
+        assert.equal(await fullMobile.getAttribute('aria-pressed'),'false');
         const originalHeight=await q.locator('header').evaluate(e=>e.offsetHeight);
         await q.evaluate(()=>{document.documentElement.requestFullscreen=()=>Promise.reject(new Error('Denied'))});
-        await headerControl(q,'fullscreenToggle','tap');
+        await fullMobile.tap();
         await q.waitForFunction(()=>document.body.classList.contains('immersiveMode'));
         assert.equal(await q.locator('header').evaluate(e=>e.offsetHeight),originalHeight);
         assert.equal(await fullMobile.getAttribute('aria-pressed'),'true');

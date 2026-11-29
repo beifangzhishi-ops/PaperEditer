@@ -203,7 +203,7 @@ body.fullscreenHeaderHidden header{display:none}
     header #headerIdentity #status.statusError{color:var(--pe-danger,#a83232);font-weight:600}
     header nav{flex:none;gap:2px}
     header button{height:40px;min-width:32px;padding:3px 5px;font-size:12px;touch-action:manipulation}
-    header #drawer,header #headerActions,#headerMore{display:grid;place-items:center;flex:none;width:36px;min-width:36px;padding:0}
+    header #drawer,header #headerActions,header #fullscreenToggle,#headerMore{display:grid;place-items:center;flex:none;width:36px;min-width:36px;padding:0}
     header #saveVersion{flex:none}
     #headerMore{position:relative}
     #headerMore[aria-expanded="true"]{background:var(--pe-active,#e6edf5);color:var(--pe-link,#245481)}
@@ -212,13 +212,13 @@ body.fullscreenHeaderHidden header{display:none}
     #headerMorePanel{position:absolute;top:calc(100% + 4px);right:6px;width:min(280px,calc(100% - 12px));max-height:calc(100dvh - var(--header-height) - var(--safe-top) - var(--safe-bottom) - 12px);overflow:auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;padding:8px;background:var(--pe-paper,white);border:1px solid var(--pe-border,#dce1e5);border-radius:10px;box-shadow:0 5px 25px #26303833}
     #headerStatusDetail{grid-column:1/-1;min-width:0;white-space:normal;overflow-wrap:anywhere;font-size:12px;line-height:1.4;padding:5px 3px;color:var(--pe-muted,#667780)}
     #headerMorePanel button{width:100%;min-width:0;height:auto;min-height:40px;font-size:13px;white-space:normal}
-    #headerMorePanel #fullscreenToggle,#headerMorePanel #refresh{display:flex;align-items:center;justify-content:center;gap:5px;order:0}
-    #headerMorePanel #fullscreenToggle:after,#headerMorePanel #refresh:after{content:attr(aria-label)}
+    #headerMorePanel #refresh{display:flex;align-items:center;justify-content:center;gap:5px;order:0}
+    #headerMorePanel #refresh:after{content:attr(aria-label)}
     .pane>.toolbar{padding:5px 8px}
 }
 @media(max-width:360px){
-    header{gap:3px;padding-inline:4px}
-    header #drawer,header #headerActions,#headerMore{width:32px;min-width:32px}
+    header{gap:2px;padding-inline:3px}
+    header #drawer,header #headerActions,header #fullscreenToggle,#headerMore{width:29px;min-width:29px}
     header nav button,header #saveVersion{padding-inline:3px;font-size:11px}
 }
 
