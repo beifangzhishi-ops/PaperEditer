@@ -61,6 +61,7 @@ function visualMath(tex,display,onInput,note=false){
     setEditorControlMode(f);
     function configure(){if(!f.isConnected)return;try{
         f.menuItems=[];f.popoverPolicy='off';f.smartFence=true;f.smartSuperscript=true;
+        f.mathModeSpace='\\,';
         f.inlineShortcuts={...f.inlineShortcuts,'>=':'\\ge','<=':'\\le','!=':'\\ne'};
     }catch(err){/* Wait for MathLive to mount its internal editor. */}}
     customElements.whenDefined('math-field').then(()=>requestAnimationFrame(configure));
