@@ -87,6 +87,29 @@ class DocumentTests(unittest.TestCase):
         self.original = self.file.read_bytes()
         self.doc = Document(self.file, server.validate_document_state)
 
+    def test_annotation_body_only_and_old_history(self):
+        state = self.doc.state()
+        chapter_title = state["thesis"][0]["title"]
+        self.assertEqual(self.doc.edit([dict(op="create", space="blocks", id="body-note", title="Ignored title", body="Original body")], state["revision"])[0], 200)
+        state = self.doc.state()
+        self.assertNotIn("title", state["blocks"][0])
+        self.assertEqual(state["thesis"][0]["title"], chapter_title)
+        # A historical snapshot may still contain an independent title.
+        old = json.loads(self.file.read_bytes())
+        old["blocks"][0]["title"] = "Old independent title"
+        oid = self.doc.history.append(old, "Legacy note")
+        self.assertNotIn("title", self.doc.history_item(oid)["blocks"][0])
+        self.assertIn("title", self.doc.history.item(oid)["blocks"][0])
+        self.assertEqual(self.doc.edit([dict(op="update", id="body-note", title="Ignored update", body="Changed body")], state["revision"])[0], 200)
+        state = self.doc.state()
+        self.assertEqual(self.doc.restore(oid, state["revision"], "body-note")[0], 200)
+        state = self.doc.state()
+        self.assertEqual(state["blocks"][0]["body"], "Original body")
+        self.assertNotIn("title", state["blocks"][0])
+        state["blocks"][0]["title"] = "Ignored save"
+        self.assertEqual(self.doc.save(state)[0], 200)
+        self.assertNotIn("title", json.loads(self.file.read_bytes())["blocks"][0])
+
     def test_range_annotation_trash_save_and_restore(self):
         state = self.doc.state()
         owner = state['thesis'][0]['id']

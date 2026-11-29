@@ -552,7 +552,7 @@ async function checkRangeAnnotations(browser){
     const {p,context,errors}=await fixture(browser);
     const raw='Alpha start [[embed:demo-note]]\n\n:::equation drag-eq\nx^2\n:::\n\n:::figure drag-fig\nCaption\n\n![Demo](/assets/demo.png "wb-id:drag-sub")\n:::\n\n:::table drag-tab\nCaption\n\n| A |\n| --- |\n| 1 |\n:::\n\n[[embed:standalone-note]]\n\nOmega end\n';
     await p.evaluate(raw=>{
-        const make=(id,body,extra={})=>db.blocks.push({id,title:body,body,parent:null,level:1,order:db.blocks.length,file:'blocks/'+id+'.md',...extra});
+        const make=(id,body,extra={})=>db.blocks.push({id,body,parent:null,level:1,order:db.blocks.length,file:'blocks/'+id+'.md',...extra});
         make('standalone-note','Standalone note');make('bound-note','Bound note',{objectBindings:[{targetId:'drag-sub'}]});
         find('demo-start').body=raw;clearAnnotationPlacement(find('demo-free'));reindex();select('demo-start');
         for(const card of document.querySelectorAll('.pane .visualCard:not(.part-text):not(.part-embed)'))card._setFolded(true,false);
@@ -773,7 +773,7 @@ async function checkAnnotationSelection(browser,mobile){
     await click(p.locator('#dialog .richText').first());assert.equal(await handle.evaluate(e=>e.classList.contains('selectedNoteLabel')),false);assert.equal(await original.getAttribute('aria-pressed'),'false');await p.keyboard.press('Backspace');assert(await p.evaluate(()=>!!find('demo-note')));
     await click(handle);await p.waitForFunction(()=>document.querySelector('#dialog .noteWindowHandle.selectedNoteLabel'));
     await p.keyboard.press('Delete');await p.waitForFunction(()=>!find('demo-note')&&db.trash.length===1&&!dialog.open);
-    await p.evaluate(()=>{const n={...clone(find('demo-free')),id:'test-object-note',file:'blocks/test-object-note.md',title:'Object note',body:'Object note',parent:null,order:db.blocks.length};clearAnnotationPlacement(n);n.objectBindings=[{targetId:'demo-eq'}];db.blocks.push(n);change(true)});
+    await p.evaluate(()=>{const n={...clone(find('demo-free')),id:'test-object-note',file:'blocks/test-object-note.md',body:'Object note',parent:null,order:db.blocks.length};clearAnnotationPlacement(n);n.objectBindings=[{targetId:'demo-eq'}];db.blocks.push(n);change(true)});
     const object=p.locator('.objectNoteMarker[data-note-id="test-object-note"]');await selected(object);await p.keyboard.press('Delete');await p.waitForFunction(()=>!find('test-object-note'));
     const free=p.locator('.freeNoteMarker[data-note-id="demo-free"]');await selected(free);await p.keyboard.press('Backspace');await p.waitForFunction(()=>!find('demo-free'));
     await p.evaluate(()=>setView('blocks'));assert.equal(await p.locator('.pane h1').innerText(),'批注一览');assert.equal(await p.locator('.graph,.blockNetwork').count(),0);
@@ -783,18 +783,21 @@ async function checkAnnotationListDelete(p){
     await p.locator('#blockTab').click();
     const row=id=>p.locator('.annotationRow[data-note-id="'+id+'"]');
     const navRow=id=>p.locator('#nav .annotationNavRow[data-node-id="'+id+'"]');
-    await row('demo-note').locator('.small').click();
+    assert(await p.evaluate(()=>db.blocks.every(n=>!Object.hasOwn(n,'title'))));
+    assert.equal(await row('demo-note').locator('.annotationExcerpt').count(),1);
+    assert(await p.evaluate(()=>!Object.hasOwn(annotationClipboardValue(annotationClipboard(find('demo-note'))),'title')));
+    await row('demo-note').click({position:{x:3,y:3}});
     assert.equal(await row('demo-note').evaluate(e=>document.activeElement===e),true);
     await p.evaluate(()=>{const host=document.querySelector('[data-annotation-list]');delete host.dataset.key;renderAnnotationList(host)});
     assert.equal(await row('demo-note').evaluate(e=>document.activeElement===e),true);
     await p.evaluate(()=>renderPanes());
     assert.equal(await row('demo-note').evaluate(e=>document.activeElement===e),true);
     await p.evaluate(()=>toggleEditMode());
-    await row('demo-note').locator('.small').click();
+    await row('demo-note').click({position:{x:3,y:3}});
     await p.keyboard.press('Delete');
     assert.equal(await p.evaluate(()=>db.blocks.length===2&&!db.trash.length),true);
     await p.evaluate(()=>toggleEditMode());
-    await row('demo-note').locator('.small').click();
+    await row('demo-note').click({position:{x:3,y:3}});
     await p.keyboard.press('Delete');
     await p.waitForFunction(()=>!find('demo-note')&&db.trash.length===1);
     assert.equal(await p.evaluate(()=>find('demo-start').body.includes('[[embed:demo-note]]')),false);
@@ -825,7 +828,7 @@ async function checkAnnotationListDelete(p){
     await p.evaluate(()=>undo(false));
     await p.waitForFunction(()=>db.blocks.length===2&&!db.trash.length);
     await p.locator('#blockTab').click();
-    await row('demo-free').locator('.annotationTitle').click();
+    await row('demo-free').locator('.annotationExcerpt').click();
     assert.equal(await navRow('demo-free').evaluate(e=>document.activeElement===e),true);
     await p.locator('.pane .richText').first().click();
     await p.keyboard.press('Delete');
@@ -1264,7 +1267,7 @@ async function run(){
                 try{
                     const owner='demo-method',old='Alpha stable [[embed:demo-note]] words.\n\nUnchanged [[embed:stable-note]] text.\n\n[[embed:standalone-old]]',next='Alpha stable [[embed:demo-free]] words.\n\nUnchanged [[embed:stable-note]] text.\n\n[[embed:standalone-new]]';
                     await p.evaluate(({owner,old,next})=>{
-                        db.blocks.push({id:'stable-note',title:'Stable note',body:'Keep fresh wording here.',parent:null,level:1,order:db.blocks.length});
+                        db.blocks.push({id:'stable-note',body:'Keep fresh wording here.',parent:null,level:1,order:db.blocks.length});
                         find(owner).body=next;reindex();select(owner,0);
                         const past=structuredClone(db);past.thesis.find(n=>n.id===owner).body=old;past.blocks.find(n=>n.id==='stable-note').body='Keep old wording here.';
                         openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);

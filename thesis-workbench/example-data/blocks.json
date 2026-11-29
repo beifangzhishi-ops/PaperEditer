@@ -1,7 +1,6 @@
 [
   {
     "id": "demo-note",
-    "title": "Example annotation",
     "parent": null,
     "level": 1,
     "number": "",
@@ -20,7 +19,6 @@
   },
   {
     "id": "demo-free",
-    "title": "Independent note",
     "parent": null,
     "level": 1,
     "number": "",
