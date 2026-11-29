@@ -824,6 +824,30 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--math-space-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    await p.evaluate(()=>{find('demo-start').body='Text $ab$ here.\n\n:::equation space-eq\nab\n:::\n\n[[embed:demo-note]]';find('demo-note').body='Note $ab$ here.';reindex();select('demo-start');if(!editingEnabled)toggleEditMode()});
+                    const exercise=async field=>{
+                        await field.waitFor();await field.focus();
+                        await field.evaluate(f=>{f.position=1});
+                        await p.keyboard.press('Space');await p.keyboard.press('Space');
+                        assert.equal(await field.evaluate(f=>f.value),'a\\,\\,b');
+                        assert.equal(await field.evaluate(f=>f===document.activeElement),true);
+                        await p.keyboard.press('ArrowRight');await p.keyboard.press('c');
+                        assert.equal(await field.evaluate(f=>f.value),'a\\,\\,bc');
+                    };
+                    await exercise(p.locator('.pane .part-text math-field').first());
+                    await exercise(p.locator('[data-object="space-eq"] math-field'));
+                    const note=p.locator('.pane .inlineAnnotation[data-token="[[embed:demo-note]]"]').first();
+                    await (mobile?note.tap():note.click());
+                    await exercise(p.locator('#dialog math-field').first());
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: repeated math spaces, caret and continued typing in inline, display and annotation formulas on desktop/mobile');return
+        }
         if(process.argv.includes('--image-preview-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
