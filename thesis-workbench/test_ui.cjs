@@ -1002,6 +1002,38 @@ async function run(){
             }
             console.log('PASS: compact historical annotation markers, atomic ID diff, standalone notes, live mirror and read-only history on desktop/mobile');return;
         }
+        if(process.argv.includes('--history-copy-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    await p.evaluate(()=>{
+                        const n=find('demo-method'),past=structuredClone(db);
+                        past.thesis.find(x=>x.id===n.id).body='Shared text old wording.';
+                        n.body='Shared text new wording.';select(n.id,0);
+                        openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Copy test'},past,null,'diff');
+                        if(!floatingToolsEnabled)toggleFloatingTools();
+                    });
+                    const history=p.locator('.historicalPane .historyPageDiff'),added=history.locator('.historyAdded').first();
+                    const selectText=async locator=>locator.evaluate(node=>{const r=document.createRange();r.selectNodeContents(node);getSelection().removeAllRanges();getSelection().addRange(r);return getSelection().toString()});
+                    const expected=await selectText(added);assert.match(expected,/new/);
+                    const copyButton=p.locator('#floatingTools [data-tool="\u590d\u5236"]');
+                    await p.waitForFunction(()=>document.querySelector('#floatingTools [data-tool="\u590d\u5236"]').getAttribute('aria-disabled')==='false');
+                    await p.evaluate(()=>navigator.clipboard.writeText('stale'));
+                    if(!mobile){await p.keyboard.press('Control+c');assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),expected)}
+                    await selectText(added);await copyButton[mobile?'tap':'click']();
+                    assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),expected);
+                    const removed=history.locator('.historyRemoved').first(),old=await selectText(removed);assert.match(old,/old/);
+                    if(!mobile){await removed.click({button:'right'});await p.locator('#menu button').first().click();assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),old)}
+                    await p.evaluate(()=>{panes[1].history.mode='version';renderPanes()});
+                    const version=p.locator('.historyVersionBody .historicalMarkdown').first(),original=await selectText(version);
+                    await p.waitForFunction(()=>document.querySelector('#floatingTools [data-tool="\u590d\u5236"]').getAttribute('aria-disabled')==='false');
+                    await copyButton[mobile?'tap':'click']();assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),original);
+                    assert.equal(await p.locator('.historicalPane [contenteditable=true],.historicalPane math-field').count(),0);
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: read-only diff and historical version selection copy, keyboard, context menu and mobile toolbar');return;
+        }
         if(process.argv.includes('--history-new-paragraph-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);

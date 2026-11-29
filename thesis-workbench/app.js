@@ -1278,6 +1278,10 @@ document.fonts?.ready.then(viewportFontsChanged);
 document.fonts?.addEventListener('loadingdone',viewportFontsChanged);
 function renderHistoricalPage(pane,p,pi){
     const h=p.history,{entry,past}=h,toolbar=el('div','toolbar historyPageToolbar'),page=el('article','page historyPreview');
+    page.addEventListener('contextmenu',e=>{
+        if(touchContextEvent(e)||!historicalSelection(page))return;
+        e.preventDefault();menuAt(e,historicalClipboardMenu(page))
+    });
     toolbar.append(btn('切换 首页',()=>{active=0;renderNav();renderPanes()},'mobileOnly'),el('span','historyReadOnly',h.mode==='diff'?'历史差异 · 只读':'历史版本 · 只读'),el('div','spacer'),btn(h.mode==='diff'?'查看历史版本':'查看差异',()=>{h.mode=h.mode==='diff'?'version':'diff';h.reading=null;renderPanes(true)}),btn('关闭历史',()=>closeHistoricalVersion()));
     page.append(el('h2','historyPreviewHeading',entry.tag?.name||new Date(entry.time).toLocaleString()),el('p','small',entry.id.slice(0,12)+' · '+(entry.message||'')));
     if(h.mode==='diff'){
@@ -1507,6 +1511,21 @@ async function readEditorClipboard(){
     if(localClipboardPreferred)return localClipboard;
     try{return await navigator.clipboard.readText()}catch{return localClipboard}
 }
+// Historical panes are selectable rendered documents, not editable controls.
+function historicalSelection(scope=document){
+    const s=getSelection();if(!s?.rangeCount||s.isCollapsed)return null;
+    const r=s.getRangeAt(0),node=r.startContainer,host=(node.nodeType===1?node:node.parentElement)?.closest('.historyPreview');
+    return host&&scope.contains(host)&&host.contains(r.endContainer)&&host.getClientRects().length?s:null
+}
+function historicalClipboardMenu(scope){
+    const s=historicalSelection(scope),value=s?.toString();
+    return [['复制',()=>writeEditorClipboard(value),!value]]
+}
+document.addEventListener('copy',e=>{
+    const s=historicalSelection();if(!s||!e.clipboardData)return;
+    const value=s.toString();e.clipboardData.setData('text/plain',value);
+    localClipboard=value;localClipboardPreferred=false;e.preventDefault();e.stopImmediatePropagation()
+},true);
 function editorClipboardMenu(e){
     const doc=e.target.closest('.visualDocument');
     if(doc?._clipboardMenu)return doc._clipboardMenu(e);
@@ -1697,7 +1716,10 @@ function localRangeArea(r){
     return a?.contains(r.endContainer)?a:null
 }
 function toolbarContext(){
-    if(!dialog.open&&panes[active]?.history)return null;
+    if(!dialog.open&&panes[active]?.history){
+        const target=paneBox.children[active]?.querySelector('.historyPreview');
+        return target?{event:{target,useCurrentSelection:true},explicit:null}:null
+    }
     const scope=dialog.open?dialog:paneBox.children[active];
     if(!scope)return null;
     const usable=t=>t?.isConnected&&scope.contains(t)&&t.getClientRects().length;
@@ -1803,7 +1825,7 @@ function scheduleToolbarUpdate(){
         const items=currentToolbarItems(true);
         for(const b of bar.querySelectorAll('[data-tool]')){
             const label=b.dataset.tool;
-            if(!dialog.open&&panes[active]?.history){b.setAttribute('aria-disabled','true');continue}
+            if(!dialog.open&&panes[active]?.history&&label!=='复制'){b.setAttribute('aria-disabled','true');continue}
             if(label===MODE_TOOL){b.setAttribute('aria-disabled','false');continue}
             if(label===MORE_TOOL){b.setAttribute('aria-disabled',String(!items.some(i=>MORE_ACTIONS.has(i[0])&&!i[2])));continue}
             if(!canEditControl(toolbarContext()?.event.target)&&!readOnlyActions.has(label)&&label!=='新建批注'){b.setAttribute('aria-disabled','true');continue}
@@ -1940,6 +1962,8 @@ function bindNoteToObject(id,binding){
     checkpoint();n.objectBindings=[...objectNoteBindings(n),{targetId:binding.targetId,floatOffset:{x:14,y:8}}];change(false)
 }
 function simpleContextMenu(e,explicit){
+    const history=e.target.closest('.historyPreview');
+    if(history)return historicalClipboardMenu(history);
     const noteLabel=e.target.closest(noteLabelSelector);
     if(noteLabel?._openNote)return modeMenuItems(noteLabelMenu(noteLabel),noteLabel);
     const rangeDoc=e.target.closest('.visualDocument');
@@ -2846,6 +2870,7 @@ document.addEventListener('keydown',e=>{
     let label=Object.keys(toolShortcuts).find(k=>matches(toolShortcuts[k]));
     if(!label&&shortcutLabel(toolShortcuts['重做'])==='Ctrl+Y'&&(e.ctrlKey||e.metaKey)&&e.shiftKey&&!e.altKey&&key==='z')label='重做';
     if(!label)return;
+    if(label==='复制'&&historicalSelection()&&matches(defaultShortcuts[label]))return;
     if(label==='添加公式'){
         if(e.target.closest?.('input,textarea,select,math-field')||dialog.open&&!dialog.querySelector('.visualDocument')||(!dialog.open&&panes[active]?.history))return;
         e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)toolbarAction(label);return
