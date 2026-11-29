@@ -1645,7 +1645,7 @@ function setEditorControlMode(node){
 function syncEditMode(){
     document.body.classList.toggle('viewMode',!editingEnabled);
     for(const node of document.querySelectorAll('.richText,.editableTitle,math-field'))setEditorControlMode(node);
-    for(const doc of document.querySelectorAll('.visualDocument'))doc._syncRange?.();
+    for(const doc of document.querySelectorAll('.visualDocument')){if(editingEnabled)doc._clearInlineObject?.();doc._syncRange?.()}
     $('newNode').disabled=!editingEnabled;
     for(const b of document.querySelectorAll('.annotationDelete,.createBlockButton'))b.disabled=!editingEnabled;
     const b=$('editModeToggle');
@@ -1762,7 +1762,7 @@ function installToolHint(button){
         clearTimeout(hintTimer);const fired=press.fired;press=null;
         if(fired){suppressClick=true;hintDismiss=setTimeout(hideToolHint,1400)}
         else if(type!=='pointerup'){suppressClick=true;hideToolHint()}
-        else if(['剪切','复制','粘贴','新建批注'].includes(button.dataset.tool)&&button.getAttribute('aria-disabled')!=='true'&&[...document.querySelectorAll('.visualDocument')].some(d=>d._mixedRange?.())){
+        else if(['剪切','复制','粘贴','新建批注'].includes(button.dataset.tool)&&button.getAttribute('aria-disabled')!=='true'&&([...document.querySelectorAll('.visualDocument')].some(d=>d._mixedRange?.())||toolbarContext()?.event.target.closest('.selectedInlineObject,.selectedObject,.selectedImage'))){
             // Chromium may suppress the compatibility click after dragging
             // a touch selection. Execute the short tap once on pointerup.
             button.click();suppressClick=true
@@ -1797,7 +1797,7 @@ function toolbarContext(){
     const s=getSelection(),r=s?.rangeCount?s.getRangeAt(0):null;
     const rangeTarget=r&&(r.startContainer.nodeType===Node.ELEMENT_NODE?r.startContainer:r.startContainer.parentElement)?.closest('.richText');
     const mixedDoc=[...scope.querySelectorAll('.visualDocument')].find(d=>d._mixedRange?.());
-    const selected=scope.querySelector('.selectedNoteLabel')||scope.querySelector('.selectedImage,.selectedObject'),focus=document.activeElement;
+    const selected=scope.querySelector('.selectedNoteLabel')||scope.querySelector('.selectedImage,.selectedObject,.selectedInlineObject'),focus=document.activeElement;
     if(selected?.classList.contains('selectedNoteLabel')&&usable(selected))target=selected;
     else if(mixedDoc&&usable(mixedDoc))target=localRangeArea(mixedDoc._mixedRange())||mixedDoc;
     else if(selected&&usable(selected))target=selected;
@@ -1871,7 +1871,7 @@ function positionFloatingTools(){
     let x=ox+(w-bar.offsetWidth)/2,y=oy+h-bar.offsetHeight-12;
     const scope=dialog.open?dialog:paneBox.children[active],s=getSelection(),r=s?.rangeCount?s.getRangeAt(0):null;
     const a=r&&(r.startContainer.nodeType===Node.ELEMENT_NODE?r.startContainer:r.startContainer.parentElement)?.closest('.richText');
-    const selected=scope?.querySelector('.selectedNoteLabel')||scope?.querySelector('.selectedImage,.selectedObject,.selectedHistoricalObject'),focus=document.activeElement;
+    const selected=scope?.querySelector('.selectedNoteLabel')||scope?.querySelector('.selectedImage,.selectedObject,.selectedHistoricalObject,.selectedInlineObject'),focus=document.activeElement;
     const mixed=[...(scope?.querySelectorAll('.visualDocument')||[])].map(d=>d._mixedRange?.()).find(Boolean);
     const anchor=mixed?.getBoundingClientRect()||selected?.getBoundingClientRect()||(a&&scope?.contains(a)&&(focus===a||!r.collapsed)?r.getBoundingClientRect():null)||(focus?.matches('math-field,.editableTitle')&&scope?.contains(focus)?focus.getBoundingClientRect():null);
     const visible=scope?.getBoundingClientRect();
