@@ -1002,6 +1002,44 @@ async function run(){
             }
             console.log('PASS: compact historical annotation markers, atomic ID diff, standalone notes, live mirror and read-only history on desktop/mobile');return;
         }
+        if(process.argv.includes('--history-new-paragraph-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    await p.evaluate(()=>{
+                        const n=find('demo-method');n.body='Original paragraph.\n\nOther paragraph.';select(n.id,0);
+                        const past=structuredClone(db);past.thesis.find(x=>x.id===n.id).body='Original paragraph.\n\nOther paragraph.';
+                        openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past,null,'diff');
+                        active=0;editingEnabled=true;renderPanes();
+                    });
+                    const area=p.locator('.pane:not(.historicalPane) .richText').first();
+                    await area.press('End');await area.press('Enter');await p.keyboard.insertText('NEW paragraph.');
+                    const marked=()=>p.evaluate(()=>[...(CSS.highlights.get('paper-history-added')||[])].map(r=>r.toString()).join('|'));
+                    await p.waitForFunction(()=>historyDiffTimer!==null&&[...(CSS.highlights.get('paper-history-added')||[])].some(r=>r.toString().includes('NEW')));
+                    await p.waitForFunction(()=>historyDiffTimer===null);
+                    await p.waitForFunction(()=>[...(CSS.highlights.get('paper-history-added')||[])].some(r=>r.toString().includes('NEW')));
+                    assert.match(await marked(),/NEW paragraph/);assert.doesNotMatch(await marked(),/Other/);assert.doesNotMatch(await marked(),/Original/);
+                    const lineNumbers=()=>p.evaluate(mobile=>{
+                        const panes=[...document.querySelectorAll('#panes > .pane')];
+                        // Measure the history page at its visible mobile width while
+                        // keeping the original editing host intact for the next edit.
+                        if(mobile){panes[0].classList.remove('activepane');panes[1].classList.add('activepane')}
+                        try{
+                            updateViewportLines();
+                            return panes.map(pane=>[...pane.querySelectorAll('.viewportLineNumber[data-viewport-owner="demo-method"]')].flatMap(n=>n.dataset.viewportLine.split(',')).map(Number).filter(Number.isFinite));
+                        }finally{if(mobile){panes[1].classList.remove('activepane');panes[0].classList.add('activepane')}}
+                    },mobile);
+                    let [left,right]=await lineNumbers();assert.equal(left.length,3);assert.deepEqual(right,left);
+                    assert.equal(await area.count(),1);
+                    await area.press('End');await area.press('Enter');await p.keyboard.insertText('SECOND paragraph.');
+                    await p.waitForFunction(()=>historyDiffTimer===null&&[...(CSS.highlights.get('paper-history-added')||[])].some(r=>r.toString().includes('SECOND')));
+                    assert.match(await marked(),/NEW paragraph/);assert.match(await marked(),/SECOND paragraph/);
+                    [left,right]=await lineNumbers();assert.equal(left.length,4);assert.deepEqual(right,left);
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: new paragraphs retain live diff marks after debounce on desktop/mobile');return;
+        }
         if(process.argv.includes('--history-live-incremental-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);

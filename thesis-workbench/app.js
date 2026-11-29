@@ -976,6 +976,16 @@ function historyLiveRuns(root){
     }
     walk(root,!!root.closest('.historyAdded'));return {text,runs};
 }
+// A native editing host may contain several serialized paragraphs.
+function liveCardParts(card){
+    const part=card._part;
+    if(!part)return [];
+    if(part.kind!=='text')return [part];
+    if(card._normalizedRaw!==part.raw){
+        card._normalizedRaw=part.raw;card._normalizedParts=visualParts(part.raw);
+    }
+    return card._normalizedParts;
+}
 const historyMirrorParts=new WeakMap();
 const historyMirrorRuns=new WeakMap();
 function historyLiveTokens(layout){
@@ -1002,25 +1012,31 @@ function mirrorHistoryAdditions(){
         const groups=[...(section?.querySelectorAll(':scope > .viewportDiffPart')||[])].filter(g=>g._viewportIndex>=0);
         const byIndex=new Map(groups.map(g=>[g._viewportIndex,g]));
         const byId=new Map(groups.filter(g=>g._viewportPart?.id).map(g=>[g._viewportPart.id,g]));
-        for(const [index,card] of cards.entries()){
+        let index=0;
+        for(const card of cards){
             const part=card._part;if(!part)continue;
-            let group=byIndex.get(index);
-            if(group?._viewportPart?.raw!==part.raw){
+            const normalized=liveCardParts(card);
+            let matched=normalized.map((_,i)=>byIndex.get(index+i));index+=normalized.length;
+            const exact=matched.every((g,i)=>g?._viewportPart?.raw===normalized[i].raw);
+            if(!exact){
                 if(!pending)continue;
-                // Reuse the last rendered comparison for the same live part.
-                // A formula edit changes its source but not its atomic position.
                 const previous=historyMirrorParts.get(part);
-                group=previous?.parentElement===section?previous:part.id?byId.get(part.id):null;
-                if(group?._viewportPart.kind!==part.kind)group=null;
+                matched=previous?.every(g=>g.parentElement===section)?previous:part.id?[byId.get(part.id)].filter(Boolean):[];
             }
-            if(group)historyMirrorParts.set(part,group);
-            const marked=group&&(group.closest('.historyAdded')||group.querySelector('.historyAdded'));
-            const edited=pending&&group?._viewportPart?.raw!==part.raw;
+            matched=matched.filter(g=>g?._viewportPart.kind===part.kind);
+            if(matched.length)historyMirrorParts.set(part,matched);
+            const marked=matched.some(g=>g.closest('.historyAdded')||g.querySelector('.historyAdded'));
+            const edited=pending&&(matched.length!==normalized.length||matched.some((g,i)=>g._viewportPart.raw!==normalized[i].raw));
             if(!marked&&!edited)continue;
             if(part.kind!=='text'){card.classList.add('historyLiveAdded');continue}
             const area=card.querySelector('.richText');if(!area)continue;
-            let source=group?historyMirrorRuns.get(group):null;
-            if(!source){source=group?historyLiveRuns(group):{text:'',runs:[]};if(group)historyMirrorRuns.set(group,source)}
+            const source={text:'',runs:[]};
+            for(const group of matched){
+                let layout=historyMirrorRuns.get(group);
+                if(!layout){layout=historyLiveRuns(group);historyMirrorRuns.set(group,layout)}
+                const offset=source.text.length;source.text+=layout.text;
+                source.runs.push(...layout.runs.map(r=>({...r,start:r.start+offset,end:r.end+offset})));
+            }
             const target=historyLiveRuns(area);
             const paint=(start,end,atomic=true)=>{
                 for(const dest of target.runs){
@@ -1150,12 +1166,33 @@ function updateViewportLines(){
             for(const doc of page.querySelectorAll('.visualDocument')){
                 if(!doc.getClientRects().length||doc.closest('details.child:not([open])'))continue;
                 const parts=[];
-                for(const [index,card] of [...doc.querySelector(':scope > .visualBody').children].entries()){
+                let index=0;
+                for(const card of doc.querySelector(':scope > .visualBody').children){
                     const part=card._part;if(!part)continue;
                     const area=part.kind==='text'?card.querySelector('.richText'):card;
-                    const layout=viewportPartLayout(part,area);
+                    const layout=viewportPartLayout(part,area),normalized=liveCardParts(card);
                     const start=line;for(const row of layout.rows)label(page,doc,doc._owner,index,row.y,line++);
-                    parts.push({part,layout,start})
+                    if(normalized.length<=1){
+                        if(normalized.length)parts.push({part:normalized[0],layout,start});
+                    }else{
+                        // Split the measured rows at the actual rendered block
+                        // boundaries, without replacing the editable DOM.
+                        const section=page.parentElement===paneBox.firstElementChild?paneBox.children[1]?.querySelector('.historyPageDiff'):null;
+                        const groups=[...(section?.querySelectorAll('.historyDiffSection')||[])].find(s=>s._viewportOwner===doc._owner);
+                        const byIndex=new Map([...(groups?.querySelectorAll(':scope > .viewportDiffPart')||[])].map(g=>[g._viewportIndex,g]));
+                        const texts=normalized.map((p,i)=>{const g=byIndex.get(index+i);return g?._viewportPart.raw===p.raw?viewportTextLayout(g,false).text:null});
+                        if(texts.every(t=>t!==null)){
+                            const map=viewportOffsetMap(texts.join(''),layout.text);
+                            let offset=0;
+                            for(const [i,p] of normalized.entries()){
+                                const text=texts[i],from=map(offset),to=i===normalized.length-1?layout.text.length:map(offset+text.length);
+                                const rows=layout.rows.map((r,j)=>({...r,number:start+j})).filter(r=>r.offset>=from&&r.offset<to);
+                                parts.push({part:p,layout:{text:layout.text.slice(from,to),rows:rows.map(r=>({...r,offset:r.offset-from}))},start:rows[0]?.number??start});
+                                offset+=text.length;
+                            }
+                        }else for(const p of normalized)parts.push({part:p,layout,start});
+                    }
+                    index+=normalized.length;
                 }
                 if(page.parentElement===paneBox.firstElementChild)live.set(doc._owner,parts)
             }
