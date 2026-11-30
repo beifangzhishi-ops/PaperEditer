@@ -18,7 +18,19 @@ python local_runtime.py
 
 有本机导出提供器的文档在右上角显示「导出」，可选择 PDF 或 LaTeX 压缩包。提交前保存当前编辑内容；服务端核对 revision 并生成只读快照，后台子进程编译或压缩。关闭下拉面板后仍可编辑、保存，顶部显示进度；重新打开面板可查看阶段、错误、版本和下载文件。刷新网页不会中断同一服务内的任务。一次只运行一个导出任务，避免同时编译争用资源。
 
-本机所有者在用户数据目录的 `export-providers.json` 登记受信任的提供器，格式为数组，每项包含 `document`（文档绝对路径）、`command`（解释器与提供器脚本的绝对路径组成的参数数组）。配置不属于论文文件，不由网页或文档内容设置，不提交到 Git。服务调用提供器时附加 `--snapshot PATH --format pdf|latex --result PATH`；快照包含正文、资源登记与 revision，提供器输出逐行 JSON（`progress`、`stage`、可选 `warnings`/`error`），退出码为 0 且结果文件存在时才开放下载。临时快照在进程退出后清理。服务重启结束当前任务列表，生成文件仍留在本地 exports 目录。
+本机所有者在用户数据目录的 `export-providers.json` 登记受信任的提供器，格式为数组，每项包含 `document`（文档绝对路径）、`command`（解释器与提供器脚本的绝对路径组成的参数数组）。配置不属于论文文件，不由网页或文档内容设置，不提交到 Git。服务调用提供器时附加 `--snapshot PATH --format pdf|latex --result PATH`；快照包含正文、资源登记与 revision，提供器输出逐行 JSON（`progress`、`stage`、可选 `warnings`/`error`），退出码为 0 且结果文件存在时才开放下载。临时快照在进程退出后清理。已结束任务的记录和结果保存在本地 exports 目录，服务重启后仍可查看及下载。
+
+CLI 与网页共享后台任务。以下命令默认操作当前已保存文档，也可使用 `--workspace` 指定服务端绝对路径，不切换网页：
+
+~~~sh
+paperedit export pdf
+paperedit export latex --wait --output ./thesis.zip
+paperedit export-status
+paperedit export-status JOB_ID
+paperedit export-download JOB_ID --output ./thesis.pdf
+~~~
+
+默认提交任务后立即返回 JSON；`--wait` 持续查询并将阶段进度写入 stderr，`--output` 隐含等待并下载。下载不覆盖已有文件。需要运行服务，不能使用离线模式导出。
 
 快捷键设置由服务端保存在本地配置 用户数据目录的 `settings.json`，同一服务的所有设备和文档共享，不进入论文文件或 Git。已打开的网页会自动同步，旧浏览器的自定义配置仅在服务端尚无配置时迁移一次；同时修改时拒绝过期配置，重新打开设置后即可编辑。
 

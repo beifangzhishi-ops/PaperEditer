@@ -3,7 +3,10 @@ import argparse
 import difflib
 import json
 import os
+import shutil
 import sys
+import time
+import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -121,6 +124,39 @@ class Client:
             return result
         return self.request("/api/history/restore", dict(id=oid, revision=expected, object=object_id))
 
+    def export_request(self, action, **params):
+        if self.doc:
+            raise ValueError("Export requires the running PaperEditer service")
+        return self.scoped_request(action, **params)
+
+    def export_download(self, job, output=None):
+        status = self.export_request("export-status", job=job)
+        if status["state"] != "complete":
+            raise ValueError("Export is not complete: " + status["state"])
+        filename = status["filename"]
+        if Path(filename).name != filename:
+            raise ValueError("Invalid export filename")
+        path = Path(output or filename).expanduser().resolve()
+        if path.is_dir():
+            path = path / filename
+        if path.exists():
+            raise FileExistsError("Output already exists: " + str(path))
+        if not path.parent.is_dir():
+            raise ValueError("Output directory does not exist: " + str(path.parent))
+        payload = dict(path=self.info["path"], id=self.info["id"], action="export-download", job=job)
+        req = urllib.request.Request(self.url + "/api/document", data=json.dumps(payload).encode("utf-8"), headers={"Content-Type":"application/json", "X-PaperEditer-Workspace":self.info["id"]})
+        temp = path.with_name('.'+path.name+'.'+uuid.uuid4().hex+'.part')
+        try:
+            with urllib.request.urlopen(req, timeout=60) as response, temp.open('xb') as f:
+                shutil.copyfileobj(response, f, 1024*1024)
+                if response.headers.get('Content-Length') and f.tell()!=int(response.headers['Content-Length']):
+                    raise IOError('Incomplete export download')
+            # Link atomically without overwriting an existing caller file.
+            os.link(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+        return dict(status, output=str(path), bytes=path.stat().st_size)
+
 
 def emit(value):
     # Windows PowerShell 5 decodes native pipes using its console codepage.
@@ -180,6 +216,16 @@ def main():
     p.add_argument("--revision", required=True)
     p = sub.add_parser("recover", help="Explicit recovery of a damaged or missing document; retains original bytes")
     p.add_argument("--version")
+    p = sub.add_parser("export", help="Start a background PDF or LaTeX ZIP export of the saved revision")
+    p.add_argument("format", choices=["pdf", "latex"])
+    p.add_argument("--revision", help="Expected saved revision (default: current saved revision)")
+    p.add_argument("--wait", action="store_true", help="Wait for completion; print stage progress to stderr")
+    p.add_argument("--output", help="Download completed result to this new file or existing directory (implies --wait)")
+    p = sub.add_parser("export-status", help="List export jobs or query one job")
+    p.add_argument("job", nargs="?")
+    p = sub.add_parser("export-download", help="Download a completed export job")
+    p.add_argument("job")
+    p.add_argument("--output", help="New output file or existing directory (default: current directory)")
     if len(sys.argv) == 1:
         parser.print_help()
         return
@@ -220,7 +266,27 @@ def main():
         return
     c = Client(args.workspace, args.url, args.offline)
     cmd = args.command
-    if cmd == "status":
+    if cmd == "export":
+        if c.doc:raise ValueError("Export requires the running PaperEditer service")
+        job = c.export_request("export-start", format=args.format, revision=args.revision or c.state()["revision"])
+        if args.wait or args.output:
+            previous = None
+            while True:
+                current = (job["progress"], job["stage"])
+                if current != previous:
+                    print(f"{job['id']} {current[0]}% {current[1]}", file=sys.stderr, flush=True)
+                    previous = current
+                if job["state"] != "running":break
+                time.sleep(1.2)
+                job = c.export_request("export-status", job=job["id"])
+            if job["state"] != "complete":raise RuntimeError(job.get("error") or "Export failed")
+            if args.output:job = c.export_download(job["id"], args.output)
+        emit(job)
+    elif cmd == "export-status":
+        emit(c.export_request("export-status", job=args.job) if args.job else c.export_request("export-list"))
+    elif cmd == "export-download":
+        emit(c.export_download(args.job, args.output))
+    elif cmd == "status":
         state = c.state()
         history = c.history(limit=1)
         emit(dict(workspace=c.info, revision=state["revision"], head=history["items"][0] if history["items"] else None, mode="local-core" if c.doc else "api", protected=True))

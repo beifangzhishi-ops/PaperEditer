@@ -340,6 +340,16 @@ class Handler(BaseHTTPRequestHandler):
         etag='"'+hashlib.sha256(data).hexdigest()+'"'
         if self.headers.get('If-None-Match')==etag:return self.respond(304,b'',etag=etag)
         return self.respond(200,data,mimetypes.guess_type(name)[0] or 'application/octet-stream',etag=etag)
+    def export_download(self,result):
+        if not result:return self.respond(404,{'error':'Export file unavailable'})
+        path,name=result
+        self.send_response(200)
+        self.send_header('Content-Type','application/pdf' if path.suffix=='.pdf' else 'application/zip')
+        self.send_header('Content-Length',str(path.stat().st_size))
+        self.send_header('Content-Disposition',f'attachment; filename="{name}"')
+        self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Connection','close');self.close_connection=True;self.end_headers()
+        with path.open('rb') as f:shutil.copyfileobj(f,self.wfile,1024*1024)
     def events(self):
         self.send_response(200)
         self.send_header('Content-Type','text/event-stream; charset=utf-8')
@@ -389,16 +399,7 @@ class Handler(BaseHTTPRequestHandler):
                     info=workspace_info()
                     if parse_qs(u.query).get('workspace')!=[info['id']]:return self.respond(409,{'error':'工作区已切换'})
                     result=export_jobs.download(p.rsplit('/',1)[-1],info['id'])
-                if not result:return self.respond(404,{'error':'导出文件不可用'})
-                path,name=result
-                self.send_response(200)
-                self.send_header('Content-Type','application/pdf' if path.suffix=='.pdf' else 'application/zip')
-                self.send_header('Content-Length',str(path.stat().st_size))
-                self.send_header('Content-Disposition',f'attachment; filename="{name}"')
-                self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff')
-                self.send_header('Connection','close');self.close_connection=True;self.end_headers()
-                with path.open('rb') as f:shutil.copyfileobj(f,self.wfile,1024*1024)
-                return
+                return self.export_download(result)
             if p=='/api/workspaces':
                 with LOCK:return self.respond(200,workspace_catalog())
             if p=='/api/shortcuts':
@@ -525,7 +526,8 @@ class Handler(BaseHTTPRequestHandler):
                     with PACKAGE.transaction() as doc:
                         current=PACKAGE.state()
                         if payload.get('revision')!=current['revision']:return self.respond(409,{'error':'文档版本已变化，请同步后重试'})
-                        snapshot={k:doc[k] for k in ('thesis','assets','sources','assetHashes')}
+                        snapshot={k:doc[k] for k in ('thesis','assets','sources')}
+                        snapshot['assetHashes']=doc.get('assetHashes',{})
                         snapshot['revision']=current['revision']
                         job=export_jobs.start(info['id'],str(PACKAGE.filename),snapshot,payload.get('format'))
                 return self.respond(202,job)
@@ -575,14 +577,33 @@ class Handler(BaseHTTPRequestHandler):
                         result=doc.state()
                         result['workspace']={'id':doc.id,'path':str(doc.filename),'name':doc.filename.name,'history':True}
                         return self.respond(200,result)
-                    if action=='history':return self.respond(200,doc.history_list(payload.get('offset',0),payload.get('limit',100),payload.get('object')))
-                    if action=='item':return self.respond(200,doc.history_item(payload['version']))
-                    if action=='tag':return self.respond(200,{'tag':doc.tag(payload.get('version'),payload.get('name'),payload.get('clear',False),payload.get('revision'))})
-                    if action=='edit':code,result=doc.edit(payload['operations'],payload['revision'],payload.get('message'))
-                    elif action=='restore':code,result=doc.restore(payload['version'],payload['revision'],payload.get('object'))
+                    if action=='export-list':return self.respond(200,export_jobs.listing(doc.id,str(doc.filename)))
+                    if action=='export-status':
+                        job=export_jobs.status(payload.get('job'),doc.id)
+                        return self.respond(200,job) if job else self.respond(404,{'error':'Export job not found'})
+                    if action=='export-start':
+                        with doc.transaction() as saved:
+                            current=doc.state()
+                            if payload.get('revision')!=current['revision']:return self.respond(409,{'error':'Document revision changed'})
+                            snapshot={k:saved[k] for k in ('thesis','assets','sources')}
+                            snapshot['assetHashes']=saved.get('assetHashes',{})
+                            snapshot['revision']=current['revision']
+                            job=export_jobs.start(doc.id,str(doc.filename),snapshot,payload.get('format'))
+                        return self.respond(202,job)
+                    if action=='export-download':
+                        result=export_jobs.download(payload.get('job'),doc.id)
+                        # Stream outside the workspace lock below.
+                        if not result:return self.respond(404,{'error':'Export file unavailable'})
+                    elif action=='history':return self.respond(200,doc.history_list(payload.get('offset',0),payload.get('limit',100),payload.get('object')))
+                    elif action=='item':return self.respond(200,doc.history_item(payload['version']))
+                    elif action=='tag':return self.respond(200,{'tag':doc.tag(payload.get('version'),payload.get('name'),payload.get('clear',False),payload.get('revision'))})
+                    elif action in ('edit','restore'):
+                        if action=='edit':code,result=doc.edit(payload['operations'],payload['revision'],payload.get('message'))
+                        else:code,result=doc.restore(payload['version'],payload['revision'],payload.get('object'))
+                        if active and code==200 and result.get('revision')!=payload.get('revision'):notify_change()
+                        return self.respond(code,result)
                     else:raise ValueError('Unknown document action')
-                    if active and code==200 and result.get('revision')!=payload.get('revision'):notify_change()
-                    return self.respond(code,result)
+                return self.export_download(result)
             if self.path=='/api/workspaces/register':
                 with LOCK:return self.respond(200,register_workspace(payload['path']))
             if self.path=='/api/workspaces/favorite':

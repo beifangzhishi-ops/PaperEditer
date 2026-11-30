@@ -12,7 +12,7 @@ import threading
 import uuid
 from datetime import datetime, timezone
 
-from local_runtime import user_dir
+from local_runtime import user_dir, write_json
 from document import path_key
 
 LOCK=threading.RLock()
@@ -36,11 +36,32 @@ def provider_for(document):
 def public(job):
     return {k:job[k] for k in ('id','workspace','revision','format','state','progress','stage','warnings','error','created','filename')}
 
+def saved_job(ident):
+    if not isinstance(ident,str) or not re.fullmatch(r'[a-f0-9]{32}',ident):return None
+    directory=user_dir()/'exports'/ident
+    try:
+        job=json.loads((directory/'job.json').read_text(encoding='utf-8'))
+        if job['id']!=ident or job['format'] not in ('pdf','latex') or job['state'] not in ('complete','failed'):return None
+        job=public(job)
+        job['result']=directory/('result.pdf' if job['format']=='pdf' else 'result.zip')
+        if job['state']=='complete' and not job['result'].is_file():return None
+        return job
+    except (OSError,ValueError,KeyError,TypeError):return None
+
+def known_job(ident):
+    return JOBS.get(ident) or saved_job(ident)
+
 def listing(workspace,document):
     enabled=bool(document and provider_for(document))
     with LOCK:
-        jobs=[public(j) for j in JOBS.values() if j['workspace']==workspace]
-    return {'enabled':enabled,'jobs':list(reversed(jobs))[:12]}
+        jobs=dict(JOBS)
+        for file in (user_dir()/'exports').glob('*/job.json'):
+            ident=file.parent.name
+            if ident not in jobs:
+                job=saved_job(ident)
+                if job:jobs[ident]=job
+        rows=[public(j) for j in jobs.values() if j['workspace']==workspace]
+    return {'enabled':enabled,'jobs':sorted(rows,key=lambda j:j['created'],reverse=True)[:12]}
 
 def start(workspace,document,snapshot,kind):
     if kind not in ('pdf','latex'):raise ValueError('Invalid export format')
@@ -68,6 +89,7 @@ def start(workspace,document,snapshot,kind):
         return public(job)
 
 def run(job,command,snap):
+    final={'state':'complete','progress':100,'stage':'complete'}
     try:
         kwargs={}
         if os.name=='nt':
@@ -93,20 +115,28 @@ def run(job,command,snap):
                 code=proc.wait()
         if code or not job['result'].is_file() or not job['result'].stat().st_size:
             raise RuntimeError(job['error'] or f'Export provider failed ({code})')
-        with LOCK:
-            job.update(state='complete',progress=100,stage='complete')
     except Exception as e:
-        with LOCK:job.update(state='failed',stage='failed',error=str(e)[:2000])
+        final={'state':'failed','stage':'failed','error':str(e)[:2000]}
     finally:
         # No saved manuscript snapshot is needed once the provider has exited.
         try:snap.unlink(missing_ok=True)
         except OSError:pass
+        with LOCK:
+            job.update(final)
+            try:write_json(snap.parent/'job.json',public(job))
+            except OSError as e:print('Export metadata:',e,flush=True)
 
 def download(ident,workspace):
-    if not re.fullmatch(r'[a-f0-9]{32}',ident):return None
+    if not isinstance(ident,str) or not re.fullmatch(r'[a-f0-9]{32}',ident):return None
     with LOCK:
-        j=JOBS.get(ident)
+        j=known_job(ident)
         if not j or j['workspace']!=workspace or j['state']!='complete':return None
         if not j['result'].is_file():return None
         return j['result'],j['filename']
+
+def status(ident,workspace):
+    if not isinstance(ident,str) or not re.fullmatch(r'[a-f0-9]{32}',ident):return None
+    with LOCK:
+        j=known_job(ident)
+        return public(j) if j and j['workspace']==workspace else None
 

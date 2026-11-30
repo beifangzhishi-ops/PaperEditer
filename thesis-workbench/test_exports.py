@@ -53,6 +53,9 @@ print(json.dumps({'progress':100,'stage':'complete','warnings':['example-ref']})
                 self.assertFalse((root/'exports'/job['id']/'snapshot.json').exists())
                 self.assertIsNone(export_jobs.download(job['id'],'other'))
                 self.assertIsNone(export_jobs.download('../foo','fiction'))
+                export_jobs.JOBS.clear()
+                self.assertEqual(export_jobs.status(job['id'],'fiction')['state'],'complete')
+                self.assertEqual(export_jobs.download(job['id'],'fiction')[0].read_text(encoding='utf-8'),'original')
 
     def test_api_rejects_stale_revision_and_cross_workspace(self):
         # Synthetic document transaction; no production workspace is opened.

@@ -7,6 +7,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import sys
 import unittest
 import urllib.error
 from pathlib import Path
@@ -17,6 +18,7 @@ from document import Document, readonly
 from install_cli import install
 from paperedit import Client, APIError
 from workspace import pack
+import export_jobs
 
 
 class CLITests(unittest.TestCase):
@@ -78,6 +80,22 @@ class CLITests(unittest.TestCase):
             return self.run_cli("edit", "--file", "-", "-m", message, raw=raw, success=success, offline=offline)
         (self.cwd / "changes 中文.json").write_bytes(raw)
         return self.run_cli("edit", "--file", "changes 中文.json", "-m", message, success=success, offline=offline)
+
+    def test_export_cli(self):
+        provider=self.root/'export_provider.py'
+        provider.write_text("import argparse,json,time\nfrom pathlib import Path\np=argparse.ArgumentParser();p.add_argument('--snapshot');p.add_argument('--format');p.add_argument('--result');a=p.parse_args()\nprint(json.dumps(dict(progress=30,stage='converting')),flush=True)\ntime.sleep(.5)\nPath(a.result).write_bytes(b'example export')\nprint(json.dumps(dict(progress=100,stage='complete')),flush=True)\n",encoding='utf-8')
+        (self.root/'export-providers.json').write_text(json.dumps([{'document':str(self.file),'command':[sys.executable,str(provider)]}]),encoding='utf-8')
+        with patch.object(export_jobs,'user_dir',return_value=self.root),patch.object(export_jobs,'JOBS',{}):
+            self.assertTrue(self.run_cli('export-status')['enabled'])
+            self.run_cli('export','pdf','--revision','stale',success=False)
+            result=self.run_cli('export','latex','--output','test.zip')
+            self.assertEqual(result['state'],'complete')
+            self.assertEqual((self.cwd/'test.zip').read_bytes(),b'example export')
+            self.assertEqual(self.run_cli('export-status',result['id'])['format'],'latex')
+            self.run_cli('export-download',result['id'],'--output','test.zip',success=False)
+            self.run_cli('export-download',result['id'],'--output','copy.zip',explicit=False)
+            self.assertEqual((self.cwd/'copy.zip').read_bytes(),b'example export')
+            self.run_cli('export-status',offline=True,success=False)
 
     def test_background_delivery_and_register(self):
         target=self.root/'delivery.json'
