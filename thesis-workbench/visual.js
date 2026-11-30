@@ -359,14 +359,14 @@ document.addEventListener('click',e=>{
     const hit=textAnnotationAt(e);
     if(hit){e.preventDefault();hit.chip._openNote?.()}
 });
-function visualRef(kind,id,allowRefs=true){
+function visualRef(kind,id){
     const chip=el('span','visualRef');chip.contentEditable='false';chip.dataset.token='[['+kind+':'+id+']]';
     if(kind==='endembed'){chip.className='annotationEnd';chip.hidden=true;return chip}
     if(kind==='embed'){const n=find(id);chip.textContent='※';chip.classList.add('inlineAnnotation');chip.setAttribute('aria-label','批注');chip.title='批注不存在';if(n)setupNoteLabel(chip,id,e=>{const current=find(id);if(current)openAnnotationNote(current,chip,e)},()=>{
         const area=chip.closest('.richText');if(!area)return;
         annotationEdit(()=>{const note=find(id);if(note)clearAnnotationPlacement(note);const root=chip.closest('.visualDocument');if(root?._detachRangeAnnotation)root._detachRangeAnnotation(id);else{chip.remove();area.dispatchEvent(new Event('input',{bubbles:true}))}});
     });}
-    else {const t=resolve(id),note=db.blocks.find(n=>n.id===id);const text=kind==='cite'?'['+id+']':note?blockLabel(note.body):t?(kind==='eqref'?'('+(t.number||t.title)+')':t.number||t.title):'〔未解析：'+id+'〕';chip.textContent=text;if(note||!allowRefs)chip.classList.add('legacyNoteRef');else if(texTarget(t)){chip.title=t.title;context(chip,()=>refMenu(t),()=>resolve(id)||t);chip.addEventListener('click',e=>{e.stopPropagation();jump(id,e.shiftKey)})}}
+    else {const t=resolve(id),note=db.blocks.find(n=>n.id===id);const text=kind==='cite'?'['+id+']':note?blockLabel(note.body):t?(kind==='eqref'?'('+(t.number||t.title)+')':t.number||t.title):'〔未解析：'+id+'〕';chip.textContent=text;if(note)chip.classList.add('legacyNoteRef');else if(['ref','eqref'].includes(kind)&&texTarget(t)){chip.title=t.title;context(chip,()=>refMenu(t),()=>resolve(id)||t);chip.addEventListener('click',e=>{e.stopPropagation();jump(id,e.shiftKey)})}}
     return chip
 }
 // Share the inline token grammar between initial rendering and clipboard insertion.
@@ -386,9 +386,9 @@ function bindCommittedTextInput(host,changed){
         changed(typingEdit(e,host));
     });
 }
-function visualRich(raw,changed,compact=false,allowRefs=true){
+function visualRich(raw,changed,compact=false,note=false){
     const host=el('div','richText'+(compact?' compact':''));host.contentEditable='true';host.spellcheck=false;host.setAttribute('role','textbox');host.setAttribute('aria-multiline','true');
-    if(!allowRefs){host._noteEditor=true;host.dataset.noteEditor=""}
+    if(note){host._noteEditor=true;host.dataset.noteEditor=""}
     setEditorControlMode(host);
     const tokens=[];
     function token(kind,value){const i=tokens.push({kind,value})-1;return '<span data-wb-token="'+i+'"></span>'}
@@ -397,8 +397,8 @@ function visualRich(raw,changed,compact=false,allowRefs=true){
     for(const p of host.querySelectorAll('[data-wb-token]')){
         const t=tokens[Number(p.dataset.wbToken)];if(!t){p.remove();continue}
         if(t.kind==='math'){
-            const f=visualMath(t.value,false,()=>changed(),!allowRefs);p.replaceWith(inlineMathAtom(f));
-        }else p.replaceWith(visualRef(t.kind,t.value,allowRefs))
+            const f=visualMath(t.value,false,()=>changed(),note);p.replaceWith(inlineMathAtom(f));
+        }else p.replaceWith(visualRef(t.kind,t.value))
     }
     // A standalone <br> is a persistent, editable empty paragraph. Ordinary
     // Markdown paragraph separators still do not create extra blank lines.
@@ -1269,7 +1269,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         const tail=area.lastElementChild,head=rightArea.firstElementChild;
         const paragraph=n=>n&&/^(P|DIV|H[1-6])$/.test(n.tagName);
         if(!paragraph(tail)||!paragraph(head))return false;
-        const fresh=visualRich(richMarkdown(rightArea),()=>{left.raw=richMarkdown(area);flush()},false,!internal);
+        const fresh=visualRich(richMarkdown(rightArea),()=>{left.raw=richMarkdown(area);flush()},false,internal);
         const start=fresh.firstElementChild;if(!paragraph(start))return false;
         // Marked inserts formatting newlines between block elements. Those are
         // not visible text and must not become a line break at the join.
@@ -1410,7 +1410,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
             if(m.index>at)frag.append(document.createTextNode(text.slice(at,m.index)));
             const [,dm,im,bd,bi,kind,id]=m,tex=dm??im??bd??bi;
             if(tex!=null)frag.append(inlineMathAtom(visualMath(tex,false,()=>area.dispatchEvent(new Event('input',{bubbles:true})),internal)));
-            else frag.append(visualRef(kind,id,!internal));
+            else frag.append(visualRef(kind,id));
             at=m.index+m[0].length
         }
         if(at<text.length)frag.append(document.createTextNode(text.slice(at)));
@@ -1608,14 +1608,14 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
                 const n=find(p.ref),chip=visualRef('embed',p.ref);content.append(chip,el('span','small',' '+(n?blockLabel(n.body):'批注不存在')));
                 if(n){chip._detachNote=()=>annotationEdit(()=>{clearAnnotationPlacement(n);removePart(p)});extra=noteLabelMenu(chip)}
             }else if(p.kind==='text'){
-                const area=visualRich(p.raw,edit=>{p.raw=richMarkdown(area);flush(edit)},false,!internal);bindRich(area,p);content.append(area)
+                const area=visualRich(p.raw,edit=>{p.raw=richMarkdown(area);flush(edit)},false,internal);bindRich(area,p);content.append(area)
             }else if(p.kind==='equation'){
                 const field=visualMath(p.body.trim(),true,value=>{p.body=value;objectRaw(p)},internal);content.append(field);
                 field.addEventListener('focusin',()=>{clearMixed();clearObject();selectedPart=p});
                 extra=[['公式输入工具',()=>{field.focus();showMathPalette(field)}],...(!mobileMathQuery.matches?[['数学键盘',()=>{field.focus();window.mathVirtualKeyboard?.show()}]]:[]),['复制公式',()=>copy(p.body)]]
             }else if(p.kind==='figure'){
                 const lines=p.body.split('\n'),caption=lines.shift()||'',rest=lines.join('\n').trim();
-                const cap=visualRich(caption,edit=>{p.body=richMarkdown(cap).replace(/\n+/g,' ')+'\n\n'+imageSource;objectRaw(p,edit)},true,!internal);
+                const cap=visualRich(caption,edit=>{p.body=richMarkdown(cap).replace(/\n+/g,' ')+'\n\n'+imageSource;objectRaw(p,edit)},true,internal);
                 let imageSource=normalizeFigureImages(rest,p.id);
                 const imgs=el('div','visualImages');
                 const imageId=mark=>[...mark.matchAll(figureImagePattern())][0][3].match(/(?:^|\s)wb-id:([^\s"]+)/)[1];
@@ -1780,12 +1780,12 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
                 displayImages()
             }else if(p.kind==='table'){
                 const lines=p.body.split('\n'),caption=lines.shift()||'',rest=lines.join('\n').trim();
-                const cap=visualRich(caption,edit=>commitTable(edit),true,!internal);const wrap=el('div','tablescroll');const table=el('table','visualTable');wrap.append(table);
+                const cap=visualRich(caption,edit=>commitTable(edit),true,internal);const wrap=el('div','tablescroll');const table=el('table','visualTable');wrap.append(table);
                 let rows=rest.split('\n').filter(s=>s.trim().startsWith('|')).map(s=>s.trim().replace(/^\||\|$/g,'').split(/(?<!\\)\|/).map(x=>x.trim()));if(rows.length>1&&rows[1].every(x=>/^:?-+:?$/.test(x)))rows.splice(1,1);
                 if(!rows.length){rows=[['项目','数值'],['','']];content.append(el('p','muted','原表格存在复杂内容，未修改时保持原始数据；如需改表请核对预览。'))}
                 const cols=Math.max(1,...rows.map(x=>x.length));rows=rows.map(r=>Array.from({length:cols},(_,i)=>r[i]||''));
                 function commitTable(edit=null){p.body=richMarkdown(cap).replace(/\n+/g,' ')+'\n\n'+[rows[0],rows[0].map(()=> '---'),...rows.slice(1)].map(r=>'| '+r.map(x=>x.replace(/\n+/g,' ').replace(/(?<!\\)\|/g,'\\|')).join(' | ')+' |').join('\n');objectRaw(p,edit)}
-                function tableDraw(){table.replaceChildren();rows.forEach((row,i)=>{const tr=el('tr');row.forEach((value,j)=>{const td=el(i===0?'th':'td');const cell=visualRich(value,edit=>{rows[i][j]=richMarkdown(cell);commitTable(edit)},true,!internal);bindRich(cell,p);td.append(cell);tr.append(td)});table.append(tr)})}
+                function tableDraw(){table.replaceChildren();rows.forEach((row,i)=>{const tr=el('tr');row.forEach((value,j)=>{const td=el(i===0?'th':'td');const cell=visualRich(value,edit=>{rows[i][j]=richMarkdown(cell);commitTable(edit)},true,internal);bindRich(cell,p);td.append(cell);tr.append(td)});table.append(tr)})}
                 bindRich(cap,p);content.append(cap,wrap);extra=[['添加行',()=>{rows.push(rows[0].map(()=>''));tableDraw();commitTable()}],['添加列',()=>{rows.forEach(r=>r.push(''));tableDraw();commitTable()}]];tableDraw()
             }
             body.append(card)

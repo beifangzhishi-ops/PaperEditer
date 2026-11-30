@@ -1492,7 +1492,7 @@ function select(id,pi=null,object=null){
     ancestors(find(id)).forEach(x=>open.add(x));mobileClose();renderNav();renderPanes();
     if(object)setTimeout(()=>{const p=paneBox.children[pi];const t=[...p.querySelectorAll('[data-object]')].find(e=>e.dataset.object===object);if(t){let a=t.parentElement;while(a&&a!==p){if(a.tagName==='DETAILS')a.open=true;a=a.parentElement}t.classList.add('highlight');t.scrollIntoView({block:'center',behavior:'smooth'});setTimeout(()=>t.classList.remove('highlight'),2500)}},80);
 }
-function jump(id,other=false){const t=resolve(id);if(!t){showToast('未找到引用：'+id);return}select(t.owner,other?(active===0?1:0):active,t.kind==='node'?null:(t.actualId||t.id))}
+function jump(id,other=false){const t=resolve(id);if(!t){showToast('未找到引用：'+id);return}if(dialog.open&&dialog._commitNote)closeWorkbenchDialog();select(t.owner,other?(active===0?1:0):active,t.kind==='node'?null:(t.actualId||t.id))}
 async function copy(s){await writeEditorClipboard(s);showToast('已复制，可直接粘贴')}
 function menuAt(e,items,anchor=null){
     items=modeMenuItems(items,e.target||toolbarContext()?.event.target);
@@ -2079,7 +2079,8 @@ function simpleContextMenu(e,explicit){
     const insertDoc=e.target.closest('.visualDocument')||(prose?doc:null);
     if(insertDoc?._contentInsertMenu)result.push(...insertDoc._contentInsertMenu(e));
     if(prose||objectBinding)result.push(['新建批注',()=>newAnnotation(binding,e)]);
-    if(texTarget(source)&&!draft&&spaceOf(owner?.id)!=='blocks')result.push(['复制交叉引用',()=>copy(refToken(source))]);
+    if(texTarget(source)&&doc?._internalObjects&&e.target.closest('.visualRef[data-token^="[[ref:"],.visualRef[data-token^="[[eqref:"]'))result.push(...refMenu(source));
+    else if(texTarget(source)&&!draft&&spaceOf(owner?.id)!=='blocks')result.push(['复制交叉引用',()=>copy(refToken(source))]);
     const noteId=draft?dialog._noteId:(source?.kind==='node'&&spaceOf(source.id)==='blocks'?source.id:pane&&owner&&spaceOf(owner.id)==='blocks'?owner.id:null);
     if(noteId&&find(noteId))result.push(['删除批注',()=>deleteNode(find(noteId))]);
     return modeMenuItems(result,e.target);

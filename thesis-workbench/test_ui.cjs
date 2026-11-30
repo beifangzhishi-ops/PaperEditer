@@ -949,6 +949,47 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--note-references-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    const activate=loc=>mobile?loc.tap():loc.click();
+                    await p.evaluate(()=>{if(editingEnabled)toggleEditMode();find('demo-note').body='See [[eqref:demo-eq]] and [[ref:demo-table]].';reindex();select('demo-start',0)});
+                    await activate(p.locator('.pane .inlineAnnotation[data-token="[[embed:demo-note]]"]').first());
+                    const eq=p.locator('#dialog [data-token="[[eqref:demo-eq]]"]');
+                    await eq.waitFor();
+                    assert.equal(await eq.textContent(),await p.evaluate(()=> '('+resolve('demo-eq').number+')'));
+                    assert.equal(await eq.evaluate(e=>getComputedStyle(e).textDecorationLine),'underline');
+                    const area=p.locator('#dialog .richText').first();
+                    await area.evaluate(e=>{e.querySelector('p').append(' Draft edit');e.dispatchEvent(new Event('input',{bubbles:true}))});
+                    await activate(eq);
+                    await p.waitForFunction(()=>!dialog.open&&view==='thesis'&&document.querySelector('[data-object="demo-eq"].highlight'));
+                    assert.match(await p.evaluate(()=>find('demo-note').body),/Draft edit/);
+                    await p.evaluate(()=>select('demo-note'));
+                    const table=p.locator('.pane [data-token="[[ref:demo-table]]"]');
+                    assert.equal(await table.textContent(),await p.evaluate(()=>resolve('demo-table').number));
+                    assert.equal(await table.evaluate(e=>getComputedStyle(e).cursor),'pointer');
+                    if(!mobile){
+                        await contextAt(p,table);
+                        assert.equal(await menu(p,'当前页定位').count(),1);
+                        await menu(p,'当前页定位').click();
+                    }else await activate(table);
+                    await p.waitForFunction(()=>view==='thesis'&&document.querySelector('[data-object="demo-table"].highlight'));
+                    await p.evaluate(()=>select('demo-note'));
+                    await p.locator('.pane .richText').first().evaluate(e=>{
+                        e.focus();const r=document.createRange();r.selectNodeContents(e.querySelector('p'));r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r);
+                        const data=new DataTransfer();data.setData('text/plain',' [[ref:demo-method]]');e.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+                    });
+                    const section=p.locator('.pane [data-token="[[ref:demo-method]]"]');
+                    assert.equal(await section.evaluate(e=>getComputedStyle(e).textDecorationLine),'underline');
+                    await activate(section);
+                    await p.waitForFunction(()=>view==='thesis'&&panes[active].id==='demo-method');
+                    assert.match(await p.evaluate(()=>find('demo-note').body),/\[\[ref:demo-method\]\]/);
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: annotation reference styling, popup draft commit, object and section navigation, paste, desktop/mobile');return
+        }
         if(process.argv.includes('--exports-only')){
             for(const mobile of [false,true]){
                 const shared={workspace:{...data.state.workspace,history:true},state:structuredClone(data.state),reading:{},recent:[],exportTest:true,exportJobs:[]};
