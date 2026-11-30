@@ -297,6 +297,13 @@ function reindex(){
     }
 }
 const resolve=id=>targets.get(id)||aliases.get(id);
+function referenceLabel(kind,id){
+    if(kind==='cite')return '['+id+']';
+    const t=resolve(id);
+    if(!t)return '〔未解析：'+id+'〕';
+    const value=t.number||t.title||id;
+    return kind==='eqref'?'('+value+')':value
+}
 const texTarget=t=>!!t&&spaceOf(t.owner)==='thesis'&&!!(t.number||db.originalLabels?.[t.id]||db.thesis.some(n=>[...n.body.matchAll(refPattern())].some(m=>['ref','eqref'].includes(m[1])&&m[2]===t.id)));
 function showToast(t){$('toast').textContent=t;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,3000)}
 function status(t){$('status').textContent=t}
@@ -595,7 +602,7 @@ function refreshObjectLabels(){
         if(m&&['embed','endembed','cite'].includes(m[1])||db.blocks.some(n=>n.id===id))continue;
         const t=resolve(id);
         const formula=m?.[1]==='eqref'||(!m&&t?.kind==='equation');
-        el.textContent=t?(formula?'('+(t.number||t.title)+')':t.number||t.title):'〔未解析：'+id+'〕';
+        el.textContent=referenceLabel(formula?'eqref':'ref',id);
         el.title=t?.title||id;
     }
     for(const card of document.querySelectorAll('.visualCard[data-object]')){
@@ -2521,8 +2528,7 @@ function refSpan(kind,id){
     const note=db.blocks.find(n=>n.id===id);if(note)return el('span','muted',blockLabel(note.body));
     const t=resolve(id);
     if(!t)return el('span','badref','〔未解析：'+id+'〕');
-    const title=t.kind==='node'?(t.number||t.title):t.number||t.title||id;
-    const s=el('a','ref',kind==='eqref'?'('+title+')':title);s.href='#';s.dataset.ref=id;s.title=t.title||id;
+    const s=el('a','ref',referenceLabel(kind,id));s.href='#';s.dataset.ref=id;s.title=t.title||id;
     s.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();jump(id,e.shiftKey)});
     context(s,()=>refMenu(t),()=>resolve(t.id)||t);return s
 }
@@ -2761,11 +2767,15 @@ function renderAnnotationLocation(host,n,index=null){
     host.replaceChildren(dest?btn('定位批注 · '+label(dest),()=>jumpAnnotation(n.id,place),'annotationLocation'):el('span','muted','未放置'))
 }
 function refreshAnnotationLists(){
+    for(const row of nav.querySelectorAll('.annotationNavRow')){
+        const n=find(row.dataset.nodeId),label=row.querySelector('.navlabel');
+        if(n&&label){const text=blockLabel(n.body);if(label.textContent!==text)label.textContent=text}
+    }
     for(const host of paneBox.querySelectorAll('[data-annotation-list]'))renderAnnotationList(host);
     for(const host of paneBox.querySelectorAll('[data-annotation-location]')){const n=find(host.dataset.annotationLocation);if(n)renderAnnotationLocation(host,n)}
 }
 function renderAnnotationList(host){
-    const index=annotationLocationIndex(),entries=db.blocks.map(n=>[n.id,n.body,annotationLocations(n,index),annotationLocations(n,index).map(p=>find(p.owner)&&label(find(p.owner)))]);
+    const index=annotationLocationIndex(),entries=db.blocks.map(n=>[n.id,n.body,blockLabel(n.body,180),annotationLocations(n,index),annotationLocations(n,index).map(p=>find(p.owner)&&label(find(p.owner)))]);
     const key=JSON.stringify([entries,db.trash.length,search]);if(host.dataset.key===key)return;host.dataset.key=key;
     const focusedId=host.contains(document.activeElement)&&document.activeElement.matches('.annotationRow')?document.activeElement.dataset.noteId:null;
     const actions=el('div','blockOverviewActions');actions.append(btn('回收站'+(db.trash.length?' ('+db.trash.length+')':''),showTrash,'trashButton'));

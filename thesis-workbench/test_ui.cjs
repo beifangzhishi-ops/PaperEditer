@@ -1079,6 +1079,41 @@ async function run(){
             console.log('PASS: spacious desktop/mobile menu, long-menu scrolling and edge bounds at 1x/2x/5x');return
         }
         if(process.argv.includes('--annotation-nav-double-click-only')){await checkAnnotationNavDoubleClick(browser);console.log('PASS: native annotation navigation double-click, text/object/free/unplaced notes and menu isolation');return}
+        if(process.argv.includes('--annotation-preview-refs-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    const expected=await p.evaluate(()=>{
+                        const note=find('demo-note');
+                        const sub=[...targets.values()].find(t=>t.kind==='subfigure'&&t.parentId==='demo-fig');
+                        if(!sub)throw new Error('Missing example subfigure');
+                        note.body='See [[ref:'+sub.id+']] / [[eqref:demo-eq]] / [[ref:demo-table]] / [[cite:key]]';
+                        reindex();setView('blocks');
+                        return 'See '+resolve(sub.id).number+' / ('+resolve('demo-eq').number+') / '+resolve('demo-table').number+' / [key]';
+                    });
+                    const nav=p.locator('.annotationNavRow[data-node-id="demo-note"] .navlabel');
+                    const excerpt=p.locator('.annotationRow[data-note-id="demo-note"] .annotationExcerpt');
+                    assert.equal(await nav.textContent(),expected.slice(0,36));
+                    assert.equal(await excerpt.textContent(),expected);
+                    const updated=await p.evaluate(()=>{
+                        const eq=resolve('demo-eq'),owner=find(eq.owner);
+                        owner.body=':::equation preview-test-eq\nx=1\n:::\n\n'+owner.body;
+                        reindex();refreshObjectLabels();refreshAnnotationLists();
+                        const sub=[...targets.values()].find(t=>t.kind==='subfigure'&&t.parentId==='demo-fig');
+                        return 'See '+sub.number+' / ('+resolve('demo-eq').number+') / '+resolve('demo-table').number+' / [key]';
+                    });
+                    assert.notEqual(updated,expected);
+                    assert.equal(await nav.textContent(),updated.slice(0,36));
+                    assert.equal(await excerpt.textContent(),updated);
+                    await p.evaluate(()=>select('demo-note'));
+                    assert.equal(await p.locator('.pane .visualRef[data-token="[[eqref:demo-eq]]"]').textContent(),await p.evaluate(()=> '('+resolve('demo-eq').number+')'));
+                    assert.equal(await p.locator('.pane .visualRef[data-token="[[ref:demo-table]]"]').textContent(),await p.evaluate(()=>resolve('demo-table').number));
+                    assert.equal(await p.evaluate(()=>blockLabel('[[ref:missing]]')), '〔未解析：missing〕');
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: desktop/mobile annotation previews retain resolved references and refresh after renumbering');return
+        }
         if(process.argv.includes('--note-references-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);

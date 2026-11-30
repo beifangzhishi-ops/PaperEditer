@@ -367,7 +367,7 @@ function visualRef(kind,id){
         const area=chip.closest('.richText');if(!area)return;
         annotationEdit(()=>{const note=find(id);if(note)clearAnnotationPlacement(note);const root=chip.closest('.visualDocument');if(root?._detachRangeAnnotation)root._detachRangeAnnotation(id);else{chip.remove();area.dispatchEvent(new Event('input',{bubbles:true}))}});
     });}
-    else {const t=resolve(id),note=db.blocks.find(n=>n.id===id);const text=kind==='cite'?'['+id+']':note?blockLabel(note.body):t?(kind==='eqref'?'('+(t.number||t.title)+')':t.number||t.title):'〔未解析：'+id+'〕';chip.textContent=text;if(note)chip.classList.add('legacyNoteRef');else if(['ref','eqref'].includes(kind)&&texTarget(t)){chip.title=t.title;context(chip,()=>refMenu(t),()=>resolve(id)||t);chip.addEventListener('click',e=>{e.stopPropagation();jump(id,e.shiftKey)})}}
+    else {const t=resolve(id),note=db.blocks.find(n=>n.id===id);chip.textContent=kind!=='cite'&&note?blockLabel(note.body):referenceLabel(kind,id);if(note)chip.classList.add('legacyNoteRef');else if(['ref','eqref'].includes(kind)&&texTarget(t)){chip.title=t.title;context(chip,()=>refMenu(t),()=>resolve(id)||t);chip.addEventListener('click',e=>{e.stopPropagation();jump(id,e.shiftKey)})}}
     return chip
 }
 // Share the inline token grammar between initial rendering and clipboard insertion.
@@ -1898,7 +1898,7 @@ function editor(n,host,pi,summary=null){
     if(summary){summary.append(heading);title.addEventListener('click',e=>e.stopPropagation());refreshObjectAnnotations(heading)}else host.append(heading);
     host.append(doc.root);refreshObjectAnnotations(host)
 };
-function blockLabel(body,limit=36){const t=body.replace(/\[\[(?:ref|eqref|embed|endembed|cite):[^\]]+\]\]/g,'').replace(/!\[[^\]]*\]\([^)]*\)/g,'').replace(/^:::[^\n]*$/gm,'').replace(/^<br>$/gm,'').replace(/\s+/g,' ').trim();return t.slice(0,limit)||'批注'}
+function blockLabel(body,limit=36){const t=body.replace(refPattern(),(m,k,id)=>k==='embed'||k==='endembed'||(k!=='cite'&&db.blocks.some(n=>n.id===id))?'':referenceLabel(k,id)).replace(/!\[[^\]]*\]\([^)]*\)/g,'').replace(/^:::[^\n]*$/gm,'').replace(/^<br>$/gm,'').replace(/\s+/g,' ').trim();return t.slice(0,limit)||'批注'}
 function setupNoteResize(d,size,onResize){
     const clamp=(v,min,max)=>Math.round(Math.max(Math.min(min,max),Math.min(v,max)));
     const apply=(w,h)=>{dialog.style.width=clamp(w,220,innerWidth-16)+'px';dialog.style.height=clamp(h,145,innerHeight-16)+'px'};
