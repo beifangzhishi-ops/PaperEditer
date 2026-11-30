@@ -1102,6 +1102,19 @@ async function run(){
                             assert(await field.evaluate(f=>f.position===f.lastOffset));
                         }
                         await reset('x',1);await p.keyboard.press(')');assert.equal(await value(),'x)');
+                        // IME/system keyboards may send text without a physical keydown.
+                        for(const [open,close,expected] of [['(',')','\\left(x\\right)'],['[',']','\\left\\lbrack x\\right\\rbrack'],['{','}','\\left\\lbrace x\\right\\rbrace']]){
+                            for(const inputOnly of [false,true]){
+                                await reset('',0);await p.keyboard.press(open);await p.keyboard.press('x');
+                                if(inputOnly)await field.evaluate((f,close)=>{const sink=f.shadowRoot.querySelector('[part="keyboard-sink"]');sink.textContent=close;sink.dispatchEvent(new InputEvent('input',{data:close,inputType:'insertText',bubbles:true,composed:true}))},close);
+                                else await p.keyboard.insertText(close);
+                                assert.equal(await value(),expected);
+                                assert(await field.evaluate(f=>f.position===f.lastOffset));
+                                await p.keyboard.press('+');await p.keyboard.press('y');assert.equal(await value(),expected+'+y');
+                            }
+                        }
+                        await reset('x',1);await p.keyboard.insertText(')');assert.equal(await value(),'x)');
+                        await reset('(x)',2);await p.keyboard.insertText(')');assert.equal(await value(),'(x)');assert.equal(await field.evaluate(f=>f.position),3);
                         await reset('(x)',2);
                         assert.equal(await field.evaluate(f=>f.dispatchEvent(new InputEvent('beforeinput',{data:')',inputType:'insertText',cancelable:true,bubbles:true}))),false);
                         assert.equal(await value(),'(x)');assert.equal(await field.evaluate(f=>f.position),3);
@@ -2144,6 +2157,23 @@ async function run(){
                 assert.deepEqual(errors,[]);await context.close();
             }
             console.log('PASS: mixed prose, formulas and references round trip through desktop clipboard and mobile toolbar');return
+        }
+        if(process.argv.includes('--formula-paste-caret-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    const reset=body=>p.evaluate(body=>{find('demo-start').body=body;reindex();select('demo-start');if(!editingEnabled)toggleEditMode()},body);
+                    const area=p.locator('.pane .part-text .richText').first();
+                    const paste=(offset)=>area.evaluate((a,offset)=>{a.focus({preventScroll:true});const r=document.createRange(),para=a.querySelector('p');if(para.firstChild?.nodeType===3)r.setStart(para.firstChild,offset);else r.setStart(para,0);r.collapse(true);getSelection().removeAllRanges();getSelection().addRange(r);const d=new DataTransfer();d.setData('text/plain','$$ x+1 $$');a.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:d}))},offset);
+                    const type=async()=>{await p.waitForTimeout(300);assert(await p.evaluate(()=>document.activeElement.classList.contains('richText')&&getSelection().isCollapsed&&document.activeElement.contains(getSelection().anchorNode)&&!getSelection().anchorNode.parentElement.closest('math-field')));await p.keyboard.insertText('Z')};
+                    await reset('ABCD');await paste(2);await type();assert.equal(await p.evaluate(()=>find('demo-start').body.trim()),'AB$x+1$ZCD');
+                    await reset('AB');await paste(2);await type();assert.equal(await p.evaluate(()=>find('demo-start').body.trim()),'AB$x+1$Z');
+                    await reset('');await paste(0);await type();assert.match(await p.evaluate(()=>find('demo-start').body),/:::equation [^\n]+\nx\+1\n:::\n\nZ/);
+                    await reset('AB\n\nCD');await p.locator('.pane .visualDocument').first().evaluate(d=>{d.focus({preventScroll:true});getSelection().removeAllRanges();const e=new DataTransfer();e.setData('text/plain','$$ x+1 $$');d.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:e}))});await type();assert.match(await p.evaluate(()=>find('demo-start').body),/AB\n\n:::equation [^\n]+\nx\+1\n:::\n\nZCD/);
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: paste formula then continue typing at the exact prose boundary, inline and standalone, desktop/mobile');return
         }
         if(process.argv.includes('--math-clipboard-only')){
             const {p,context,errors}=await fixture(browser);
