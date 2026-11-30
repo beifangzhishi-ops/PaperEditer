@@ -22,6 +22,10 @@
 
 仓库只维护编辑器代码、文档、测试和虚构示例。遵循 `.gitignore` 白名单、`CONTRIBUTING.md` 和 `SECURITY.md`；真实论文、工作区配置、私人路径、凭据、原图及历史快照不得进入 Git。保持 AGPL-3.0-only 项目许可证及第三方许可声明；发行二进制时提供对应源代码。
 
+## 界面交互边界
+
+- 编辑器自定义的选区、剪贴板及编辑快捷键只作用于正文、文档导航、批注和批注导航。其他界面（导出面板、设置等）使用浏览器原生文字选区和剪贴板，不得被正文对象选中状态拦截；后台刷新不得破坏用户正在使用的选区。
+
 ## Local application runtime
 
 Use the dev source launcher for the owner's daily running instance. After a verified dev update, stop the current service with paperedit stop and launch the source checkout with python local_runtime.py --background (from thesis-workbench). Do not rebuild or install the distribution unless the user requests a formal release or installation. Both entry points use the same user profile, so a running release must be stopped before starting the new source code. Development tests use an isolated PAPEREDITER_USER_DIR and port. Preserve the user's data and avoid forwarding-tool changes.

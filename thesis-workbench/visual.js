@@ -163,7 +163,7 @@ function visualMath(tex,display,onInput,note=false){
         else menuAt(e,items)
     },true);
     for(const type of ['copy','cut'])f.addEventListener(type,e=>{
-        if(!e.clipboardData||type==='cut'&&(!canEditControl(f)||f.selectionIsCollapsed))return;
+        if(!editorEventContext(e)||!e.clipboardData||type==='cut'&&(!canEditControl(f)||f.selectionIsCollapsed))return;
         const tex=f.selectionIsCollapsed?f.value:f.getValue(f.selection,'latex');
         if(!tex)return;
         // Keep the native MathLive atom/JSON export and paste behavior intact.
@@ -1132,12 +1132,14 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         const r=activeMixed();if(!r)return;e.preventDefault();e.stopImmediatePropagation();const items=modeMenuItems(mixedMenu(r,e),root);if(touchContextEvent(e)){touchMenuAt=Date.now();showFloatingTools(e,items)}else menuAt(e,items)
     },true);
     for(const type of ['copy','cut','paste'])root.addEventListener(type,e=>{
+        if(!editorEventContext(e))return;
         const r=clipboardRange();if(!r||!e.clipboardData||e.target.closest('math-field'))return;e.preventDefault();e.stopImmediatePropagation();
         if(type==='paste'){if(canEditControl(root)){const text=e.clipboardData.getData('text/plain'),tex=formulaClipboardLatex(e.clipboardData,text);if(tex)pasteFormulaRange(r,tex,text);else replaceMixed(r,text)}return}
         if(type==='cut'&&!canEditControl(root))return;const text=mixedClipboard(r,type==='cut');e.clipboardData.setData('text/plain',text);localClipboard=text;localClipboardPreferred=false;if(type==='cut')replaceMixed(r,'',true)
     },true);
     root.addEventListener('keydown',e=>{
         if(e.isComposing||e.keyCode===229)return;
+        if(!editorEventContext(e))return;
         if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==='a'){
             // Preserve local selection inside a formula or a native control.
             if(e.composedPath().some(n=>n.matches?.('math-field,input,textarea,select')))return;
@@ -1554,7 +1556,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     function bindRich(area,p){
         area.addEventListener('focusin',()=>{focused=area;selectedPart=p;clearObject()});
         area.addEventListener('keyup',remember);area.addEventListener('pointerup',remember);
-        area.addEventListener('paste',e=>{if(e.target.closest('math-field'))return;const text=e.clipboardData?.getData('text/plain')||'';
+        area.addEventListener('paste',e=>{if(!editorEventContext(e)||e.target.closest('math-field'))return;const text=e.clipboardData?.getData('text/plain')||'';
             const tex=formulaClipboardLatex(e.clipboardData,text);
             if(tex){e.preventDefault();e.stopImmediatePropagation();pasteFormula(area,tex,p,text);return}
             if(pasteSubfigure(text,p)){e.preventDefault();e.stopImmediatePropagation();return}
@@ -1809,6 +1811,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         return {text,remove:()=>{if(!canEditControl(root)||!root.isConnected||!parts.includes(p))return;if(!image||!card._deleteSelectedImage?.())removePart(p)}};
     }
     function objectClipboard(e,cut){
+        if(!editorEventContext(e))return;
         if(cut&&!canEditControl(root)){e.preventDefault();return}
         const inline=inlineObjectClipboard();if(inline&&e.clipboardData){e.clipboardData.setData('text/plain',inline);localClipboard=inline;localClipboardPreferred=false;e.preventDefault();e.stopPropagation();return}
         if(!selectedObject||e.target.closest('.richText,math-field,input,textarea')||!e.clipboardData)return;
@@ -1868,7 +1871,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     };
     root.addEventListener('copy',e=>objectClipboard(e,false));
     root.addEventListener('cut',e=>objectClipboard(e,true));
-    root.addEventListener('paste',e=>{if(e.defaultPrevented||e.target.closest('math-field'))return;if(pasteImage(e,selectedPart))return;if(!e.target.closest('[contenteditable=true],input,textarea')){const tex=formulaClipboardLatex(e.clipboardData);if(tex){e.preventDefault();pasteFormula(null,tex,selectedPart,e.clipboardData?.getData('text/plain')||'');return}const text=e.clipboardData?.getData('text/plain');if(text){e.preventDefault();if(!pasteSubfigure(text,selectedPart))insertPaste(text,selectedPart)}}});
+    root.addEventListener('paste',e=>{if(e.defaultPrevented||!editorEventContext(e)||e.target.closest('math-field'))return;if(pasteImage(e,selectedPart))return;if(!e.target.closest('[contenteditable=true],input,textarea')){const tex=formulaClipboardLatex(e.clipboardData);if(tex){e.preventDefault();pasteFormula(null,tex,selectedPart,e.clipboardData?.getData('text/plain')||'');return}const text=e.clipboardData?.getData('text/plain');if(text){e.preventDefault();if(!pasteSubfigure(text,selectedPart))insertPaste(text,selectedPart)}}});
     root.addEventListener('click',e=>{if(!e.target.closest('.richText,math-field,input,textarea,button,summary,a,img,.resizeHandle,.visualRef')){selectedPart=e.target.closest('.visualCard')?._part||selectedPart;root.focus({preventScroll:true})}});
     root.tabIndex=0;draw();
     return {root,getValue:value};

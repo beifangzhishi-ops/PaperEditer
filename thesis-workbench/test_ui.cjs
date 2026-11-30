@@ -960,6 +960,33 @@ async function run(){
                     await p.getByRole('button',{name:'导出为 LaTeX 包',exact:true}).click();
                     await p.locator('#exportPanel progress').waitFor();
                     assert.equal(await p.locator('#exportPanel progress').getAttribute('value'),'20');
+                    const missing='fig:test-missing-reference';
+                    shared.exportJobs.push({...shared.exportJobs[0],id:'older-job',format:'pdf',state:'complete',progress:100,stage:'complete',warnings:[missing]});
+                    const warning=p.locator('#exportPanel .exportJob[data-job-id="older-job"] .danger');
+                    await warning.waitFor();
+                    // Even when an editor object still owns focus, a native
+                    // selection outside the editor must take precedence.
+                    await p.evaluate(()=>{
+                        const card=document.querySelector('.pane .part-equation');
+                        if(card?._selectWhole){card._selectWhole();card.closest('.visualDocument').focus({preventScroll:true})}
+                    });
+                    await warning.evaluate((node,value)=>{
+                        const text=node.firstChild,r=document.createRange(),i=text.data.indexOf(value);
+                        r.setStart(text,i);r.setEnd(text,i+value.length);
+                        const s=getSelection();s.removeAllRanges();s.addRange(r);
+                        window.__exportSelectedNode=text;
+                    },missing);
+                    shared.exportJobs[0]={...shared.exportJobs[0],progress:48,stage:'bibliography'};
+                    await p.waitForFunction(()=>document.querySelector('#exportPanel progress')?.value===48);
+                    await p.waitForTimeout(1500);
+                    assert.equal(await p.evaluate(()=>getSelection().toString()),missing);
+                    assert(await warning.evaluate(node=>node.firstChild===window.__exportSelectedNode));
+                    await p.evaluate(()=>navigator.clipboard.writeText('stale'));
+                    await p.keyboard.press('Control+C');
+                    assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),missing);
+                    assert(await warning.evaluate(node=>{const r=node.getBoundingClientRect();return document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===node}));
+                    assert(await warning.evaluate(node=>node.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))));
+                    await p.evaluate(()=>getSelection().removeAllRanges());
                     await p.locator('#exportButton').click();
                     assert.equal(await p.locator('#exportPanel').isVisible(),false);
                     await p.evaluate(()=>{if(!editingEnabled)toggleEditMode();find('demo-start').body+='\n\nLater edit';change();});
@@ -970,6 +997,17 @@ async function run(){
                     assert.deepEqual(errors,[]);
                     const bounds=await p.locator('#exportPanel').boundingBox();assert(bounds.x>=0&&bounds.x+bounds.width<= (mobile?390:1280));
                     await p.reload();await p.locator('#exportButton').waitFor({state:'visible'});await p.locator('#exportButton').click();await p.getByRole('link',{name:'下载 LaTeX 压缩包'}).waitFor();
+                    await p.locator('#exportButton').click();
+                    await headerControl(p,'shortcutSettings');
+                    const description=p.locator('#dialogBody > p.small').first();
+                    const text=await description.evaluate(node=>{const s=getSelection(),r=document.createRange();r.selectNodeContents(node);s.removeAllRanges();s.addRange(r);return s.toString()});
+                    assert(text.length>0);
+                    await p.evaluate(()=>navigator.clipboard.writeText('stale'));
+                    await p.keyboard.press('Control+C');
+                    assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),text);
+                    assert(await description.evaluate(node=>node.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))));
+                    assert.equal(await p.locator('#menu').isVisible(),false);
+                    assert.deepEqual(errors,[]);
                 }finally{await context.close()}
             }
             console.log('PASS: background export menu, progress, editing, download and refresh (desktop/mobile)');return;
