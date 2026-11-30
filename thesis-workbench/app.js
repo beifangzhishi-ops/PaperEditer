@@ -1481,7 +1481,7 @@ function setView(v){
     }
     renderNav();renderPanes()
 }
-function select(id,pi=null,object=null){
+function select(id,pi=null,object=null,keepAnnotationNav=false){
     if(!find(id))return;
     switchView(spaceOf(id));
     pi=view==='blocks'?0:(pi??active);
@@ -1489,7 +1489,11 @@ function select(id,pi=null,object=null){
     if(pi>=panes.length)panes.push({id:null,edit:false});
     replacePane(pi,id,object);active=pi;view=spaceOf(id);
     $('treeTab').classList.toggle('active',view==='thesis');$('blockTab').classList.toggle('active',view==='blocks');
-    ancestors(find(id)).forEach(x=>open.add(x));mobileClose();renderNav();renderPanes();
+    ancestors(find(id)).forEach(x=>open.add(x));mobileClose();
+    if(keepAnnotationNav&&view==='blocks'){
+        for(const row of nav.querySelectorAll('.annotationNavRow'))row.classList.toggle('selected',row.dataset.nodeId===id);
+    }else renderNav();
+    renderPanes();
     if(object)setTimeout(()=>{const p=paneBox.children[pi];const t=[...p.querySelectorAll('[data-object]')].find(e=>e.dataset.object===object);if(t){let a=t.parentElement;while(a&&a!==p){if(a.tagName==='DETAILS')a.open=true;a=a.parentElement}t.classList.add('highlight');t.scrollIntoView({block:'center',behavior:'smooth'});setTimeout(()=>t.classList.remove('highlight'),2500)}},80);
 }
 function jump(id,other=false){const t=resolve(id);if(!t){showToast('未找到引用：'+id);return}if(dialog.open&&dialog._commitNote)closeWorkbenchDialog();select(t.owner,other?(active===0?1:0):active,t.kind==='node'?null:(t.actualId||t.id))}
@@ -2154,8 +2158,8 @@ function focusAnnotationNav(id){
     const row=[...nav.querySelectorAll('.annotationNavRow')].find(row=>row.dataset.nodeId===id);
     row?.focus({preventScroll:true})
 }
-function openAnnotationFromList(id){
-    select(id);focusAnnotationNav(id)
+function openAnnotationFromList(id,keepAnnotationNav=false){
+    select(id,null,null,keepAnnotationNav);focusAnnotationNav(id)
 }
 function renderNav(){
     if(!db)return;
@@ -2171,7 +2175,13 @@ function renderNav(){
             const row=el('div','navrow annotationNavRow'+(panes[active].id===n.id?' selected':''));row.dataset.nodeId=n.id;
             row.append(el('span','navlabel',blockLabel(n.body)),btn('⋯',e=>menuAt(e,nodeMenu(n))));
             bindAnnotationDelete(row,n.id);
-            row.addEventListener('click',()=>openAnnotationFromList(n.id));context(row,()=>nodeMenu(n),null,true);nav.append(row)
+            row.addEventListener('click',e=>{if(e.detail<=1)openAnnotationFromList(n.id,true)});
+            row.addEventListener('dblclick',e=>{
+                if(e.target.closest('button'))return;
+                e.preventDefault();const place=annotationLocations(n)[0];
+                if(place&&find(place.owner))jumpAnnotation(n.id,place)
+            });
+            context(row,()=>nodeMenu(n),null,true);nav.append(row)
         }
         if(focusedAnnotation)focusAnnotationNav(focusedAnnotation);
         rememberPosition();return

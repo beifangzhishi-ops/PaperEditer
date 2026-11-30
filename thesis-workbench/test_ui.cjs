@@ -819,6 +819,32 @@ async function checkAnnotationSelection(browser,mobile){
     await p.evaluate(()=>setView('blocks'));assert.equal(await p.locator('.pane h1').innerText(),'批注一览');assert.equal(await p.locator('.graph,.blockNetwork').count(),0);
     assert.equal(await p.evaluate(()=>db.trash.length),3);assert.deepEqual(errors,[]);await context.close();
 }
+async function checkAnnotationNavDoubleClick(browser){
+    const {p,context,errors}=await fixture(browser);
+    try{
+        const row=id=>p.locator('#nav .annotationNavRow[data-node-id="'+id+'"]');
+        const openList=()=>p.locator('#blockTab').click();
+        await openList();
+        await row('demo-note').locator('.navlabel').click();
+        assert(await p.evaluate(()=>view==='blocks'&&panes[active].id==='demo-note'&&!dialog.open));
+        assert(await row('demo-note').evaluate(e=>document.activeElement===e));
+        await openList();
+        await row('demo-note').locator('.navlabel').dblclick();
+        await p.waitForFunction(()=>view==='thesis'&&dialog.open&&document.querySelector('.inlineAnnotation[data-note-id="demo-note"].networkJumpHighlight'));
+        await p.evaluate(()=>closeWorkbenchDialog());
+        await p.evaluate(()=>{const n={...clone(find('demo-free')),id:'test-nav-object',body:'Object note'};clearAnnotationPlacement(n);n.objectBindings=[{targetId:'demo-eq'}];db.blocks.push(n);const u={...clone(n),id:'test-nav-unplaced',body:'Unplaced note'};clearAnnotationPlacement(u);db.blocks.push(u)});
+        for(const [id,selector] of [['demo-free','.freeNoteMarker'],['test-nav-object','.objectNoteMarker']]){
+            await openList();await row(id).locator('.navlabel').dblclick();
+            await p.waitForFunction(({id,selector})=>view==='thesis'&&dialog.open&&document.querySelector(selector+'[data-note-id="'+id+'"].networkJumpHighlight'),{id,selector});
+            await p.evaluate(()=>closeWorkbenchDialog());
+        }
+        await openList();await row('test-nav-unplaced').locator('.navlabel').dblclick();
+        assert(await p.evaluate(()=>view==='blocks'&&panes[active].id==='test-nav-unplaced'&&!dialog.open));
+        await row('demo-note').locator('button').dblclick();
+        assert(await p.evaluate(()=>view==='blocks'&&!dialog.open));
+        assert.deepEqual(errors,[]);
+    }finally{await context.close()}
+}
 async function checkAnnotationListDelete(p){
     await p.locator('#blockTab').click();
     const row=id=>p.locator('.annotationRow[data-note-id="'+id+'"]');
@@ -954,6 +980,7 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--annotation-nav-double-click-only')){await checkAnnotationNavDoubleClick(browser);console.log('PASS: native annotation navigation double-click, text/object/free/unplaced notes and menu isolation');return}
         if(process.argv.includes('--note-references-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
