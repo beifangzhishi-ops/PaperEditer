@@ -1904,6 +1904,42 @@ async function run(){
             }
             console.log('PASS: compact historical annotation markers, atomic ID diff, standalone notes, live mirror and read-only history on desktop/mobile');return;
         }
+        if(process.argv.includes('--history-image-diff-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    const mark=(id,version)=>`![${id}](/assets/demo.png?v=${version} "wb-id:${id} wb-width:50")`;
+                    const fig=(version,extra=false)=>':::figure diff-fig\nCaption\n\n'+mark('changed',version)+' '+mark('unchanged','same')+(extra?'\n\n'+mark('inserted','new'):'')+'\n:::';
+                    await p.evaluate(({old,now})=>{
+                        const n=find('demo-method'),past=structuredClone(db);past.thesis.find(x=>x.id===n.id).body=old;
+                        n.body=now;select(n.id,0);openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Image replacement'},past);
+                        if(!floatingToolsEnabled)toggleFloatingTools();
+                    },{old:fig('old'),now:fig('new',true)});
+                    const history=p.locator('.historicalPane .historyPageDiff'),old=history.locator('.historicalFigureImage.historyRemoved[data-subfigure="changed"]'),now=history.locator('.historicalFigureImage.historyAdded[data-subfigure="changed"]');
+                    assert.equal(await old.count(),1);assert.equal(await now.count(),1);
+                    const unchanged=history.locator('.historicalFigureImage[data-subfigure="unchanged"]');
+                    assert.equal(await unchanged.count(),1);assert.equal(await unchanged.evaluate(n=>!!n.closest('.historyAdded,.historyRemoved')),false);
+                    assert.equal(await history.locator('.historyAdded .historicalFigureImage[data-subfigure="inserted"]').count(),1);
+                    for(const theme of ['light','dark']){
+                        await p.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+                        for(const [loc,kind,opacity] of [[old,'removed','0.55'],[now,'added','1']]){
+                            const style=await loc.evaluate((n,kind)=>{const c=getComputedStyle(n),probe=document.createElement('div');probe.style.color=`var(--pe-${kind}-text)`;n.append(probe);const color=getComputedStyle(probe).color;probe.remove();return {border:c.borderLeftWidth,borderColor:c.borderLeftColor,color,bg:c.backgroundColor,padding:c.paddingTop,opacity:getComputedStyle(n.querySelector('img')).opacity}},kind);
+                            assert.equal(style.border,'3px');assert.equal(style.borderColor,style.color);assert.notEqual(style.bg,'rgba(0, 0, 0, 0)');assert.equal(style.padding,'4px');assert.equal(style.opacity,opacity);
+                        }
+                    }
+                    const layout=await history.locator('.historicalFigureDiffSlot').evaluate(n=>{const [a,b]=n.children,r=n.parentElement.getBoundingClientRect(),s=n.getBoundingClientRect(),u=n.parentElement.lastElementChild.getBoundingClientRect();return {stack:b.getBoundingClientRect().top>a.getBoundingClientRect().bottom,fit:s.left>=r.left-1&&u.right<=r.right+1&&s.right<=u.left+1}});
+                    assert.deepEqual(layout,{stack:true,fit:true});
+                    for(const [loc,version] of [[old,'old'],[now,'new']]){
+                        await loc.locator('img')[mobile?'tap':'click']();
+                        assert.equal(await loc.evaluate(n=>n.classList.contains('selectedHistoricalObject')&&getComputedStyle(n).outlineWidth==='2px'&&getComputedStyle(n).borderLeftWidth==='3px'),true);
+                        const copy=p.locator('#floatingTools [data-tool="\u590d\u5236"]');await p.waitForFunction(()=>document.querySelector('#floatingTools [data-tool="\u590d\u5236"]').getAttribute('aria-disabled')==='false');await copy[mobile?'tap':'click']();
+                        assert.match(await p.evaluate(()=>navigator.clipboard.readText()),new RegExp('demo\\.png\\?v='+version));
+                    }
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: historical figure image replacements, side-specific copy, unchanged/added rows, themes and mobile layout');return;
+        }
         if(process.argv.includes('--readonly-object-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);

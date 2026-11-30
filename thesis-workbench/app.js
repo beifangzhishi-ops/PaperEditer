@@ -787,10 +787,42 @@ function historyDiffInline(a,b,host){
     }
     host.append(next);return true;
 }
+// Preserve the row layout and keep each changed subfigure selectable in its
+// own old/new container. A replaced slot occupies the same column as before.
+function historyDiffFigureRows(a,b,host){
+    const next=b.cloneNode(false),before=[...a.children],after=[...b.children];
+    const identity=row=>JSON.stringify([...row.children].map(image=>image.dataset.subfigure));
+    const chunks=window.Diff?.diffArrays(before,after,{comparator:(x,y)=>identity(x)===identity(y),timeout:60})||[{removed:true,value:before},{added:true,value:after}];
+    let i=0,j=0;
+    const append=(row,kind)=>{const copy=row.cloneNode(true);copy.classList.add(kind);next.append(copy)};
+    for(let k=0;k<chunks.length;){
+        const c=chunks[k];
+        if(!c.added&&!c.removed){for(let n=0;n<c.count;n++)historyDiffDOM(before[i++],after[j++],next);k++;continue}
+        const old=[],now=[];
+        while(k<chunks.length&&(chunks[k].added||chunks[k].removed)){
+            const part=chunks[k++];for(const row of part.value)(part.removed?old:now).push(part.removed?before[i++]:after[j++]);
+        }
+        if(old.length===1&&now.length===1)historyDiffDOM(old[0],now[0],next);
+        else{for(const row of old)append(row,'historyRemoved');for(const row of now)append(row,'historyAdded')}
+    }
+    host.append(next);return true;
+}
 function historyDiffDOM(a,b,host){
     if(a.isEqualNode(b)){host.append(b.cloneNode(true));return false}
     if(a.nodeType===3&&b.nodeType===3)return historyDiffText(a.textContent,b.textContent,host);
-    if(a.nodeType===1&&b.nodeType===1&&a.tagName===b.tagName&&!a.matches('.historicalMath,.historicalRef,img,svg,pre')&&
+    if(a.nodeType===1&&b.nodeType===1){
+        if(a.matches('.figureImageRows')&&b.matches('.figureImageRows'))return historyDiffFigureRows(a,b,host);
+        if(a.matches('.historicalFigureImage')&&b.matches('.historicalFigureImage')){
+            const slot=el('div','historicalFigureDiffSlot');slot.style.width=b.style.width;
+            for(const [image,kind] of [[a,'historyRemoved'],[b,'historyAdded']]){
+                const copy=image.cloneNode(true);copy.style.width='100%';copy.classList.add(kind);slot.append(copy);
+            }
+            host.append(slot);return true;
+        }
+    }
+    const changedRowLayout=a.nodeType===1&&b.nodeType===1&&a.matches('.figureImageRow')&&b.matches('.figureImageRow')&&
+        [...a.children].map(n=>n.style.width).join('|')!==[...b.children].map(n=>n.style.width).join('|');
+    if(!changedRowLayout&&a.nodeType===1&&b.nodeType===1&&a.tagName===b.tagName&&!a.matches('.historicalMath,.historicalRef,img,svg,pre')&&
         a.getAttributeNames().every(k=>a.getAttribute(k)===b.getAttribute(k))&&a.attributes.length===b.attributes.length){
         if(a.matches('p,h1,h2,h3,h4,h5,h6')){if(historyDiffInline(a,b,host))return true}
         else if(a.childNodes.length===b.childNodes.length){
