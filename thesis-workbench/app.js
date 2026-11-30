@@ -941,6 +941,39 @@ function renderHistoryDiff(host,h){
     }
     sections(oldNodes,newNodes);
     if(oldNotes.length||newNotes.length){host.append(el('h3','historyDiffHeading','本页批注'));sections(oldNotes,newNotes,true)}
+    const pageSections=[...host.querySelectorAll(':scope > .historyDiffSection')].filter(s=>!s._viewportNote);
+    const locateInDiff=(note,nodes,removed)=>{
+        if(!note)return null;
+        const matchesSide=e=>!!e.closest('.historyRemoved')===removed;
+        for(const s of pageSections){
+            const marker=[...s.querySelectorAll('.historicalAnnotation')].find(e=>e.dataset.noteId===note.id&&matchesSide(e));
+            if(marker)return {target:marker};
+        }
+        for(const binding of objectNoteBindings(note)){
+            const owner=nodes.find(n=>n.id===binding.targetId||objectIds(n).includes(binding.targetId));
+            const s=pageSections.find(s=>s._viewportOwner===owner?.id);if(!s)continue;
+            if(owner.id===binding.targetId)return {target:s.querySelector('.historyDiffHeading')||s};
+            const part=[...s.querySelectorAll(':scope > .viewportDiffPart')].find(g=>{
+                const raw=removed?g.dataset.historyBefore:g.dataset.historyAfter;
+                return raw&&objectIds({body:raw}).includes(binding.targetId);
+            });
+            if(part)return {target:[...part.querySelectorAll('.historicalFigureImage,.historicalObject')].find(e=>e.dataset.subfigure===binding.targetId&&matchesSide(e))||[...part.querySelectorAll('.historicalObject')].find(matchesSide)||part};
+        }
+        const page=freeNotePlacements(note).find(p=>nodes.some(n=>n.id===p.pageId));
+        const s=pageSections.find(s=>s._viewportOwner===page?.pageId);
+        return s?{target:s.querySelector('.historyDiffHeading')||s,chapter:true}:null;
+    };
+    for(const [key,section] of noteSections){
+        const current=locateInDiff(newNotes.find(n=>n.id===key),newNodes,false);
+        const previous=locateInDiff(oldNotes.find(n=>n.id===key),oldNodes,true);
+        const destination=current||previous;
+        const liveNote=!h.comparison&&newNotes.find(n=>n.id===key);
+        if(current?.chapter&&liveNote){
+            const place=annotationLocations(liveNote).find(p=>p.kind==='free'&&newNodes.some(n=>n.id===p.owner));
+            if(place){section.prepend(btn('定位批注',()=>jumpAnnotation(key,place),'historyAnnotationJump annotationLocation'));continue}
+        }
+        if(destination)section.prepend(btn(destination.chapter?'定位所在章节':'定位批注',()=>highlightNetworkTarget(destination.target),'historyAnnotationJump annotationLocation'));
+    }
     // Connect the compact marker to the rendered diff of the same note,
     // including a note whose text changed while its placement stayed put.
     for(const marker of host.querySelectorAll('.historicalAnnotation')){
@@ -953,6 +986,7 @@ function renderHistoryDiff(host,h){
         const open=()=>{
             const d=showDialog('批注差异'),preview=el('div','historyPreview historyPageDiff');
             const copy=section.cloneNode(true);
+            copy.querySelector('.historyAnnotationJump')?.remove();
             for(const nested of copy.querySelectorAll('.historicalAnnotation')){nested.removeAttribute('role');nested.removeAttribute('tabindex');nested.title='批注';nested.setAttribute('aria-label','批注')}
             if(!modified)preview.append(el('p','small muted','批注内容无变化'));
             preview.append(copy);d.append(preview);refreshFloatingTools();
