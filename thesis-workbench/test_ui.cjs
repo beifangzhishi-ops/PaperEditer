@@ -995,16 +995,20 @@ async function run(){
                 const copy=p.locator('#floatingTools [data-tool="\u590d\u5236"]');
                 const checkCopy=async pattern=>{await p.waitForFunction(()=>document.querySelector('#floatingTools [data-tool="\u590d\u5236"]').getAttribute('aria-disabled')==='false');await p.evaluate(()=>navigator.clipboard.writeText('stale'));await copy.tap();await p.waitForFunction(async source=>new RegExp(source).test(await navigator.clipboard.readText()),pattern.source)};
                 const atoms=p.locator('.pane .inlineMathAtom');
-                await atoms.first().locator('math-field').tap();assert.equal(await atoms.first().evaluate(n=>n.classList.contains('selectedInlineObject')),true);await checkCopy(/x\^2/);
+                const firstField=atoms.first().locator('math-field');
+                await firstField.tap({position:{x:1,y:8}});assert.equal(await atoms.first().evaluate(n=>n.classList.contains('selectedInlineObject')),true);await checkCopy(/x\^2/);
+                const selectionStyle=async locator=>locator.evaluate(n=>{const s=getComputedStyle(n);return [s.outlineWidth,s.outlineStyle,s.outlineColor,s.outlineOffset]});
+                const inlineStyle=await selectionStyle(atoms.first());
                 assert.equal(await p.evaluate(()=>document.activeElement.tagName==='MATH-FIELD'||document.activeElement.isContentEditable),false);
                 await atoms.nth(1).locator('math-field').tap();assert.equal(await p.locator('.selectedInlineObject').count(),1);await checkCopy(/y\^3/);
                 await p.keyboard.press('Control+c');assert.match(await p.evaluate(()=>navigator.clipboard.readText()),/y\^3/);
-                await p.locator('.part-equation math-field').tap();assert.equal(await p.locator('.part-equation.selectedObject').count(),1);await checkCopy(/z\^4/);
+                await p.locator('.part-equation math-field').tap();assert.equal(await p.locator('.part-equation.selectedObject').count(),1);assert.deepEqual(inlineStyle,await selectionStyle(p.locator('.part-equation.selectedObject')));await checkCopy(/z\^4/);
                 await p.locator('.part-figure .resizeImage img').tap();assert.equal(await p.locator('.resizeImage.selectedImage').count(),1);await checkCopy(/:::subfigure/);
                 await p.locator('.part-table td .richText').first().tap();assert.equal(await p.locator('.part-table.selectedObject').count(),1);await checkCopy(/:::table/);
                 await p.keyboard.press('Delete');assert.equal(await p.evaluate(()=>find('demo-start').body),body);
                 await atoms.first().locator('math-field').tap();await p.locator('.part-text .richText').first().tap({position:{x:5,y:5}});assert.equal(await p.locator('.selectedInlineObject').count(),0);
-                await p.evaluate(()=>toggleEditMode());await atoms.first().locator('math-field').tap();assert.equal(await p.locator('.selectedInlineObject').count(),0);await p.waitForFunction(()=>document.activeElement.tagName==='MATH-FIELD');
+                await p.evaluate(()=>toggleEditMode());const before=await firstField.boundingBox();await firstField.tap({position:{x:1,y:8}});assert.equal(await p.locator('.selectedInlineObject').count(),0);await p.waitForFunction(()=>document.activeElement.tagName==='MATH-FIELD');
+                const after=await firstField.boundingBox();assert.equal(after.width,before.width);assert.equal(after.height,before.height);
                 assert.deepEqual(errors,[]);
             }finally{await context.close()}
             console.log('PASS: mobile tap selects inline formula, display formula, image and table; copy and editing isolation');return;
