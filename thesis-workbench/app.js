@@ -683,7 +683,7 @@ function historyMarkdown(raw,host){
         if(t.kind==='math'||t.kind==='display'){const span=el(t.kind==='display'?'div':'span','historicalMath');span.dataset.tex=t.value;math(span,t.value,t.kind==='display');marker.replaceWith(span)}
         else if(t.kind==='embed')marker.replaceWith(historicalAnnotation(t.value));
         else if(t.kind==='endembed'){const end=el('span','historicalAnnotationEnd');end.hidden=true;end.dataset.noteId=t.value;marker.replaceWith(end)}
-        else marker.replaceWith(el('span','historicalRef',t.kind==='cite'?'['+t.value+']':'〔'+t.value+'〕'));
+        else marker.replaceWith(el('span','historicalRef'+(t.kind==='cite'?' citationRef':''),t.kind==='cite'?'['+t.value+']':'〔'+t.value+'〕'));
     }
     for(const a of fragment.querySelectorAll('a'))a.removeAttribute('href');
     host.append(fragment)
@@ -1219,9 +1219,10 @@ function viewportTextLayout(root,measure=true){
         if(node.nodeType!==Node.ELEMENT_NODE||node.matches('.historyRemoved,[hidden],.objectNoteMarkers'))return;
         if(node.matches('.inlineMathAtom,.historicalMath,.visualRef,.historicalRef,math-field,img,br')){
             const start=text.length;text+=node.tagName==='BR'?'\n':'\ufffc';
-            const rectAt=(_i,fragment=0)=>{const rects=node.getClientRects();return rects[Math.min(fragment,rects.length-1)]||node.getBoundingClientRect()};
+            const rects=()=>{if(node.matches('.citationRef')){range.selectNodeContents(node);return range.getClientRects()}return node.getClientRects()};
+            const rectAt=(_i,fragment=0)=>{const boxes=rects();return boxes[Math.min(fragment,boxes.length-1)]||node.getBoundingClientRect()};
             runs.push({start,end:text.length,rectAt});
-            if(measure)[...node.getClientRects()].forEach((rect,i)=>pushLine(start,rect,i));return
+            if(measure)[...rects()].forEach((rect,i)=>pushLine(start,rect,i));return
         }
         for(const child of node.childNodes)walk(child)
     }
@@ -2516,7 +2517,7 @@ function math(e,tex,display=false){
     catch(err){e.textContent=tex;e.title=err.message}
 }
 function refSpan(kind,id){
-    if(kind==='cite'){const s=el('span','muted','['+id.replaceAll(',',', ')+']');s.title='参考文献键：'+id;return s}
+    if(kind==='cite'){const s=el('span','muted citationRef','['+id.replaceAll(',',', ')+']');s.title='参考文献键：'+id;return s}
     const note=db.blocks.find(n=>n.id===id);if(note)return el('span','muted',blockLabel(note.body));
     const t=resolve(id);
     if(!t)return el('span','badref','〔未解析：'+id+'〕');

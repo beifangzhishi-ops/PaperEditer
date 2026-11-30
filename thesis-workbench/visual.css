@@ -316,3 +316,6 @@ body.fullscreenHeaderHidden header{display:none}
 .historicalAnnotationEnd{display:none!important}
 ::highlight(paper-history-annotation){text-decoration:underline;text-decoration-color:var(--pe-note-line,#d5a536);text-decoration-thickness:2px}
 .historicalRangeObject{box-shadow:inset 0 -2px var(--pe-note-line,#d5a536)}
+
+/* A citation is independent of the preceding word, even without a space. */
+.citationRef{display:inline-block;max-width:100%;overflow-wrap:anywhere;vertical-align:baseline}

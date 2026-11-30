@@ -361,6 +361,7 @@ document.addEventListener('click',e=>{
 });
 function visualRef(kind,id){
     const chip=el('span','visualRef');chip.contentEditable='false';chip.dataset.token='[['+kind+':'+id+']]';
+    if(kind==='cite')chip.classList.add('citationRef');
     if(kind==='endembed'){chip.className='annotationEnd';chip.hidden=true;return chip}
     if(kind==='embed'){const n=find(id);chip.textContent='※';chip.classList.add('inlineAnnotation');chip.setAttribute('aria-label','批注');chip.title='批注不存在';if(n)setupNoteLabel(chip,id,e=>{const current=find(id);if(current)openAnnotationNote(current,chip,e)},()=>{
         const area=chip.closest('.richText');if(!area)return;
@@ -507,7 +508,10 @@ function proseLineRects(area){
     });
     for(let n=walker.nextNode();n;n=walker.nextNode()){
         if(n.nodeType===Node.TEXT_NODE){if(!n.length)continue;const r=document.createRange();r.selectNodeContents(n);for(const box of r.getClientRects())add(box)}
-        else if(!n.parentElement?.closest('[contenteditable=false],math-field'))add(n.getBoundingClientRect())
+        else if(!n.parentElement?.closest('[contenteditable=false],math-field')){
+            if(n.matches('.citationRef')){const r=document.createRange();r.selectNodeContents(n);for(const box of r.getClientRects())add(box)}
+            else add(n.getBoundingClientRect())
+        }
     }
     return rects;
 }

@@ -1018,6 +1018,33 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--citation-wrap-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    const result=await p.evaluate(()=>{
+                        const prefix='ABCDEFGHIJKLM Liu and Bankoff',key='Liu1993Structure',raw=prefix+'[[cite:'+key+']] tail';
+                        const probe=el('div','historyPreview');probe.style.cssText='position:absolute;left:0;top:0;width:700px;font:16px/1.9 Arial;visibility:hidden';document.body.append(probe);
+                        const live=visualRich(raw,()=>{}),history=el('div');probe.append(live,history);historyMarkdown(raw,history);
+                        const rows=[live,history].map(host=>{
+                            const para=host.querySelector('p'),ref=para.querySelector('.citationRef'),r=document.createRange();
+                            r.selectNodeContents(para.firstChild);const width=r.getBoundingClientRect().width+10;
+                            host.style.width=width+'px';
+                            r.setStart(para.firstChild,prefix.indexOf('Bankoff'));r.setEnd(para.firstChild,prefix.length);
+                            const author=r.getBoundingClientRect();r.setStart(para.firstChild,0);r.setEnd(para.firstChild,1);const first=r.getBoundingClientRect();
+                            return {authorOnFirst:Math.abs(author.y-first.y)<1,referenceOnNext:ref.getBoundingClientRect().top>author.top+10,refText:ref.textContent};
+                        });
+                        const long=visualRich('[[cite:'+'VeryLongCitationKey'.repeat(8)+']]',()=>{});long.contentEditable='true';long.style.width='120px';probe.append(long);
+                        const atom=long.querySelector('.citationRef'),r=document.createRange();r.selectNodeContents(atom);const fragments=r.getClientRects().length;
+                        const layoutRows=viewportTextLayout(long).rows.length,caretRows=proseLineRects(long).length,serialized=richMarkdown(live).trim();
+                        probe.remove();return {rows,fragments,layoutRows,caretRows,serialized,raw};
+                    });
+                    for(const row of result.rows){assert(row.authorOnFirst&&row.referenceOnNext,JSON.stringify(result));assert.equal(row.refText,'[Liu1993Structure]')}
+                    assert(result.fragments>1);assert.equal(result.layoutRows,result.fragments);assert.equal(result.caretRows,result.fragments);assert.equal(result.serialized,result.raw);assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: citation wrapping independent of author, historical rendering, long citations and unchanged serialization on desktop/mobile');return;
+        }
         if(process.argv.includes('--menu-size-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
