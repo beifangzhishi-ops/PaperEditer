@@ -79,6 +79,8 @@ jobs:
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --view-mode-only
       - name: Compact mobile header regression tests
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --mobile-status-only
+      - name: Context menu size and zoom
+        run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --menu-size-only
   windows-cli:
     runs-on: windows-latest
     timeout-minutes: 15

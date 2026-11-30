@@ -1603,10 +1603,22 @@ async function copy(s){await writeEditorClipboard(s);showToast('已复制，可�
 function menuAt(e,items,anchor=null){
     items=modeMenuItems(items,e.target||toolbarContext()?.event.target);
     const m=$('menu');(dialog.open?dialog:document.body).append(m);m.replaceChildren();for(const [s,fn,disabled] of items){const b=btn(s,()=>{m.hidden=true;fn()});b.disabled=!!disabled;m.append(b)}m.hidden=!items.length;if(!items.length)return;
-    m._toolbarAnchor=anchor;m.style.transform='';m.style.transformOrigin='top left';m.style.width='';m.style.maxWidth='';
+    m._toolbarAnchor=anchor;
     if(anchor){positionToolbarMore();return}
+    const {w,h,ox,oy,scale,pad}=menuViewport(m);
+    m.style.maxHeight=Math.max(0,h/scale-8)+'px';
+    const x=e.clientX??15,y=e.clientY??70;
+    m.style.left=Math.max(ox+pad,Math.min(x,ox+w-m.offsetWidth*scale-pad))+'px';
+    m.style.top=Math.max(oy+pad,Math.min(y,oy+h-m.offsetHeight*scale-pad))+'px';
+}
+function menuViewport(m){
     const v=window.visualViewport,w=v?.width||innerWidth,h=v?.height||innerHeight,ox=v?.offsetLeft||0,oy=v?.offsetTop||0;
-    m.style.maxHeight=Math.max(60,h-8)+'px';const x=e.clientX??15,y=e.clientY??70;m.style.left=Math.max(ox+4,Math.min(x,ox+w-m.offsetWidth-5))+'px';m.style.top=Math.max(oy+4,Math.min(y,oy+h-m.offsetHeight-5))+'px';
+    const scale=matchMedia('(pointer: coarse), (max-width: 760px)').matches?1/(v?.scale||1):1;
+    const available=Math.max(0,w/scale-8);
+    m.style.transform=scale===1?'':`scale(${scale})`;
+    m.style.minWidth=Math.min(200,available)+'px';
+    m.style.maxWidth=available+'px';
+    return {w,h,ox,oy,scale,pad:4*scale}
 }
 let localClipboard=null, localClipboardPreferred=false, touchMenuAt=0,lastTouchPointerAt=0;
 function touchContextEvent(e){return e.pointerType==='touch'||e.sourceCapabilities?.firesTouchEvents||Date.now()-lastTouchPointerAt<1800}
@@ -1972,11 +1984,8 @@ function toolbarMore(){
 function positionToolbarMore(){
     const m=$('menu'),anchor=m._toolbarAnchor;if(m.hidden||!anchor)return;
     if(!anchor.getClientRects().length){m.hidden=true;return}
-    const v=window.visualViewport,w=v?.width||innerWidth,h=v?.height||innerHeight,ox=v?.offsetLeft||0,oy=v?.offsetTop||0;
-    const scale=matchMedia('(pointer: coarse), (max-width: 760px)').matches?1/(v?.scale||1):1;
-    const r=anchor.getBoundingClientRect(),pad=4*scale,gap=6*scale;
-    m.style.transform=scale===1?'':`scale(${scale})`;
-    m.style.width='max-content';m.style.maxWidth=Math.max(0,w/scale-8)+'px';
+    const {w,h,ox,oy,scale,pad}=menuViewport(m);
+    const r=anchor.getBoundingClientRect(),gap=6*scale;
     m.style.maxHeight=Math.max(0,Math.max(r.top-oy,oy+h-r.bottom)/scale-10)+'px';
     const mw=m.offsetWidth*scale,mh=m.offsetHeight*scale,above=r.top-mh-gap;
     m.style.left=Math.max(ox+pad,Math.min(r.right-mw,ox+w-mw-pad))+'px';

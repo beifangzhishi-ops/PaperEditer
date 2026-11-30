@@ -1004,6 +1004,39 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--menu-size-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                const cdp=await context.newCDPSession(p);
+                const minHeight=mobile?48:40;
+                for(const zoom of mobile?[1,2,5]:[1]){
+                    await cdp.send('Emulation.setPageScaleFactor',{pageScaleFactor:zoom});
+                    await p.waitForFunction(s=>Math.abs(visualViewport.scale-s)<.01,zoom);
+                    await p.evaluate(()=>{
+                        const v=visualViewport;
+                        menuAt({clientX:v.offsetLeft+v.width-1,clientY:v.offsetTop+v.height-1},
+                            Array.from({length:25},(_,i)=>['复制',()=>{window.menuPicked=i}]));
+                    });
+                    const result=await p.evaluate(()=>{
+                        const m=document.querySelector('#menu'),v=visualViewport,r=m.getBoundingClientRect(),
+                            a=m.children[0].getBoundingClientRect(),b=m.children[1].getBoundingClientRect(),s=v.scale;
+                        return {width:r.width*s,height:a.height*s,gap:(b.top-a.bottom)*s,
+                            font:parseFloat(getComputedStyle(m.children[0]).fontSize),
+                            bounded:r.left>=v.offsetLeft-1&&r.top>=v.offsetTop-1&&r.right<=v.offsetLeft+v.width+1&&r.bottom<=v.offsetTop+v.height+1,
+                            scrollable:m.scrollHeight>m.clientHeight};
+                    });
+                    assert(result.width>=199&&result.height>=minHeight-.5&&result.gap>=2.5&&result.font>=15&&result.bounded&&result.scrollable,JSON.stringify({mobile,zoom,result}));
+                    if(zoom===1){
+                        const last=p.locator('#menu button').last();
+                        await last.scrollIntoViewIfNeeded();
+                        await (mobile?last.tap():last.click());
+                        assert.equal(await p.evaluate(()=>window.menuPicked),24);
+                    }
+                }
+                assert.deepEqual(errors,[]);await context.close();
+            }
+            console.log('PASS: spacious desktop/mobile menu, long-menu scrolling and edge bounds at 1x/2x/5x');return
+        }
         if(process.argv.includes('--annotation-nav-double-click-only')){await checkAnnotationNavDoubleClick(browser);console.log('PASS: native annotation navigation double-click, text/object/free/unplaced notes and menu isolation');return}
         if(process.argv.includes('--note-references-only')){
             for(const mobile of [false,true]){
