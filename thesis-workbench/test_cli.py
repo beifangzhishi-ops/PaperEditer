@@ -96,6 +96,17 @@ class CLITests(unittest.TestCase):
             self.run_cli('export-download',result['id'],'--output','copy.zip',explicit=False)
             self.assertEqual((self.cwd/'copy.zip').read_bytes(),b'example export')
             self.run_cli('export-status',offline=True,success=False)
+            provider.write_text('import time\ntime.sleep(60)\n',encoding='utf-8')
+            job=self.run_cli('export','pdf');ident=job['id']
+            self.assertIn(self.run_cli('export-cancel',ident)['state'],('cancelling','cancelled'))
+            import time
+            deadline=time.monotonic()+10
+            while time.monotonic()<deadline:
+                current=self.run_cli('export-status',ident)
+                if current['state']=='cancelled':break
+                time.sleep(.1)
+            self.assertEqual(current['state'],'cancelled')
+            self.run_cli('export-download',ident,success=False)
 
     def test_background_delivery_and_register(self):
         target=self.root/'delivery.json'

@@ -215,6 +215,7 @@ body.fullscreenHeaderHidden header{display:none}
 .exportJobTitle{display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:600}
 .exportJobTitle .small{font-weight:400}
 .exportJob progress{display:block;width:100%;height:8px;margin:8px 0 4px;accent-color:var(--pe-accent,#3977b5)}
+.exportCancel{margin-top:5px;color:var(--pe-danger,#a83232);font-size:13px}
 .exportDownload{display:inline-block;color:var(--pe-link,#245481);font-size:14px;margin:3px 0}
 @media(max-width:760px){#exportButton{font-size:12px;padding-inline:5px;min-width:0}}
 @media(max-width:760px){

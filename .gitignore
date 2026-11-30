@@ -26,6 +26,7 @@
 !/thesis-workbench/visual.css
 !/thesis-workbench/server.py
 !/thesis-workbench/export_jobs.py
+!/thesis-workbench/export_process.py
 !/thesis-workbench/start.pyw
 !/thesis-workbench/import_thesis.py
 !/thesis-workbench/package.json

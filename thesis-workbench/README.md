@@ -27,10 +27,13 @@ paperedit export pdf
 paperedit export latex --wait --output ./thesis.zip
 paperedit export-status
 paperedit export-status JOB_ID
+paperedit export-cancel JOB_ID
 paperedit export-download JOB_ID --output ./thesis.pdf
 ~~~
 
 默认提交任务后立即返回 JSON；`--wait` 持续查询并将阶段进度写入 stderr，`--output` 隐含等待并下载。下载不覆盖已有文件。需要运行服务，不能使用离线模式导出。
+
+网页进度条下方的「取消导出」和 CLI 的 `export-cancel` 共同终止后台提供器及其子编译进程。取消完成后网页恢复导出前的状态，原有成功导出的文件仍可直接下载；CLI 可查询已取消的任务记录。下载使用稳定的原生链接和流式响应，支持字节范围续传。
 
 快捷键设置由服务端保存在本地配置 用户数据目录的 `settings.json`，同一服务的所有设备和文档共享，不进入论文文件或 Git。已打开的网页会自动同步，旧浏览器的自定义配置仅在服务端尚无配置时迁移一次；同时修改时拒绝过期配置，重新打开设置后即可编辑。
 

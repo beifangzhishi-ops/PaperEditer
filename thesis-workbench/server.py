@@ -9,7 +9,6 @@ from local_runtime import user_dir, service_settings, validate_port_settings, bi
 import secrets, hmac
 from document import file_lock
 import export_jobs
-import shutil
 ROOT=Path(__file__).resolve().parent
 DEFAULT_WORKSPACE_DIR=user_dir()/'workspaces'
 DATA=Path(os.environ.get('PAPEREDITER_DATA_DIR',str(user_dir()/'data'))).expanduser().resolve()
@@ -343,13 +342,36 @@ class Handler(BaseHTTPRequestHandler):
     def export_download(self,result):
         if not result:return self.respond(404,{'error':'Export file unavailable'})
         path,name=result
-        self.send_response(200)
-        self.send_header('Content-Type','application/pdf' if path.suffix=='.pdf' else 'application/zip')
-        self.send_header('Content-Length',str(path.stat().st_size))
-        self.send_header('Content-Disposition',f'attachment; filename="{name}"')
-        self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff')
-        self.send_header('Connection','close');self.close_connection=True;self.end_headers()
-        with path.open('rb') as f:shutil.copyfileobj(f,self.wfile,1024*1024)
+        with path.open('rb') as f:
+            size=os.fstat(f.fileno()).st_size
+            start,end=0,size-1
+            requested=self.headers.get('Range') if self.command in ('GET','HEAD') else None
+            # Immutable job results support native browser resume and partial reads.
+            if requested:
+                m=re.fullmatch(r'bytes=(\d{0,20})-(\d{0,20})',requested)
+                valid=bool(m and (m[1] or m[2]))
+                if valid:
+                    if m[1]:start=int(m[1]);end=min(size-1,int(m[2])) if m[2] else size-1
+                    else:start=max(0,size-int(m[2]));end=size-1
+                    valid=0<=start<=end<size
+                if not valid:
+                    self.send_response(416);self.send_header('Content-Range',f'bytes */{size}');self.send_header('Content-Length','0');self.send_header('Cache-Control','no-store');self.send_header('Connection','close');self.close_connection=True;self.end_headers();return
+            length=end-start+1
+            self.send_response(206 if requested else 200)
+            self.send_header('Content-Type','application/pdf' if path.suffix=='.pdf' else 'application/zip')
+            self.send_header('Content-Length',str(length))
+            self.send_header('Content-Disposition',f'attachment; filename="{name}"')
+            self.send_header('Accept-Ranges','bytes')
+            if requested:self.send_header('Content-Range',f'bytes {start}-{end}/{size}')
+            self.send_header('Cache-Control','private, no-store, no-transform');self.send_header('X-Content-Type-Options','nosniff')
+            self.send_header('X-Accel-Buffering','no')
+            self.send_header('Connection','close');self.close_connection=True;self.end_headers();self.wfile.flush()
+            if self.command=='HEAD':return
+            f.seek(start)
+            while length:
+                chunk=f.read(min(length,1024*1024))
+                if not chunk:break
+                self.wfile.write(chunk);length-=len(chunk)
     def events(self):
         self.send_response(200)
         self.send_header('Content-Type','text/event-stream; charset=utf-8')
@@ -457,6 +479,10 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):pass
         except TimeoutError as e:self.respond(503,{'error':str(e)})
         except Exception as e: traceback.print_exc();self.respond(500,{'error':str(e)})
+    def do_HEAD(self):
+        if urlparse(self.path).path.startswith('/api/exports/download/'):
+            return self.do_GET()
+        self.send_response(405);self.send_header('Content-Length','0');self.end_headers()
     def upload_image(self,data,staged=False):
         if len(data)>20*1024*1024:raise ValueError('Image too large')
         import io
@@ -518,6 +544,12 @@ class Handler(BaseHTTPRequestHandler):
             if ct!='application/json':return self.respond(415,{'error':'JSON required'})
             if not 0<n<=32*1024*1024:return self.respond(413,{'error':'Invalid request size'})
             payload=json.loads(self.rfile.read(n))
+            if self.path=='/api/exports/cancel':
+                with LOCK:
+                    info=workspace_info()
+                    if self.headers.get('X-PaperEditer-Workspace')!=info['id']:return self.respond(409,{'error':'工作区已切换'})
+                    job=export_jobs.cancel(payload.get('job'),info['id'])
+                return self.respond(200,job) if job else self.respond(404,{'error':'Export job not found'})
             if self.path=='/api/exports':
                 with LOCK:
                     info=workspace_info()
@@ -580,6 +612,9 @@ class Handler(BaseHTTPRequestHandler):
                     if action=='export-list':return self.respond(200,export_jobs.listing(doc.id,str(doc.filename)))
                     if action=='export-status':
                         job=export_jobs.status(payload.get('job'),doc.id)
+                        return self.respond(200,job) if job else self.respond(404,{'error':'Export job not found'})
+                    if action=='export-cancel':
+                        job=export_jobs.cancel(payload.get('job'),doc.id)
                         return self.respond(200,job) if job else self.respond(404,{'error':'Export job not found'})
                     if action=='export-start':
                         with doc.transaction() as saved:

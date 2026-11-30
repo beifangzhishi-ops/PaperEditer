@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 
 from local_runtime import user_dir, write_json
 from document import path_key
+from export_process import ProcessTree
 
 LOCK=threading.RLock()
 JOBS={}
@@ -41,7 +42,7 @@ def saved_job(ident):
     directory=user_dir()/'exports'/ident
     try:
         job=json.loads((directory/'job.json').read_text(encoding='utf-8'))
-        if job['id']!=ident or job['format'] not in ('pdf','latex') or job['state'] not in ('complete','failed'):return None
+        if job['id']!=ident or job['format'] not in ('pdf','latex') or job['state'] not in ('complete','failed','cancelled'):return None
         job=public(job)
         job['result']=directory/('result.pdf' if job['format']=='pdf' else 'result.zip')
         if job['state']=='complete' and not job['result'].is_file():return None
@@ -61,14 +62,20 @@ def listing(workspace,document):
                 job=saved_job(ident)
                 if job:jobs[ident]=job
         rows=[public(j) for j in jobs.values() if j['workspace']==workspace]
-    return {'enabled':enabled,'jobs':sorted(rows,key=lambda j:j['created'],reverse=True)[:12]}
+    rows.sort(key=lambda j:j['created'],reverse=True)
+    recent=rows[:12]
+    # Cancellation/failure history must never displace the last usable export.
+    for kind in ('pdf','latex'):
+        latest=next((j for j in rows if j['format']==kind and j['state']=='complete'),None)
+        if latest and latest not in recent:recent.append(latest)
+    return {'enabled':enabled,'jobs':recent}
 
 def start(workspace,document,snapshot,kind):
     if kind not in ('pdf','latex'):raise ValueError('Invalid export format')
     command=provider_for(document)
     if not command:raise ValueError('No export provider is configured for this document')
     with LOCK:
-        if sum(j['state']=='running' for j in JOBS.values())>=MAX_RUNNING:
+        if sum(j['state'] in ('running','cancelling') for j in JOBS.values())>=MAX_RUNNING:
             raise ValueError('An export is already running')
         ident=uuid.uuid4().hex
         directory=user_dir()/'exports'/ident
@@ -90,15 +97,17 @@ def start(workspace,document,snapshot,kind):
 
 def run(job,command,snap):
     final={'state':'complete','progress':100,'stage':'complete'}
+    tree=None
     try:
-        kwargs={}
-        if os.name=='nt':
-            kwargs['creationflags']=subprocess.CREATE_NO_WINDOW|subprocess.BELOW_NORMAL_PRIORITY_CLASS
         env=os.environ.copy()
         env['PYTHONIOENCODING']='utf-8'
-        with subprocess.Popen(command+['--snapshot',str(snap),'--format',job['format'],'--result',str(job['result'])],
-                              cwd=str(Path(command[1]).parent),env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-                              text=True,encoding='utf-8',errors='replace',bufsize=1,**kwargs) as proc:
+        with LOCK:
+            if job['state']=='cancelling':return
+            tree=ProcessTree(command+['--snapshot',str(snap),'--format',job['format'],'--result',str(job['result'])],
+                             cwd=str(Path(command[1]).parent),env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                             text=True,encoding='utf-8',errors='replace',bufsize=1)
+            job['tree']=tree
+        with tree.proc as proc:
             # Log stage output locally; a browser refresh does not affect the process.
             with (snap.parent/'provider.log').open('w',encoding='utf-8') as log:
                 for line in proc.stdout:
@@ -107,6 +116,7 @@ def run(job,command,snap):
                     except (ValueError,TypeError):continue
                     if not isinstance(event,dict):continue
                     with LOCK:
+                        if job['state']=='cancelling':continue
                         n=event.get('progress')
                         if type(n) in (int,float):job['progress']=max(job['progress'],min(99,max(0,int(n))))
                         if isinstance(event.get('stage'),str):job['stage']=event['stage'][:80]
@@ -118,10 +128,17 @@ def run(job,command,snap):
     except Exception as e:
         final={'state':'failed','stage':'failed','error':str(e)[:2000]}
     finally:
-        # No saved manuscript snapshot is needed once the provider has exited.
-        try:snap.unlink(missing_ok=True)
-        except OSError:pass
         with LOCK:
+            if tree:tree.close()
+            job.pop('tree',None)
+            if job['state']=='cancelling':
+                final={'state':'cancelled','stage':'cancelled','error':''}
+                # Only discard partial results belonging to this cancelled job.
+                for p in (job['result'],job['result'].with_suffix(job['result'].suffix+'.part')):
+                    try:p.unlink(missing_ok=True)
+                    except OSError:pass
+            try:snap.unlink(missing_ok=True)
+            except OSError:pass
             job.update(final)
             try:write_json(snap.parent/'job.json',public(job))
             except OSError as e:print('Export metadata:',e,flush=True)
@@ -139,4 +156,14 @@ def status(ident,workspace):
     with LOCK:
         j=known_job(ident)
         return public(j) if j and j['workspace']==workspace else None
+
+def cancel(ident,workspace):
+    if not isinstance(ident,str) or not re.fullmatch(r'[a-f0-9]{32}',ident):return None
+    with LOCK:
+        j=known_job(ident)
+        if not j or j['workspace']!=workspace:return None
+        if j['state']=='running':
+            if j.get('tree'):j['tree'].terminate()
+            j.update(state='cancelling',stage='cancelling')
+        return public(j)
 

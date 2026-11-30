@@ -7,7 +7,7 @@ const {execFileSync}=require('node:child_process');
 const data=JSON.parse(execFileSync('python',['-c',
     "import server,json,base64;from workspace import Package;server.PACKAGE=Package('example.json');s=server.state();s.update(workspace={'id':'test','name':'example.json'},originalLabels={},importReport={});print(json.dumps({'state':s,'image':base64.b64encode(server.PACKAGE.read('assets/demo.png')).decode()}))"
 ],{cwd:__dirname,encoding:'utf8'}));
-const origin='http://127.0.0.1:18761';
+let origin='http://127.0.0.1:18761';
 async function fixture(browser,mobile=false,shared=null,legacy=null){
     const context=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1280,height:900},hasTouch:mobile,isMobile:mobile,permissions:['clipboard-read','clipboard-write']});
     const p=await context.newPage(),errors=[];
@@ -20,13 +20,18 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
     p.on('dialog',d=>{if(d.type()!=='beforeunload'&&!(shared?.allowRestore&&d.message().startsWith('恢复此')))errors.push('Unexpected dialog: '+d.message());d.accept()});
     await p.route(origin+'/**',async r=>{
         const u=new URL(r.request().url()),name=u.pathname;
+        if(name==='/api/exports/download/previous-pdf'&&shared?.exportTest)return r.continue();
+        if(name==='/api/exports/cancel'&&shared?.exportTest){
+            const job=shared.exportJobs.find(j=>j.id===r.request().postDataJSON().job);
+            job.state='cancelled';job.stage='cancelled';return r.fulfill({json:job});
+        }
         if(name==='/api/exports'){
             if(!shared?.exportTest)return r.fulfill({json:{enabled:false,jobs:[]}});
             if(r.request().method()==='GET')return r.fulfill({json:{enabled:true,jobs:shared.exportJobs||[]}});
             const payload=r.request().postDataJSON();
             assert.equal(payload.revision,currentState().revision);
-            const job={id:'test-job',workspace:currentState().workspace.id,revision:payload.revision,format:payload.format,state:'running',progress:20,stage:'converting',created:new Date().toISOString(),filename:'test.zip',warnings:[]};
-            shared.exportJobs=[job];return r.fulfill({status:202,json:job});
+            const job={id:'test-job-'+(shared.exportJobs.length+1),workspace:currentState().workspace.id,revision:payload.revision,format:payload.format,state:'running',progress:20,stage:'converting',created:new Date().toISOString(),filename:'test.zip',warnings:[]};
+            shared.exportJobs=[job,...shared.exportJobs];return r.fulfill({status:202,json:job});
         }
         if(name==='/api/shortcuts'){
             const current=shortcutStore.shortcuts||{revision:null,shortcuts:null};
@@ -991,16 +996,42 @@ async function run(){
             console.log('PASS: annotation reference styling, popup draft commit, object and section navigation, paste, desktop/mobile');return
         }
         if(process.argv.includes('--exports-only')){
+            const pdfBytes=Buffer.from('%PDF-1.4\n%%EOF\n');
+            const downloadServer=require('node:http').createServer((req,res)=>{
+                if(!req.url.startsWith('/api/exports/download/previous-pdf?')){res.writeHead(404);res.end();return}
+                res.writeHead(200,{'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="previous.pdf"','Content-Length':pdfBytes.length});res.end(pdfBytes);
+            });
+            await new Promise(resolve=>downloadServer.listen(0,'127.0.0.1',resolve));
+            origin='http://127.0.0.1:'+downloadServer.address().port;
+            try{
             for(const mobile of [false,true]){
                 const shared={workspace:{...data.state.workspace,history:true},state:structuredClone(data.state),reading:{},recent:[],exportTest:true,exportJobs:[]};
+                shared.exportJobs.push({id:'previous-pdf',workspace:shared.workspace.id,revision:'previous-revision',format:'pdf',state:'complete',progress:100,stage:'complete',created:'2026-01-01T00:00:00Z',filename:'previous.pdf',warnings:[]});
                 const {p,context,errors}=await fixture(browser,mobile,shared);
                 try{
                     await p.locator('#exportButton').waitFor({state:'visible'});
                     await p.locator('#exportButton').click();
                     assert.deepEqual(await p.locator('#exportPanel .exportOptions button').allTextContents(),['导出为 PDF','导出为 LaTeX 包']);
+                    const previousPdf=p.getByRole('link',{name:'下载 PDF',exact:true});
+                    await previousPdf.waitFor();
+                    await previousPdf.evaluate(a=>{window.previousExportLink=a});
                     await p.getByRole('button',{name:'导出为 LaTeX 包',exact:true}).click();
                     await p.locator('#exportPanel progress').waitFor();
                     assert.equal(await p.locator('#exportPanel progress').getAttribute('value'),'20');
+                    await p.getByRole('button',{name:'取消导出',exact:true}).click();
+                    await p.waitForFunction(()=>!document.querySelector('#exportPanel progress')&&document.querySelector('#exportButton').textContent==='导出');
+                    assert.equal(await p.locator('#exportPanel progress').count(),0);
+                    assert.equal(await p.locator('#exportPanel .exportJobTitle').filter({hasText:'已取消'}).count(),0);
+                    assert(await previousPdf.evaluate(a=>a===window.previousExportLink));
+                    const download=p.waitForEvent('download',{timeout:5000});
+                    await p.evaluate(()=>{touchMenuAt=Date.now()});
+                    await previousPdf.click();
+                    const downloaded=await download;
+                    assert.equal(downloaded.suggestedFilename(),'previous.pdf');
+                    assert.equal(await downloaded.failure(),null);
+                    assert.deepEqual(fs.readFileSync(await downloaded.path()),pdfBytes);
+                    await p.getByRole('button',{name:'导出为 LaTeX 包',exact:true}).click();
+                    await p.locator('#exportPanel progress').waitFor();
                     await p.locator('#exportButton').click();
                     assert.equal(await p.locator('#exportPanel').isVisible(),false);
                     await p.evaluate(()=>{if(!editingEnabled)toggleEditMode();find('demo-start').body+='\n\nLater edit';change();});
@@ -1013,6 +1044,7 @@ async function run(){
                     await p.reload();await p.locator('#exportButton').waitFor({state:'visible'});await p.locator('#exportButton').click();await p.getByRole('link',{name:'下载 LaTeX 压缩包'}).waitFor();
                 }finally{await context.close()}
             }
+            }finally{downloadServer.closeAllConnections();await new Promise(resolve=>downloadServer.close(resolve))}
             console.log('PASS: background export menu, progress, editing, download and refresh (desktop/mobile)');return;
         }
         if(process.argv.includes('--blank-lines-only')){

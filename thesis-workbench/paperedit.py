@@ -223,6 +223,8 @@ def main():
     p.add_argument("--output", help="Download completed result to this new file or existing directory (implies --wait)")
     p = sub.add_parser("export-status", help="List export jobs or query one job")
     p.add_argument("job", nargs="?")
+    p = sub.add_parser("export-cancel", help="Cancel a running export and its compiler processes")
+    p.add_argument("job")
     p = sub.add_parser("export-download", help="Download a completed export job")
     p.add_argument("job")
     p.add_argument("--output", help="New output file or existing directory (default: current directory)")
@@ -276,14 +278,16 @@ def main():
                 if current != previous:
                     print(f"{job['id']} {current[0]}% {current[1]}", file=sys.stderr, flush=True)
                     previous = current
-                if job["state"] != "running":break
+                if job["state"] not in ("running", "cancelling"):break
                 time.sleep(1.2)
                 job = c.export_request("export-status", job=job["id"])
-            if job["state"] != "complete":raise RuntimeError(job.get("error") or "Export failed")
+            if job["state"] != "complete":raise RuntimeError(job.get("error") or ("Export cancelled" if job["state"]=="cancelled" else "Export failed"))
             if args.output:job = c.export_download(job["id"], args.output)
         emit(job)
     elif cmd == "export-status":
         emit(c.export_request("export-status", job=args.job) if args.job else c.export_request("export-list"))
+    elif cmd == "export-cancel":
+        emit(c.export_request("export-cancel", job=args.job))
     elif cmd == "export-download":
         emit(c.export_download(args.job, args.output))
     elif cmd == "status":
