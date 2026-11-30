@@ -20,6 +20,14 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
     p.on('dialog',d=>{if(d.type()!=='beforeunload'&&!(shared?.allowRestore&&d.message().startsWith('恢复此')))errors.push('Unexpected dialog: '+d.message());d.accept()});
     await p.route(origin+'/**',async r=>{
         const u=new URL(r.request().url()),name=u.pathname;
+        if(name==='/api/exports'){
+            if(!shared?.exportTest)return r.fulfill({json:{enabled:false,jobs:[]}});
+            if(r.request().method()==='GET')return r.fulfill({json:{enabled:true,jobs:shared.exportJobs||[]}});
+            const payload=r.request().postDataJSON();
+            assert.equal(payload.revision,currentState().revision);
+            const job={id:'test-job',workspace:currentState().workspace.id,revision:payload.revision,format:payload.format,state:'running',progress:20,stage:'converting',created:new Date().toISOString(),filename:'test.zip',warnings:[]};
+            shared.exportJobs=[job];return r.fulfill({status:202,json:job});
+        }
         if(name==='/api/shortcuts'){
             const current=shortcutStore.shortcuts||{revision:null,shortcuts:null};
             if(r.request().method()==='GET')return r.fulfill({json:current});
@@ -941,6 +949,31 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--exports-only')){
+            for(const mobile of [false,true]){
+                const shared={workspace:{...data.state.workspace,history:true},state:structuredClone(data.state),reading:{},recent:[],exportTest:true,exportJobs:[]};
+                const {p,context,errors}=await fixture(browser,mobile,shared);
+                try{
+                    await p.locator('#exportButton').waitFor({state:'visible'});
+                    await p.locator('#exportButton').click();
+                    assert.deepEqual(await p.locator('#exportPanel .exportOptions button').allTextContents(),['导出为 PDF','导出为 LaTeX 包']);
+                    await p.getByRole('button',{name:'导出为 LaTeX 包',exact:true}).click();
+                    await p.locator('#exportPanel progress').waitFor();
+                    assert.equal(await p.locator('#exportPanel progress').getAttribute('value'),'20');
+                    await p.locator('#exportButton').click();
+                    assert.equal(await p.locator('#exportPanel').isVisible(),false);
+                    await p.evaluate(()=>{if(!editingEnabled)toggleEditMode();find('demo-start').body+='\n\nLater edit';change();});
+                    await p.waitForFunction(()=>document.querySelector('#status').textContent==='已保存');
+                    shared.exportJobs[0]={...shared.exportJobs[0],state:'complete',progress:100,stage:'complete'};
+                    await p.locator('#exportButton').click();
+                    await p.getByRole('link',{name:'下载 LaTeX 压缩包'}).waitFor();
+                    assert.deepEqual(errors,[]);
+                    const bounds=await p.locator('#exportPanel').boundingBox();assert(bounds.x>=0&&bounds.x+bounds.width<= (mobile?390:1280));
+                    await p.reload();await p.locator('#exportButton').waitFor({state:'visible'});await p.locator('#exportButton').click();await p.getByRole('link',{name:'下载 LaTeX 压缩包'}).waitFor();
+                }finally{await context.close()}
+            }
+            console.log('PASS: background export menu, progress, editing, download and refresh (desktop/mobile)');return;
+        }
         if(process.argv.includes('--blank-lines-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);

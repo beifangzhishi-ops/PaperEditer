@@ -25,6 +25,7 @@
 !/thesis-workbench/style.css
 !/thesis-workbench/visual.css
 !/thesis-workbench/server.py
+!/thesis-workbench/export_jobs.py
 !/thesis-workbench/start.pyw
 !/thesis-workbench/import_thesis.py
 !/thesis-workbench/package.json
@@ -32,6 +33,7 @@
 !/thesis-workbench/requirements.txt
 !/thesis-workbench/requirements-import.txt
 !/thesis-workbench/test_server.py
+!/thesis-workbench/test_exports.py
 !/thesis-workbench/test_ui.cjs
 !/thesis-workbench/workspace.py
 !/thesis-workbench/document.py

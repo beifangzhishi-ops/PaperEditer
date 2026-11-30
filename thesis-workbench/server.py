@@ -8,6 +8,8 @@ from merge import merge_content, strip_annotation_titles
 from local_runtime import user_dir, service_settings, validate_port_settings, bind_server, write_json, runtime_path, ensure_git, check_profile, FROZEN
 import secrets, hmac
 from document import file_lock
+import export_jobs
+import shutil
 ROOT=Path(__file__).resolve().parent
 DEFAULT_WORKSPACE_DIR=user_dir()/'workspaces'
 DATA=Path(os.environ.get('PAPEREDITER_DATA_DIR',str(user_dir()/'data'))).expanduser().resolve()
@@ -376,6 +378,27 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.is_admin():return self.respond(403,{'error':'Open local launcher for service settings'})
                 with LOCK:return self.respond(200,{'service':service_settings(settings_load()),'port':RUNTIME['port'],'dataDir':str(user_dir()),'buildType':RUNTIME.get('buildType','source')})
             if p=='/api/events':return self.events()
+            if p=='/api/exports':
+                with LOCK:
+                    info=workspace_info()
+                    if parse_qs(u.query).get('workspace')!=[info['id']]:return self.respond(409,{'error':'工作区已切换'})
+                    doc=str(PACKAGE.filename) if isinstance(PACKAGE,Document) else None
+                    return self.respond(200,export_jobs.listing(info['id'],doc))
+            if p.startswith('/api/exports/download/'):
+                with LOCK:
+                    info=workspace_info()
+                    if parse_qs(u.query).get('workspace')!=[info['id']]:return self.respond(409,{'error':'工作区已切换'})
+                    result=export_jobs.download(p.rsplit('/',1)[-1],info['id'])
+                if not result:return self.respond(404,{'error':'导出文件不可用'})
+                path,name=result
+                self.send_response(200)
+                self.send_header('Content-Type','application/pdf' if path.suffix=='.pdf' else 'application/zip')
+                self.send_header('Content-Length',str(path.stat().st_size))
+                self.send_header('Content-Disposition',f'attachment; filename="{name}"')
+                self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff')
+                self.send_header('Connection','close');self.close_connection=True;self.end_headers()
+                with path.open('rb') as f:shutil.copyfileobj(f,self.wfile,1024*1024)
+                return
             if p=='/api/workspaces':
                 with LOCK:return self.respond(200,workspace_catalog())
             if p=='/api/shortcuts':
@@ -494,6 +517,18 @@ class Handler(BaseHTTPRequestHandler):
             if ct!='application/json':return self.respond(415,{'error':'JSON required'})
             if not 0<n<=32*1024*1024:return self.respond(413,{'error':'Invalid request size'})
             payload=json.loads(self.rfile.read(n))
+            if self.path=='/api/exports':
+                with LOCK:
+                    info=workspace_info()
+                    if WORKSPACE_ERROR or not isinstance(PACKAGE,Document) or self.headers.get('X-PaperEditer-Workspace')!=info['id']:
+                        return self.respond(409,{'error':'工作区已切换'})
+                    with PACKAGE.transaction() as doc:
+                        current=PACKAGE.state()
+                        if payload.get('revision')!=current['revision']:return self.respond(409,{'error':'文档版本已变化，请同步后重试'})
+                        snapshot={k:doc[k] for k in ('thesis','assets','sources','assetHashes')}
+                        snapshot['revision']=current['revision']
+                        job=export_jobs.start(info['id'],str(PACKAGE.filename),snapshot,payload.get('format'))
+                return self.respond(202,job)
             if self.path=='/api/settings/stop':
                 if not self.is_admin():return self.respond(403,{'error':'Local launcher required'})
                 with POST_DRAIN:

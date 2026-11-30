@@ -3185,6 +3185,100 @@ window.addEventListener('storage',e=>{
 
 // Keep one row on phones. Move the actual controls, not copies, so their
 // disabled/hidden state, handlers and native fullscreen activation are shared.
+// Export is independent of the editing surface. Only the initial save is
+// awaited; the server owns the background job and immutable revision.
+const exportButton=btn('导出',()=>{exportPanel.hidden=!exportPanel.hidden;exportButton.setAttribute('aria-expanded',String(!exportPanel.hidden));if(!exportPanel.hidden){positionExportPanel();pollExports()}});
+exportButton.id='exportButton';exportButton.hidden=true;
+exportButton.setAttribute('aria-haspopup','true');
+exportButton.setAttribute('aria-expanded','false');
+exportButton.setAttribute('aria-controls','exportPanel');
+$('shortcutSettings').before(exportButton);
+const exportPanel=el('section');exportPanel.id='exportPanel';exportPanel.hidden=true;
+exportPanel.setAttribute('aria-label','导出任务');
+const exportPdf=btn('导出为 PDF',()=>startExport('pdf'));
+const exportLatex=btn('导出为 LaTeX 包',()=>startExport('latex'));
+const exportOptions=el('div','exportOptions');exportOptions.append(exportPdf,exportLatex);
+const exportJobs=el('div','exportJobs');
+const exportNotice=el('div','small');
+exportPanel.append(exportOptions,exportNotice,exportJobs);
+document.body.append(exportPanel);
+let exportWorkspace=null,exportEnabled=false,exportStarting=false,exportPolling=false,exportTimer=null,exportRows=[];
+const exportStages={queued:'已排队',snapshot:'读取已保存版本',converting:'转换 LaTeX',checking:'自动检查',compiling:'编译 PDF',bibliography:'生成参考文献',rendering:'生成 PDF',compressing:'压缩 LaTeX 包',copying:'保存文件',complete:'已完成',failed:'导出失败'};
+function positionExportPanel(){
+    const rect=exportButton.getBoundingClientRect();
+    exportPanel.style.top=(rect.bottom+7)+'px';
+    exportPanel.style.right=Math.max(8,Math.min(innerWidth-exportPanel.offsetWidth-8,innerWidth-rect.right))+'px';
+}
+function hideExportPanel(){exportPanel.hidden=true;exportButton.setAttribute('aria-expanded','false')}
+function exportRender(){
+    exportButton.hidden=!exportEnabled;
+    if(!exportEnabled)hideExportPanel();
+    const running=exportRows.find(j=>j.state==='running');
+    exportButton.textContent=running?'导出 '+running.progress+'%':'导出';
+    exportPdf.disabled=exportLatex.disabled=!!running||exportStarting;
+    exportNotice.textContent=exportStarting?'正在保存当前版本…':'导出开始后可继续编辑，文件对应开始导出时的已保存版本。';
+    exportJobs.replaceChildren();
+    for(const j of exportRows){
+        const item=el('div','exportJob');
+        const label=el('div','exportJobTitle',j.format==='pdf'?'PDF':'LaTeX 包');
+        const info=el('span','small',exportStages[j.stage]||j.stage);
+        label.append(info);item.append(label);
+        if(j.state==='running'){
+            const bar=el('progress');bar.max=100;bar.value=j.progress;
+            bar.setAttribute('aria-label','导出进度');
+            item.append(bar,el('div','small',j.progress+'% · '+(exportStages[j.stage]||j.stage)));
+        }else if(j.state==='complete'){
+            const a=el('a','exportDownload','下载 '+(j.format==='pdf'?'PDF':'LaTeX 压缩包'));
+            a.href='/api/exports/download/'+encodeURIComponent(j.id)+'?workspace='+encodeURIComponent(j.workspace);
+            a.download=j.filename;item.append(a);
+            if(j.warnings?.length)item.append(el('div','small danger','审阅版 · '+j.warnings.length+' 处悬空引用：'+j.warnings.join('、')));
+        }else if(j.state==='failed')item.append(el('div','small danger',j.error||'导出失败'));
+        item.append(el('div','small',j.created?new Date(j.created).toLocaleString()+' · '+String(j.revision).slice(0,8):''));
+        exportJobs.append(item);
+    }
+}
+async function pollExports(){
+    clearTimeout(exportTimer);
+    if(exportPolling)return;
+    exportPolling=true;
+    const workspace=currentWorkspace?.id||null;
+    if(workspace!==exportWorkspace){
+        exportWorkspace=workspace;exportRows=[];exportEnabled=false;exportRender();
+    }
+    try{
+        if(workspace&&currentWorkspace?.history){
+            const result=await api('/api/exports?workspace='+encodeURIComponent(workspace));
+            if(currentWorkspace?.id!==workspace)return;
+            const previous=new Map(exportRows.map(j=>[j.id,j.state]));
+            exportEnabled=!!result.enabled;exportRows=result.jobs||[];
+            for(const j of exportRows)if(previous.get(j.id)==='running'&&j.state!=='running')showToast(j.state==='complete'?'导出已完成，点击导出下载':'导出失败，点击导出查看原因');
+            exportRender();
+        }
+    }catch(e){
+        if(currentWorkspace?.id===workspace&&e.status===409){exportEnabled=false;exportRender()}
+    }finally{
+        exportPolling=false;
+        exportTimer=setTimeout(pollExports,exportRows.some(j=>j.state==='running')?1200:4000);
+    }
+}
+async function startExport(format){
+    if(exportStarting||!exportEnabled||!db)return;
+    const workspace=currentWorkspace?.id;
+    exportStarting=true;exportRender();
+    try{
+        if(!await flushDocument()||workspace!==currentWorkspace?.id)throw new Error('请先保存当前修改后再导出');
+        const job=await api('/api/exports',{format,revision:db.revision});
+        if(workspace!==currentWorkspace?.id)return;
+        exportRows=[job,...exportRows.filter(j=>j.id!==job.id)];exportRender();
+        showToast('已开始后台导出，可继续编辑');
+    }catch(e){showToast(e.message)}
+    finally{exportStarting=false;exportRender();pollExports()}
+}
+document.addEventListener('pointerdown',e=>{if(!exportPanel.hidden&&!e.target.closest('#exportButton,#exportPanel'))hideExportPanel()},true);
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!exportPanel.hidden){hideExportPanel();exportButton.focus()}});
+window.addEventListener('resize',()=>{if(!exportPanel.hidden)positionExportPanel()});
+setTimeout(pollExports,0);
+
 const compactHeaderQuery=matchMedia('(max-width: 760px)');
 const compactHeader=document.querySelector('header');
 const headerMore=btn('更多',()=>setHeaderMore(headerMorePanel.hidden));
