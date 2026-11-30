@@ -1553,16 +1553,22 @@ async function run(){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
                 try{
-                    const owner='demo-method',old='Alpha stable [[embed:demo-note]] words.\n\nUnchanged [[embed:stable-note]] text.\n\n[[embed:standalone-old]]',next='Alpha stable [[embed:demo-free]] words.\n\nUnchanged [[embed:stable-note]] text.\n\n[[embed:standalone-new]]';
+                    const owner='demo-method',old='Alpha stable [[embed:demo-note]] words.\n\nUnchanged [[embed:stable-note]] text.\n\n[[embed:standalone-old]]\n\nSame [[embed:unchanged-jump-note]]',next='Alpha stable [[embed:demo-free]] words.\n\nUnchanged [[embed:stable-note]] text.\n\n[[embed:standalone-new]]\n\nSame [[embed:unchanged-jump-note]]';
                     await p.evaluate(({owner,old,next})=>{
                         db.blocks.push({id:'stable-note',body:'Keep fresh wording here.',parent:null,level:1,order:db.blocks.length});
-                        find(owner).body=next;reindex();select(owner,0);
-                        const past=structuredClone(db);past.thesis.find(n=>n.id===owner).body=old;past.blocks.find(n=>n.id==='stable-note').body='Keep old wording here.';
+                        db.blocks.push({id:'unchanged-jump-note',body:'Completely unchanged note',parent:null,level:1,order:db.blocks.length});
+                        db.blocks.push({id:'standalone-new',body:'Newly created note',parent:null,level:1,order:db.blocks.length});
+                        const formula='\n\n:::equation diff-jump-formula\nx=1\n:::';
+                        db.blocks.push({id:'object-jump-note',body:'Object location',objectBindings:[{targetId:'diff-jump-formula',floatOffset:{x:14,y:8}}],parent:null,level:1,order:db.blocks.length});
+                        db.blocks.push({id:'free-jump-note',body:'Free location',freePlacements:[{id:'diff-jump-place',pageId:owner,x:.8,y:150,floatOffset:{x:14,y:8}}],parent:null,level:1,order:db.blocks.length});
+                        find(owner).body=next+formula;reindex();select(owner,0);
+                        const past=structuredClone(db);past.thesis.find(n=>n.id===owner).body=old+formula;past.blocks.find(n=>n.id==='stable-note').body='Keep old wording here.';
+                        past.blocks=past.blocks.filter(n=>n.id!=='standalone-new');past.blocks.push({id:'standalone-old',body:'Deleted historical note',parent:null,level:1,order:past.blocks.length});
                         openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
                     },{owner,old,next});
                     const section=p.locator('.historyDiffSection').first(),markers=section.locator('.historicalAnnotation');
-                    assert.equal(await markers.count(),5);
-                    assert.deepEqual(await markers.allTextContents(),Array(5).fill('\u203b'));
+                    assert.equal(await markers.count(),6);
+                    assert.deepEqual(await markers.allTextContents(),Array(6).fill('\u203b'));
                     assert.equal(await section.locator('.historicalAnnotation[data-note-id="demo-note"].historyRemoved').count(),1);
                     assert.equal(await section.locator('.historicalAnnotation[data-note-id="demo-free"].historyAdded').count(),1);
                     assert.equal(await section.locator('.historyAdded .historicalAnnotation[data-note-id="standalone-new"]').count(),1);
@@ -1570,8 +1576,23 @@ async function run(){
                     assert.equal(await section.locator('.historicalAnnotation[data-note-id="stable-note"]').evaluate(n=>!!n.closest('.historyAdded,.historyRemoved')),false);
                     const stable=section.locator('.historicalAnnotation[data-note-id="stable-note"]');
                     assert.equal(await stable.evaluate(n=>n.classList.contains('historicalAnnotationChanged')),true);
+                    const jumpFor=id=>p.locator('.historyPageDiff > .historyDiffSection').filter({has:p.locator('.historyAnnotationJump')}).filter({hasText:id});
+                    for(const [label,id] of [['Newly created note','standalone-new'],['Deleted historical note','standalone-old'],['Completely unchanged note','unchanged-jump-note']]){
+                        await jumpFor(label).locator('.historyAnnotationJump').click();
+                        assert(await section.locator('.historicalAnnotation[data-note-id="'+id+'"]').evaluate(n=>n.classList.contains('networkJumpHighlight')));
+                    }
+                    const stableJump=jumpFor('Keep').locator('.historyAnnotationJump');
+                    await stableJump.click();
+                    assert(await stable.evaluate(n=>n.classList.contains('networkJumpHighlight')));
+                    assert(await p.evaluate(()=>!!panes[1]?.history&&!dialog.open));
+                    const removedJump=p.locator('.historyPageDiff > .historyDiffSection').filter({has:p.locator('.historyAnnotationJump')});
+                    const removedIndex=await removedJump.evaluateAll(sections=>sections.findIndex(s=>s._viewportOwner==='demo-note'));
+                    assert(removedIndex>=0);
+                    await removedJump.nth(removedIndex).locator('.historyAnnotationJump').click();
+                    assert(await section.locator('.historicalAnnotation[data-note-id="demo-note"]').evaluate(n=>n.classList.contains('networkJumpHighlight')));
                     await stable.click();
                     const preview=p.locator('#dialog .historyPageDiff');
+                    assert.equal(await preview.locator('.historyAnnotationJump').count(),0);
                     assert.match(await preview.locator('.historyAdded').innerText(),/fresh/);
                     assert.match(await preview.locator('.historyRemoved').innerText(),/old/);
                     assert.equal(await preview.locator('[contenteditable=true],math-field').count(),0);
@@ -1583,7 +1604,11 @@ async function run(){
                     assert.doesNotMatch(await section.innerText(),/demo-note|demo-free|stable-note|standalone-/);
                     assert.equal(await markers.first().evaluate(n=>getComputedStyle(n).verticalAlign),'super');
                     await p.waitForFunction(()=>document.querySelector('.pane:not(.historicalPane) .inlineAnnotation.historyLiveAdded[data-token="[[embed:demo-free]]"]'));
-                    assert.equal(await p.evaluate(owner=>find(owner).body,owner),next);
+                    await jumpFor('Object location').locator('.historyAnnotationJump').click();
+                    assert.equal(await section.locator('.historicalObject.networkJumpHighlight').count(),1);
+                    await jumpFor('Free location').locator('.historyAnnotationJump').click();
+                    await p.waitForFunction(()=>dialog.open&&dialog._noteId==='free-jump-note'&&!!panes[1]?.history);
+                    assert.equal(await p.evaluate(owner=>find(owner).body,owner),next+'\n\n:::equation diff-jump-formula\nx=1\n:::');
                     assert.deepEqual(errors,[]);
                 }finally{await context.close()}
             }
