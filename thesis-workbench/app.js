@@ -1509,6 +1509,22 @@ function menuAt(e,items,anchor=null){
 let localClipboard=null, localClipboardPreferred=false, touchMenuAt=0,lastTouchPointerAt=0;
 function touchContextEvent(e){return e.pointerType==='touch'||e.sourceCapabilities?.firesTouchEvents||Date.now()-lastTouchPointerAt<1800}
 const isActionSurface=e=>!!e?.closest?.('#menu,#floatingTools,#headerActions,#exportButton,#exportPanel,.mathPalette,.ML__keyboard,.caretHandle');
+function editorInteractionTarget(node){
+    const target=node?.nodeType===Node.ELEMENT_NODE?node:node?.parentElement;
+    return !!target?.closest('#panes .pane,#sidebar,#dialog .visualDocument,#dialog .noteWindowHandle,#dialog .historyPreview');
+}
+function nativeUiSelection(){
+    const s=getSelection();
+    return s?.rangeCount&&!s.isCollapsed&&(!editorInteractionTarget(s.anchorNode)||!editorInteractionTarget(s.focusNode))?s:null
+}
+// With no UI interaction yet, the active document owns the editor shortcuts.
+let editorPointerContext=true;
+document.addEventListener('pointerdown',e=>{if(!isActionSurface(e.target)||e.target.closest?.('#exportButton,#exportPanel'))editorPointerContext=editorInteractionTarget(e.target)},true);
+function editorEventContext(e){
+    if(nativeUiSelection()||e.target.closest?.('#exportButton,#exportPanel'))return false;
+    if(editorInteractionTarget(e.target)||isActionSurface(e.target))return true;
+    return (e.target===document.body||e.target===document.documentElement)&&(editorPointerContext||editorInteractionTarget(getSelection()?.anchorNode));
+}
 async function writeEditorClipboard(value){
     localClipboard=value;
     try{await navigator.clipboard.writeText(value);localClipboardPreferred=false;return true}catch{localClipboardPreferred=true;showToast('已保存到编辑器剪贴板');return true}
@@ -1554,6 +1570,7 @@ function historicalClipboardMenu(scope){
     return [['复制',()=>writeEditorClipboard(value),!value]]
 }
 document.addEventListener('copy',e=>{
+    if(!editorEventContext(e))return;
     const value=historicalSelection()?.toString()||historicalObjectClipboard(document);if(!value||!e.clipboardData)return;
     e.clipboardData.setData('text/plain',value);
     localClipboard=value;localClipboardPreferred=false;e.preventDefault();e.stopImmediatePropagation()
@@ -1573,7 +1590,7 @@ document.addEventListener('contextmenu',e=>{
     e.preventDefault();menuAt(e,items)
 });
 document.addEventListener('keydown',e=>{
-    if(!selectedHistoricalObject?.isConnected)return;
+    if(!selectedHistoricalObject?.isConnected||!editorEventContext(e))return;
     if(e.key==='Escape'){clearHistoricalObject();scheduleToolbarUpdate()}
     else if(e.key==='Delete'||e.key==='Backspace'){e.preventDefault();e.stopPropagation()}
 },true);
@@ -1823,6 +1840,7 @@ function toolbarContext(){
     return {event:{target,clientX:x,clientY:y,useCurrentSelection:true},explicit}
 }
 function currentToolbarItems(preview=false){
+    if(nativeUiSelection())return [];
     const c=toolbarContext();
     if(c)c.event.preview=preview;
     if(!c)return [];
@@ -1965,10 +1983,10 @@ function context(e,items,target=null,exact=false){
     if(target)e._contextTarget=()=>typeof target==='function'?target():target;
     const get=ev=>exact?items(ev):simpleContextMenu(ev,typeof target==='function'?target():target);
     const show=ev=>{hideFloatingTools();if(touchContextEvent(ev)){touchMenuAt=Date.now();ev.useCurrentSelection=true;showFloatingTools(ev,get(ev))}else menuAt(ev,get(ev))};
-    e.addEventListener('contextmenu',ev=>{if(isActionSurface(ev.target))return;ev.preventDefault();ev.stopPropagation();clearTimeout(longTimer);show(ev)});
+    e.addEventListener('contextmenu',ev=>{if(isActionSurface(ev.target)||nativeUiSelection()||e===dialog&&!editorInteractionTarget(ev.target))return;ev.preventDefault();ev.stopPropagation();clearTimeout(longTimer);show(ev)});
     let start=null;
     e.addEventListener('pointerdown',ev=>{
-        if(isActionSurface(ev.target))return;
+        if(isActionSurface(ev.target)||e===dialog&&!editorInteractionTarget(ev.target))return;
         if(ev.pointerType==='touch'&&!ev.target.closest('.resizeHandle,.noteResizeHandle')){
             if(ev.target.closest('.visualDocument')?._isProseTouchTarget?.(ev.target)&&window.CSS?.highlights&&window.Highlight){ev.stopPropagation();return}
             clearTimeout(longTimer);start={x:ev.clientX,y:ev.clientY,fired:false};longTimer=setTimeout(()=>{if(start)start.fired=true;touchMenuAt=Date.now();ev.useCurrentSelection=true;showFloatingTools(ev,get(ev))},550);ev.stopPropagation()
@@ -2988,6 +3006,7 @@ updateShortcutHints();
 document.addEventListener('keydown',e=>{
     if(e.defaultPrevented||e.isComposing||e.keyCode===229||!db||e.target.closest?.('.shortcutList'))return;
     const key=e.key.toLowerCase(),matches=s=>s&&s.ctrl===(e.ctrlKey||e.metaKey)&&s.alt===e.altKey&&s.shift===e.shiftKey&&s.key===key;
+    if(!editorEventContext(e))return;
     let label=Object.keys(toolShortcuts).find(k=>matches(toolShortcuts[k]));
     if(!label&&shortcutLabel(toolShortcuts['重做'])==='Ctrl+Y'&&(e.ctrlKey||e.metaKey)&&e.shiftKey&&!e.altKey&&key==='z')label='重做';
     if(!label)return;
@@ -3228,9 +3247,11 @@ function exportRender(){
     exportButton.hidden=!exportEnabled;
     if(!exportEnabled)hideExportPanel();
     const running=exportRows.find(exportActive);
-    exportButton.textContent=running?(running.state==='cancelling'?'正在取消':'导出 '+running.progress+'%'):'导出';
+    const buttonText=running?(running.state==='cancelling'?'正在取消':'导出 '+running.progress+'%'):'导出';
+    if(exportButton.textContent!==buttonText)exportButton.textContent=buttonText;
     exportPdf.disabled=exportLatex.disabled=!!running||exportStarting;
-    exportNotice.textContent=exportStarting?'正在保存当前版本…':'导出开始后可继续编辑，文件对应开始导出时的已保存版本。';
+    const notice=exportStarting?'正在保存当前版本…':'导出开始后可继续编辑，文件对应开始导出时的已保存版本。';
+    if(exportNotice.textContent!==notice&&!nativeUiSelection()?.containsNode(exportNotice,true))exportNotice.textContent=notice;
     const visible=exportRows.filter(j=>j.state!=='cancelled');
     const liveIds=new Set(visible.map(j=>j.id));
     for(const [id,entry] of exportItems)if(!liveIds.has(id)){entry.item.remove();exportItems.delete(id)}
@@ -3241,7 +3262,9 @@ function exportRender(){
             if(exportJobs.children[index]!==existing.item)exportJobs.insertBefore(existing.item,exportJobs.children[index]||null);
             continue;
         }
+        if(existing&&nativeUiSelection()?.containsNode(existing.item,true))continue;
         const item=el('div','exportJob');
+        item.dataset.jobId=j.id;
         const label=el('div','exportJobTitle',j.format==='pdf'?'PDF':'LaTeX 包');
         const info=el('span','small',exportStages[j.stage]||j.stage);
         label.append(info);item.append(label);
@@ -3277,10 +3300,9 @@ async function pollExports(){
             if(currentWorkspace?.id!==workspace)return;
             const previous=new Map(exportRows.map(j=>[j.id,j.state]));
             const rows=result.jobs||[],enabled=!!result.enabled;
-            const changed=enabled!==exportEnabled||JSON.stringify(rows)!==JSON.stringify(exportRows);
             exportEnabled=enabled;exportRows=rows;
             for(const j of exportRows)if(['running','cancelling'].includes(previous.get(j.id))&&!exportActive(j))showToast(j.state==='complete'?'导出已完成，点击导出下载':j.state==='cancelled'?'导出已取消':'导出失败，点击导出查看原因');
-            if(changed)exportRender();
+            exportRender();
         }
     }catch(e){
         if(currentWorkspace?.id===workspace&&e.status===409){exportEnabled=false;exportRender()}
