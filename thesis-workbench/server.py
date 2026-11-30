@@ -438,6 +438,11 @@ class Handler(BaseHTTPRequestHandler):
                         s['originalLabels']=load(DATA/'original_labels.json');s['importReport']=load(DATA/'import-report.json')
                     s['workspace']=workspace_info()
                     s['readingPosition']=reading_position()
+                    if q.get('bootstrap')==['1']:
+                        doc=str(PACKAGE.filename) if isinstance(PACKAGE,Document) else None
+                        try:s['exports']=export_jobs.listing(s['workspace']['id'],doc)
+                        except (OSError,ValueError,KeyError,TypeError) as e:
+                            s['exports']={'enabled':False,'jobs':[],'error':str(e)}
                 return self.respond(200,s)
             if p=='/api/history':
                 with LOCK:

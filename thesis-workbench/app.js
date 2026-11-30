@@ -1497,7 +1497,11 @@ async function showHistory(objectId=null){
     }
     list.append(el('p','small','加载历史…'));await fetchMore();
 }
-async function load(force=false){
+function revealInitialHeader(){
+    const header=document.querySelector('header');
+    header.removeAttribute('data-initializing');header.removeAttribute('inert');header.removeAttribute('aria-busy');
+}
+async function load(force=false,renderReady=null){
     if(syncLoading)return;
     if(dirty&&!force&&!confirm('当前有尚未保存的修改，重新加载将尝试恢复本地草稿。继续？'))return;
     syncLoading=true;while(saving||syncBusy)await new Promise(r=>setTimeout(r,30));
@@ -1505,7 +1509,8 @@ async function load(force=false){
     await flushReading();
     clearTimeout(timer);
     try{
-        const result=await api('/api/state');
+        const result=await api('/api/state?bootstrap=1');
+        const initialExports=result.exports;delete result.exports;
         const nextWorkspace=result.workspace||null;
         readingReady=false;readingInteracted=false;readingLast='';
         if(nextWorkspace?.id!==currentWorkspace?.id){
@@ -1523,6 +1528,7 @@ async function load(force=false){
         $('workspaceName').textContent=currentWorkspace?.name||'PaperEditer';$('workspaceName').title=currentWorkspace?.name||'PaperEditer';
         stripAnnotationTitles(result);db=clone(result);trashSupported=Array.isArray(result.trash);db.trash=db.trash||[];dirty=false;conflict=false;undoStack=[];redoStack=[];
         updateHistoryControls();
+        bootstrapExports(nextWorkspace,initialExports);
         syncBase=editableSnapshot();syncConflict=null;syncNeeded=false;workspaceChanged=false;reconnecting=false;
         reindex();
         const r=result.readingPosition||readPosition();
@@ -1547,12 +1553,13 @@ async function load(force=false){
         detachHistoryRender();historyRenderCache.clear();
         paneBox.replaceChildren();
         for(const id of ['treeTab','blockTab','dual','newNode','search'])$(id).disabled=false;
-        status('已加载');renderNav();renderPanes();readingReady=true;
+        if(renderReady)await renderReady;
+        status('已加载');renderNav();renderPanes();readingReady=true;revealInitialHeader();
         // Migrate a previously stored local position only if the server has none.
         if(!result.readingPosition&&r){readingInteracted=true;rememberPosition();readingInteracted=false}
         try{const draft=await draftAccess(draftKey(),null,true);if(draft?.base&&draft?.local){stripAnnotationTitles(draft.base);stripAnnotationTitles(draft.local);Object.assign(db,clone(draft.local),{revision:draft.revision});syncBase=draft.base;dirty=true;reindex();renderNav();renderPanes();await reconcile(result,draft.base,draft.local);if(conflict)showSyncConflict();else showToast('已恢复本地未保存草稿。')}}catch(e){console.warn(e);showToast('无法读取本地草稿。')}
-    }catch(e){detachHistoryRender();historyRenderCache.clear();readingReady=false;db=null;currentWorkspace=null;updateHistoryControls();readingRestored=false;nav.replaceChildren();$('sideTools').replaceChildren();$('workspaceName').textContent='PaperEditer';for(const id of ['treeTab','blockTab','dual','newNode','search'])$(id).disabled=true;status('未打开文件');paneBox.replaceChildren(el('p','empty',e.message));console.error(e)}
-    finally{syncLoading=false;if(dirty&&!conflict&&!workspaceChanged){clearTimeout(timer);timer=setTimeout(save,100)}}
+    }catch(e){detachHistoryRender();historyRenderCache.clear();readingReady=false;db=null;currentWorkspace=null;updateHistoryControls();bootstrapExports(null,null);readingRestored=false;nav.replaceChildren();$('sideTools').replaceChildren();$('workspaceName').textContent='PaperEditer';for(const id of ['treeTab','blockTab','dual','newNode','search'])$(id).disabled=true;status('未打开文件');paneBox.replaceChildren(el('p','empty',e.message));console.error(e)}
+    finally{revealInitialHeader();syncLoading=false;if(dirty&&!conflict&&!workspaceChanged){clearTimeout(timer);timer=setTimeout(save,100)}}
 }
 function mobileClose(){$('sidebar').classList.remove('open');$('overlay').classList.remove('show')}
 function switchView(v){
@@ -3328,6 +3335,7 @@ const exportNotice=el('div','small');
 exportPanel.append(exportOptions,exportNotice,exportJobs);
 document.body.append(exportPanel);
 let exportWorkspace=null,exportEnabled=false,exportStarting=false,exportPolling=false,exportTimer=null,exportRows=[];
+let exportGeneration=0;
 const exportStages={queued:'已排队',snapshot:'读取已保存版本',converting:'转换 LaTeX',checking:'自动检查',compiling:'编译 PDF',bibliography:'生成参考文献',rendering:'生成 PDF',compressing:'压缩 LaTeX 包',copying:'保存文件',complete:'已完成',failed:'导出失败',cancelling:'正在取消',cancelled:'已取消'};
 const exportActive=j=>j.state==='running'||j.state==='cancelling';
 const exportCancelling=new Set();
@@ -3381,18 +3389,30 @@ function exportRender(){
         exportJobs.insertBefore(item,exportJobs.children[index]||null);
     }
 }
+function scheduleExportPoll(){
+    clearTimeout(exportTimer);
+    if(currentWorkspace?.history)exportTimer=setTimeout(pollExports,exportRows.some(exportActive)?1200:4000);
+}
+function bootstrapExports(workspace,result){
+    exportGeneration++;
+    if(exportWorkspace!==workspace?.id)hideExportPanel();
+    exportWorkspace=workspace?.id||null;
+    exportEnabled=!!result?.enabled;exportRows=result?.jobs||[];
+    exportRender();scheduleExportPoll();
+}
 async function pollExports(){
     clearTimeout(exportTimer);
     if(exportPolling)return;
     exportPolling=true;
     const workspace=currentWorkspace?.id||null;
+    const generation=exportGeneration;
     if(workspace!==exportWorkspace){
         exportWorkspace=workspace;exportRows=[];exportEnabled=false;exportRender();
     }
     try{
         if(workspace&&currentWorkspace?.history){
             const result=await api('/api/exports?workspace='+encodeURIComponent(workspace));
-            if(currentWorkspace?.id!==workspace)return;
+            if(currentWorkspace?.id!==workspace||generation!==exportGeneration)return;
             const previous=new Map(exportRows.map(j=>[j.id,j.state]));
             const rows=result.jobs||[],enabled=!!result.enabled;
             exportEnabled=enabled;exportRows=rows;
@@ -3400,10 +3420,10 @@ async function pollExports(){
             exportRender();
         }
     }catch(e){
-        if(currentWorkspace?.id===workspace&&e.status===409){exportEnabled=false;exportRender()}
+        if(currentWorkspace?.id===workspace&&generation===exportGeneration&&e.status===409){exportEnabled=false;exportRender()}
     }finally{
         exportPolling=false;
-        exportTimer=setTimeout(pollExports,exportRows.some(exportActive)?1200:4000);
+        scheduleExportPoll();
     }
 }
 async function startExport(format){
@@ -3431,7 +3451,6 @@ async function cancelExport(j){
 document.addEventListener('pointerdown',e=>{if(!exportPanel.hidden&&!e.target.closest('#exportButton,#exportPanel'))hideExportPanel()},true);
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!exportPanel.hidden){hideExportPanel();exportButton.focus()}});
 window.addEventListener('resize',()=>{if(!exportPanel.hidden)positionExportPanel()});
-setTimeout(pollExports,0);
 
 const compactHeaderQuery=matchMedia('(max-width: 760px)');
 const compactHeader=document.querySelector('header');
@@ -3515,13 +3534,16 @@ document.addEventListener('DOMContentLoaded',async()=>{
     if(typeof editor!=='function'||typeof newNode!=='function'||!window.marked||!window.DOMPurify){
         status('??????????');
         paneBox.replaceChildren(el('p','empty','??????????'));
-        return;
+        revealInitialHeader();return;
     }
     // MathLive registers its element asynchronously on some browsers. Do not
     // prevent ordinary text editing while the formula component is loading.
-    await Promise.race([customElements.whenDefined('math-field'),new Promise(resolve=>setTimeout(resolve,2500))]);
-    window.mathVirtualKeyboard?.addEventListener?.('geometrychange',positionFloatingTools);
-    window.mathVirtualKeyboard?.addEventListener?.('virtual-keyboard-toggle',()=>requestAnimationFrame(positionFloatingTools));
-    await syncShortcuts();
-    load();
+    const renderReady=Promise.race([customElements.whenDefined('math-field'),new Promise(resolve=>setTimeout(resolve,2500))]).then(()=>{
+        window.mathVirtualKeyboard?.addEventListener?.('geometrychange',positionFloatingTools);
+        window.mathVirtualKeyboard?.addEventListener?.('virtual-keyboard-toggle',()=>requestAnimationFrame(positionFloatingTools));
+    });
+    // Fetch document capabilities and shortcut settings concurrently. Only
+    // rendering formulas needs the bounded MathLive readiness wait.
+    syncShortcuts();
+    load(false,renderReady);
 });

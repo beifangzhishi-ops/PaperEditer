@@ -177,6 +177,9 @@
 }
 body{--header-height:58px;--safe-top:env(safe-area-inset-top,0px);--safe-bottom:env(safe-area-inset-bottom,0px);height:100dvh;padding:var(--safe-top) env(safe-area-inset-right,0px) var(--safe-bottom) env(safe-area-inset-left,0px);overflow:hidden}
 header{height:var(--header-height)}
+header[data-initializing]> *{visibility:hidden!important}
+header[data-initializing]::after{content:'PaperEditer · 加载中…';position:absolute;left:12px;top:50%;transform:translateY(-50%);font-size:14px;color:var(--pe-muted,#667780)}
+header[data-initializing]{position:relative}
 #layout{height:calc(100dvh - var(--header-height) - var(--safe-top) - var(--safe-bottom))}
 body.fullscreenHeaderHidden{--header-height:0px}
 body.fullscreenHeaderHidden header{display:none}

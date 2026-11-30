@@ -263,6 +263,12 @@ class WorkspaceTests(unittest.TestCase):
                     def get(suffix=''):
                         with urllib.request.urlopen(url+suffix,timeout=5) as response:return json.load(response)
                     initial=get();query='?'+urllib.parse.urlencode({'since':initial['revision'],'workspace':initial['workspace']['id']})
+                    with patch.object(server.export_jobs,'listing',return_value={'enabled':True,'jobs':[{'id':'example'}]}) as exports:
+                        bootstrap=get('?bootstrap=1')
+                        self.assertEqual(bootstrap['exports'],{'enabled':True,'jobs':[{'id':'example'}]})
+                        self.assertEqual(bootstrap['workspace'],initial['workspace'])
+                        exports.assert_called_once_with(initial['workspace']['id'],None)
+                        self.assertNotIn('exports',get())
                     self.assertEqual(get(query),{'unchanged':True,'revision':initial['revision'],'workspace':initial['workspace']})
                     server.path(initial['thesis'][0],'thesis').write_text('External agent update.\n',encoding='utf-8')
                     changed=get(query)
