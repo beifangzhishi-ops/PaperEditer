@@ -13,6 +13,20 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
     const p=await context.newPage(),errors=[];
     let ownState=structuredClone(data.state),rev=0;
     const shortcutStore=shared||{};
+    if(shared?.headerTest)await context.addInitScript(()=>{
+        window.headerFrames=[];
+        function frame(){
+            const h=document.querySelector('header');
+            if(h){
+                const initializing=h.hasAttribute('data-initializing');
+                const ids=[...h.querySelectorAll('button')].filter(b=>b.getClientRects().length&&getComputedStyle(b).visibility==='visible').map(b=>b.id);
+                window.headerFrames.push({initializing,ids});
+                if(!initializing)return;
+            }
+            requestAnimationFrame(frame);
+        }
+        requestAnimationFrame(frame);
+    });
     if(legacy)await context.addInitScript(values=>{if(!localStorage.getItem('wb:tool-shortcuts:v2'))localStorage.setItem('wb:tool-shortcuts:v2',JSON.stringify(values))},legacy);
     function currentState(){return shared?{...(shared.state||data.state),workspace:shared.workspace,readingPosition:shared.reading[shared.workspace.id]||null}:ownState}
     p.setDefaultTimeout(12000);
@@ -27,7 +41,10 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
         }
         if(name==='/api/exports'){
             if(!shared?.exportTest)return r.fulfill({json:{enabled:false,jobs:[]}});
-            if(r.request().method()==='GET')return r.fulfill({json:{enabled:true,jobs:shared.exportJobs||[]}});
+            if(r.request().method()==='GET'){
+                if(shared.headerTest)await shared.exportGate;
+                return r.fulfill({json:{enabled:shared.exportEnabled!==false,jobs:shared.exportJobs||[]}});
+            }
             const payload=r.request().postDataJSON();
             assert.equal(payload.revision,currentState().revision);
             const job={id:'test-job-'+(shared.exportJobs.length+1),workspace:currentState().workspace.id,revision:payload.revision,format:payload.format,state:'running',progress:20,stage:'converting',created:new Date().toISOString(),filename:'test.zip',warnings:[]};
@@ -35,7 +52,10 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
         }
         if(name==='/api/shortcuts'){
             const current=shortcutStore.shortcuts||{revision:null,shortcuts:null};
-            if(r.request().method()==='GET')return r.fulfill({json:current});
+            if(r.request().method()==='GET'){
+                if(shared?.headerTest)await shared.shortcutGate;
+                return r.fulfill({json:current});
+            }
             if(shortcutStore.failShortcutSave)return r.fulfill({status:500,json:{error:'Test save failure'}});
             const payload=r.request().postDataJSON();
             if(payload.revision!==current.revision)return r.fulfill({status:409,json:{error:'其他设备已修改快捷键，请重新打开设置后再修改。'}});
@@ -45,6 +65,10 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
         if(name==='/api/state'){
             if(shared?.unavailable)return r.fulfill({status:503,json:{error:'Service is stopping'}});
             const state=currentState();if(u.searchParams.get('since')===state.revision&&u.searchParams.get('workspace')===state.workspace.id)return r.fulfill({json:{unchanged:true,revision:state.revision,workspace:state.workspace}});
+            if(u.searchParams.get('bootstrap')==='1'){
+                if(shared?.headerTest){shared.bootstrapRequests=(shared.bootstrapRequests||0)+1;await new Promise(r=>setTimeout(r,250))}
+                return r.fulfill({json:{...state,exports:{enabled:!!shared?.exportTest&&shared.exportEnabled!==false,jobs:shared?.exportJobs||[]}}});
+            }
             return r.fulfill({json:state});
         }
         if(name==='/api/reading'){
@@ -105,7 +129,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
         const ext=path.extname(resolved),type={'.js':'text/javascript','.css':'text/css','.html':'text/html','.woff2':'font/woff2','.woff':'font/woff'}[ext];
         return r.fulfill({path:resolved,...(type?{contentType:type}:{})});
     });
-    await p.goto(origin);await p.waitForFunction(()=>typeof db!=='undefined'&&db?.thesis?.length===2);
+    await p.goto(origin);await p.waitForFunction(()=>typeof db!=='undefined'&&db?.thesis?.length===2&&!document.querySelector('header').hasAttribute('data-initializing'));
     return {p,context,errors};
 }
 async function headerControl(p,id,method='click'){
@@ -1021,6 +1045,34 @@ async function run(){
                 }finally{await context.close()}
             }
             console.log('PASS: annotation reference styling, popup draft commit, object and section navigation, paste, desktop/mobile');return
+        }
+        if(process.argv.includes('--header-bootstrap-only')){
+            for(const mobile of [false,true]){
+                const shared={workspace:{...data.state.workspace,history:true},state:structuredClone(data.state),reading:{},recent:[],exportTest:true,headerTest:true,exportJobs:[]};
+                let releaseShortcuts,releaseExports;
+                shared.shortcutGate=new Promise(r=>releaseShortcuts=r);shared.exportGate=new Promise(r=>releaseExports=r);
+                let context;
+                try{
+                    const f=await fixture(browser,mobile,shared);context=f.context;const {p,errors}=f;
+                    async function check(enabled){
+                        await p.waitForFunction(()=>window.headerFrames?.some(f=>!f.initializing));
+                        const frames=await p.evaluate(()=>window.headerFrames);
+                        assert(frames.filter(f=>f.initializing).every(f=>f.ids.length===0),'No partial toolbar while loading');
+                        const first=frames.find(f=>!f.initializing).ids;
+                        for(const id of ['saveVersion','headerActions','fullscreenToggle',mobile?'headerMore':'shortcutSettings'])assert(first.includes(id),'First frame missing '+id);
+                        assert.equal(first.includes('exportButton'),enabled);
+                        if(!mobile)assert(first.includes('historyButton')&&first.includes('dual'));
+                        else{await p.locator('#headerMore').click();assert(await p.locator('#historyButton').isVisible());await p.locator('#headerMore').click()}
+                        assert.equal(await p.locator('#exportButton').isVisible(),enabled);
+                        assert.deepEqual(errors,[]);
+                    }
+                    await check(true);assert.equal(shared.bootstrapRequests,1);
+                    shared.exportEnabled=false;
+                    await p.reload();await p.waitForFunction(()=>!document.querySelector('header').hasAttribute('data-initializing'));
+                    await check(false);assert.equal(shared.bootstrapRequests,2);
+                }finally{releaseShortcuts();releaseExports();if(context)await context.close()}
+            }
+            console.log('PASS: atomic first header frame on desktop/mobile with delayed independent requests, including page reload');return;
         }
         if(process.argv.includes('--exports-only')){
             const pdfBytes=Buffer.from('%PDF-1.4\n%%EOF\n');
