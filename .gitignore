@@ -76,3 +76,5 @@
 !/thesis-workbench/PaperEditer.spec
 !/thesis-workbench/PaperEditer.iss
 !/thesis-workbench/test_process_runtime.py
+!/thesis-workbench/bundles.py
+!/thesis-workbench/test_bundles.py

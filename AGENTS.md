@@ -29,6 +29,10 @@
 - 网页初次加载或浏览器整页刷新时，顶部栏的本地控件和工作区相关控件必须在同一帧呈现；首次工作区响应一次提供历史和导出能力，不依赖后续轮询逐个显示按钮。保持顶部栏高度稳定，加载中仅显示统一提示。
 - 编辑器自定义的选区、剪贴板及编辑快捷键只作用于正文、文档导航、批注和批注导航。其他界面（导出面板、设置等）使用浏览器原生文字选区和剪贴板，不得被正文对象选中状态拦截；后台刷新不得破坏用户正在使用的选区。
 
+## 文档包协作
+
+- 导出文档包固定已保存快照，成功才创建精确到秒且与默认文件名一致的历史标记；回收站不导出，资源绝对路径由核心转换。导入前自动保存，覆盖流程禁止编辑，合并预览允许编辑、选择历史基准及取消，最终写入校验 revision。合并和覆盖均保留旧历史与资源，网页和 CLI 共用核心。
+
 ## Local application runtime
 
 Use the dev source launcher for the owner's daily running instance. After a verified dev update, stop the current service with paperedit stop and launch the source checkout with python local_runtime.py --background (from thesis-workbench). Do not rebuild or install the distribution unless the user requests a formal release or installation. Both entry points use the same user profile, so a running release must be stopped before starting the new source code. Development tests use an isolated PAPEREDITER_USER_DIR and port. Preserve the user's data and avoid forwarding-tool changes.

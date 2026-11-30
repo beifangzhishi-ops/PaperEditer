@@ -211,6 +211,14 @@ body.fullscreenHeaderHidden header{display:none}
 #exportButton[aria-expanded="true"]{background:var(--pe-active,#e6edf5);color:var(--pe-link,#245481)}
 #exportPanel{position:fixed;z-index:47;width:min(360px,calc(100vw - 16px));max-height:calc(100dvh - 80px);overflow:auto;padding:10px;background:var(--pe-paper,white);border:1px solid var(--pe-border,#dce1e5);border-radius:10px;box-shadow:0 5px 25px #26303833;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
 .exportOptions{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:8px}
+#bundleImportDialog{color:var(--pe-text,#263038);background:var(--pe-paper,white)}
+#bundleImportDialog.bundleModeless{position:fixed;inset:64px 12px auto auto;margin:0;width:min(560px,calc(100vw - 24px));max-height:calc(100dvh - 80px);z-index:26;box-shadow:0 8px 30px #26303844}
+#bundleImportDialog select,#bundleImportDialog input{max-width:100%;margin:4px 0}
+#bundleImportDialog button{margin:4px 4px 4px 0;min-height:36px}
+#bundleImportDialog details{margin:6px 0}
+#bundleImportDialog details summary{cursor:pointer;padding:6px}
+#bundleImportDialog.bundleCollapsed>div:last-child{display:none}
+@media(max-width:760px){#bundleImportDialog.bundleModeless{inset:auto 8px 8px auto;max-height:60dvh;width:calc(100vw - 16px)}}
 .exportOptions button{white-space:normal;text-align:center;min-height:36px}
 .exportJob{border-top:1px solid var(--pe-border,#dce1e5);margin-top:9px;padding-top:8px}
 .exportJobTitle{display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:600}

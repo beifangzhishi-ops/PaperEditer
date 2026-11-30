@@ -315,14 +315,16 @@ def create_document(filename, validator, initial=None):
                    thesis=[], blocks=[], trash=[], originalLabels={}, importReport={},
                    assets={}, sources={}, uploadDirectory=str(filename.with_name(filename.stem + "-assets")))
         if initial is not None:
-            for key in (*SPACES, "trash", "originalLabels", "importReport", "assets", "sources"):
+            for key in (*SPACES, "trash", "originalLabels", "importReport", "assets", "sources", "assetHashes", "sourceHashes"):
                 if key in initial:
                     doc[key] = copy.deepcopy(initial[key])
         strip_annotation_titles(doc)
         split_annotation_locations(doc)
         migrate_current_annotation_ranges(doc)
         register_example_resource(doc)
-        doc["paragraphs"] = rebuild(None, doc)
+        doc["paragraphs"] = copy.deepcopy(initial.get("paragraphs", {})) if initial else {}
+        if not paragraph_index_valid(doc):
+            doc["paragraphs"] = rebuild(None, doc)
         check_document(doc, validator)
         with filename.open("xb") as f:
             f.write(json_bytes(doc))
@@ -552,8 +554,24 @@ class History:
         self.run("tag", "-a", "-f", key, oid, "-F", "-", data=name.encode("utf-8"))
         return {"id": key, "name": name}
 
+    def export_tag(self, oid, timestamp):
+        self.item(oid)
+        key = "export-" + uuid.uuid4().hex
+        label = "\u5bfc\u51fa\u6587\u6863\u5305 \u00b7 " + timestamp
+        self.run("tag", "-a", key, oid, "-F", "-", data=label.encode("utf-8"))
+
+    def export_tags(self):
+        result = {}
+        raw = self.run("for-each-ref", "--format=%(refname:short)%00%(*objectname)%00%(contents:subject)", "refs/tags/export-*")
+        for line in raw.decode("utf-8").splitlines():
+            name, oid, label = line.split("\0", 2)
+            if oid:
+                result.setdefault(oid, []).append({"id": name, "name": label})
+        return result
+
     def list(self, offset=0, limit=100, object_id=None):
         tags = self.tags()
+        exports = self.export_tags()
         raw = self.run("log", "--format=%H%x00%aI%x00%s%x00%(trailers:key=PaperEditer-Source,valueonly,separator=%x20)%x1e", self.ref)
         rows = []
         for entry in raw.decode("utf-8").split("\x1e"):
@@ -561,7 +579,7 @@ class History:
             if not entry:
                 continue
             oid, date, message, source = entry.split("\0", 3)
-            rows.append(dict(id=oid, time=date, message=message, source=source.strip(), tag=tags.get(oid)))
+            rows.append(dict(id=oid, time=date, message=message, source=source.strip(), tag=tags.get(oid), exportTags=exports.get(oid, [])))
         if object_id:
             previous = None
             filtered = []
@@ -1284,6 +1302,9 @@ class Document:
                     next_doc[key] = {**past[key], **next_doc[key]}
             else:
                 next_doc = {k: v for k, v in past.items() if k != "id"}
+                next_doc["assets"] = {**doc["assets"], **past["assets"]}
+                if "assetHashes" in doc or "assetHashes" in past:
+                    next_doc["assetHashes"] = {**doc.get("assetHashes", {}), **past.get("assetHashes", {})}
             for n in next_doc["thesis"] + next_doc["blocks"]:
                 n["body"] = collapse_empty_annotation_ranges(n["body"], discard_orphans=True)
             split = split_annotation_locations(next_doc)

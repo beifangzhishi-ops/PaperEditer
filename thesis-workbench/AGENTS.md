@@ -22,8 +22,10 @@ Windows 使用原生 `paperedit.exe`，Python 可直接 `subprocess.run(["papere
 
 **严禁把含中文的 PowerShell here-string 直接通过默认管道传给 Python 或 CLI。** Windows PowerShell 5 的默认 `$OutputEncoding` 可能是 ASCII，将正文不可逆地替换为问号。用文件编辑工具写入 UTF-8 JSON，或用 ASCII-only Python 源代码（中文用 Unicode 转义），通过 `json.dumps(batch, ensure_ascii=True).encode("ascii")` 传给 `subprocess.run(["paperedit","edit","--file","-"], input=..., capture_output=True, check=True)`。提交前读取并检查批量文件中的 Unicode 文本是否与草稿一致；提交后重新读取对象、核对内容及历史。不得把乱码提交当成成功。服务端会拒绝明显编码损坏，但启发式检查不能替代逐项核对。
 
-先搜索、读取必要的对象，再按 ID 编辑。正文段落有持久 ID；公式、图、表采用 `:::equation ID`、`:::figure ID`、`:::table ID`，结束行为独立的 `:::`。正式 TeX 交叉引用使用 `[[ref:ID]]`、`[[eqref:ID]]`，仅引用正式论文对象；`[[embed:ID]]` 是批注位置标记，不是交叉引用。兼容存储字段仍为 `blocks`；批注仅使用 `body` 保存文字，不使用 `title`。每条批注最多一个实际位置（正文内标签、`objectBindings` 或 `freePlacements`），不得重复绑定，复制需创建新 ID。剪切或旧数据可能暂时未放置。旧多位置批注打开时自动拆分，历史保留原版本。显示编号由目录顺序计算，不写死。批注不属于正式论文正文。外部 TeX、PPT、图片保持原权限，只有明确要求才修改源文件。图片历史记录路径和指纹，不保存二进制内容。
+先搜索、读取必要的对象，再按 ID 编辑。正文段落有持久 ID；公式、图、表采用 `:::equation ID`、`:::figure ID`、`:::table ID`，结束行为独立的 `:::`。正式 TeX 交叉引用使用 `[[ref:ID]]`、`[[eqref:ID]]`，仅引用正式论文对象；`[[embed:ID]]` 是批注位置标记，不是交叉引用。兼容存储字段仍为 `blocks`；批注仅使用 `body` 保存文字，不使用 `title`。每条批注最多一个实际位置（正文内标签、`objectBindings` 或 `freePlacements`），不得重复绑定，复制需创建新 ID。剪切或旧数据可能暂时未放置。旧多位置批注打开时自动拆分，历史保留原版本。显示编号由目录顺序计算，不写死。批注不属于正式论文正文。外部 TeX、PPT、图片保持原权限，只有明确要求才修改源文件。常规外部图片历史记录路径和指纹；文档包导入资源使用内容寻址副本，不覆盖或删除历史所需文件。
 
 范围批注使用同一 ID 的 `[[embed:ID]]` 和 `[[endembed:ID]]`；仅起始标记表示位置批注。两个锚点之间的全部正文和对象属于范围。CLI 更新正文时自动映射被省略的范围锚点；显式移动或解除范围时使用 `"preserveAnchors":false` 并直接编辑两个锚点。一个批注只能拥有一对有序锚点。不要使用原文、字符长度或相对段落偏移记录绑定范围。
+
+文档包导出先保存快照、成功后写入独立时间标记，文件名与标记精确到同一秒。包不含回收站、完整历史库、本机设置或资源绝对路径；导入资源路径必须由核心自动转换并校验。覆盖导入禁止编辑，合并导入允许编辑和取消，确认前校验 revision；共同基准始终由用户从本地历史选择。CLI 与网页复用同一文档包与合并核心。
 
 服务关闭可用 `--offline --workspace ABSOLUTE_PATH` 直接调用同一个跨进程加锁的核心。不要使用旧 workspace.py refresh 操作 v3 文件。损坏文件由 `recover` 命令显式恢复，保留损坏原件。数据、外部资源、历史、备份与锁文件均不得提交到编辑器 Public 仓库。

@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 
 from local_runtime import user_dir, write_json
 from document import path_key
+from bundles import write_bundle, stamp as bundle_stamp
 from export_process import ProcessTree
 
 LOCK=threading.RLock()
@@ -42,7 +43,7 @@ def saved_job(ident):
     directory=user_dir()/'exports'/ident
     try:
         job=json.loads((directory/'job.json').read_text(encoding='utf-8'))
-        if job['id']!=ident or job['format'] not in ('pdf','latex') or job['state'] not in ('complete','failed','cancelled'):return None
+        if job['id']!=ident or job['format'] not in ('pdf','latex','bundle') or job['state'] not in ('complete','failed','cancelled'):return None
         job=public(job)
         job['result']=directory/('result.pdf' if job['format']=='pdf' else 'result.zip')
         if job['state']=='complete' and not job['result'].is_file():return None
@@ -53,7 +54,8 @@ def known_job(ident):
     return JOBS.get(ident) or saved_job(ident)
 
 def listing(workspace,document):
-    enabled=bool(document and provider_for(document))
+    try:enabled=bool(document and provider_for(document))
+    except (OSError,ValueError,KeyError,TypeError):enabled=False
     with LOCK:
         jobs=dict(JOBS)
         for file in (user_dir()/'exports').glob('*/job.json'):
@@ -65,15 +67,16 @@ def listing(workspace,document):
     rows.sort(key=lambda j:j['created'],reverse=True)
     recent=rows[:12]
     # Cancellation/failure history must never displace the last usable export.
-    for kind in ('pdf','latex'):
+    for kind in ('pdf','latex','bundle'):
         latest=next((j for j in rows if j['format']==kind and j['state']=='complete'),None)
         if latest and latest not in recent:recent.append(latest)
-    return {'enabled':enabled,'jobs':recent}
+    return {'enabled':enabled,'bundleEnabled':bool(document),'jobs':recent}
 
-def start(workspace,document,snapshot,kind):
-    if kind not in ('pdf','latex'):raise ValueError('Invalid export format')
-    command=provider_for(document)
-    if not command:raise ValueError('No export provider is configured for this document')
+def start(workspace,document,snapshot,kind,owner=None):
+    if kind not in ('pdf','latex','bundle'):raise ValueError('Invalid export format')
+    command=provider_for(document) if kind!='bundle' else None
+    if kind!='bundle' and not command:raise ValueError('No export provider is configured for this document')
+    if kind=='bundle' and owner is None:raise ValueError('Bundle requires a document')
     with LOCK:
         if sum(j['state'] in ('running','cancelling') for j in JOBS.values())>=MAX_RUNNING:
             raise ValueError('An export is already running')
@@ -90,10 +93,45 @@ def start(workspace,document,snapshot,kind):
                  created=datetime.now(timezone.utc).isoformat(),
                  filename=f'{"review" if kind=="pdf" else "latex"}_{stamp}.{ext}',
                  result=result)
+        if kind=='bundle':
+            timestamp=bundle_stamp()
+            job['filename']=Path(document).stem+'_'+timestamp.replace(' ','_').replace(':','-')+'.zip'
+            thread=threading.Thread(target=run_bundle,args=(job,owner,snap,snapshot['commit'],timestamp),daemon=True)
+        else:
+            thread=threading.Thread(target=run,args=(job,command,snap),daemon=True)
         JOBS[ident]=job
-        thread=threading.Thread(target=run,args=(job,command,snap),daemon=True)
         thread.start()
         return public(job)
+
+def run_bundle(job,owner,snap,oid,timestamp):
+    final={'state':'complete','progress':100,'stage':'complete'}
+    def cancelled():
+        with LOCK:return job['state']=='cancelling'
+    def progress(n):
+        with LOCK:
+            if job['state']=='running':job.update(progress=n,stage='compressing')
+    try:
+        write_bundle(json.loads(snap.read_bytes())['document'],job['result'],oid,timestamp,cancelled,progress)
+        with owner.transaction():
+            with LOCK:
+                if job['state']=='cancelling':raise InterruptedError('Cancelled')
+                owner.history.export_tag(oid,timestamp)
+                # Publish the completed result and marker together while
+                # cancellation is excluded by the job lock.
+                snap.unlink(missing_ok=True)
+                job.update(final)
+                write_json(snap.parent/'job.json',public(job))
+                return
+    except Exception as e:
+        final={'state':'failed','stage':'failed','error':str(e)[:2000]}
+    finally:
+        with LOCK:
+            if job['state']=='complete' and final['state']=='complete':return
+            if job['state']=='cancelling':final={'state':'cancelled','stage':'cancelled','error':''}
+            if final['state']!='complete':job['result'].unlink(missing_ok=True)
+            snap.unlink(missing_ok=True)
+            job.update(final)
+            write_json(snap.parent/'job.json',public(job))
 
 def run(job,command,snap):
     final={'state':'complete','progress':100,'stage':'complete'}

@@ -43,7 +43,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             if(!shared?.exportTest)return r.fulfill({json:{enabled:false,jobs:[]}});
             if(r.request().method()==='GET'){
                 if(shared.headerTest)await shared.exportGate;
-                return r.fulfill({json:{enabled:shared.exportEnabled!==false,jobs:shared.exportJobs||[]}});
+                return r.fulfill({json:{enabled:shared.exportEnabled!==false,bundleEnabled:!!shared.bundleTest,jobs:shared.exportJobs||[]}});
             }
             const payload=r.request().postDataJSON();
             assert.equal(payload.revision,currentState().revision);
@@ -67,7 +67,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             const state=currentState();if(u.searchParams.get('since')===state.revision&&u.searchParams.get('workspace')===state.workspace.id)return r.fulfill({json:{unchanged:true,revision:state.revision,workspace:state.workspace}});
             if(u.searchParams.get('bootstrap')==='1'){
                 if(shared?.headerTest){shared.bootstrapRequests=(shared.bootstrapRequests||0)+1;await new Promise(r=>setTimeout(r,250))}
-                return r.fulfill({json:{...state,exports:{enabled:!!shared?.exportTest&&shared.exportEnabled!==false,jobs:shared?.exportJobs||[]}}});
+                return r.fulfill({json:{...state,exports:{enabled:!!shared?.exportTest&&shared.exportEnabled!==false,bundleEnabled:!!shared?.bundleTest,jobs:shared?.exportJobs||[]}}});
             }
             return r.fulfill({json:state});
         }
@@ -101,6 +101,20 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             const revision='mock-'+(shared?(shared.rev=(shared.rev||0)+1):++rev),next={...state,...payload,revision};
             if(shared)shared.state=next;else ownState=next;
             return r.fulfill({json:{revision}});
+        }
+        if(shared?.bundleTest&&name==='/api/bundle/upload'){
+            shared.uploads=(shared.uploads||0)+1;
+            return r.fulfill({json:{token:'fiction-bundle',exportedAt:'2026-11-30 12:45:32'}})
+        }
+        if(shared?.bundleTest&&name==='/api/bundle/import'){
+            const req=r.request().postDataJSON(),state=currentState();
+            if(req.cancel){shared.cancelled=(shared.cancelled||0)+1;return r.fulfill({json:{cancelled:true}})}
+            if(req.revision!==state.revision)return r.fulfill({status:409,json:{error:'Stale revision'}});
+            const next=structuredClone(state);next.thesis[0].body='Bundle review.';
+            const result={revision:state.revision,before:shared.history[0].id,state:next,conflicts:[]};
+            shared.bundleCalls=(shared.bundleCalls||0)+1;
+            if(req.commit){shared.state={...next,revision:'bundle-'+shared.bundleCalls};result.revision=shared.state.revision;result.changed=true;shared.applied=req.mode}
+            return r.fulfill({json:result})
         }
         if(shared?.history&&name==='/api/history'){
             const offset=Number(u.searchParams.get('offset')||0),limit=shared.historyPageSize||Number(u.searchParams.get('limit')||100);
@@ -1079,6 +1093,40 @@ async function run(){
             }
             console.log('PASS: annotation reference styling, popup draft commit, object and section navigation, paste, desktop/mobile');return
         }
+        if(process.argv.includes('--bundle-only')){
+            for(const mobile of [false,true]){
+                const base='a'.repeat(40),shared={workspace:{...data.state.workspace,history:true,path:'C:/fiction/paper.json'},state:structuredClone(data.state),reading:{},recent:[],exportTest:true,exportEnabled:false,bundleTest:true,exportJobs:[],history:[{id:base,time:'2026-11-30T12:45:32Z',message:'Save',source:'editor',exportTags:[{id:'export-a',name:'导出文档包 · 2026-11-30 12:45:32'}]}],versions:{[base]:structuredClone(data.state)}};
+                const {p,context,errors}=await fixture(browser,mobile,shared);
+                try{
+                    await p.locator('#exportButton').click();
+                    assert(await p.getByRole('button',{name:'导出为 PaperEditer 文档包',exact:true}).isVisible());
+                    assert(!await p.getByRole('button',{name:'导出为 PDF',exact:true}).isVisible());
+                    await p.locator('#exportButton').click();
+                    async function start(mode){
+                        await headerControl(p,'importButton');
+                        await p.locator('#dialog input[type=file]').setInputFiles({name:'review.zip',mimeType:'application/zip',buffer:Buffer.from('synthetic archive')});
+                        await p.locator('#dialog select').selectOption(mode);
+                        await p.locator('#dialog').getByRole('button',{name:'继续',exact:true}).click();
+                        await p.locator('#bundleImportDialog').waitFor({state:'visible'});
+                    }
+                    await start('merge');
+                    await p.getByLabel('共同基准版本').selectOption(base);
+                    await p.getByRole('button',{name:'确认合并',exact:true}).waitFor();
+                    await p.waitForFunction(()=>!document.querySelector('#bundleImportDialog button:last-child').disabled);
+                    assert.equal(await p.evaluate(()=>document.querySelector('#bundleImportDialog').matches(':modal')),false);
+                    await p.locator('#bundleImportDialog').getByRole('button',{name:'取消导入',exact:true}).click();
+                    await p.locator('#bundleImportDialog').waitFor({state:'hidden'});
+                    assert.equal(shared.cancelled,1);assert.equal(shared.applied,undefined);
+                    await start('replace');
+                    assert.equal(await p.evaluate(()=>document.querySelector('#bundleImportDialog').matches(':modal')),true);
+                    await p.getByRole('button',{name:'确认覆盖',exact:true}).click();
+                    await p.waitForFunction(()=>db.thesis[0].body==='Bundle review.');
+                    assert.equal(shared.applied,'replace');
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: bundle export, modeless merge cancellation and modal replacement (desktop/mobile)');return
+        }
         if(process.argv.includes('--header-bootstrap-only')){
             for(const mobile of [false,true]){
                 const shared={workspace:{...data.state.workspace,history:true},state:structuredClone(data.state),reading:{},recent:[],exportTest:true,headerTest:true,exportJobs:[]};
@@ -1123,7 +1171,7 @@ async function run(){
                 try{
                     await p.locator('#exportButton').waitFor({state:'visible'});
                     await p.locator('#exportButton').click();
-                    assert.deepEqual(await p.locator('#exportPanel .exportOptions button').allTextContents(),['导出为 PDF','导出为 LaTeX 包']);
+                    assert.deepEqual(await p.locator('#exportPanel .exportOptions button:visible').allTextContents(),['导出为 PDF','导出为 LaTeX 包']);
                     const previousPdf=p.getByRole('link',{name:'下载 PDF',exact:true});
                     await previousPdf.waitFor();
                     await previousPdf.evaluate(a=>{window.previousExportLink=a});

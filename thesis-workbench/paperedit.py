@@ -124,6 +124,21 @@ class Client:
             return result
         return self.request("/api/history/restore", dict(id=oid, revision=expected, object=object_id))
 
+    def import_bundle(self, filename, **params):
+        path=Path(filename)
+        with path.open("rb") as f:
+            headers={"Content-Type":"application/octet-stream","Content-Length":str(path.stat().st_size),
+                     "X-PaperEditer-Workspace":self.info["id"],
+                     "X-PaperEditer-Document-Path":urllib.parse.quote(self.info["path"],safe="")}
+            req=urllib.request.Request(self.url+"/api/bundle/upload",data=f,headers=headers,method="POST")
+            with urllib.request.urlopen(req,timeout=180) as response:
+                token=json.load(response)["token"]
+        try:
+            return self.scoped_request("bundle-import",token=token,**params)
+        finally:
+            try:self.scoped_request("bundle-import",token=token,cancel=True)
+            except Exception:pass
+
     def export_request(self, action, **params):
         if self.doc:
             raise ValueError("Export requires the running PaperEditer service")
@@ -217,10 +232,18 @@ def main():
     p = sub.add_parser("recover", help="Explicit recovery of a damaged or missing document; retains original bytes")
     p.add_argument("--version")
     p = sub.add_parser("export", help="Start a background PDF or LaTeX ZIP export of the saved revision")
-    p.add_argument("format", choices=["pdf", "latex"])
+    p.add_argument("format", choices=["pdf", "latex", "bundle"])
     p.add_argument("--revision", help="Expected saved revision (default: current saved revision)")
     p.add_argument("--wait", action="store_true", help="Wait for completion; print stage progress to stderr")
     p.add_argument("--output", help="Download completed result to this new file or existing directory (implies --wait)")
+    p = sub.add_parser("import", help="Preview or import a portable document bundle")
+    p.add_argument("file")
+    p.add_argument("--mode", choices=["replace","merge","new"], required=True)
+    p.add_argument("--base")
+    p.add_argument("--choices", help="JSON file of conflict choices")
+    p.add_argument("--revision", help="Revision from preview; required to apply")
+    p.add_argument("--apply", action="store_true")
+    p.add_argument("--target", help="New absolute JSON path for independent import")
     p = sub.add_parser("export-status", help="List export jobs or query one job")
     p.add_argument("job", nargs="?")
     p = sub.add_parser("export-cancel", help="Cancel a running export and its compiler processes")
@@ -266,9 +289,31 @@ def main():
             raise ValueError("Recover requires --workspace with an explicit absolute path")
         emit(recover_document(server.workspace_path(args.workspace), server.validate_document_state, args.version))
         return
-    c = Client(args.workspace, args.url, args.offline)
     cmd = args.command
-    if cmd == "export":
+    if cmd=="import" and args.mode=="new" and args.offline:
+        import bundles
+        if not args.target or not args.apply:raise ValueError("Independent import requires --target and --apply")
+        doc=bundles.open_bundle(args.file,server.workspace_path(args.target),server.validate_document_state)
+        emit({"path":str(doc.filename),"revision":doc.state()["revision"]})
+        return
+    c = Client(args.workspace, args.url, args.offline)
+    if cmd == "import":
+        import bundles
+        choices=json.loads(Path(args.choices).read_bytes()) if args.choices else {}
+        if args.mode=="new" and (not args.target or not args.apply):
+            raise ValueError("Independent import requires --target and --apply")
+        if c.doc and args.mode=="new":
+            doc=bundles.open_bundle(args.file,server.workspace_path(args.target),server.validate_document_state)
+            result={"path":str(doc.filename),"revision":doc.state()["revision"]}
+            code=200
+        elif c.doc:
+            code,result=bundles.plan_import(c.doc,args.file,args.mode,args.base,choices,args.revision,args.apply)
+        else:
+            result=c.import_bundle(args.file,mode=args.mode,base=args.base,choices=choices,revision=args.revision,commit=args.apply,target=args.target)
+            code=200
+        emit(result)
+        if code!=200 or result.get("conflicts"):raise SystemExit(1)
+    elif cmd == "export":
         if c.doc:raise ValueError("Export requires the running PaperEditer service")
         job = c.export_request("export-start", format=args.format, revision=args.revision or c.state()["revision"])
         if args.wait or args.output:
