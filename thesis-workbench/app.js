@@ -198,7 +198,7 @@ function capturePane(pane){
         if(part&&pane.scrollTop>0){
             const section=part.closest('.historyDiffSection'),rect=part.getBoundingClientRect();
             const siblings=section?[...section.querySelectorAll('.viewportDiffPart')]:parts;
-            anchor={owner:section?._viewportOwner||null,index:siblings.indexOf(part),fraction:(top-rect.top)/Math.max(1,rect.height)};
+            anchor={owner:section?._viewportOwner||null,sectionKey:section?._historySectionKey,index:siblings.indexOf(part),fraction:(top-rect.top)/Math.max(1,rect.height)};
         }
         h.reading={top:pane.scrollTop,anchor};
         return;
@@ -226,7 +226,7 @@ function restorePane(pane,p){
         if(!pane.isConnected||!pane._restoringReading)return;
         const a=r.anchor;
         if(p.history){
-            const section=a?.owner?[...pane.querySelectorAll('.historyDiffSection')].find(d=>d._viewportOwner===a.owner):pane;
+            const section=a?.owner?[...pane.querySelectorAll('.historyDiffSection')].find(d=>a.sectionKey?d._historySectionKey===a.sectionKey:d._viewportOwner===a.owner):pane;
             const part=a&&section?.querySelectorAll('.viewportDiffPart')[a.index];
             const rect=part?.getBoundingClientRect();
             pane.scrollTop=rect?pane.scrollTop+rect.top-pane.getBoundingClientRect().top+(Number(a.fraction)||0)*rect.height:originalTop;
@@ -830,8 +830,9 @@ function historyRenderedPart(p){
 function viewportDiffGroup(part,index){
     const group=el('div','viewportDiffPart');group._viewportPart=part;group._viewportIndex=index;group.dataset.historyAfter=part.raw;return group
 }
-function historyDiffBody(old,now,host,previous=null){
-    const signature=JSON.stringify([old||'',now||'']);
+function historyDiffBody(old,now,host,previous=null,moved=new Set()){
+    const placementKey=raw=>moved.size?[...new Set([...String(raw||'').matchAll(refPattern())].filter(m=>(m[1]==='embed'||m[1]==='endembed')&&moved.has(m[2])).map(m=>m[2]))].sort():[];
+    const signature=JSON.stringify([old||'',now||'',placementKey(old),placementKey(now)]);
     const groups=previous&&previous.className===host.className?[...previous.querySelectorAll(':scope > .viewportDiffPart')]:[];
     host._historyBodySignature=signature;
     if(groups.length&&previous._historyBodySignature===signature){
@@ -847,20 +848,26 @@ function historyDiffBody(old,now,host,previous=null){
     const after=visualParts(now||'');
     const indexes=new Map(after.map((part,index)=>[part,index]));
     let changed=false;
+    function render(part,side){
+        const node=historyRenderedPart(part);
+        for(const marker of node.querySelectorAll('.historicalAnnotation,.historicalAnnotationEnd'))if(moved.has(marker.dataset.noteId))marker.dataset.historySide=side;
+        return node;
+    }
     function pair(a,b){
-        const key=JSON.stringify([a?.raw??null,b?.raw??null]),index=b?indexes.get(b):-1;
+        const oldPlacements=placementKey(a?.raw),newPlacements=placementKey(b?.raw),movedHere=oldPlacements.length||newPlacements.length;
+        const key=JSON.stringify([a?.raw??null,b?.raw??null,oldPlacements,newPlacements]),index=b?indexes.get(b):-1;
         let group=reusable.get(key)?.shift();
         if(group){group._viewportPart=b||a;group._viewportIndex=index;host.append(group);changed=group._historyChanged||changed;return}
-        group=viewportDiffGroup(b||a,index);group._historyPair=key;group._historyChanged=!a||!b||a.raw!==b.raw;group.dataset.historyBefore=a?.raw||'';group.dataset.historyAfter=b?.raw||'';host.append(group);
+        group=viewportDiffGroup(b||a,index);group._historyPair=key;group._historyChanged=!a||!b||a.raw!==b.raw||!!movedHere;group.dataset.historyBefore=a?.raw||'';group.dataset.historyAfter=b?.raw||'';host.append(group);
         changed=group._historyChanged||changed;
-        if(!a||!b){const node=historyRenderedPart(a||b);node.classList.add(a?'historyRemoved':'historyAdded');group.append(node);return}
-        if(a.raw===b.raw){group.append(historyRenderedPart(b));return}
-        const x=historyRenderedPart(a),y=historyRenderedPart(b);
+        if(!a||!b){const node=render(a||b,a?'old':'new');node.classList.add(a?'historyRemoved':'historyAdded');group.append(node);return}
+        if(a.raw===b.raw&&!movedHere){group.append(historyRenderedPart(b));return}
+        const x=render(a,'old'),y=render(b,'new');
         if(a.kind===b.kind&&a.kind!=='equation'){historyDiffDOM(x,y,group);if(b.kind==='text')group._viewportBaselineNode=y}
         else{ x.classList.add('historyRemoved');y.classList.add('historyAdded');group.append(x,y)}
     }
     if((old||'')===(now||'')){
-        after.forEach(part=>pair(part,part));return host._historyBodyChanged=false;
+        after.forEach(part=>pair(part,part));return host._historyBodyChanged=changed;
     }
     const before=visualParts(old||'');
     const identity=p=>p.kind==='text'?'text:'+p.raw:p.kind+':'+(p.id||p.ref);
@@ -886,6 +893,58 @@ function historyPageNotes(doc,nodes){
     const ids=new Set(nodes.flatMap(n=>[n.id,...objectIds(n)])),embedded=new Set(nodes.flatMap(n=>[...n.body.matchAll(refPattern())].filter(m=>m[1]==='embed').map(m=>m[2])));
     return doc.blocks.filter(n=>!ids.has(n.id)&&(embedded.has(n.id)||objectNoteBindings(n).some(b=>ids.has(b.targetId))||freeNotePlacements(n).some(p=>ids.has(p.pageId))));
 }
+// Compare anchor boundaries in prose with the annotation tokens removed. An
+// insertion/deletion before a boundary shifts its offset, not its placement.
+function historyAnnotationPlacements(nodes){
+    const texts=new Map(),anchors=new Map();
+    for(const n of nodes){
+        let text='',last=0;
+        for(const m of n.body.matchAll(refPattern())){
+            if(m[1]!=='embed'&&m[1]!=='endembed')continue;
+            text+=n.body.slice(last,m.index);last=m.index+m[0].length;
+            if(!anchors.has(m[2]))anchors.set(m[2],{});
+            anchors.get(m[2])[m[1]]={owner:n.id,offset:text.length};
+        }
+        texts.set(n.id,text+n.body.slice(last));
+    }
+    return {texts,anchors};
+}
+function historyMovedAnnotations(oldNotes,newNotes,oldNodes,newNodes){
+    const before=historyAnnotationPlacements(oldNodes),after=historyAnnotationPlacements(newNodes),alignments=new Map();
+    function sameBoundary(a,b){
+        if(!a||!b)return a===b;
+        if(a.owner!==b.owner)return false;
+        const x=before.texts.get(a.owner),y=after.texts.get(b.owner);
+        if(x===y)return a.offset===b.offset;
+        if(!alignments.has(a.owner)){
+            const diff=window.Diff?.diffChars(x,y,{timeout:60}),spans=[];
+            let i=0,j=0;
+            if(diff)for(let k=0;k<diff.length;){
+                const startI=i,startJ=j,c=diff[k];
+                if(!c.added&&!c.removed){i+=c.value.length;j+=c.value.length;k++;spans.push({startI,startJ,i,j,equal:true});continue}
+                while(k<diff.length&&(diff[k].added||diff[k].removed)){const d=diff[k++];if(d.added)j+=d.value.length;else i+=d.value.length}
+                spans.push({startI,startJ,i,j,equal:false});
+            }
+            alignments.set(a.owner,diff?spans:null);
+        }
+        const spans=alignments.get(a.owner);
+        return !spans||spans.some(s=>a.offset>=s.startI&&a.offset<=s.i&&b.offset>=s.startJ&&b.offset<=s.j&&(!s.equal||a.offset-s.startI===b.offset-s.startJ));
+    }
+    const placement=(note,index)=>{
+        const anchor=index.anchors.get(note.id);
+        if(anchor?.embed)return {kind:'text',...anchor};
+        const object=objectNoteBindings(note)[0];if(object)return {kind:'object',target:object.targetId};
+        const free=freeNotePlacements(note)[0];return free?{kind:'free',page:free.pageId,x:free.x,y:free.y}:null;
+    };
+    const oldById=new Map(oldNotes.map(n=>[n.id,n])),moved=new Set();
+    for(const n of newNotes){
+        const old=oldById.get(n.id);if(!old)continue;
+        const a=placement(old,before),b=placement(n,after);
+        const same=a?.kind==='text'&&b?.kind==='text'?sameBoundary(a.embed,b.embed)&&sameBoundary(a.endembed,b.endembed):syncEqual(a,b);
+        if(!same)moved.add(n.id);
+    }
+    return moved;
+}
 // Keep rendered content, not entire panes (which retain toolbar listeners,
 // reading state and snapshots). History-to-live keys deliberately omit the
 // live revision: updates replace the contents of the same cached host.
@@ -910,12 +969,11 @@ function renderHistoryDiff(host,h){
     if(h.comparison&&host._diffSignature!==undefined)return;
     const id=panes[0]?.id,oldDoc=h.comparison?h.comparison.doc:h.past,newDoc=h.comparison?h.past:db;
     const oldNodes=historyPageNodes(oldDoc,id),newNodes=historyPageNodes(newDoc,id);
-    // A note moved into/out of this page still refers to the same note ID.
-    const noteIds=new Set([...historyPageNotes(oldDoc,oldNodes),...historyPageNotes(newDoc,newNodes)].map(n=>n.id));
-    const oldNotes=oldDoc.blocks.filter(n=>noteIds.has(n.id)),newNotes=newDoc.blocks.filter(n=>noteIds.has(n.id));
+    const oldNotes=historyPageNotes(oldDoc,oldNodes),newNotes=historyPageNotes(newDoc,newNodes);
     const signature=JSON.stringify([id,oldNodes,newNodes,oldNotes,newNotes]);
     if(host._diffSignature===signature)return;
-    const previousSections=new Map([...host.querySelectorAll(':scope > .historyDiffSection')].map(s=>[s._viewportOwner,s]));
+    const moved=historyMovedAnnotations(oldNotes,newNotes,oldNodes,newNodes);
+    const previousSections=new Map([...host.querySelectorAll(':scope > .historyDiffSection')].map(s=>[s._historySectionKey,s]));
     host._diffSignature=signature;host.replaceChildren();
     if(!id){host.append(el('p','muted','请在首页打开要比较的章节或批注。'));return}
     const basis=h.comparison?(h.comparison.entry?.id.slice(0,8)||'初始空版本')+' → '+h.entry.id.slice(0,8)+' · 行号以选中版本为准':'历史版本 → 当前版本 · 行号以当前版本为准';
@@ -925,49 +983,51 @@ function renderHistoryDiff(host,h){
     function sections(oldList,newList,notes=false){
         const before=new Map(oldList.map(n=>[n.id,n])),after=new Map(newList.map(n=>[n.id,n]));
         for(const key of new Set([...after.keys(),...before.keys()])){
-            const a=before.get(key),b=after.get(key),section=el('section','historyDiffSection'),title=el('h3','historyDiffHeading');
+            const old=before.get(key),now=after.get(key),split=notes&&moved.has(key);
+            for(const [a,b] of split?[[old,null],[null,now]]:[[old,now]]){
+            const section=el('section','historyDiffSection'),title=el('h3','historyDiffHeading');
+            const side=!b?'old':!a?'new':'both',sectionKey=JSON.stringify([key,notes?side:'page']);
             const isNote=notes||oldDoc.blocks.some(n=>n.id===key)||newDoc.blocks.some(n=>n.id===key);
-            section._viewportOwner=key;section._viewportNote=notes;section._diffTitle=isNote?'':b?.title||'';
+            section._viewportOwner=key;section._viewportNote=notes;section._diffTitle=isNote?'':b?.title||'';section._historySectionKey=sectionKey;
             if(!notes){let depth=0,parent=(b||a).parent;const seen=new Set();while(parent&&parent!==id&&!seen.has(parent)){seen.add(parent);parent=(after.get(parent)||before.get(parent))?.parent;depth++}section.style.marginInlineStart=Math.min(3,key===id?0:depth+1)*10+'px'}
-            if(!a||!b){section.classList.add(a?'historyRemoved':'historyAdded');if(!isNote){title.textContent=(b||a).title||'未命名';section.append(title);}historyDiffBody(a?.body||'',b?.body||'',section,previousSections.get(key));changes=true}
+            if(!a||!b){section.classList.add(a?'historyRemoved':'historyAdded');if(!isNote){title.textContent=(b||a).title||'未命名';section.append(title);}historyDiffBody(a?.body||'',b?.body||'',section,previousSections.get(sectionKey),notes?undefined:moved);changes=true}
             else{
                 if(!isNote){changes=historyDiffText(a.title||'',b.title||'',title)||changes;section.append(title);}
-                changes=historyDiffBody(a.body,b.body,section,previousSections.get(key))||changes;
-                if(notes&&!syncEqual([a.objectBindings,a.freePlacements],[b.objectBindings,b.freePlacements])){section.append(el('p','small historyAdded','批注位置已修改'));changes=true}
+                changes=historyDiffBody(a.body,b.body,section,previousSections.get(sectionKey),notes?undefined:moved)||changes;
             }
             host.append(section);
-            if(notes)noteSections.set(key,section);
+            if(notes){if(!noteSections.has(key))noteSections.set(key,[]);noteSections.get(key).push({section,side,a,b})}
+            }
         }
     }
     sections(oldNodes,newNodes);
     if(oldNotes.length||newNotes.length){host.append(el('h3','historyDiffHeading','本页批注'));sections(oldNotes,newNotes,true)}
     const pageSections=[...host.querySelectorAll(':scope > .historyDiffSection')].filter(s=>!s._viewportNote);
-    const locateInDiff=(note,nodes,removed)=>{
+    const sideOf=e=>e.dataset.historySide||(e.closest('.historyRemoved')?'old':e.closest('.historyAdded')?'new':'both');
+    const onSide=(items,side)=>items.find(e=>sideOf(e)===side)||items.find(e=>sideOf(e)==='both');
+    const locateInDiff=(note,nodes,side)=>{
         if(!note)return null;
-        const matchesSide=e=>!!e.closest('.historyRemoved')===removed;
-        for(const s of pageSections){
-            const marker=[...s.querySelectorAll('.historicalAnnotation')].find(e=>e.dataset.noteId===note.id&&matchesSide(e));
-            if(marker)return {target:marker};
-        }
+        const marker=onSide(pageSections.flatMap(s=>[...s.querySelectorAll('.historicalAnnotation')]).filter(e=>e.dataset.noteId===note.id),side);
+        if(marker)return {target:marker};
         for(const binding of objectNoteBindings(note)){
             const owner=nodes.find(n=>n.id===binding.targetId||objectIds(n).includes(binding.targetId));
             const s=pageSections.find(s=>s._viewportOwner===owner?.id);if(!s)continue;
             if(owner.id===binding.targetId)return {target:s.querySelector('.historyDiffHeading')||s};
             const part=[...s.querySelectorAll(':scope > .viewportDiffPart')].find(g=>{
-                const raw=removed?g.dataset.historyBefore:g.dataset.historyAfter;
+                const raw=side==='old'?g.dataset.historyBefore:g.dataset.historyAfter;
                 return raw&&objectIds({body:raw}).includes(binding.targetId);
             });
-            if(part)return {target:[...part.querySelectorAll('.historicalFigureImage,.historicalObject')].find(e=>e.dataset.subfigure===binding.targetId&&matchesSide(e))||[...part.querySelectorAll('.historicalObject')].find(matchesSide)||part};
+            if(part)return {target:onSide([...part.querySelectorAll('.historicalFigureImage')].filter(e=>e.dataset.subfigure===binding.targetId),side)||onSide([...part.querySelectorAll('.historicalObject')],side)||part};
         }
         const page=freeNotePlacements(note).find(p=>nodes.some(n=>n.id===p.pageId));
         const s=pageSections.find(s=>s._viewportOwner===page?.pageId);
         return s?{target:s.querySelector('.historyDiffHeading')||s,chapter:true}:null;
     };
-    for(const [key,section] of noteSections){
-        const current=locateInDiff(newNotes.find(n=>n.id===key),newNodes,false);
-        const previous=locateInDiff(oldNotes.find(n=>n.id===key),oldNodes,true);
+    for(const [key,records] of noteSections)for(const {section,a,b} of records){
+        const current=locateInDiff(b,newNodes,'new');
+        const previous=locateInDiff(a,oldNodes,'old');
         const destination=current||previous;
-        const liveNote=!h.comparison&&newNotes.find(n=>n.id===key);
+        const liveNote=!h.comparison&&b;
         if(current?.chapter&&liveNote){
             const place=annotationLocations(liveNote).find(p=>p.kind==='free'&&newNodes.some(n=>n.id===p.owner));
             if(place){section.prepend(btn('定位批注',()=>jumpAnnotation(key,place),'historyAnnotationJump annotationLocation'));continue}
@@ -977,7 +1037,8 @@ function renderHistoryDiff(host,h){
     // Connect the compact marker to the rendered diff of the same note,
     // including a note whose text changed while its placement stayed put.
     for(const marker of host.querySelectorAll('.historicalAnnotation')){
-        const section=noteSections.get(marker.dataset.noteId);if(!section)continue;
+        const records=noteSections.get(marker.dataset.noteId),side=sideOf(marker);
+        const section=(records?.find(r=>r.side===side)||records?.find(r=>r.side==='both')||records?.[0])?.section;if(!section)continue;
         const anchorChanged=[...host.querySelectorAll('.historicalAnnotationEnd')].some(e=>e.dataset.noteId===marker.dataset.noteId&&e.closest('.historyAdded,.historyRemoved'));
         const modified=anchorChanged||section.matches('.historyAdded,.historyRemoved')||!!section.querySelector('.historyAdded,.historyRemoved');
         marker.classList.toggle('historicalAnnotationChanged',modified);

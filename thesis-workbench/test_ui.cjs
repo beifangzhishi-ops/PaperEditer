@@ -1587,6 +1587,55 @@ async function run(){
             }
             console.log('PASS: figure rows, break insertion/deletion, drag reorder, resize, persistence, history, mobile and single-image deletion');return
         }
+        if(process.argv.includes('--history-moved-annotation-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    await p.evaluate(()=>{
+                        const owner='demo-method',objects='\n\n:::equation move-a\nx=1\n:::\n\n:::equation move-b\ny=2\n:::';
+                        const old='Alpha [[embed:move-text]] beta gamma delta.\n\nRange [[embed:move-range]] start middle [[endembed:move-range]] finish.\n\nStable [[embed:move-stable]] anchor.'+objects;
+                        const next='Alpha beta gamma [[embed:move-text]] delta.\n\nRange [[embed:move-range]] start middle finish[[endembed:move-range]].\n\nInserted prefix. Stable [[embed:move-stable]] anchor.'+objects;
+                        const add=(id,body,extra={})=>db.blocks.push({id,body,parent:null,level:1,order:db.blocks.length,...extra});
+                        add('move-text','New text comment');add('move-range','Range comment');add('move-stable','Stable comment');
+                        add('move-object','Object comment',{objectBindings:[{targetId:'move-b',floatOffset:{x:14,y:8}}]});
+                        add('move-free','Free comment',{freePlacements:[{id:'move-free-place',pageId:owner,x:.8,y:180,floatOffset:{x:14,y:8}}]});
+                        find(owner).body=next;reindex();select(owner,0);
+                        const past=structuredClone(db);past.thesis.find(n=>n.id===owner).body=old;
+                        past.blocks.find(n=>n.id==='move-text').body='Old text comment';
+                        past.blocks.find(n=>n.id==='move-object').objectBindings[0].targetId='move-a';
+                        past.blocks.find(n=>n.id==='move-free').freePlacements[0].y=110;
+                        window.movePast=past;window.moveLive=structuredClone(db);
+                        openHistoricalVersion({id:'d'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Move test'},past);
+                    });
+                    const host=p.locator('.historicalPane .historyPageDiff'),records=host.locator(':scope > .historyDiffSection');
+                    for(const historical of [false,true]){
+                        if(historical)await p.evaluate(()=>openHistoricalVersion({id:'e'.repeat(40),time:'2026-11-26T11:00:00Z',message:'New'},window.moveLive,{entry:{id:'d'.repeat(40)},doc:window.movePast}));
+                        for(const label of ['Range comment','Object comment','Free comment']){
+                            const pair=records.filter({hasText:label});assert.equal(await pair.count(),2);
+                            assert.equal(await pair.first().evaluate(s=>s.classList.contains('historyRemoved')),true);
+                            assert.equal(await pair.last().evaluate(s=>s.classList.contains('historyAdded')),true);
+                            assert.equal(await pair.locator('.historyAnnotationJump').count(),2);
+                        }
+                        const stable=records.filter({hasText:'Stable comment'});assert.equal(await stable.count(),1);
+                        assert.equal(await stable.evaluate(s=>s.matches('.historyAdded,.historyRemoved')),false);
+                        for(const [side,label,cls] of [['old','Old text comment','historyRemoved'],['new','New text comment','historyAdded']]){
+                            const record=records.filter({hasText:label});assert.equal(await record.count(),1);assert(await record.evaluate((s,c)=>s.classList.contains(c),cls));
+                            await record.locator('.historyAnnotationJump').click();
+                            const marker=host.locator('.historicalAnnotation[data-note-id="move-text"][data-history-side="'+side+'"]');
+                            assert(await marker.evaluate(n=>n.classList.contains('networkJumpHighlight')));
+                            await marker.click();assert.match(await p.locator('#dialog .historyPageDiff').innerText(),new RegExp(label));
+                            await p.evaluate(()=>dialog.close());
+                        }
+                        for(const [index,target] of [[0,'move-a'],[1,'move-b']]){
+                            await records.filter({hasText:'Object comment'}).nth(index).locator('.historyAnnotationJump').click();
+                            assert(await host.locator('.historicalObject.networkJumpHighlight').evaluateAll(nodes=>nodes.map(n=>n.closest('.viewportDiffPart')._viewportPart.id)).then(ids=>ids.includes(target)));
+                        }
+                        assert.deepEqual(errors,[]);
+                    }
+                }finally{await context.close()}
+            }
+            console.log('PASS: moved text, range, object and free annotations, unchanged shifted anchors, old/new jumps in live and historical diff on desktop/mobile');return;
+        }
         if(process.argv.includes('--history-annotation-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
@@ -1637,7 +1686,7 @@ async function run(){
                     await p.evaluate(()=>dialog.close());
                     const removedNote=section.locator('.historicalAnnotation[data-note-id="demo-note"]');
                     await removedNote.click();
-                    assert.equal(await preview.locator('.historyDiffSection.historyRemoved').count(),0);
+                    assert.equal(await preview.locator('.historyDiffSection.historyRemoved').count(),1);
                     await p.evaluate(()=>dialog.close());
                     assert.doesNotMatch(await section.innerText(),/demo-note|demo-free|stable-note|standalone-/);
                     assert.equal(await markers.first().evaluate(n=>getComputedStyle(n).verticalAlign),'super');
