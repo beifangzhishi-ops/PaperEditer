@@ -140,6 +140,23 @@ class DocumentTests(unittest.TestCase):
         self.assertFalse(reopened.state()['trash'])
         self.assertEqual(len(annotation_locations(reopened.state())['range-note']), 1)
 
+    def test_explicit_blank_lines_roundtrip(self):
+        state = self.doc.state()
+        owner = state['thesis'][0]['id']
+        self.assertEqual(self.doc.edit([dict(op='create', space='blocks', id='blank-note', body='Note\n\n<br>')], state['revision'])[0], 200)
+        state = self.doc.state()
+        raw = 'First\n\n[[embed:blank-note]]<br>\n\n<br>\n\n:::figure blank-fig\nCaption\n\n<br>\n:::\n\nLast.\n'
+        state['thesis'][0]['body'] = raw
+        next(n for n in state['blocks'] if n['id'] == 'blank-note')['annotation'] = {'owner': owner}
+        self.assertEqual(self.doc.save(state)[0], 200)
+        stored = self.doc.state()
+        reopened = Document(self.file, server.validate_document_state).state()
+        self.assertEqual(reopened['thesis'][0]['body'], raw)
+        self.assertEqual(reopened['paragraphs'][owner], stored['paragraphs'][owner])
+        self.assertEqual(len(reopened['paragraphs'][owner]), 4)
+        self.assertEqual(len(annotation_locations(reopened)['blank-note']), 1)
+        self.assertEqual(next(n for n in reopened['blocks'] if n['id'] == 'blank-note')['body'], 'Note\n\n<br>')
+
     def test_migration_history_and_tag(self):
         doc = json.loads(self.file.read_bytes())
         self.assertEqual(doc["version"], 3)

@@ -941,6 +941,60 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--blank-lines-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    const source='A $x+y$ B\n\n:::equation blank-eq\na+b\n:::\n\n:::figure blank-fig\nCaption\n\n![A](/assets/demo.png "wb-id:blank-a")\n:::';
+                    await p.evaluate(source=>{find('demo-start').body=source;reindex();select('demo-start');if(!editingEnabled)toggleEditMode();if(!floatingToolsEnabled)toggleFloatingTools()},source);
+                    const inline=p.locator('.pane .inlineMathAtom math-field').first(),display=p.locator('[data-object="blank-eq"] math-field'),fig=p.locator('[data-object="blank-fig"]');
+                    const body=()=>p.evaluate(()=>find('demo-start').body);
+                    const softEnter=field=>field.evaluate(f=>{const sink=f.shadowRoot.querySelector('[part="keyboard-sink"]');if(sink.dispatchEvent(new InputEvent('beforeinput',{inputType:'insertParagraph',bubbles:true,composed:true,cancelable:true})))sink.dispatchEvent(new InputEvent('input',{inputType:'insertParagraph',bubbles:true,composed:true}))});
+                    await inline.focus();await inline.evaluate(f=>f.position=1);
+                    if(mobile)await softEnter(inline);else await p.keyboard.press('Enter');
+                    await p.waitForFunction(()=>find('demo-start').body.includes('$x+y$\n\n'));
+                    assert.equal(await inline.evaluate(f=>f.value),'x+y');
+                    assert.equal(await p.evaluate(()=>document.activeElement?.classList.contains('richText')),true);
+                    await p.keyboard.press('End');await p.keyboard.press('Enter');await p.keyboard.press('Shift+Enter');
+                    await p.waitForFunction(()=>find('demo-start').body.includes('<br>\n\n<br>'));
+                    await p.evaluate(()=>renderPanes());
+                    const blanks=p.locator('.pane .part-text .richText').filter({has:p.locator('p:has(>br:only-child)')});
+                    assert.equal(await blanks.count(),2);
+                    const blank=blanks.first(),noteTool=p.locator('#floatingTools [data-tool="新建批注"]');
+                    await p.evaluate(()=>toggleEditMode());
+                    if(mobile)await blank.tap();else await blank.click();
+                    await p.waitForFunction(()=>document.querySelector('#floatingTools [data-tool="新建批注"]').getAttribute('aria-disabled')==='false');
+                    await noteTool.click();await p.locator('#dialog .richText').first().fill('Blank line note');await p.evaluate(()=>closeWorkbenchDialog());
+                    await p.waitForFunction(()=>db.blocks.some(n=>n.body.includes('Blank line note')&&n.annotation?.owner==='demo-start'));
+                    const note=await p.evaluate(()=>db.blocks.find(n=>n.body.includes('Blank line note')).id);
+                    assert((await body()).includes('[[embed:'+note+']]<br>'));
+                    await p.evaluate(()=>{toggleEditMode();renderPanes()});
+                    assert.equal(await p.locator('.pane .part-text .inlineAnnotation[data-note-id="'+note+'"]').count(),1);
+                    const remaining=p.locator('.pane .part-text .richText').filter({has:p.locator('p:has(>br:only-child)')}).last();
+                    await remaining.focus();await remaining.evaluate(a=>{const r=document.createRange();r.setStart(a.querySelector('p'),0);r.collapse(true);getSelection().removeAllRanges();getSelection().addRange(r)});
+                    await p.keyboard.press('Backspace');assert.equal(await blanks.count(),0);
+                    assert.equal((await body()).match(/<br>/g).length,1);
+                    await display.focus();await display.evaluate(f=>f.position=f.lastOffset);
+                    if(mobile)await softEnter(display);else await p.keyboard.press('Enter');
+                    await p.waitForFunction(()=>{const f=document.querySelector('[data-object="blank-eq"] math-field');return f._mathfield?.model?.parentEnvironment?.rowCount===2});
+                    await p.keyboard.press('Backspace');await p.waitForFunction(()=>{const f=document.querySelector('[data-object="blank-eq"] math-field');return f._mathfield?.model?.parentEnvironment?.rowCount===1||!f._mathfield?.model?.parentEnvironment});
+                    const image=fig.locator('.resizeImage img');if(mobile)await image.tap();else await image.click();
+                    if(mobile){await p.locator('#toolbarMore').tap();await menu(p,'插入空行').tap()}else await p.keyboard.press('Enter');
+                    assert.equal(await fig.locator('.figureEmptyRow').count(),1);
+                    const saved=await body();assert(saved.includes('wb-id:blank-a")\n\n<br>'));
+                    await p.evaluate(()=>renderPanes());assert.equal(await fig.locator('.figureEmptyRow').count(),1);
+                    const row=fig.locator('.figureEmptyRow');if(mobile)await row.tap();else await row.click();
+                    await p.waitForFunction(()=>document.querySelector('#floatingTools [data-tool="新建批注"]').getAttribute('aria-disabled')==='false');
+                    await noteTool.click();await p.locator('#dialog .richText').first().fill('Figure blank note');await p.evaluate(()=>closeWorkbenchDialog());
+                    await p.waitForFunction(()=>db.blocks.some(n=>n.body.includes('Figure blank note')&&n.objectBindings?.some(b=>b.targetId==='blank-fig')));
+                    await row.focus();
+                    if(mobile){await p.locator('#toolbarMore').tap();await menu(p,'删除空行').tap()}else await p.keyboard.press('Delete');
+                    assert.equal(await fig.locator('.figureEmptyRow').count(),0);
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: prose blank lines, point annotations, inline Enter, display rows and figure blank rows on desktop/mobile');return
+        }
         if(process.argv.includes('--annotation-toolbar-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);

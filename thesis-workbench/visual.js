@@ -54,15 +54,20 @@ function inlineFormulaSource(tex){
     return tex.includes('$')?'\\('+tex+'\\)':'$'+tex+'$'
 }
 function formulaObjectSource(tex){return ':::equation eq-'+uid()+'\n'+tex+'\n:::'}
-function emptyAlignedRow(field){
+function isFormulaLineEnvironment(array){return !!(array?.isMultiline||['aligned','align*'].includes(array?.environmentName))}
+function emptyFormulaRow(field){
     // MathLive 0.111's deleteRow only joins single-column multiline arrays.
     // Inspect its caret atom to distinguish a completely empty aligned row
     // from an empty cell beside a nonempty expression; use its row command.
     if(!field.selectionIsCollapsed)return null;
     const model=field._mathfield?.model,atom=model?.at(field.position),array=atom?.parent;
-    if(atom?.type!=='first'||array?.type!=='array'||!['aligned','align','align*','split'].includes(array.environmentName)||array.rowCount<=1)return null;
+    if(atom?.type!=='first'||array?.type!=='array'||!isFormulaLineEnvironment(array)||array.rowCount<=1)return null;
     const row=array.rows[atom.parentBranch?.[0]];
     return row?.every(cell=>cell?.every(a=>a.type==='first'))?row:null
+}
+function canBreakDisplayMath(field){
+    const model=field._mathfield?.model,atom=model?.at(field.position);
+    return !!(model&&atom&&(isFormulaLineEnvironment(model.parentEnvironment)||atom.parent===model.root))
 }
 function visualMath(tex,display,onInput,note=false){
     const f=document.createElement('math-field');f.className='visualMath'+(display?' displayMath':'');f.setAttribute('contenteditable','true');
@@ -73,8 +78,14 @@ function visualMath(tex,display,onInput,note=false){
     // keydown. MathLive 0.111 consumes the sink's beforeinput and treats input
     // as text insertion; translate the native sink event into its model command.
     let keyboardRoot=null;
-    function nativeMathDelete(e){
+    function nativeMathInput(e){
         if(e.defaultPrevented||e.isComposing||!canEditControl(f)||f.readOnly||!e.target.matches?.('[part="keyboard-sink"]'))return;
+        if(['insertParagraph','insertLineBreak'].includes(e.inputType)&&(!display||canBreakDisplayMath(f))){
+            if(e.type==='beforeinput'&&!e.cancelable)return;
+            e.preventDefault();e.stopImmediatePropagation();
+            if(e.type==='input')e.target.textContent='';
+            if(display)f.executeCommand('addRowAfter');else newlineAfterInlineMath(f);return
+        }
         const command={deleteContentBackward:'deleteBackward',deleteContentForward:'deleteForward'}[e.inputType];
         if(!command||e.type==='beforeinput'&&!e.cancelable)return;
         e.preventDefault();e.stopImmediatePropagation();
@@ -85,7 +96,7 @@ function visualMath(tex,display,onInput,note=false){
         setEditorControlMode(f);
         if(f.shadowRoot&&f.shadowRoot!==keyboardRoot){
             keyboardRoot=f.shadowRoot;
-            for(const type of ['beforeinput','input'])keyboardRoot.addEventListener(type,nativeMathDelete,true)
+            for(const type of ['beforeinput','input'])keyboardRoot.addEventListener(type,nativeMathInput,true)
         }
         f.menuItems=[];f.popoverPolicy='off';f.smartFence=true;f.smartSuperscript=true;
         f.mathModeSpace='\\,';
@@ -104,6 +115,12 @@ function visualMath(tex,display,onInput,note=false){
         f.position+=1;return true
     }
     f.addEventListener('keydown',e=>{
+        if(!display&&e.key==='Enter'&&f.mode!=='latex'&&!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&canEditControl(f)&&!f.readOnly){
+            e.preventDefault();e.stopImmediatePropagation();newlineAfterInlineMath(f);return
+        }
+        if(display&&e.key==='Enter'&&f.mode!=='latex'&&!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&canEditControl(f)&&!f.readOnly&&canBreakDisplayMath(f)){
+            e.preventDefault();e.stopImmediatePropagation();f.executeCommand('addRowAfter');return
+        }
         if(!e.defaultPrevented&&!e.isComposing&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&skipExistingClose(e.key)){e.preventDefault();e.stopPropagation();return}
         if(e.key==='Escape'&&canEditControl(f)){e.preventDefault();e.stopPropagation();leaveMathField(f,'forward',true)}
     },true);
@@ -111,12 +128,20 @@ function visualMath(tex,display,onInput,note=false){
     // A bare accent command has no operand in MathLive. Insert an explicit
     // placeholder instead, otherwise the first typed character replaces the accent.
     f.addEventListener('beforeinput',e=>{
+        // MathLive's virtual keyboard sends a commit command rather than a
+        // physical keydown. Handle that path as well.
+        if(!display&&!e.defaultPrevented&&e.cancelable&&!e.isComposing&&e.inputType==='insertLineBreak'&&canEditControl(f)){
+            e.preventDefault();queueMicrotask(()=>{if(f.isConnected) newlineAfterInlineMath(f)});return
+        }
+        if(display&&!e.defaultPrevented&&e.cancelable&&!e.isComposing&&e.inputType==='insertLineBreak'&&canEditControl(f)&&canBreakDisplayMath(f)&&!f._mathfield?.model?.parentEnvironment?.isMultiline){
+            e.preventDefault();queueMicrotask(()=>{if(f.isConnected&&canEditControl(f))f.executeCommand('addRowAfter')});return
+        }
         if(e.defaultPrevented||!e.cancelable||!canEditControl(f)||!['deleteContentBackward','deleteContentForward'].includes(e.inputType))return;
-        const row=emptyAlignedRow(f);if(!row)return;
+        const row=emptyFormulaRow(f);if(!row)return;
         e.preventDefault();
         // The native deletion has already recorded its undo state. Wait until
         // MathLive releases its beforeinput notification guard.
-        queueMicrotask(()=>{if(f.isConnected&&canEditControl(f)&&emptyAlignedRow(f)===row)f.executeCommand('removeRow')});
+        queueMicrotask(()=>{if(f.isConnected&&canEditControl(f)&&emptyFormulaRow(f)===row)f.executeCommand('removeRow')});
     });
     f.addEventListener('beforeinput',e=>{
         if(!e.defaultPrevented&&e.cancelable&&!e.isComposing&&e.inputType==='insertText'&&skipExistingClose(e.data)){e.preventDefault();return}
@@ -228,6 +253,15 @@ function leaveMathField(field,direction,selectWhole){
         if(target){target.focus({preventScroll:true});const r=document.createRange();r.selectNodeContents(target);r.collapse(!backwards);const s=getSelection();s.removeAllRanges();s.addRange(r);hideMathPalette();return true}
     }
     card._selectWhole?.();hideMathPalette();return true
+}
+// Enter belongs to the surrounding prose, never to an inline math array.
+// Leave the complete atom intact even when the math caret is in its middle.
+function newlineAfterInlineMath(field){
+    const area=field.closest('.richText');
+    if(!area||!canEditControl(area)||!leaveMathField(field,'forward',false))return false;
+    // Captions and table cells are single-line fields in the persisted object.
+    if(!area.classList.contains('compact'))document.execCommand('insertParagraph');
+    return true
 }
 function mathPanel(field){
     const bar=el('div','mathPalette');
@@ -364,7 +398,19 @@ function visualRich(raw,changed,compact=false,allowRefs=true){
             const f=visualMath(t.value,false,()=>changed(),!allowRefs);p.replaceWith(inlineMathAtom(f));
         }else p.replaceWith(visualRef(t.kind,t.value,allowRefs))
     }
-    if(!host.childNodes.length)host.append(el('p'));
+    // A standalone <br> is a persistent, editable empty paragraph. Ordinary
+    // Markdown paragraph separators still do not create extra blank lines.
+    for(const br of [...host.children].filter(n=>n.tagName==='BR')){
+        const p=el('p');br.replaceWith(p);p.append(br)
+    }
+    if(!host.childNodes.length){const p=el('p');p.append(el('br'));host.append(p)}
+    // Use the same persistent paragraph operation for soft-keyboard line
+    // breaks and Shift+Enter. Compact object labels remain single-line.
+    host.addEventListener('beforeinput',e=>{
+        if(e.target!==host||e.defaultPrevented||!e.cancelable||e.isComposing||!canEditControl(host)||!['insertLineBreak','insertParagraph'].includes(e.inputType))return;
+        if(compact){e.preventDefault();return}
+        if(e.inputType==='insertLineBreak'){e.preventDefault();document.execCommand('insertParagraph')}
+    });
     host.addEventListener('keydown',e=>enterAdjacentInlineMath(e,host));
     bindCommittedTextInput(host,changed);
     // Avoid pasting untrusted HTML; recognized structured text is handled by the parent.
@@ -384,7 +430,15 @@ function richMarkdown(host,fragment=false){
         if(n.tagName==='CODE')return '\x60'+inner+'\x60';
         if(/^H[1-6]$/.test(n.tagName))return '\n'+'#'.repeat(+n.tagName[1])+' '+inner+'\n\n';
         if(n.tagName==='LI')return '- '+inner+'\n';
-        if(['P','DIV','UL','OL','BLOCKQUOTE'].includes(n.tagName))return inner+'\n\n';
+        if(['P','DIV','UL','OL','BLOCKQUOTE'].includes(n.tagName)){
+            if(!fragment&&!host.classList.contains('compact')&&['P','DIV'].includes(n.tagName)&&n.parentElement===host&&
+                !inner.replace(refPattern(),(m,k)=>['embed','endembed'].includes(k)?'':m).trim()){
+                // Preserve point annotations on an otherwise empty line too.
+                // A bare annotation token would be parsed as a separate object.
+                return inner.trim()+'<br>\n\n'
+            }
+            return inner+'\n\n'
+        }
         if(n.tagName==='IMG'&&n.getAttribute('src')?.startsWith('/assets/'))return '!['+(n.alt||'图片')+']('+n.getAttribute('src')+')';
         return inner;
     }
@@ -1227,9 +1281,10 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     function deleteInRich(area,forward){
         const card=area.closest('.visualCard'),p=card?._part;
         const s=getSelection();if(!s?.rangeCount||!s.isCollapsed||!area.contains(s.anchorNode))return false;
-        // Empty editable paragraphs still exist until saved.
-        if(p?.kind==='text'&&!area.textContent.replace(/[\u200b\u00a0]/g,'').trim()&&!area.querySelector('math-field,[data-token],img')){
-            if(parts.length===1)return true;
+        // A single empty paragraph is a real editable position. Delete only
+        // that paragraph, not all empty blocks in the same editing host.
+        if(p?.kind==='text'&&area.children.length<=1&&!area.textContent.replace(/[\u200b\u00a0]/g,'').trim()&&!area.querySelector('math-field,[data-token],img')){
+            if(parts.length===1){if(p.raw){p.raw='';flush()}return true}
             const i=parts.indexOf(p);
             const before=cards().slice(0,i).reverse().find(c=>c._part.kind==='text')?.querySelector('.richText');
             const after=cards().slice(i+1).find(c=>c._part.kind==='text')?.querySelector('.richText');
@@ -1455,7 +1510,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
             ['添加公式',()=>addFormula(area,position,anchor)],
             ...(area?[['添加独立公式',()=>addFormula(null,null,anchor,true)]]:[])
         ];
-        return [...formulas,...insertMenu().map(([name,action])=>[name,()=>{
+        return [...formulas,...(card?._figureEmptyRowMenu?.(e)||[]),...insertMenu().map(([name,action])=>[name,()=>{
             clearMixed();
             selectedPart=anchor;focused=area&&root.contains(area)?area:null;selection=focused?caret:null;
             action()
@@ -1514,7 +1569,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         clearMixed();clearObject();body.replaceChildren();focused=null;selection=null;
         let paragraphIndex=0;
         for(const p of parts){
-            const card=el('section','visualCard');card._part=p;if(p.kind==='text'&&/^(?:\s*\[\[endembed:[^\]\n]+\]\]\s*)+$/.test(p.raw))card.hidden=true;card.addEventListener('pointerdown',e=>{selectedPart=p;if(e.button===0&&!e.target.closest('.richText,math-field,button,input,textarea,select,.resizeHandle,.visualRef')){selectObject(p,card);if(p.kind!=='text'&&!e.target.closest('summary'))root.focus({preventScroll:true})}else if(e.button===0&&!e.target.closest('.resizeHandle'))clearObject()});
+            const card=el('section','visualCard');card._part=p;if(p.kind==='text'&&/^(?:\s*\[\[endembed:[^\]\n]+\]\]\s*)+$/.test(p.raw))card.hidden=true;card.addEventListener('pointerdown',e=>{selectedPart=p;if(e.button===0&&!e.target.closest('.richText,math-field,button,input,textarea,select,.resizeHandle,.visualRef,.figureEmptyRow')){selectObject(p,card);if(p.kind!=='text'&&!e.target.closest('summary'))root.focus({preventScroll:true})}else if(e.button===0&&!e.target.closest('.resizeHandle'))clearObject()});
             card._selectImage=wrap=>{clearInlineObject();selectedPart=selectedObject=p;for(const c of body.children)c.classList.remove('selectedObject');document.querySelectorAll('.selectedImage').forEach(x=>{if(x!==wrap)x.classList.remove('selectedImage')});getSelection()?.removeAllRanges();root.focus({preventScroll:true});wrap.classList.add('selectedImage')};
             card._selectWhole=()=>{selectedPart=p;selectObject(p,card);root.focus({preventScroll:true})};
             if(p.kind==='figure')card.addEventListener('contextmenu',e=>{if(!e.target.closest('.resizeImage,.richText,.visualRef,button'))card._selectWhole()},true);
@@ -1555,10 +1610,10 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
                 const imageId=mark=>[...mark.matchAll(figureImagePattern())][0][3].match(/(?:^|\s)wb-id:([^\s"]+)/)[1];
                 function saveImages(){p.body=richMarkdown(cap).replace(/\n+/g,' ')+'\n\n'+imageSource;objectRaw(p)}
                 function updateRows(rows,selectId=null,focusSlot=null){
-                    imageSource=rows.filter(r=>r.length).map(r=>r.join(' ')).join('\n\n');
+                    imageSource=rows.map(r=>r.length?r.join(' '):'<br>').join('\n\n');
                     saveImages();clearObject();displayImages();
                     if(selectId){const w=[...imgs.querySelectorAll('.resizeImage')].find(w=>w.dataset.subfigure===selectId);if(w)card._selectImage(w)}
-                    if(focusSlot)imgs.querySelector(focusSlot)?.focus({preventScroll:true});
+                    if(focusSlot)(imgs.querySelector(focusSlot)||root).focus({preventScroll:true});
                     else if(!selectId)root.focus({preventScroll:true})
                 }
                 function splitRow(r,i){
@@ -1569,6 +1624,19 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
                     const rows=figureImageRows(imageSource);if(!canEditControl(root)||!rows?.[r+1])return;
                     const i=rows[r].length;rows.splice(r,2,[...rows[r],...rows[r+1]]);updateRows(rows,null,'.figureImageGap[data-row="'+r+'"][data-slot="'+i+'"]')
                 }
+                function insertEmptyRow(r){
+                    const rows=figureImageRows(imageSource);if(!canEditControl(root)||!rows)return;
+                    rows.splice(r+1,0,[]);updateRows(rows,null,'.figureEmptyRow[data-row="'+(r+1)+'"]')
+                }
+                function removeEmptyRow(r){
+                    const rows=figureImageRows(imageSource);if(!canEditControl(root)||!rows?.[r]||rows[r].length)return;
+                    rows.splice(r,1);updateRows(rows,null,'.figureEmptyRow[data-row="'+Math.min(r,rows.length-1)+'"]')
+                }
+                card._figureEmptyRowMenu=e=>{
+                    const rows=figureImageRows(imageSource);if(!rows)return [];
+                    const slot=e.target.closest('[data-row]'),r=slot&&imgs.contains(slot)?Number(slot.dataset.row):rows.length-1;
+                    return [['插入空行',()=>insertEmptyRow(r)],...(rows[r]&&!rows[r].length?[['删除空行',()=>removeEmptyRow(r)]]:[])]
+                };
                 function slotButton(cls,r,i,label,action){
                     const b=el('button',cls);b.type='button';b.dataset.row=r;b.dataset.slot=i;b.title=label;b.setAttribute('aria-label',label);
                     b.addEventListener('pointerdown',e=>{e.stopPropagation();clearObject();clearMixed()});
@@ -1577,6 +1645,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
                     b.addEventListener('blur',()=>{b._armed=false});
                     b.addEventListener('keydown',e=>{
                         if(!canEditControl(root))return;
+                        if(cls==='figureRowBreak'&&e.key==='Enter'){e.preventDefault();e.stopPropagation();insertEmptyRow(r);return}
                         if(cls==='figureRowBreak'?['Backspace','Delete'].includes(e.key):e.key==='Enter'){e.preventDefault();e.stopPropagation();action()}
                     });
                     return b
@@ -1600,7 +1669,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
                         }
                         const row=rowEls[rowIndex],items=[...row.querySelectorAll(':scope > .resizeImage')],rb=row.getBoundingClientRect();
                         let i=items.findIndex(w=>{const b=w.getBoundingClientRect();return ev.clientX<b.left+b.width/2});if(i<0)i=items.length;
-                        const x=i===items.length?items.at(-1).getBoundingClientRect().right:items[i].getBoundingClientRect().left;
+                        const x=!items.length?rb.left+rb.width/2:i===items.length?items.at(-1).getBoundingClientRect().right:items[i].getBoundingClientRect().left;
                         target={row:rowIndex,index:i};Object.assign(marker.style,{left:(x-rect.left)+'px',top:(rb.top-rect.top)+'px',width:'3px',height:rb.height+'px'})
                     }
                     function finish(ev){
@@ -1608,9 +1677,10 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
                         marker.remove();wrap.classList.remove('figureDragging');
                         if(!moved||ev.type==='pointercancel'||!target||!canEditControl(root))return;
                         const rows=figureImageRows(imageSource),r=rows?.findIndex(row=>row.some(m=>imageId(m)===id));if(r==null||r<0)return;
-                        const i=rows[r].findIndex(m=>imageId(m)===id),mark=rows[r].splice(i,1)[0];
+                        const sourceRow=rows[r],i=sourceRow.findIndex(m=>imageId(m)===id),mark=sourceRow.splice(i,1)[0];
                         if(target.newRow!=null)rows.splice(target.newRow,0,[mark]);
                         else rows[target.row].splice(target.row===r&&target.index>i?target.index-1:target.index,0,mark);
+                        if(!sourceRow.length)rows.splice(rows.indexOf(sourceRow),1);
                         updateRows(rows,id)
                     }
                     document.addEventListener('pointermove',move,{capture:true,passive:false});document.addEventListener('pointerup',finish,true);document.addEventListener('pointercancel',finish,true)
@@ -1625,7 +1695,17 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
                     if(rows){
                         imgs.classList.add('figureImageRows');let offset=0;
                         rows.forEach((marks,r)=>{
-                            const row=el('div','figureImageRow'),tmp=el('div'),base=offset;
+                            const row=el('div','figureImageRow'+(!marks.length?' figureEmptyRow':'')),tmp=el('div'),base=offset;
+                            row.dataset.row=r;
+                            if(!marks.length){
+                                row.tabIndex=0;row.setAttribute('role','button');row.setAttribute('aria-label','图片空行');
+                                row.addEventListener('focus',()=>{selectedPart=p;clearMixed();clearObject();getSelection()?.removeAllRanges()});
+                                row.addEventListener('pointerdown',()=>row.focus({preventScroll:true}));
+                                row.addEventListener('keydown',e=>{
+                                    if(!canEditControl(root)||!['Enter','Backspace','Delete'].includes(e.key))return;
+                                    e.preventDefault();e.stopPropagation();if(e.key==='Enter')insertEmptyRow(r);else removeEmptyRow(r)
+                                });
+                            }
                             markdown(marks.join(' '),tmp,[owner].filter(Boolean),(src,w,i,widths)=>resize(src,w,base+i,widths));
                             const wraps=[...tmp.querySelectorAll('.resizeImage')];
                             const widths=figureRowWidths(wraps.map(w=>w._getImageWidth()));
@@ -1655,7 +1735,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
                 card._appendImageMarkup=markups=>{
                     const rows=figureImageRows(imageSource);
                     if(rows){
-                        const selected=imgs.querySelector('.selectedImage'),r=selected?Number(selected.dataset.row):rows.length-1,i=selected?Number(selected.dataset.slot)+1:rows[r]?.length||0;
+                        const selected=imgs.querySelector('.selectedImage'),blank=imgs.querySelector('.figureEmptyRow:focus'),r=blank?Number(blank.dataset.row):selected?Number(selected.dataset.row):rows.length-1,i=selected?Number(selected.dataset.slot)+1:rows[r]?.length||0;
                         if(rows[r])rows[r].splice(i,0,...markups);else rows.push(markups);
                         updateRows(rows)
                     }else{imageSource=[imageSource,...markups].filter(Boolean).join('\n\n');saveImages();displayImages()}
@@ -1663,7 +1743,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
                 card._imageKey=e=>{
                     const wrap=imgs.querySelector('.selectedImage'),rows=figureImageRows(imageSource);if(!wrap||!rows)return false;
                     const r=Number(wrap.dataset.row),i=Number(wrap.dataset.slot),before=e.key==='ArrowLeft',after=e.key==='ArrowRight';
-                    if(e.key==='Enter'&&i+1<rows[r].length){splitRow(r,i+1);return true}
+                    if(e.key==='Enter'){if(i+1<rows[r].length)splitRow(r,i+1);else insertEmptyRow(r);return true}
                     if(before||after){
                         const slot=before?i:i+1,selector=slot>0&&slot<rows[r].length?'.figureImageGap[data-row="'+r+'"][data-slot="'+slot+'"]':'.figureRowBreak[data-row="'+(before?r-1:r)+'"]';
                         const b=imgs.querySelector(selector);if(b){b.focus({preventScroll:true});return true}
@@ -1680,7 +1760,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
                     const wrappers=[...imgs.querySelectorAll('.resizeImage')],index=wrappers.findIndex(w=>w.classList.contains('selectedImage'));
                     if(index<0)return false;
                     const rows=figureImageRows(imageSource),wrap=wrappers[index];
-                    if(rows){rows[Number(wrap.dataset.row)].splice(Number(wrap.dataset.slot),1);updateRows(rows);return true}
+                    if(rows){const r=Number(wrap.dataset.row);rows[r].splice(Number(wrap.dataset.slot),1);if(!rows[r].length)rows.splice(r,1);updateRows(rows);return true}
                     let i=-1;imageSource=imageSource.replace(figureImagePattern(),m=>++i===index?'':m).trim();
                     p.body=p.body.split('\n')[0]+'\n\n'+imageSource;objectRaw(p);displayImages();clearObject();root.focus({preventScroll:true});return true
                 };
@@ -1800,7 +1880,7 @@ function editor(n,host,pi,summary=null){
     if(summary){summary.append(heading);title.addEventListener('click',e=>e.stopPropagation());refreshObjectAnnotations(heading)}else host.append(heading);
     host.append(doc.root);refreshObjectAnnotations(host)
 };
-function blockLabel(body,limit=36){const t=body.replace(/\[\[(?:ref|eqref|embed|endembed|cite):[^\]]+\]\]/g,'').replace(/!\[[^\]]*\]\([^)]*\)/g,'').replace(/^:::[^\n]*$/gm,'').replace(/\s+/g,' ').trim();return t.slice(0,limit)||'批注'}
+function blockLabel(body,limit=36){const t=body.replace(/\[\[(?:ref|eqref|embed|endembed|cite):[^\]]+\]\]/g,'').replace(/!\[[^\]]*\]\([^)]*\)/g,'').replace(/^:::[^\n]*$/gm,'').replace(/^<br>$/gm,'').replace(/\s+/g,' ').trim();return t.slice(0,limit)||'批注'}
 function setupNoteResize(d,size,onResize){
     const clamp=(v,min,max)=>Math.round(Math.max(Math.min(min,max),Math.min(v,max)));
     const apply=(w,h)=>{dialog.style.width=clamp(w,220,innerWidth-16)+'px';dialog.style.height=clamp(h,145,innerHeight-16)+'px'};

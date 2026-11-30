@@ -16,6 +16,7 @@ function figureImageRows(source){
     const rows=[];
     for(const line of source.split(/\r?\n/)){
         if(!line.trim())continue;
+        if(line.trim()==='<br>'){rows.push([]);continue}
         const images=[...line.matchAll(figureImagePattern())].map(m=>m[0]);
         if(!images.length||line.replace(figureImagePattern(),'').trim())return null;
         rows.push(images)
@@ -809,7 +810,7 @@ function historyRenderedPart(p){
             if(rows){
                 const images=el('div','figureImageRows');let index=0;
                 for(const marks of rows){
-                    const row=el('div','figureImageRow');
+                    const row=el('div','figureImageRow'+(!marks.length?' figureEmptyRow':''));
                     const widths=figureRowWidths(marks.map(mark=>figureWidth([...mark.matchAll(figureImagePattern())][0][3])));
                     figureRowGapStyle(row,marks.length);
                     for(const mark of marks){
@@ -1587,7 +1588,7 @@ let floatingToolsEnabled=(()=>{try{const stored=localStorage.getItem(FLOATING_TO
 let editingEnabled=!(matchMedia('(pointer:coarse)').matches||innerWidth<=760);
 const MODE_TOOL='切换查看/编辑模式';
 const MORE_TOOL='更多操作';
-const MORE_ACTIONS=new Set(['添加公式','添加独立公式','插入交叉引用']);
+const MORE_ACTIONS=new Set(['添加公式','添加独立公式','插入交叉引用','插入空行','删除空行']);
 const mobileMathQuery=matchMedia('(pointer:coarse), (max-width:760px)');
 let mobileMathKeyboardEnabled=false;
 function mathKeyboardPolicy(editable){return editable&&(!mobileMathQuery.matches||mobileMathKeyboardEnabled)?'auto':'manual'}
@@ -1805,9 +1806,10 @@ function toolbarContext(){
     else if(selected?.classList.contains('selectedNoteLabel')&&usable(selected))target=selected;
     else if(mixedDoc&&usable(mixedDoc))target=localRangeArea(mixedDoc._mixedRange())||mixedDoc;
     else if(selected&&usable(selected))target=selected;
+    else if(usable(focus)&&focus.matches('.figureEmptyRow,.figureRowBreak,.figureImageGap'))target=focus;
     else if(usable(rangeTarget)&&(!target||target.closest('.richText')===rangeTarget||focus===rangeTarget))target=rangeTarget;
     else if(usable(focus)&&focus.matches('input,textarea,math-field,.richText'))target=focus;
-    else if(!target||target.closest('.toolbar,button:not(.objectNoteMarker,.freeNoteMarker),.noteResizeHandle'))target=[...scope.querySelectorAll('.richText,.visualDocument,.page')].find(t=>usable(t)&&t.matches('.richText'))||scope.querySelector('.visualDocument,.page')||scope;
+    else if(!target||target.closest('.toolbar,button:not(.objectNoteMarker,.freeNoteMarker,.figureRowBreak,.figureImageGap),.noteResizeHandle'))target=[...scope.querySelectorAll('.richText,.visualDocument,.page')].find(t=>usable(t)&&t.matches('.richText'))||scope.querySelector('.visualDocument,.page')||scope;
     const rect=target.getBoundingClientRect();
     const rr=mixedDoc?._mixedRange()?.getBoundingClientRect()||(r&&rangeTarget===target?r.getBoundingClientRect():null);
     const x=rr?.height?rr.left+rr.width/2:target===toolbarTarget&&toolbarPoint?toolbarPoint.x:rect.left+Math.min(rect.width/2,60);
@@ -1989,9 +1991,16 @@ function annotationBinding(e,pane){
     const near=(r,pad)=>r&&(r.height||r.width)&&e.clientX>=r.left-pad&&e.clientX<=r.right+pad&&e.clientY>=r.top-pad&&e.clientY<=r.bottom+pad;
     const s=window.getSelection(),prior=e.useCurrentSelection?null:previousContextSelection;
     const logical=e.target.closest('.visualDocument')?._mixedRange?.();
-    const r=logical?.cloneRange()||(prior&&Date.now()-prior.time<2000&&Math.hypot(e.clientX-prior.x,e.clientY-prior.y)<32?prior.range:s?.rangeCount?s.getRangeAt(0).cloneRange():null);
-    if(!r||!pane.contains(r.startContainer)||!pane.contains(r.endContainer))return null;
+    let r=logical?.cloneRange()||(prior&&Date.now()-prior.time<2000&&Math.hypot(e.clientX-prior.x,e.clientY-prior.y)<32?prior.range:s?.rangeCount?s.getRangeAt(0).cloneRange():null);
     const rangeDoc=e.target.closest('.visualDocument');
+    if(!r||r.collapsed||!pane.contains(r.startContainer)||!pane.contains(r.endContainer)){
+        // Empty lines have no glyph range, and in reading mode Chromium may
+        // not establish a caret at all. Anchor to the actual blank paragraph.
+        const area=e.target.closest('.part-text .richText');
+        const blank=area&&[...area.children].find(p=>p.matches('p,div')&&!p.textContent.replace(/\u200b/g,'').trim()&&!p.querySelector('math-field,[data-token],img')&&near(p.getBoundingClientRect(),4));
+        if(blank){r=document.createRange();r.selectNodeContents(blank);r.collapse(true);return rangeDoc?._rangeAnnotationBinding(r)||null}
+    }
+    if(!r||!pane.contains(r.startContainer)||!pane.contains(r.endContainer))return null;
     if(!r.collapsed&&rangeDoc?.contains(r.startContainer)&&rangeDoc.contains(r.endContainer)&&!localRangeArea(r))return rangeDoc._rangeAnnotationBinding?.(r)||null;
     const startElement=r.startContainer.nodeType===Node.ELEMENT_NODE?r.startContainer:r.startContainer.parentElement;
     const area=startElement?.closest('.richText'),doc=area?.closest('.visualDocument');
@@ -2082,7 +2091,7 @@ function newAnnotation(binding,e){
         if(binding?.mode==='object'){showToast('批注已绑定对象');return}
         if(binding&&!binding.doc._insertBoundAnnotation(id,binding))showToast('原文字位置已变化，批注已保留但未绑定');
         else showToast(binding?'批注已创建并绑定':freePlacement?'批注已保留在创建位置':'已创建批注')
-    },{floating:true,x:e.clientX,y:e.clientY,annotation:true,binding,freePlacement,anchorRect:binding?.mode==='object'?binding.anchorRect:binding?()=>binding.area.isConnected?binding.range.getBoundingClientRect():null:freePlacement?()=>freeNoteAnchor(freePlacement):null});
+    },{floating:true,x:e.clientX,y:e.clientY,annotation:true,binding,freePlacement,anchorRect:binding?.mode==='object'?binding.anchorRect:binding?()=>binding.area.isConnected?(caretBounds(binding.range)||binding.area.getBoundingClientRect()):null:freePlacement?()=>freeNoteAnchor(freePlacement):null});
 }
 function refToken(t){return '[['+(t.kind==='equation'?'eqref':'ref')+':'+(t.actualId||t.id)+']]'}
 function refMenu(t){return [...(texTarget(t)?[['复制交叉引用',()=>copy(refToken(t))]]:[]),['当前页定位',()=>jump(t.id)],['另一页打开',()=>jump(t.id,true)]]}

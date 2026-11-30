@@ -247,6 +247,9 @@ body.fullscreenHeaderHidden header{display:none}
 }
 .figureImageRows{position:relative;display:flex;flex-direction:column;min-width:0}
 .figureImageRow{display:flex;align-items:center;justify-content:center;column-gap:10px;width:100%;min-width:0}
+.figureEmptyRow{min-height:1.9em;box-sizing:border-box;border:1px solid transparent;outline:0;cursor:text}
+.figureEmptyRow:focus{border-color:var(--pe-accent,#3977b5);border-radius:3px;background:var(--pe-hover,#edf2f5)}
+.viewMode .figureEmptyRow:focus{border-color:transparent;background:transparent}
 .figureImageRow>.resizeImage,.figureImageRow>.historicalFigureImage{flex:0 0 auto;min-width:0;max-width:100%;margin:0}
 .figureImageRow img{display:block;width:100%;height:auto;max-width:100%;margin:0}
 .historicalObject .figureImageRows{gap:12px}
