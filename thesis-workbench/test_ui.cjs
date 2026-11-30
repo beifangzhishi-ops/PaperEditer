@@ -1631,9 +1631,17 @@ async function run(){
                     await stable.click();
                     const preview=p.locator('#dialog .historyPageDiff');
                     assert.equal(await preview.locator('.historyAnnotationJump').count(),0);
+                    const popup=p.locator('#dialog');
+                    assert.equal(await popup.evaluate(d=>d.open&&!d.matches(':modal')&&d.classList.contains('floatingDialog')&&getComputedStyle(d).position==='fixed'),true);
+                    await p.waitForFunction(()=>{const d=dialog.getBoundingClientRect(),m=document.querySelector('.historicalAnnotation[data-note-id="stable-note"]').getBoundingClientRect();return Math.abs(d.left-Math.max(8,Math.min(m.left+14,innerWidth-d.width-8)))<2&&Math.abs(d.top-Math.max(8,Math.min(m.bottom+8,innerHeight-d.height-8)))<2});
                     assert.match(await preview.locator('.historyAdded').innerText(),/fresh/);
                     assert.match(await preview.locator('.historyRemoved').innerText(),/old/);
                     assert.equal(await preview.locator('[contenteditable=true],math-field').count(),0);
+                    if(!mobile){
+                        const handle=await popup.locator('#dialogBody > h2').boundingBox(),before=await popup.boundingBox();
+                        await p.mouse.move(handle.x+15,handle.y+10);await p.mouse.down();await p.mouse.move(handle.x-65,handle.y+10,{steps:5});await p.mouse.up();
+                        assert.ok((await popup.boundingBox()).x<before.x-50);
+                    }
                     await p.evaluate(()=>dialog.close());
                     const removedNote=section.locator('.historicalAnnotation[data-note-id="demo-note"]');
                     await removedNote.click();
