@@ -951,7 +951,7 @@ function renderHistoryDiff(host,h){
         marker.title=modified?'查看批注差异（有修改）':'查看批注差异';
         marker.setAttribute('aria-label',marker.title);marker.setAttribute('role','button');marker.tabIndex=0;
         const open=()=>{
-            const d=showDialog('批注差异'),preview=el('div','historyPreview historyPageDiff');
+            const d=showDialog('批注差异',{floating:true,anchorRect:()=>marker.isConnected?marker.getBoundingClientRect():null}),preview=el('div','historyPreview historyPageDiff historyNotePreview');
             const copy=section.cloneNode(true);
             for(const nested of copy.querySelectorAll('.historicalAnnotation')){nested.removeAttribute('role');nested.removeAttribute('tabindex');nested.title='批注';nested.setAttribute('aria-label','批注')}
             if(!modified)preview.append(el('p','small muted','批注内容无变化'));

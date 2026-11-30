@@ -134,6 +134,7 @@
 .historyPageToolbar{gap:8px;align-items:center;flex-wrap:wrap}
 .historyReadOnly{font-size:12px;font-weight:600;color:var(--pe-note-text,#765c24);background:var(--pe-note-bg,#f9efce);padding:4px 8px;border-radius:4px}
 .historyPreviewHeading{font-size:20px;margin:0 0 6px}
+.floatingDialog:has(.historyNotePreview){width:min(380px,calc(100vw - 16px))}
 .historyPreview .historicalMarkdown{line-height:1.85;overflow-wrap:anywhere;overflow-x:auto}
 .historyPreview .historicalMarkdown img{max-width:100%;height:auto}
 .historyPreview .historicalObject{border:1px solid var(--pe-border,#dce3e9);border-radius:6px;margin:12px 0;padding:10px;overflow:auto}
