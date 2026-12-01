@@ -7,7 +7,7 @@ from pathlib import Path
 root = Path(SPECPATH)
 vendor = Path(os.environ.get("PAPEREDITER_VENDOR_DIR", str(root / "node_modules"))).resolve()
 resources = [(str(root / name), ".") for name in (
-    "index.html", "app.js", "visual.js", "style.css", "visual.css",
+    "index.html", "app.js", "visual.js", "review.js", "style.css", "visual.css",
     "manifest.webmanifest", "app-icon-192.png", "app-icon-512.png", "example.json")]
 resources.append((str(root / "example-data"), "example-data"))
 resources.append((str(root.parent / "LICENSE"), "licenses/PaperEditer"))

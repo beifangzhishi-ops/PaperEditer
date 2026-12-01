@@ -220,6 +220,20 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(server.state()["thesis"][0]["body"], "Example edit.\n")
         self.assertEqual(server.save(state)[0], 409)
 
+    def test_review_progress_is_workspace_scoped_and_versioned(self):
+        config=Path(self.tmp.name)/'review-settings.json'
+        with patch.object(server,'CONFIG',config), patch.object(server,'workspace_info',return_value={'id':'doc-a'}):
+            self.assertEqual(server.review_state(),{'version':0,'state':None})
+            value={'taskId':'test','entry':{'id':'a'*40},'units':{'p':{'status':'pending','owner':'sec','signature':'abc'}}}
+            code,record=server.save_review({'version':0,'state':value})
+            self.assertEqual(code,200)
+            self.assertEqual(server.review_state(),record)
+            self.assertEqual(server.save_review({'version':0,'state':None}),(409,record))
+            with patch.object(server,'workspace_info',return_value={'id':'doc-b'}):
+                self.assertEqual(server.review_state(),{'version':0,'state':None})
+            self.assertEqual(server.save_review({'version':1,'state':None})[0],200)
+            self.assertEqual(server.review_state(),{'version':2,'state':None})
+
     def test_shared_shortcuts_http(self):
         config=Path(self.tmp.name)/'settings.json'
         with patch.object(server,'CONFIG',config), patch.object(server,'WORKSPACE_ERROR','No document open'):
@@ -269,7 +283,7 @@ class WorkspaceTests(unittest.TestCase):
                         self.assertEqual(bootstrap['workspace'],initial['workspace'])
                         exports.assert_called_once_with(initial['workspace']['id'],None)
                         self.assertNotIn('exports',get())
-                    self.assertEqual(get(query),{'unchanged':True,'revision':initial['revision'],'workspace':initial['workspace']})
+                    self.assertEqual(get(query),{'unchanged':True,'revision':initial['revision'],'workspace':initial['workspace'],'reviewState':{'version':0,'state':None}})
                     server.path(initial['thesis'][0],'thesis').write_text('External agent update.\n',encoding='utf-8')
                     changed=get(query)
                     self.assertNotEqual(changed['revision'],initial['revision'])

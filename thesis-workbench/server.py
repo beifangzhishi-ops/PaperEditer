@@ -186,6 +186,22 @@ def reading_position():
 def save_reading(position):
     if not isinstance(position,dict) or position.get('view') not in ('thesis','blocks') or not isinstance(position.get('panes'),list) or not 1<=len(position['panes'])<=2 or len(json.dumps(position))>500000:raise ValueError('Invalid reading position')
     settings=settings_load();settings.setdefault('reading',{})[workspace_info()['id']]=position;settings_save(settings)
+def review_state():
+    return settings_load().get('reviews',{}).get(workspace_info()['id'],{'version':0,'state':None})
+def save_review(payload):
+    settings=settings_load();reviews=settings.setdefault('reviews',{});key=workspace_info()['id']
+    previous=reviews.get(key,{'version':0,'state':None})
+    if payload.get('version')!=previous['version']:
+        return 409,previous
+    value=payload.get('state')
+    if value is not None:
+        if not isinstance(value,dict) or not isinstance(value.get('entry'),dict) or not re.fullmatch(r'[0-9a-f]{40,64}',str(value['entry'].get('id',''))) or not isinstance(value.get('units'),dict) or len(json.dumps(value))>4000000:
+            raise ValueError('Invalid review state')
+        for k,v in value['units'].items():
+            if not isinstance(k,str) or not isinstance(v,dict) or v.get('status') not in ('pending','accepted') or not isinstance(v.get('owner'),str) or not isinstance(v.get('signature'),str):
+                raise ValueError('Invalid review unit')
+    result={'version':previous['version']+1,'state':value};reviews[key]=result;settings_save(settings)
+    return 200,result
 def package_name(p): return p.relative_to(DATA).as_posix()
 def read(p):
     if PACKAGE is not None and p.is_relative_to(DATA):return PACKAGE.read(package_name(p)).decode('utf-8').replace('\r\n','\n').replace('\r','\n')
@@ -292,7 +308,7 @@ def validate_document_state(payload):
 
 def save(payload):
     with LOCK:
-        if isinstance(PACKAGE,Document):return PACKAGE.save(payload)
+        if isinstance(PACKAGE,Document):return PACKAGE.save(payload,message='审阅：拒绝修改' if payload.get('reviewAction')=='reject' else 'Automatic save',source='review' if payload.get('reviewAction')=='reject' else 'editor')
         return save_legacy(payload)
 
 def save_legacy(payload):
@@ -435,13 +451,14 @@ class Handler(BaseHTTPRequestHandler):
                     if WORKSPACE_ERROR:return self.respond(409,{'error':WORKSPACE_ERROR})
                     s=state();q=parse_qs(u.query)
                     if q.get('since')==[s['revision']] and q.get('workspace')==[workspace_info()['id']]:
-                        return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':workspace_info()})
+                        return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':workspace_info(),'reviewState':review_state()})
                     if isinstance(PACKAGE,Document):
                         s['originalLabels']=PACKAGE.local.doc['originalLabels'];s['importReport']=PACKAGE.local.doc['importReport']
                     else:
                         s['originalLabels']=load(DATA/'original_labels.json');s['importReport']=load(DATA/'import-report.json')
                     s['workspace']=workspace_info()
                     s['readingPosition']=reading_position()
+                    s['reviewState']=review_state()
                     if q.get('bootstrap')==['1']:
                         doc=str(PACKAGE.filename) if isinstance(PACKAGE,Document) else None
                         try:s['exports']=export_jobs.listing(s['workspace']['id'],doc)
@@ -481,7 +498,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.image_response(data,name)
             if p.startswith('/vendor/'):return self.file(ROOT/'node_modules'/p[len('/vendor/'):],ROOT/'node_modules')
             if p=='/workbench.js':
-                return self.respond(200,(read(ROOT/'app.js')+'\n;\n'+read(ROOT/'visual.js')).encode('utf-8'),'text/javascript; charset=utf-8')
+                return self.respond(200,('\n;\n'.join(read(ROOT/name) for name in ('app.js','visual.js','review.js'))).encode('utf-8'),'text/javascript; charset=utf-8')
             if p=='/manifest.webmanifest':return self.respond(200,(ROOT/'manifest.webmanifest').read_bytes(),'application/manifest+json')
             if p in ['/','/index.html','/app.js','/visual.js','/style.css','/visual.css','/app-icon-192.png','/app-icon-512.png']:return self.file(ROOT/('index.html' if p=='/' else p[1:]),ROOT)
             return self.respond(404,{'error':'Not found'})
@@ -739,6 +756,12 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:
                     if WORKSPACE_ERROR or self.headers.get('X-PaperEditer-Workspace')!=workspace_info()['id']:return self.respond(409,{'error':'工作区已切换，请刷新。'})
                     save_reading(payload);return self.respond(200,{'ok':True})
+            if self.path=='/api/review':
+                with LOCK:
+                    if WORKSPACE_ERROR or not isinstance(PACKAGE,Document) or self.headers.get('X-PaperEditer-Workspace')!=workspace_info()['id']:return self.respond(409,{'error':'工作区已切换，请刷新。'})
+                    code,result=save_review(payload)
+                    if code==200:notify_change()
+                    return self.respond(code,result)
             if self.path=='/api/save':
                 with LOCK:
                     if WORKSPACE_ERROR or (PACKAGE is not None and self.headers.get('X-PaperEditer-Workspace')!=workspace_info()['id']):return self.respond(409,{'error':'工作区已切换，请先保存草稿并刷新。'})

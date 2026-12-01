@@ -29,7 +29,7 @@ def chunks(raw):
 def merge_body(base, local, remote, choose):
     original, a, b = chunks(base), chunks(local), chunks(remote)
     if max(len(original), len(a), len(b)) > 3000:
-        return choose("body", local, remote)
+        return choose("body", local, remote, base)
     def edits(value, side):
         return [(i, j, value[k:l], side) for op, i, j, k, l in difflib.SequenceMatcher(None, original, value, autojunk=False).get_opcodes() if op != "equal"]
     remaining = edits(a, "local") + edits(b, "remote")
@@ -57,7 +57,7 @@ def merge_body(base, local, remote, choose):
                 value[i-start:j-start] = values
             return "".join(value)
         l, r = apply(left), apply(right)
-        combined.append((start, end, [l if l == r else choose("body:" + str(start) + ":" + str(end), l, r)], "both"))
+        combined.append((start, end, [l if l == r else choose("body:" + str(start) + ":" + str(end), l, r, "".join(original[start:end]))], "both"))
     value = original[:]
     for i, j, values, _ in sorted(combined, key=lambda x: x[0], reverse=True):
         value[i:j] = values
@@ -90,16 +90,16 @@ def merge_content(base, local, remote, choices=None):
     if base == remote:
         return {"state": local, "conflicts": []}
     conflicts = []
-    def choose(key, label, a, b):
+    def choose(key, label, a, b, original=MISSING):
         if choices.get(key) not in ("local", "remote"):
-            conflicts.append(dict(key=key, label=label, local=None if a is MISSING else a, remote=None if b is MISSING else b))
+            conflicts.append(dict(key=key, label=label, local=None if a is MISSING else a, remote=None if b is MISSING else b, base=None if original is MISSING else original))
         return b if choices.get(key) == "remote" else a
     def select(key, label, o, a, b):
         if a == b or b == o:
             return a
         if a == o:
             return b
-        return choose(key, label, a, b)
+        return choose(key, label, a, b, o)
     result = {}
     for space in SPACES:
         original, mine, theirs = (x[space] for x in (base, local, remote))
@@ -110,7 +110,7 @@ def merge_content(base, local, remote, choices=None):
         delete_edit = any((id not in lm and id in rm and node_content(n) != node_content(rm[id])) or
                           (id not in rm and id in lm and node_content(n) != node_content(lm[id])) for id, n in om.items())
         if delete_edit or (ol != ll and ol != rl and ll != rl):
-            selected = choose("structure:" + space, ("文档树" if space == "thesis" else "知识块") + "：目录结构或删除冲突", mine, theirs)
+            selected = choose("structure:" + space, ("文档树" if space == "thesis" else "知识块") + "：目录结构或删除冲突", mine, theirs, original)
         else:
             selected = theirs if ol == ll else mine
         result[space] = []
@@ -132,7 +132,7 @@ def merge_content(base, local, remote, choices=None):
                 for field in dict.fromkeys([*oc, *ac, *bc]):
                     x, y, z = (m.get(field, MISSING) for m in (oc, ac, bc))
                     if field == "body" and x != y and x != z and y != z:
-                        v = merge_body(x, y, z, lambda key, l, r: choose(prefix + ":" + key, label + "：正文对象", l, r))
+                        v = merge_body(x, y, z, lambda key, l, r, original: choose(prefix + ":" + key, label + "：正文对象", l, r, original))
                     else:
                         v = select(prefix + ":" + field, label + "：" + field, x, y, z)
                     if v is not MISSING:
@@ -158,7 +158,7 @@ def merge_content(base, local, remote, choices=None):
         return any(c["key"] == "structure:blocks" for c in conflicts)
     if (lt and rt) or (lt and intersects(local, remote)) or (rt and intersects(remote, local)):
         conflicts.clear()
-        state = choose("trash-transaction", "回收站及关联引用操作冲突", local, remote)
+        state = choose("trash-transaction", "回收站及关联引用操作冲突", local, remote, base)
         return {"state": state, "conflicts": conflicts}
     result["trash"] = select("trash", "回收站", base["trash"], local["trash"], remote["trash"])
     def identities(s):
@@ -172,6 +172,6 @@ def merge_content(base, local, remote, choices=None):
     counts = [identities(s) for s in (base, local, remote)]
     if any(count > max(1, *(c[id] for c in counts)) for id, count in identities(result).items()):
         conflicts.clear()
-        state = choose("identity-transaction", "对象移动或复制冲突（避免重复 ID）", local, remote)
+        state = choose("identity-transaction", "对象移动或复制冲突（避免重复 ID）", local, remote, base)
         return {"state": state, "conflicts": conflicts}
     return {"state": result, "conflicts": conflicts}

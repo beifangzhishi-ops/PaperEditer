@@ -133,7 +133,7 @@ function readPosition(){
 }
 function panePosition(p){return {id:p.id,reading:p.reading||null}}
 function positionSnapshot(){
-    return {view,active,open:[...open],panes:panes.map(savedPane),pageFolds:pageFoldStates,...(homeLayout?{home:{active:homeLayout.active,panes:homeLayout.panes.map(savedPane)}}:{})}
+    return {view,active,open:[...open],panes:panes.map(savedPane),pageFolds:pageFoldStates,liveDiff:savedLiveDiff(),...(homeLayout?{home:{active:homeLayout.active,panes:homeLayout.panes.map(savedPane)}}:{})}
 }
 function savedPane(p){
     const state=panePosition(p);
@@ -431,7 +431,7 @@ function applySynced(remote,merged,preserveEditor=false){
     Object.assign(db,{revision:remote.revision,originalLabels:remote.originalLabels,importReport:remote.importReport,paragraphs:remote.paragraphs});
     dirty=!syncEqual(local,syncBase);conflict=false;syncConflict=null;syncNeeded=false;version++;
     if(redraw){undoStack=[];redoStack=[];panes.forEach(p=>{if(p.id&&!find(p.id))p.id=null});open=new Set([...open].filter(id=>find(id)));reindex();renderNav();if(preserveEditor){refreshObjectLabels();refreshObjectAnnotations();refreshFreeNotes();refreshAnnotationLists()}else{renderPanes();restoreSyncCaret(caret)}}
-    if(redraw&&preserveEditor)refreshHistoryDiff();persistDraft();syncStatus();if(dirty){clearTimeout(timer);timer=setTimeout(save,100)}
+    if(redraw&&preserveEditor)refreshHistoryDiff();if(redraw)reviewDocumentChanged('remote');persistDraft();syncStatus();if(dirty){clearTimeout(timer);timer=setTimeout(save,100)}
 }
 async function mergePlan(base,local,remote,choices={}){
     if(!currentWorkspace?.history||syncEqual(local,remote)||syncEqual(base,local)||syncEqual(base,remote))return mergeSnapshots(base,local,remote,choices);
@@ -449,7 +449,7 @@ async function reconcile(remote,base=syncBase,local=editableSnapshot(),respectFo
 }
 function downloadSyncDraft(name,data){const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'})),a=el('a');a.href=url;a.download=name+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 function conflictVersionText(value){return typeof value==='string'?value:JSON.stringify(value,null,2)??'（不存在）'}
-function conflictDiff(c){
+function conflictDiff(c,bundle=false){
     const local=conflictVersionText(c.local),remote=conflictVersionText(c.remote);
     const textOnly=typeof c.local==='string'&&typeof c.remote==='string';
     // Compare server -> local. Character-level changes are useful for Chinese
@@ -460,12 +460,22 @@ function conflictDiff(c){
         changes=compare?.(remote,local,{timeout:200})
     }}catch{}
     const grid=el('div','conflictDiffGrid'),views={};
-    for(const [side,title] of [['local','本地版本'],['remote','服务器版本']]){
+    for(const [side,title] of bundle?[['local','当前版本'],['remote','导入版本']]:[['local','本地版本'],['remote','服务器版本']]){
         const panel=el('div','conflictDiffPanel'),pre=el('pre','conflictDiffText');
         pre.setAttribute('aria-label',title+'内容');pre.tabIndex=0;
         panel.append(el('h4','',title),pre);views[side]={panel,pre};grid.append(panel);
     }
-    if(changes){
+    if(bundle){
+        // Both independently edited versions are NEW relative to the same
+        // historical base. Never imply the imported side is older.
+        const original=conflictVersionText(c.base);
+        for(const [side,value] of [['local',local],['remote',remote]]){
+            const compare=typeof c.base==='string'&&typeof c[side]==='string'&&Math.max(original.length,value.length)<=12000?window.Diff?.diffChars:window.Diff?.diffLines;
+            const parts=Math.max(original.length,value.length)<=200000?compare?.(original,value,{timeout:200}):null;
+            if(parts)for(const p of parts)views[side].pre.append(el('span',p.added?'conflictAdded':p.removed?'conflictRemoved':'',p.value));
+            else views[side].pre.textContent=value
+        }
+    }else if(changes){
         for(const part of changes){
             if(!part.removed)views.local.pre.append(el('span',part.added?'conflictAdded':'',part.value));
             if(!part.added)views.remote.pre.append(el('span',part.removed?'conflictRemoved':'',part.value))
@@ -551,8 +561,9 @@ async function syncNow(force=false){
         if(syncLoading||workspace!==currentWorkspace?.id)return;
         if(r.workspace?.id!==workspace){workspaceChanged=true;persistDraft();syncStatus();return}
         const wasReconnecting=reconnecting;reconnecting=false;
-        if(r.unchanged||r.revision===db.revision){syncNeeded=false;if(wasReconnecting)syncStatus();return}
+        if(r.unchanged||r.revision===db.revision){syncNeeded=false;if(wasReconnecting)syncStatus();if(!dirty)await adoptReview(r.reviewState);if(reviewWritePending&&!dirty)flushReviewWrite();return}
         await reconcile(r,syncBase,editableSnapshot(),!force);
+        if(!dirty&&db.revision===r.revision)await adoptReview(r.reviewState);
     }catch(e){if(e.temporary){waitForReconnect();return}if(e.status>=500)status('文档异常 · 草稿保留');if(force)showToast(e.message);else console.warn(e)}
     finally{syncBusy=false;if(syncSignalPending&&!conflict&&!workspaceChanged)scheduleSyncRetry(0);else if(dirty&&!conflict&&!workspaceChanged&&!syncNeeded){clearTimeout(timer);timer=setTimeout(save,100)}}
 }
@@ -594,8 +605,8 @@ document.addEventListener('keydown',e=>{
     if(e.isComposing||e.keyCode===229)return;
     if(e.ctrlKey||e.metaKey||e.altKey||['Enter','Tab','Escape','Home','End','PageUp','PageDown'].includes(e.key)||e.key.startsWith('Arrow'))endTypingUndo()
 },true);
-function checkpoint(edit=null){if(annotationEditBefore&&annotationEditCheckpointed)return;pushEditHistory(undoStack,annotationEditBefore||editableSnapshot,annotationEditBefore?null:edit,30);if(annotationEditBefore)annotationEditCheckpointed=true;redoStack=[]}
-function annotationEdit(fn){if(annotationEditBefore)return fn();annotationEditBefore=editableSnapshot();annotationEditCheckpointed=false;try{return fn()}finally{annotationEditBefore=null;annotationEditCheckpointed=false}}
+function checkpoint(edit=null){if(annotationEditBefore&&annotationEditCheckpointed)return;pushEditHistory(undoStack,annotationEditBefore||reviewUndoSnapshot,annotationEditBefore?null:edit,30);if(annotationEditBefore)annotationEditCheckpointed=true;redoStack=[]}
+function annotationEdit(fn){if(annotationEditBefore)return fn();annotationEditBefore=reviewUndoSnapshot();annotationEditCheckpointed=false;try{return fn()}finally{annotationEditBefore=null;annotationEditCheckpointed=false}}
 function refreshObjectLabels(){
     for(const el of document.querySelectorAll('.visualRef[data-token],a.ref[data-ref]')){
         const m=el.dataset.token&&[...el.dataset.token.matchAll(refPattern())][0],id=m?.[2]||el.dataset.ref;
@@ -610,7 +621,7 @@ function refreshObjectLabels(){
     }
     for(const wrap of document.querySelectorAll('[data-subfigure]')){const t=resolve(wrap.dataset.subfigure);if(t)wrap.title='子图 '+t.number}
 }
-function change(structural=false){dirty=true;version++;reindex();syncStatus();persistDraft();clearTimeout(timer);timer=setTimeout(save,850);if(structural){renderNav();renderPanes()}else{refreshObjectLabels();refreshObjectAnnotations();refreshFreeNotes();refreshAnnotationLists();refreshHistoryDiff()}scheduleToolbarUpdate()}
+function change(structural=false){dirty=true;version++;reindex();reviewDocumentChanged('local');syncStatus();persistDraft();clearTimeout(timer);timer=setTimeout(save,850);if(structural){renderNav();renderPanes()}else{refreshObjectLabels();refreshObjectAnnotations();refreshFreeNotes();refreshAnnotationLists();refreshHistoryDiff()}scheduleToolbarUpdate()}
 async function save(){
     if(!dirty||saving||conflict||workspaceChanged||syncLoading||syncBusy)return;
     if(syncNeeded){await syncNow();return}
@@ -621,7 +632,7 @@ async function save(){
         db.revision=r.revision;if(r.paragraphs)db.paragraphs=r.paragraphs;syncBase={thesis:snapshot.thesis,blocks:snapshot.blocks,trash:snapshot.trash};
         dirty=v!==version;persistDraft();status(dirty?'待保存':'已保存');
     }catch(e){if(e.temporary){waitForReconnect()}else if(e.status===409){syncNeeded=true;status('等待同步 · 请结束当前输入');persistDraft()}else{status('保存失败 · 草稿保留');showToast(e.message);console.warn(e)}}
-    finally{saving=false;if(reconnecting)return;if(syncNeeded||syncSignalPending)syncNow();else if(dirty&&!conflict&&v!==version){clearTimeout(timer);timer=setTimeout(save,850)}}
+    finally{saving=false;if(!dirty&&reviewWritePending)flushReviewWrite();if(reconnecting)return;if(syncNeeded||syncSignalPending)syncNow();else if(dirty&&!conflict&&v!==version){clearTimeout(timer);timer=setTimeout(save,850)}}
 }
 let markingVersion=false;
 function updateHistoryControls(){
@@ -870,6 +881,27 @@ function historyRenderedPart(p){
 function viewportDiffGroup(part,index){
     const group=el('div','viewportDiffPart');group._viewportPart=part;group._viewportIndex=index;group.dataset.historyAfter=part.raw;return group
 }
+// One alignment for visual Diff and coarse review/navigation units.
+function historyPartPairs(before,after,identity=p=>p.kind==='text'?'text:'+p.raw:p.kind+':'+(p.id||p.ref)){
+    const result=[],chunks=window.Diff?.diffArrays(before,after,{comparator:(a,b)=>identity(a)===identity(b),timeout:250})||[{removed:true,value:before},{added:true,value:after}];
+    let i=0,j=0;
+    for(let k=0;k<chunks.length;){
+        const c=chunks[k];
+        if(!c.added&&!c.removed){for(let n=0;n<c.count;n++)result.push({a:before[i],b:after[j],i:i++,j:j++});k++;continue}
+        const a=[],b=[];
+        while(k<chunks.length&&(chunks[k].added||chunks[k].removed)){
+            const part=chunks[k++];if(part.removed){for(const p of part.value)a.push({p,i:i++})}else{for(const p of part.value)b.push({p,j:j++})}
+        }
+        let boundaryI=a[0]?.i??i,boundaryJ=b[0]?.j??j;
+        while(a.length||b.length){
+            if(a[0]?.p.kind==='text'&&b[0]?.p.kind==='text'){
+                const x=a.shift(),y=b.shift();result.push({a:x.p,b:y.p,i:x.i,j:y.j});boundaryI=x.i+1;boundaryJ=y.j+1;
+            }else if(a.length){const x=a.shift();result.push({a:x.p,b:null,i:x.i,j:boundaryJ});boundaryI=x.i+1}
+            else{const y=b.shift();result.push({a:null,b:y.p,i:boundaryI,j:y.j});boundaryJ=y.j+1}
+        }
+    }
+    return result
+}
 function historyDiffBody(old,now,host,previous=null,moved=new Set()){
     const placementKey=raw=>moved.size?[...new Set([...String(raw||'').matchAll(refPattern())].filter(m=>(m[1]==='embed'||m[1]==='endembed')&&moved.has(m[2])).map(m=>m[2]))].sort():[];
     const signature=JSON.stringify([old||'',now||'',placementKey(old),placementKey(now)]);
@@ -910,23 +942,7 @@ function historyDiffBody(old,now,host,previous=null,moved=new Set()){
         after.forEach(part=>pair(part,part));return host._historyBodyChanged=changed;
     }
     const before=visualParts(old||'');
-    const identity=p=>p.kind==='text'?'text:'+p.raw:p.kind+':'+(p.id||p.ref);
-    const chunks=window.Diff?.diffArrays(before,after,{comparator:(a,b)=>identity(a)===identity(b),timeout:250})||[{removed:true,value:before},{added:true,value:after}];
-    let i=0,j=0;
-    for(let k=0;k<chunks.length;){
-        const c=chunks[k];
-        if(!c.added&&!c.removed){for(let n=0;n<c.count;n++)pair(before[i++],after[j++]);k++;continue}
-        const a=[],b=[];
-        while(k<chunks.length&&(chunks[k].added||chunks[k].removed)){
-            const part=chunks[k++];if(part.removed){for(const p of part.value)a.push(before[i++])}else{for(const p of part.value)b.push(after[j++])}
-        }
-        // Pair adjacent changed prose paragraphs; objects with different IDs
-        // are deletions/additions, not edits to an unrelated object.
-        while(a.length||b.length){
-            if(a[0]&&b[0]&&a[0].kind==='text'&&b[0].kind==='text')pair(a.shift(),b.shift());
-            else if(a.length)pair(a.shift(),null);else pair(null,b.shift());
-        }
-    }
+    for(const {a,b} of historyPartPairs(before,after))pair(a,b);
     return host._historyBodyChanged=changed;
 }
 function historyPageNotes(doc,nodes){
@@ -991,7 +1007,7 @@ function historyMovedAnnotations(oldNotes,newNotes,oldNodes,newNodes){
 const HISTORY_RENDER_LIMIT=10;
 const historyRenderCache=new Map();
 function historyRenderKey(h){
-    return JSON.stringify([currentWorkspace?.id,'diff',panes[0]?.id,h.entry.id,h.comparison?['history',h.comparison.entry?.id??null]:['live']]);
+    return JSON.stringify([currentWorkspace?.id,'diff',h.pageId||panes[0]?.id,h.entry.id,h.comparison?['history',h.comparison.entry?.id??null]:['live']]);
 }
 function historyRenderHost(h){
     const key=historyRenderKey(h);
@@ -1007,7 +1023,7 @@ function detachHistoryRender(){
 }
 function renderHistoryDiff(host,h){
     if(h.comparison&&host._diffSignature!==undefined)return;
-    const id=panes[0]?.id,oldDoc=h.comparison?h.comparison.doc:h.past,newDoc=h.comparison?h.past:db;
+    const id=h.pageId||panes[0]?.id,oldDoc=h.comparison?h.comparison.doc:h.past,newDoc=h.comparison?h.past:db;
     const oldNodes=historyPageNodes(oldDoc,id),newNodes=historyPageNodes(newDoc,id);
     const oldNotes=historyPageNotes(oldDoc,oldNodes),newNotes=historyPageNotes(newDoc,newNodes);
     const signature=JSON.stringify([id,oldNodes,newNodes,oldNotes,newNotes]);
@@ -1116,14 +1132,14 @@ function refreshHistoryDiff(){
 }
 // Mirror only the new side of the rendered diff, without inserting markup
 // into editable prose (which would affect selection, clipboard and saving).
-function historyLiveRuns(root){
+function historyLiveRuns(root,ignoreNotes=false){
     const runs=[];let text='';
     function walk(node,added=false){
         if(node.nodeType===Node.TEXT_NODE){
             if(!node.data)return;
             runs.push({node,start:text.length,end:text.length+node.data.length,added});text+=node.data;return;
         }
-        if(node.nodeType!==Node.ELEMENT_NODE||node.matches('.historyRemoved,.objectNoteMarkers,[hidden]'))return;
+        if(node.nodeType!==Node.ELEMENT_NODE||node.matches('.historyRemoved,.objectNoteMarkers,[hidden]')||ignoreNotes&&node.matches('.inlineAnnotation,.annotationEnd,.historicalAnnotation,.historicalAnnotationEnd'))return;
         added=added||node.classList.contains('historyAdded');
         if(node.matches('.inlineMathAtom,.historicalMath,.visualRef,.historicalRef,math-field,img,br')){
             const tex=node.matches('.inlineMathAtom')?node.querySelector('math-field')?.dataset.tex:node.dataset.tex;
@@ -1438,7 +1454,9 @@ document.fonts?.ready.then(viewportFontsChanged);
 document.fonts?.addEventListener('loadingdone',viewportFontsChanged);
 function renderHistoricalPage(pane,p,pi){
     const h=p.history,{entry}=h,toolbar=el('div','toolbar historyPageToolbar'),page=el('article','page historyPreview');
-    toolbar.append(btn('切换 首页',()=>{active=0;renderNav();renderPanes()},'mobileOnly'),el('span','historyReadOnly','历史差异 · 只读'),el('div','spacer'),btn('关闭历史',()=>closeHistoricalVersion()));
+    toolbar.append(btn('切换 首页',()=>{active=0;renderNav();renderPanes()},'mobileOnly'),el('span','historyReadOnly','历史差异 · 只读'));
+    historyReviewControls(toolbar,h);
+    toolbar.append(el('div','spacer'),btn('关闭历史',()=>closeHistoricalVersion()));
     page.append(el('h2','historyPreviewHeading',entry.tag?.name||new Date(entry.time).toLocaleString()),el('p','small',entry.id.slice(0,12)+' · '+(entry.message||'')));
     const host=historyRenderHost(h);page.append(host);renderHistoryDiff(host,h);
     pane.append(toolbar,page);paneBox.append(pane);
@@ -1484,7 +1502,8 @@ async function showHistory(objectId=null){
             }
             const [past,baseDoc]=await Promise.all([historySnapshot(workspace,entry.id),base?historySnapshot(workspace,base.id):null]);
             if(!valid()||token!==viewSequence)return;
-            openHistoricalVersion(entry,past,compareLive?null:{entry:base,doc:baseDoc||{thesis:[],blocks:[]}});
+            if(compareLive)openLiveDiff(entry,past);
+            else openHistoricalVersion(entry,past,{entry:base,doc:baseDoc||{thesis:[],blocks:[]}});
         }catch(e){if(valid())showToast(e.message)}
     }
     function row(entry){
@@ -1547,7 +1566,7 @@ async function load(force=false,renderReady=null){
     if(dirty&&!force&&!confirm('当前有尚未保存的修改，重新加载将尝试恢复本地草稿。继续？'))return;
     syncLoading=true;while(saving||syncBusy)await new Promise(r=>setTimeout(r,30));
     await draftQueue;
-    await flushReading();
+    await flushReading();await flushReviewWrite();
     clearTimeout(timer);
     try{
         const result=await api('/api/state?bootstrap=1');
@@ -1573,6 +1592,7 @@ async function load(force=false,renderReady=null){
         syncBase=editableSnapshot();syncConflict=null;syncNeeded=false;workspaceChanged=false;reconnecting=false;
         reindex();
         const r=result.readingPosition||readPosition();
+        await restoreReview(result.reviewState,r?.liveDiff);
         const firstReadingLoad=!readingRestored||!!result.readingPosition;
         const hadNavState=Array.isArray(r?.open);
         if(firstReadingLoad){
@@ -1626,6 +1646,7 @@ function setView(v){
 }
 function select(id,pi=null,object=null,keepAnnotationNav=false){
     if(!find(id))return;
+    if(panes[1]?.history)panes[1].history.pageId=null;
     switchView(spaceOf(id));
     pi=view==='blocks'?0:(pi??active);
     if(pi===1&&panes[1]?.history)pi=0;
@@ -1666,6 +1687,7 @@ function touchContextEvent(e){return e.pointerType==='touch'||e.sourceCapabiliti
 const isActionSurface=e=>!!e?.closest?.('#menu,#floatingTools,#headerActions,#exportButton,#exportPanel,.mathPalette,.ML__keyboard,.caretHandle');
 function editorInteractionTarget(node){
     const target=node?.nodeType===Node.ELEMENT_NODE?node:node?.parentElement;
+    if(target?.closest('.reviewGhost,.reviewControls'))return false;
     return !!target?.closest('#panes .pane,#sidebar,#dialog .visualDocument,#dialog .noteWindowHandle,#dialog .historyPreview');
 }
 function nativeUiSelection(){
@@ -1833,7 +1855,7 @@ function syncEditMode(){
         b.setAttribute('aria-label',editingEnabled?'编辑模式（切换到查看模式）':'查看模式（切换到编辑模式）');
         b.setAttribute('aria-pressed',String(editingEnabled));b.classList.toggle('active',editingEnabled);
     }
-    scheduleToolbarUpdate()
+    if(db)updateReviewToolbar();scheduleToolbarUpdate()
 }
 function toggleEditMode(){
     let editFocus=null,mixedFocus=null;
@@ -2014,7 +2036,7 @@ function toolbarAction(label){
 function toolbarUndo(redo){
     if(!dialog.open&&panes[active]?.history)return;
     const root=dialog.open&&dialog.querySelector('.visualDocument');
-    if(!requireEditMode(root))return;
+    if(!reviewOnlyUndo(redo)&&!requireEditMode(root))return;
     if(root?._draftHistory)root._draftHistory(redo);
     else if(!dialog.open)undo(redo)
 }
@@ -2083,10 +2105,10 @@ function scheduleToolbarUpdate(){
             if((dialog.open?dialog.querySelector('.historyPreview'):panes[active]?.history)&&label!=='复制'){b.setAttribute('aria-disabled','true');continue}
             if(label===MODE_TOOL){b.setAttribute('aria-disabled','false');continue}
             if(label===MORE_TOOL){b.setAttribute('aria-disabled',String(!toolbarMoreItems(items).some(i=>!i[2])));continue}
-            if(!canEditControl(toolbarContext()?.event.target)&&!readOnlyActions.has(label)&&label!=='新建批注'){b.setAttribute('aria-disabled','true');continue}
+            if(!canEditControl(toolbarContext()?.event.target)&&!readOnlyActions.has(label)&&label!=='新建批注'&&!(['撤销','重做'].includes(label)&&reviewOnlyUndo(label==='重做'))){b.setAttribute('aria-disabled','true');continue}
             if(label==='撤销'||label==='重做'){
                 const draft=dialog.open&&dialog.querySelector('.visualDocument');
-                b.setAttribute('aria-disabled',String(draft?!(draft._canDraftHistory?.(label==='重做')):!editingEnabled||dialog.open||!(label==='撤销'?undoStack:redoStack).length));
+                b.setAttribute('aria-disabled',String(draft?!(draft._canDraftHistory?.(label==='重做')):(!editingEnabled&&!reviewOnlyUndo(label==='重做'))||dialog.open||!(label==='撤销'?undoStack:redoStack).length));
             }else{const item=items.find(i=>i[0]===label);b.setAttribute('aria-disabled',String(!item||!!item[2]))}
         }
         positionFloatingTools()
@@ -2550,7 +2572,7 @@ function remapCopiedObjects(s,own=null,force=false,map=new Map()){
     });
     return s.replace(refPattern(),(m,k,id)=>map.has(id)?'[['+k+':'+map.get(id)+']]':m)
 }
-function undo(redo){endTypingUndo();if(!requireEditMode())return;const a=redo?redoStack:undoStack,b=redo?undoStack:redoStack;if(!a.length){showToast('无可'+(redo?'重做':'撤销')+'的操作');return}b.push(editableSnapshot());const s=a.pop();db.thesis=s.thesis;db.blocks=s.blocks;db.trash=s.trash;panes.forEach(p=>{if(!find(p.id))p.id=null});change(true)}
+function undo(redo){endTypingUndo();if(reviewBusy)return;const only=reviewOnlyUndo(redo);if(!only&&!requireEditMode())return;const a=redo?redoStack:undoStack,b=redo?undoStack:redoStack;if(!a.length){showToast('无可'+(redo?'重做':'撤销')+'的操作');return}b.push(reviewUndoSnapshot());const s=a.pop();reviewRestoreUndo(s.review);if(s.review?.taskId===reviewTask?.taskId)reviewSelected=s.reviewSelected||null;if(only){refreshReviewUI();const u=currentReviewUnits().find(u=>u.key===reviewSelected);if(u)jumpReview(u);scheduleToolbarUpdate();return}db.thesis=s.thesis;db.blocks=s.blocks;db.trash=s.trash;panes.forEach(p=>{if(!find(p.id))p.id=null});change(true)}
 function math(e,tex,display=false){
     try{katex.render(tex,e,{displayMode:display,throwOnError:false,strict:'ignore',trust:false,macros:{'\\textmu':'\\mu'}})}
     catch(err){e.textContent=tex;e.title=err.message}
@@ -2883,6 +2905,7 @@ function renderPanes(preserveHome=false){
     refreshHistoricalAnnotationRanges();
     if(focusedAnnotation)[...paneBox.querySelectorAll('.annotationRow')].find(row=>row.dataset.noteId===focusedAnnotation)?.focus({preventScroll:true});
     $('dual').hidden=view==='blocks';$('dual').textContent=panes.length===2?'单页':'双页';
+    refreshReviewUI();
     rememberPosition();
     scheduleToolbarUpdate();
 }
@@ -2914,7 +2937,7 @@ async function openWorkspaceDialog(){
             while(saving||syncBusy)await new Promise(r=>setTimeout(r,50));
             if(dirty)await save();
             if(dirty||conflict)throw new Error('当前工作区有未保存的内容，不能切换。');
-            captureReading();await flushReading();
+            captureReading();await flushReading();await flushReviewWrite();
             await api('/api/workspaces/'+mode,{path:path.trim(),...extra});
             readingReady=false;readingInteracted=false;dialog.close();await load(true);
         }catch(e){message.textContent=e.message;input.disabled=submit.disabled=create.disabled=false;for(const button of list.querySelectorAll('button'))button.disabled=false}
@@ -3388,6 +3411,7 @@ function bundleImportPanel(title,modeless){
 }
 async function showBundleImport(){
     if(bundleImportSession){bundleDialog.focus();showToast('请先完成或取消当前导入');return}
+    if(reviewBusy||!reviewConfirmLoss())return;
     if(!await flushDocument())return;
     const workspace=currentWorkspace?.id;
     if(!workspace)return;
@@ -3457,7 +3481,7 @@ async function showBundleImport(){
                     if(r.conflicts.length){session.applying=false;await preview();return}
                     session.closed=true;bundleImportSession=null;bundleDialog.close();
                     await syncNow(true);
-                    if(r.changed)openHistoricalVersion({id:plan.before,time:new Date().toISOString(),message:'导入前版本'},previous);
+                    if(r.changed)openLiveDiff({id:plan.before,time:new Date().toISOString(),message:'导入前版本'},previous,true);
                     showToast(r.changed?'导入已完成':'内容无变化');
                 }catch(e){session.applying=false;if(e.status===409){choices={};await syncNow(true);await preview()}else showToast(e.message)}
                 finally{if(valid()){session.applying=false;if(kind==='merge'&&!bundleDialog.classList.contains('bundleModeless')){bundleDialog.close();bundleDialog.classList.add('bundleModeless');bundleDialog.show()}apply.disabled=!plan||!!plan.conflicts.length}}
@@ -3482,23 +3506,9 @@ async function showBundleImport(){
                         return count+[...new Set([...before.keys(),...after.keys()])].filter(id=>!syncEqual(before.get(id),after.get(id))).length
                     },0);
                     summary.textContent='预计变化 '+changes+' 个章节或批注；'+p.conflicts.length+' 项冲突。';
-                    const previewList=el('details','bundleChangePreview');previewList.append(el('summary','','查看预计变化（'+changes+'）'));
-                    previewList.addEventListener('toggle',()=>{
-                        if(!previewList.open||previewList.childNodes.length>1)return;
-                        for(const space of ['thesis','blocks']){
-                            const before=new Map(current[space].map(n=>[n.id,n])),after=new Map(p.state[space].map(n=>[n.id,n]));
-                            for(const id of new Set([...before.keys(),...after.keys()])){
-                                const a=before.get(id),b=after.get(id);if(syncEqual(a,b))continue;
-                                const section=el('details','bundleChangeItem');section.append(el('summary','',(a&&b?'修改：':a?'删除：':'新增：')+((b||a).title||blockLabel((b||a).body))));
-                                section.addEventListener('toggle',()=>{if(section.open&&section.childNodes.length===1)section.append(conflictDiff({local:a?.body??null,remote:b?.body??null}).grid)});
-                                previewList.append(section)
-                            }
-                        }
-                    });
-                    fields.append(previewList);
                     for(const c of p.conflicts){
                         const row=el('section','conflictItem');row.append(el('h3','',c.label));
-                        const {grid,views}=conflictDiff(c);
+                        const {grid,views}=conflictDiff(c,true);
                         for(const [side,label] of [['local','当前版本'],['remote','导入版本']])views[side].panel.append(btn('采用'+label,()=>{choices[c.key]=side;preview()}));
                         row.append(grid);fields.append(row)
                     }

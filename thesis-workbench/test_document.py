@@ -110,6 +110,23 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(self.doc.save(state)[0], 200)
         self.assertNotIn("title", json.loads(self.file.read_bytes())["blocks"][0])
 
+    def test_review_rejection_preserves_annotations_and_history(self):
+        state=self.doc.state()
+        owner=state["thesis"][0]["id"]
+        code,_=self.doc.edit([dict(op="create",space="blocks",id="review-note",body="Keep this note"),
+                              dict(op="update",id=owner,body="New [[embed:review-note]]text.")],state["revision"])
+        self.assertEqual(code,200)
+        state=self.doc.state()
+        before=self.doc.history.head()
+        state["thesis"][0]["body"]="Old text."
+        code,result=self.doc.save(state,message="Review: reject",source="review")
+        self.assertEqual(code,200)
+        self.assertIn("[[embed:review-note]]",result["reviewDocument"]["thesis"][0]["body"])
+        self.assertEqual(result["reviewDocument"]["blocks"][0]["body"],"Keep this note")
+        self.assertEqual(self.doc.history_list()["items"][0]["source"],"review")
+        self.assertEqual(self.doc.history_item(before)["thesis"][0]["body"],"New [[embed:review-note]]text.")
+        self.assertEqual(self.doc.save(state,source="review")[0],409)
+
     def test_range_annotation_trash_save_and_restore(self):
         state = self.doc.state()
         owner = state['thesis'][0]['id']

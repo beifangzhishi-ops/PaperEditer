@@ -28,10 +28,10 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
         requestAnimationFrame(frame);
     });
     if(legacy)await context.addInitScript(values=>{if(!localStorage.getItem('wb:tool-shortcuts:v2'))localStorage.setItem('wb:tool-shortcuts:v2',JSON.stringify(values))},legacy);
-    function currentState(){return shared?{...(shared.state||data.state),workspace:shared.workspace,readingPosition:shared.reading[shared.workspace.id]||null}:ownState}
+    function currentState(){return shared?{...(shared.state||data.state),workspace:shared.workspace,readingPosition:shared.reading[shared.workspace.id]||null,reviewState:shared.reviewState||{version:0,state:null}}:ownState}
     p.setDefaultTimeout(12000);
     p.on('pageerror',e=>errors.push(e.message));
-    p.on('dialog',d=>{if(d.type()!=='beforeunload'&&!(shared?.allowRestore&&d.message().startsWith('恢复此')))errors.push('Unexpected dialog: '+d.message());d.accept()});
+    p.on('dialog',d=>{if(d.message().startsWith('未完成审阅：')&&shared?.reviewTest){shared.reviewPrompts=(shared.reviewPrompts||0)+1;return shared.cancelReviewPrompt?d.dismiss():d.accept()}if(d.type()!=='beforeunload'&&!(shared?.allowRestore&&d.message().startsWith('恢复此')))errors.push('Unexpected dialog: '+d.message());d.accept()});
     await p.route(origin+'/**',async r=>{
         const u=new URL(r.request().url()),name=u.pathname;
         if(name==='/api/exports/download/previous-pdf'&&shared?.exportTest)return r.continue();
@@ -64,7 +64,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
         }
         if(name==='/api/state'){
             if(shared?.unavailable)return r.fulfill({status:503,json:{error:'Service is stopping'}});
-            const state=currentState();if(u.searchParams.get('since')===state.revision&&u.searchParams.get('workspace')===state.workspace.id)return r.fulfill({json:{unchanged:true,revision:state.revision,workspace:state.workspace}});
+            const state=currentState();if(u.searchParams.get('since')===state.revision&&u.searchParams.get('workspace')===state.workspace.id)return r.fulfill({json:{unchanged:true,revision:state.revision,workspace:state.workspace,reviewState:state.reviewState}});
             if(u.searchParams.get('bootstrap')==='1'){
                 if(shared?.headerTest){shared.bootstrapRequests=(shared.bootstrapRequests||0)+1;await new Promise(r=>setTimeout(r,250))}
                 return r.fulfill({json:{...state,exports:{enabled:!!shared?.exportTest&&shared.exportEnabled!==false,bundleEnabled:!!shared?.bundleTest,jobs:shared?.exportJobs||[]}}});
@@ -74,6 +74,13 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
         if(name==='/api/reading'){
             if(shared)shared.reading[r.request().headers()['x-paperediter-workspace']]=r.request().postDataJSON();
             return r.fulfill({json:{ok:true}})
+        }
+        if(name==='/api/review'){
+            const old=shared?.reviewState||ownState.reviewState||{version:0,state:null},req=r.request().postDataJSON();
+            if(req.version!==old.version)return r.fulfill({status:409,json:old});
+            const next={version:old.version+1,state:req.state};
+            if(shared)shared.reviewState=next;else ownState.reviewState=next;
+            return r.fulfill({json:next})
         }
         if(shared&&name==='/api/workspaces')return r.fulfill({json:{files:shared.recent.map(x=>({...x,active:x.id===shared.workspace.id})),current:shared.workspace}});
         if(shared&&name==='/api/workspaces/new'){
@@ -136,14 +143,14 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             shared.state={...shared.versions[req.id],revision:'restore-'+shared.restoreCalls};return r.fulfill({json:{revision:shared.state.revision}});
         }
         if(name==='/assets/demo.png')return r.fulfill({body:Buffer.from(data.image,'base64'),contentType:'image/png'});
-        if(name==='/workbench.js')return r.fulfill({body:fs.readFileSync(path.join(__dirname,'app.js'),'utf8')+'\n;\n'+fs.readFileSync(path.join(__dirname,'visual.js'),'utf8'),contentType:'text/javascript'});
+        if(name==='/workbench.js')return r.fulfill({body:['app.js','visual.js','review.js'].map(n=>fs.readFileSync(path.join(__dirname,n),'utf8')).join('\n;\n'),contentType:'text/javascript'});
         const file=name==='/'?'index.html':name.startsWith('/vendor/')?'node_modules/'+name.slice(8):name.slice(1);
         const resolved=path.resolve(__dirname,file);
         if(!resolved.startsWith(__dirname+path.sep)||!fs.existsSync(resolved))return r.fulfill({status:404});
         const ext=path.extname(resolved),type={'.js':'text/javascript','.css':'text/css','.html':'text/html','.woff2':'font/woff2','.woff':'font/woff'}[ext];
         return r.fulfill({path:resolved,...(type?{contentType:type}:{})});
     });
-    await p.goto(origin);await p.waitForFunction(()=>typeof db!=='undefined'&&db?.thesis?.length===2&&!document.querySelector('header').hasAttribute('data-initializing'));
+    await p.goto(origin);await p.waitForFunction(()=>typeof db!=='undefined'&&db?.thesis?.length===2&&!document.querySelector('header').hasAttribute('data-initializing')).catch(async e=>{console.error('fixture startup',errors,await p.locator('#status').textContent());throw e});
     return {p,context,errors};
 }
 async function headerControl(p,id,method='click'){
@@ -996,8 +1003,8 @@ async function checkHistoryPointDiff(browser,mobile){
     assert(!(await p.locator('.historyPageDiff').textContent()).includes('Live edit'));await close();
     await open();await p.evaluate(()=>{document.querySelector('.historyGroup').open=true});await p.locator('.historyGroup .historyTitle').first().click();await diff('c','d');await close();
     await open();await p.evaluate(()=>{document.querySelector('.historyGroup').open=true});await p.locator('.historyGroup .historyRow').first().locator('.historyMore').click();await menu(p,'查看差异').click();
-    await p.waitForFunction(()=>panes[1]?.history?.entry.message==='d'&&!panes[1].history.comparison);assert.match((await p.locator('.historyPageDiff .historyAdded').allTextContents()).join(' '),/Live\s+edit/);
-    await close();await open();await p.getByRole('button',{name:'加载更多',exact:true}).click();await p.getByRole('button',{name:'加载更多',exact:true}).click();await p.locator('.historyRow.named .historyTitle').last().click();
+    await p.waitForFunction(()=>liveDiff?.entry.message==='d'&&liveDiff.mode==='diff'&&panes.length===1&&!reviewTask);assert.match((await p.locator('.reviewGhost').allTextContents()).join(' '),/Version D/);
+    await p.evaluate(()=>exitLiveDiff());await open();await p.getByRole('button',{name:'加载更多',exact:true}).click();await p.getByRole('button',{name:'加载更多',exact:true}).click();await p.locator('.historyRow.named .historyTitle').last().click();
     await p.waitForFunction(()=>panes[1]?.history?.entry.message==='a'&&panes[1].history.comparison?.entry===null);assert((await p.locator('.historyPageDiff .historyAdded').allTextContents()).join('').includes('Version A'));
     assert.deepEqual(errors,[]);await context.close()
 }
@@ -1018,6 +1025,46 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--review-only')){
+            for(const mobile of [false,true]){
+                const a='a'.repeat(40),b='b'.repeat(40),past=structuredClone(data.state),now=structuredClone(data.state);
+                past.thesis[0].body='Old first paragraph.\n\nOld second paragraph.';
+                now.thesis[0].body='New first paragraph.\n\nNew second paragraph.';
+                now.blocks[0].body='New annotation';
+                const entry={id:a,time:'2026-11-30T12:00:00Z',message:'Before',source:'editor'};
+                const other={...entry,id:b,message:'Another'};
+                const shared={workspace:{...data.state.workspace,history:true},state:now,reading:{},recent:[],reviewTest:true,history:[entry,other],versions:{[a]:past,[b]:past}};
+                const {p,context,errors}=await fixture(browser,mobile,shared);
+                try{
+                    await p.evaluate(async e=>{select('demo-start',0);openLiveDiff(e,await historySnapshot(currentWorkspace.id,e.id))},entry);
+                    assert(await p.evaluate(()=>liveDiff.mode==='diff'&&!reviewTask&&panes.length===1));
+                    await p.locator('[data-review-mode="review"]').click();
+                    assert.equal(await p.evaluate(()=>reviewPendingCount()),2);
+                    await p.locator('[data-review-action="next"]').click();
+                    assert(await p.evaluate(()=>!!reviewSelected));
+                    await p.locator('[data-review-action="accept"]').click();
+                    assert.equal(await p.evaluate(()=>reviewPendingCount()),1);
+                    await p.evaluate(()=>undo(false));assert.equal(await p.evaluate(()=>reviewPendingCount()),2);
+                    await p.evaluate(()=>{if(!editingEnabled)toggleEditMode()});
+                    await p.locator('[data-review-action="reject"]').click();
+                    await p.waitForFunction(()=>!reviewBusy&&find('demo-start').body.includes('Old first paragraph.'));
+                    assert.equal(await p.evaluate(()=>reviewPendingCount()),1);
+                    await p.evaluate(()=>undo(false));assert.equal(await p.evaluate(()=>reviewPendingCount()),2);
+                    assert.match(await p.evaluate(()=>find('demo-start').body),/New first paragraph/);
+                    await p.evaluate(()=>setReviewMode('diff'));assert.equal(await p.evaluate(()=>currentReviewUnits().length),3);
+                    await p.waitForFunction(()=>!dirty&&!saving&&!reviewWritePending&&!reviewWriteFlight);
+                    await p.waitForTimeout(650);
+                    await p.reload();await p.waitForFunction(()=>readingReady&&liveDiff?.mode==='diff');
+                    assert.equal(await p.evaluate(()=>reviewPendingCount()),2);
+                    shared.cancelReviewPrompt=true;
+                    await p.evaluate(async e=>openLiveDiff(e,await historySnapshot(currentWorkspace.id,e.id)),other);
+                    assert.equal(shared.reviewPrompts,1);assert.equal(await p.evaluate(()=>liveDiff.entry.id),'a'.repeat(40));
+                    await p.evaluate(()=>exitLiveDiff());assert.equal(await p.evaluate(()=>reviewPendingCount()),2);
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: live review lifecycle, coarse navigation, accept/reject/undo, note exclusion, refresh and loss guard (desktop/mobile)');return
+        }
         if(process.argv.includes('--citation-wrap-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
@@ -2964,10 +3011,10 @@ async function run(){
             await headerControl(p,'historyButton');
             await p.locator('.historyRow[data-commit="'+a.id+'"] .historyMore').click();
             await p.locator('#menu button').first().click();
-            await p.waitForFunction(()=>panes[1]?.history&&!panes[1].history.comparison);
-            await p.waitForTimeout(600);assert.equal(shared.reading[workspace.id].panes[1].history.comparison,null);
-            await p.reload();await p.waitForFunction(()=>readingReady&&panes[1]?.history&&!panes[1].history.comparison).catch(async e=>{console.error('restore diagnostic',shared.reading[workspace.id],desktop.errors,await p.evaluate(()=>({readingReady,panes:panes.map(p=>({id:p.id,history:p.history?.entry?.id,comparison:p.history?.comparison})),workspace:currentWorkspace,toast:document.querySelector('#toast').textContent})));throw e});
-            assert(!('mode' in shared.reading[workspace.id].panes[1].history));
+            await p.waitForFunction(()=>liveDiff?.mode==='diff'&&panes.length===1);
+            await p.waitForTimeout(600);assert.equal(shared.reading[workspace.id].liveDiff.entry.id,a.id);
+            await p.reload();await p.waitForFunction(()=>readingReady&&liveDiff?.mode==='diff'&&panes.length===1);
+            assert.equal(shared.reading[workspace.id].liveDiff.mode,'diff');
             assert.deepEqual(desktop.errors,[]);assert.deepEqual(mobile.errors,[]);
             await desktop.context.close();
             console.log('PASS: persisted historical diff, scroll anchor, desktop reload, mobile reopen, closing, live diff only');return;
@@ -3016,32 +3063,32 @@ async function run(){
             await p.locator('.historyRow').filter({hasText:'Renamed'}).waitFor();
             const liveBody=await p.evaluate(()=>find('demo-start').body);
             await p.locator('.historyRow').filter({hasText:'Renamed'}).click({button:'right'});await menu(p,'查看差异').click();
-            await p.locator('#panes > .historicalPane').waitFor();
-            assert.equal(await p.locator('#panes > .pane').count(),2);
-            assert((await p.locator('.historyPageDiff').innerText()).includes('Historical body.'));
+            await p.locator('.reviewControls').waitFor();
+            assert.equal(await p.locator('#panes > .pane').count(),1);
+            assert((await p.locator('.reviewGhost').allTextContents()).join(' ').includes('Historical body.'));
             assert.equal(await p.locator('#dialog').isVisible(),false);
-            assert(await p.locator('.historyPageDiff .historyRemoved .katex').count()>0);
-            assert(await p.locator('.historyPageDiff .historyRemoved strong').count()>0);
-            assert.equal(await p.locator('.historyPreview [contenteditable=true],.historyPreview math-field').count(),0);
+            assert(await p.locator('.reviewGhost .historyRemoved .katex').count()>0);
+            assert(await p.locator('.reviewGhost .historyRemoved strong').count()>0);
+            assert.equal(await p.locator('.reviewGhost [contenteditable=true],.reviewGhost math-field').count(),0);
             assert.equal(await p.evaluate(()=>find('demo-start').body),liveBody);
-            assert.equal(await p.evaluate(()=>positionSnapshot().panes.length),2);
-            assert.equal(await p.evaluate(()=>positionSnapshot().panes[1].history.entry.id),c.id);
-            assert.equal(await p.evaluate(()=>positionSnapshot().panes[1].history.comparison),null);
+            assert.equal(await p.evaluate(()=>positionSnapshot().panes.length),1);
+            assert.equal(await p.evaluate(()=>positionSnapshot().liveDiff.entry.id),c.id);
+            assert.equal(await p.evaluate(()=>positionSnapshot().liveDiff.mode),'diff');
             await p.locator('#nav [data-node-id="demo-method"] .navlabel').click();
-            assert((await p.locator('.historyPageDiff').innerText()).includes('Historical child'));
-            assert(!(await p.locator('.historyPageDiff').innerText()).includes('Historical body.'));
-            await p.evaluate(()=>{find('demo-method').body='Live edited child.';change(false)});
-            await p.waitForFunction(()=>document.querySelector('.historyPageDiff').innerText.includes('Live edited child.'));
+            assert((await p.locator('.reviewGhost').allTextContents()).join(' ').includes('Historical child'));
+            assert(!(await p.locator('.reviewGhost').allTextContents()).join(' ').includes('Historical body.'));
+            await p.evaluate(()=>{find('demo-method').body='Live edited child.';change(true)});
+            await p.waitForFunction(()=>document.querySelector('.richText')?.innerText.includes('Live edited child.'));
             await p.evaluate(()=>select('demo-start',0));
             assert.equal(await p.getByRole('button',{name:'查看历史版本',exact:true}).count(),0);
-            assert.equal(await p.locator('.historyPageDiff').count(),1);
-            await p.getByRole('button',{name:'关闭历史',exact:true}).click();
+            assert.equal(await p.locator('.reviewControls').count(),1);
+            await p.getByRole('button',{name:'退出 Diff',exact:true}).click();
             assert.equal(await p.locator('#panes > .pane').count(),1);
             await headerControl(p,'historyButton','click');
             await p.locator('.historyRow').filter({hasText:'Renamed'}).waitFor();
             await p.locator('.historyRow').filter({hasText:'Renamed'}).click({button:'right'});await menu(p,'查看差异').click();
-            await p.locator('.historyPageDiff').waitFor();assert((await p.locator('.historyPageDiff').innerText()).includes('Historical body.'));
-            await p.getByRole('button',{name:'关闭历史',exact:true}).click();
+            await p.locator('.reviewControls').waitFor();assert((await p.locator('.reviewGhost').allTextContents()).join(' ').includes('Historical body.'));
+            await p.getByRole('button',{name:'退出 Diff',exact:true}).click();
             await headerControl(p,'historyButton','click');
             await p.locator('.historyRow').filter({hasText:'Renamed'}).click({button:'right'});await menu(p,'恢复版本').click();
             await p.waitForFunction(()=>find('demo-start').body.startsWith('Historical body.'));

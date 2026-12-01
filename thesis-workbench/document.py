@@ -108,9 +108,9 @@ def split_annotation_locations(doc):
     validate_annotation_locations(doc)
     return True
 
-def preserve_range_anchors(owner_body, old, replacement):
+def preserve_range_anchors(owner_body, old, replacement, *, include_points=False):
     """Map omitted range anchors through one CLI text replacement."""
-    paired = {m[2] for m in REF.finditer(owner_body) if m[1] == "endembed"}
+    paired = {m[2] for m in REF.finditer(owner_body) if m[1] == "endembed" or include_points and m[1] == "embed"}
     if not paired:
         return replacement
 
@@ -1223,6 +1223,16 @@ class Document:
             if payload.get("revision") != revision(doc):
                 return 409, {"error": "Document revision changed"}
             next_doc = {**doc, **{k: copy.deepcopy(payload.get(k, doc[k])) for k in (*SPACES, "trash")}}
+            if source == "review":
+                # Rejecting prose is not rejecting its annotations. Re-map
+                # existing anchors; never resurrect historical annotations.
+                previous = {n["id"]: n for n in doc["thesis"]}
+                for n in next_doc["thesis"]:
+                    old = previous.get(n["id"])
+                    if old and old["body"] != n["body"]:
+                        n["body"] = collapse_empty_annotation_ranges(
+                            preserve_range_anchors(old["body"], old["body"], n["body"], include_points=True))
+                next_doc["blocks"] = copy.deepcopy(doc["blocks"])
             for space in SPACES:
                 for i, n in enumerate(next_doc[space]):
                     n["order"] = i
@@ -1239,7 +1249,10 @@ class Document:
                 # If Git fails, the durable current file remains and the next
                 # transaction records it before accepting any other writes.
                 self.record(next_doc, message, source)
-            return 200, {"revision": revision(next_doc), "paragraphs": next_doc["paragraphs"]}
+            result = {"revision": revision(next_doc), "paragraphs": next_doc["paragraphs"]}
+            if source == "review":
+                result["reviewDocument"] = content(next_doc)
+            return 200, result
 
     def edit(self, operations, expected, message=None):
         with self.transaction(True) as doc:
