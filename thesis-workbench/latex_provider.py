@@ -1,0 +1,307 @@
+"""Built-in JSON-to-TeX provider. No document-specific identities or paths."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import zipfile
+
+from PIL import Image
+import tables
+
+ROOT = Path(__file__).resolve().parent / 'latex_templates'
+IDS = ('article', 'sjtu-doctor')
+HEADINGS = ('chapter', 'section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph')
+OBJECT = re.compile(r'^:::(equation|figure|table)[ \t]+(\S+)(?:[ \t]+([^\n]*))?\n(.*?)^:::[ \t]*$', re.M | re.S)
+IMAGE = re.compile(r'!\[[^\]]*\]\(/assets/([^\s)]+)(?:\s+"([^"]*)")?\)')
+REFERENCE = re.compile(r'\[\[(ref|eqref|cite):([^\]\n]+)\]\]')
+EMBED = re.compile(r'\[\[(?:embed|endembed):[^\]\n]+\]\]|<!--.*?-->', re.S)
+MATH = r'(?<!\\)\$\$.*?(?<!\\)\$\$|(?<!\\)\$[^\n$]*?(?<!\\)\$|\\\[.*?\\\]|\\\(.*?\\\)'
+INLINE = re.compile(MATH + r'|\[\[(?:ref|eqref|cite):[^\]\n]+\]\]|\*\*[^*\n]+\*\*|(?<!\*)\*[^*\n]+\*(?!\*)', re.S)
+BIB_KEY = re.compile(r'(?im)^[ \t]*@\w+\s*[{(]\s*([^,\s]+)\s*,')
+SAFE_ID = re.compile(r'[A-Za-z0-9:_.-]+\Z')
+ESC = {'\\':r'\textbackslash{}','{':r'\{','}':r'\}','$':r'\$','%':r'\%','&':r'\&','#':r'\#','_':r'\_','~':r'\textasciitilde{}','^':r'\textasciicircum{}'}
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def load_template(ident):
+    require(ident in IDS, 'Unknown LaTeX template')
+    return json.loads((ROOT / ident / 'mapping.json').read_text(encoding='utf-8'))
+
+
+def catalog():
+    return [load_template(ident) for ident in IDS]
+
+
+def validate_mapping(ident, mapping, nodes):
+    template = load_template(ident)
+    require(isinstance(mapping, dict) and not set(mapping)-{'metadata','placements','headings'}, 'Invalid template mapping')
+    metadata = mapping.get('metadata', {})
+    require(isinstance(metadata, dict) and not set(metadata)-set(template['metadata']) and all(isinstance(v,str) and len(v)<=10000 for v in metadata.values()), 'Invalid metadata fields')
+    missing = [key for key in template['required'] if not metadata.get(key,'').strip()]
+    require(not missing, 'Missing metadata: '+', '.join(missing))
+    placements = mapping.get('placements', {})
+    require(isinstance(placements,dict) and not set(placements)-set(template['slots'])-{'body'}, 'Invalid placement slot')
+    ids = {n['id'] for n in nodes}
+    assigned = set()
+    for slot, members in placements.items():
+        require(isinstance(members,list) and all(isinstance(m,str) and m in ids for m in members), 'Unknown section in '+slot)
+        require(len(set(members))==len(members) and not assigned.intersection(members), 'Section assigned more than once')
+        assigned.update(members)
+    headings = mapping.get('headings',template['headings'])
+    require(isinstance(headings,list) and len(headings)==len(template['headings']) and all(h in HEADINGS for h in headings), 'Invalid heading mapping')
+    require('chapter' not in headings or ident!='article','Article does not support chapter')
+    return template,metadata,placements,headings
+
+
+def escape(text):
+    return ''.join(ESC.get(c,c) for c in text)
+
+
+def safe_id(value):
+    require(SAFE_ID.fullmatch(value), 'Invalid LaTeX identifier: '+value)
+    return value
+
+
+def math_tex(value):
+    # TeX expressions are trusted document content; reject common file and
+    # command execution primitives before invoking the restricted compiler.
+    require(not re.search(r'\\(?:input|include|openin|openout|read|write|catcode|csname|usepackage|documentclass|special|directlua|everyjob|scantokens|endinput|loop|def|newcommand)\b',value,re.I), 'Unsupported command in formula')
+    return value
+
+
+def prose(text):
+    text = EMBED.sub('',text)
+    parts=[]; start=0
+    for m in INLINE.finditer(text):
+        parts.append(escape(text[start:m.start()]))
+        value=m[0]
+        ref=REFERENCE.fullmatch(value)
+        if ref:
+            keys=ref[2].split(',') if ref[1]=='cite' else [ref[2]]
+            parts.append('\\'+ref[1]+'{'+','.join(safe_id(k.strip()) for k in keys)+'}')
+        elif value.startswith('**'):
+            parts.append(r'\textbf{'+prose(value[2:-2])+'}')
+        elif value.startswith('*'):
+            parts.append(r'\emph{'+prose(value[1:-1])+'}')
+        else:
+            parts.append(math_tex(value))
+        start=m.end()
+    parts.append(escape(text[start:]))
+    return ''.join(parts)
+
+
+class Converter:
+    def __init__(self, output, snapshot):
+        self.output=output
+        self.snapshot=snapshot
+        self.assets=output/'figures'
+        self.assets.mkdir()
+
+    def image(self,key):
+        require(key in self.snapshot['assets'],'Unregistered image: '+key)
+        source=Path(self.snapshot['assets'][key])
+        require(source.suffix.lower() in ('.png','.jpg','.jpeg','.webp','.gif','.bmp','.tif','.tiff'),'Unsupported image format: '+key)
+        data=source.read_bytes()
+        digest=hashlib.sha256(data).hexdigest()
+        expected=self.snapshot.get('assetHashes',{}).get(key)
+        require(not expected or expected==digest,'Image changed after save: '+key)
+        from io import BytesIO
+        target=self.assets/(digest+'.png')
+        if not target.exists():
+            with Image.open(BytesIO(data)) as im:
+                im.convert('RGBA').save(target)
+        return 'figures/'+target.name
+
+    def figure(self, ident, caption, content):
+        from urllib.parse import unquote
+        rows=[]; notes=[]
+        for line in content.splitlines():
+            marks=list(IMAGE.finditer(line))
+            if marks:
+                require(not IMAGE.sub('',line).strip(),'Mixed image/text row: '+ident)
+                rows.append(marks)
+            elif line.strip():
+                notes.append(line)
+        require(rows,'Figure has no images: '+ident)
+        count=sum(len(row) for row in rows)
+        result=[]; subcount=0
+        for ri,row in enumerate(rows):
+            widths=[]
+            for mark in row:
+                m=re.search(r'(?:^|\s)wb-width:(\d+(?:\.\d+)?)(?:\s|$)',mark[2] or '')
+                widths.append(max(.001,min(100,float(m[1]))) if m and float(m[1]) else 100)
+            total=max(100,sum(widths))
+            result.extend([r'\begin{figure}[htbp]',r'\centering'])
+            if ri:result.extend([r'\ContinuedFloat',r'\captionsetup{list=no}',r'\setcounter{subfigure}{'+str(subcount)+'}'])
+            items=[]; aliases=[]
+            for mark,width in zip(row,widths):
+                frac=width/total
+                dim=r'\dimexpr '+f'{frac:.8f}'+r'\linewidth-'+f'{frac*(len(row)-1)*7.5:.8f}'+r'bp\relax'
+                meta=mark[2] or ''
+                sub=re.search(r'(?:^|\s)wb-id:(\S+)',meta)
+                cap=re.search(r'(?:^|\s)wb-caption:([^\s"]*)',meta)
+                label=r'\label{'+safe_id(sub[1])+'}' if sub else ''
+                graphic=r'\includegraphics[width=\linewidth,height=.78\textheight,keepaspectratio]{'+self.image(mark[1])+'}'
+                if count>1 or cap:
+                    items.append(r'\begin{subfigure}[c]{'+dim+r'}\centering'+graphic+r'\caption{'+escape(unquote(cap[1]) if cap else '')+'}'+label+r'\end{subfigure}')
+                    subcount+=1
+                else:
+                    items.append(r'\begin{minipage}{'+dim+r'}\centering'+graphic+r'\end{minipage}')
+                    aliases.append(label)
+            result.append(r'\noindent\makebox[\linewidth][c]{'+r'\hspace{7.5bp}'.join(items)+'}')
+            if ri==len(rows)-1 and notes:result.append(r'\par\small '+prose('\n'.join(notes)))
+            result.append(r'\caption{'+prose(caption)+(r' (continued)' if ri else '')+'}')
+            if not ri:result.append(r'\label{'+ident+'}'+''.join(aliases))
+            result.append(r'\end{figure}')
+        return '\n'.join(result)
+
+    def body(self, source):
+        source=source.replace('\r\n','\n').replace('\r','\n')
+        out=[]; start=0
+        for m in OBJECT.finditer(source):
+            out.append(prose(source[start:m.start()]))
+            kind,ident,options,body=m.groups();safe_id(ident)
+            if kind=='equation':
+                env='equation*' if 'unnumbered' in (options or '') else 'equation'
+                expression=re.sub(r'\n[ \t]*\n','\n',EMBED.sub('',body).strip())
+                out.append(r'\begin{'+env+'}\n'+math_tex(expression)+'\n'+(r'\label{'+ident+'}' if env=='equation' else '')+'\n'+r'\end{'+env+'}')
+            elif kind=='table':
+                parsed=tables.parse(body)
+                if parsed is None:parsed=tables.parse(tables.from_markdown(body))
+                cap,model=parsed
+                out.append(tables.latex(model,cap,ident,prose))
+            else:
+                cap,_,content=EMBED.sub('',body).strip().partition('\n')
+                out.append(self.figure(ident,cap,content))
+            start=m.end()
+        out.append(prose(source[start:]))
+        rendered='\n'.join(out)
+        require(not re.search(r'^:::',rendered,re.M),'Unparsed object directive')
+        require(not IMAGE.search(OBJECT.sub('',source)),'Image outside figure')
+        return rendered
+
+
+def bibliography(snapshot):
+    entries={}
+    for name,path in sorted(snapshot['sources'].items()):
+        if not name.lower().endswith('.bib'):continue
+        text=Path(path).read_text(encoding='utf-8-sig')
+        for entry in re.split(r'(?im)(?=^[ \t]*@\w+\s*[{(])',text):
+            key=BIB_KEY.search(entry)
+            if key:
+                k=key[1]
+                require(k not in entries or entries[k]==entry.strip(),'Conflicting citation key: '+k)
+                entries[k]=entry.strip()
+    return '\n\n'.join(entries.values())+'\n'
+
+
+def generate(snapshot, ident, mapping, out):
+    nodes=sorted(snapshot['thesis'],key=lambda n:n['order'])
+    template,metadata,placements,headings=validate_mapping(ident,mapping,nodes)
+    shutil.copyfile(ROOT/ident/'main.tex',out/'main.tex')
+    if ident=='article':
+        meta='\n'.join('\\'+target+'{'+escape(metadata.get(key,''))+'}' for key,target in template['metadata'].items())
+    else:
+        meta=r'\sjtusetup{info={'+',\n'.join(target+'={'+escape(metadata[key])+'}' for key,target in template['metadata'].items() if key in metadata)+'}}\n'
+    (out/'metadata.tex').write_text(meta,encoding='utf-8')
+    assigned={member:slot for slot,members in placements.items() for member in members}
+    contents={slot:[] for slot in template['slots']}
+    c=Converter(out,snapshot)
+    for node in nodes:
+        slot=assigned.get(node['id'],'body')
+        level=node['level']
+        require(type(level)==int and 1<=level<=len(headings),'Unsupported heading level: '+node['id'])
+        label=r'\label{'+safe_id(node['id'])+'}'
+        body=c.body(node['body'])
+        if slot=='body':
+            body='\\'+headings[level-1]+'{'+prose(node['title'])+'}'+label+'\n'+body
+        else:
+            body=label+'\n'+body
+        contents[slot].append(body)
+    for slot,parts in contents.items():
+        value='\n\n'.join(parts)
+        if value and slot!='body':
+            if slot.startswith('abstract'):
+                begin=r'\begin{abstract}'+('[en]' if slot=='abstract_en' else '[zh]' if slot=='abstract_zh' else '')
+                value=begin+'\n'+value+'\n'+r'\end{abstract}'
+            elif ident=='sjtu-doctor':
+                value=r'\begin{'+slot+'}\n'+value+'\n'+r'\end{'+slot+'}'
+            else:
+                value=r'\section*{Acknowledgements}'+'\n'+value
+        (out/(slot+'.tex')).write_text(value,encoding='utf-8')
+    bib=bibliography(snapshot)
+    (out/'refs.bib').write_text(bib,encoding='utf-8')
+    text='\n'.join(p.read_text(encoding='utf-8') for p in out.glob('*.tex'))
+    labels=re.findall(r'\\label\{([^}]+)\}',text)
+    require(len(labels)==len(set(labels)),'Duplicate LaTeX labels')
+    refs=set(re.findall(r'\\(?:ref|eqref)\{([^}]+)\}',text))
+    cites={k.strip() for v in re.findall(r'\\cite\{([^}]+)\}',text) for k in v.split(',')}
+    require(not cites-set(BIB_KEY.findall(bib)),'Missing citations: '+', '.join(sorted(cites-set(BIB_KEY.findall(bib)))))
+    return sorted(refs-set(labels))
+
+
+def progress(n,stage,**extra):
+    print(json.dumps(dict(progress=n,stage=stage,**extra),ensure_ascii=True),flush=True)
+
+
+def compile_pdf(out,ident,has_bib):
+    xelatex=shutil.which('xelatex')
+    biber=shutil.which('biber')
+    require(xelatex and (biber or not has_bib),'Install XeLaTeX and Biber (TeX Live)')
+    env={**os.environ,'openin_any':'p','openout_any':'p'}
+    def run(command):
+        result=subprocess.run(command,cwd=out,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=300,
+                              creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        if result.returncode:
+            raise RuntimeError(result.stdout.decode('utf-8',errors='replace')[-1800:])
+    cmd=[xelatex,'-no-shell-escape','-interaction=nonstopmode','-halt-on-error','main.tex']
+    progress(35,'compiling');run(cmd)
+    if has_bib:
+        progress(50,'bibliography');run([biber,'main'])
+    progress(70,'compiling');run(cmd);run(cmd)
+    require((out/'main.pdf').is_file(),'Compiler did not create PDF')
+    log=(out/'main.log').read_text(encoding='utf-8',errors='replace')
+    require('There were undefined citations' not in log,'LaTeX reported unresolved citations')
+
+
+def main(argv=None):
+    p=argparse.ArgumentParser()
+    p.add_argument('--snapshot',type=Path,required=True)
+    p.add_argument('--format',choices=['pdf','latex'],required=True)
+    p.add_argument('--result',type=Path,required=True)
+    args=p.parse_args(argv)
+    try:
+        snapshot=json.loads(args.snapshot.read_text(encoding='utf-8'))
+        ident=snapshot['latexTemplate'];mapping=snapshot['latexMapping']
+        with tempfile.TemporaryDirectory(prefix='latex-',dir=args.result.parent) as temp:
+            out=Path(temp)
+            progress(10,'converting')
+            warnings=generate(snapshot,ident,mapping,out)
+            if args.format=='pdf':
+                compile_pdf(out,ident,bool(BIB_KEY.search((out/'refs.bib').read_text(encoding='utf-8'))))
+                shutil.copyfile(out/'main.pdf',args.result)
+            else:
+                progress(75,'compressing')
+                template=load_template(ident)
+                (out/'BUILD.txt').write_text('XeLaTeX main.tex; Biber main (if references); XeLaTeX twice.\nTemplate: '+ident+' v'+str(template['version'])+'\nRequired TeX files: '+', '.join(template['dependencies'])+'\n',encoding='utf-8')
+                with zipfile.ZipFile(args.result,'w',zipfile.ZIP_DEFLATED) as z:
+                    for path in sorted(out.rglob('*')):
+                        if path.is_file():z.write(path,path.relative_to(out).as_posix())
+            progress(100,'complete',warnings=warnings)
+        return 0
+    except Exception as e:
+        progress(0,'failed',error=str(e))
+        return 1
+
+
+if __name__=='__main__':
+    raise SystemExit(main())

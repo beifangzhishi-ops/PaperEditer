@@ -159,7 +159,8 @@ print(json.dumps({'progress':100,'stage':'complete','warnings':['example-ref']})
                 with self.assertRaisesRegex(ValueError,'already running'):
                     export_jobs.start('fiction',doc,snapshot,'latex')
                 self.assertIsNone(export_jobs.download(job['id'],'other'))
-                self.assertFalse(export_jobs.listing('other',root/'other.json')['enabled'])
+                self.assertTrue(export_jobs.listing('other',root/'other.json')['enabled'])
+                self.assertFalse(export_jobs.listing('other',root/'other.json')['externalProvider'])
                 deadline=time.monotonic()+15
                 while time.monotonic()<deadline:
                     state=export_jobs.listing('fiction',doc)['jobs'][0]

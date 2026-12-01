@@ -1,0 +1,101 @@
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import time
+import unittest
+import zipfile
+from unittest.mock import patch
+
+from PIL import Image
+import latex_provider as lp
+import export_jobs
+import tables
+
+
+class LatexProviderTests(unittest.TestCase):
+    def fixture(self, root):
+        pic=root/'demo.png'
+        Image.new('RGB',(100,60),'white').save(pic)
+        bib=root/'demo.bib'
+        bib.write_text('@article{demo,author={Example, Alex},title={Example Study},journal={Demo Journal},year={2026}}\n',encoding='utf-8')
+        table=tables.from_markdown('Demo table\n| A | B |\n| --- | --- |\n| 1 | $x^2$ |')
+        body='Example [[ref:fig-demo]], [[eqref:eq-demo]], [[ref:table-demo]], [[cite:demo]].\n\n'+r'Inline $x^2$ and **bold**.'+'\n\n'
+        body+=':::equation eq-demo\nx^2=1\n:::\n\n'
+        body+=':::figure fig-demo\nDemo figure\n![](/assets/demo.png "wb-id:sub-a wb-width:45 wb-caption:First") ![](/assets/demo.png "wb-id:sub-b wb-width:45 wb-caption:Second")\n:::\n\n'
+        body+=':::table table-demo\n'+table+'\n:::\n'
+        return dict(revision='demo',thesis=[
+            dict(id='abstract',title='Abstract',level=1,order=0,body='A fictional summary.'),
+            dict(id='intro',title='Introduction',level=1,order=1,body=body),
+            dict(id='method',title='Method',level=2,order=2,body='Fictional content. [[embed:private]]'),
+        ],assets={'demo.png':str(pic)},sources={'demo.bib':str(bib)})
+
+    def mapping(self, ident):
+        template=lp.load_template(ident)
+        metadata={key:'Example' for key in template['required']}
+        metadata.update(title='Fictional test',author='Example Author')
+        if ident=='sjtu-doctor':
+            metadata.update(student_id='0000000000',degree='Doctor',degree_en='Doctor of Engineering')
+        return dict(metadata=metadata,placements={('abstract' if ident=='article' else 'abstract_en'):['abstract']})
+
+    def test_both_templates_and_mapping(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            root=Path(tmp); snapshot=self.fixture(root)
+            for ident,heading in [('article','section'),('sjtu-doctor','chapter')]:
+                out=root/ident;out.mkdir()
+                warnings=lp.generate(snapshot,ident,self.mapping(ident),out)
+                self.assertEqual(warnings,[])
+                body=(out/'body.tex').read_text(encoding='utf-8')
+                for token in ('\\'+heading+'{Introduction}',r'\begin{equation}',r'\begin{subfigure}',r'\begin{longtable}',r'\cite{demo}','Fictional content.'):
+                    self.assertIn(token,body)
+                self.assertNotIn('private',body)
+                self.assertNotIn('A fictional summary',body)
+                self.assertIn('A fictional summary',(out/('abstract.tex' if ident=='article' else 'abstract_en.tex')).read_text(encoding='utf-8'))
+                self.assertEqual(len(list((out/'figures').glob('*.png'))),1)
+                self.assertIn('@article{demo',(out/'refs.bib').read_text(encoding='utf-8'))
+
+    def test_rejects_unmapped_metadata_duplicate_or_unknown_section_and_bad_heading(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            s=self.fixture(Path(tmp))
+            for mapping in ({}, {**self.mapping('article'),'placements':{'abstract':['missing']}}, {**self.mapping('article'),'placements':{'abstract':['intro'],'body':['intro']}}, {**self.mapping('article'),'headings':['chapter']*5}):
+                with self.assertRaises(ValueError):lp.validate_mapping('article',mapping,s['thesis'])
+
+    def test_background_zip_for_both_templates(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            root=Path(tmp);s=self.fixture(root);doc=root/'fiction.json'
+            with patch.object(export_jobs,'user_dir',return_value=root),patch.object(export_jobs,'JOBS',{}):
+                for ident in lp.IDS:
+                    job=export_jobs.start('fiction',doc,s,'latex',template=ident,mapping=self.mapping(ident))
+                    deadline=time.monotonic()+30
+                    while time.monotonic()<deadline:
+                        state=export_jobs.status(job['id'],'fiction')
+                        if state['state']!='running':break
+                        time.sleep(.05)
+                    self.assertEqual(state['state'],'complete',state)
+                    with zipfile.ZipFile(export_jobs.download(job['id'],'fiction')[0]) as z:
+                        self.assertIsNone(z.testzip())
+                        self.assertIn('main.tex',z.namelist())
+                        self.assertIn('metadata.tex',z.namelist())
+                        self.assertIn(ident,z.read('BUILD.txt').decode())
+                        self.assertNotIn('snapshot.json',z.namelist())
+
+    @unittest.skipUnless(shutil.which('xelatex') and shutil.which('biber') and shutil.which('kpsewhich'),'TeX Live not installed')
+    def test_real_pdf(self):
+        import subprocess
+        if subprocess.run(['kpsewhich','sjtuthesis.cls'],capture_output=True).returncode:
+            self.skipTest('SJTUTeX not installed')
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            root=Path(tmp);s=self.fixture(root)
+            for ident in lp.IDS:
+                with self.subTest(template=ident):
+                    out=root/ident;out.mkdir()
+                    lp.generate(s,ident,self.mapping(ident),out)
+                    lp.compile_pdf(out,ident,True)
+                    self.assertTrue((out/'main.pdf').read_bytes().startswith(b'%PDF-'))
+                    log=(out/'main.log').read_text(encoding='utf-8',errors='replace')
+                    self.assertNotIn('There were undefined references',log)
+                    self.assertNotIn('There were undefined citations',log)
+
+
+if __name__=='__main__':
+    unittest.main()

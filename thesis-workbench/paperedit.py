@@ -234,6 +234,8 @@ def main():
     p = sub.add_parser("export", help="Start a background PDF or LaTeX ZIP export of the saved revision")
     p.add_argument("format", choices=["pdf", "latex", "bundle"])
     p.add_argument("--revision", help="Expected saved revision (default: current saved revision)")
+    p.add_argument("--template", choices=["article","sjtu-doctor","external"], help="LaTeX template")
+    p.add_argument("--mapping", type=Path, help="UTF-8 document mapping JSON")
     p.add_argument("--wait", action="store_true", help="Wait for completion; print stage progress to stderr")
     p.add_argument("--output", help="Download completed result to this new file or existing directory (implies --wait)")
     p = sub.add_parser("import", help="Preview or import a portable document bundle")
@@ -315,7 +317,8 @@ def main():
         if code!=200 or result.get("conflicts"):raise SystemExit(1)
     elif cmd == "export":
         if c.doc:raise ValueError("Export requires the running PaperEditer service")
-        job = c.export_request("export-start", format=args.format, revision=args.revision or c.state()["revision"])
+        job = c.export_request("export-start", format=args.format, revision=args.revision or c.state()["revision"],
+                               template=args.template,mapping=json.loads(args.mapping.read_text(encoding="utf-8")) if args.mapping else None)
         if args.wait or args.output:
             previous = None
             while True:
@@ -390,6 +393,9 @@ def main():
 
 if __name__ == "__main__":
     try:
+        if len(sys.argv)>1 and sys.argv[1]=='--internal-latex-export':
+            from latex_provider import main as latex_main
+            raise SystemExit(latex_main(sys.argv[2:]))
         main()
     except Exception as e:
         message = str(e)

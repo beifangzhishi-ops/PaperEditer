@@ -1,0 +1,35 @@
+{
+  "id": "article",
+  "name": "Article · 通用期刊论文",
+  "version": 1,
+  "headings": [
+    "section",
+    "subsection",
+    "subsubsection",
+    "paragraph",
+    "subparagraph"
+  ],
+  "metadata": {
+    "title": "title",
+    "author": "author",
+    "date": "date"
+  },
+  "slots": {
+    "abstract": "abstract",
+    "body": "body",
+    "acknowledgements": "acknowledgements"
+  },
+  "required": [
+    "title",
+    "author"
+  ],
+  "dependencies": [
+    "article.cls",
+    "ctex.sty",
+    "biblatex.sty",
+    "subcaption.sty",
+    "booktabs.sty",
+    "longtable.sty",
+    "multirow.sty"
+  ]
+}

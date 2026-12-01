@@ -10,6 +10,10 @@ resources = [(str(root / name), ".") for name in (
     "index.html", "app.js", "visual.js", "table.js", "review.js", "style.css", "visual.css",
     "manifest.webmanifest", "app-icon-192.png", "app-icon-512.png", "example.json")]
 resources.append((str(root / "example-data"), "example-data"))
+for template in ("article", "sjtu-doctor"):
+    for name in ("mapping.json", "main.tex"):
+        resources.append((str(root / "latex_templates" / template / name), "latex_templates/" + template))
+resources.append((str(root / "latex_templates" / "README.md"), "latex_templates"))
 resources.append((str(root.parent / "LICENSE"), "licenses/PaperEditer"))
 python_license = Path(sys.base_prefix) / "LICENSE.txt"
 if python_license.is_file():

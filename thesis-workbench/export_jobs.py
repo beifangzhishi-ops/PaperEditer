@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -16,6 +17,7 @@ from local_runtime import user_dir, write_json
 from document import path_key
 from bundles import write_bundle, stamp as bundle_stamp
 from export_process import ProcessTree
+import latex_provider
 
 LOCK=threading.RLock()
 JOBS={}
@@ -34,6 +36,14 @@ def provider_for(document):
             raise ValueError('Export provider executable or script is unavailable')
         return list(command)
     return None
+
+def builtin_command():
+    if getattr(sys,'frozen',False):
+        return [str(Path(sys.executable).with_name('paperedit.exe')),'--internal-latex-export']
+    # The Windows source service is hosted by a renamed pythonw executable.
+    # Use the console interpreter so the provider's JSON stdout is available.
+    executable=Path(sys.base_prefix)/'python.exe' if os.name=='nt' else Path(sys.executable)
+    return [str(executable),str(Path(latex_provider.__file__).resolve())]
 
 def public(job):
     return {k:job[k] for k in ('id','workspace','revision','format','state','progress','stage','warnings','error','created','filename')}
@@ -63,8 +73,8 @@ def all_jobs():
     return jobs
 
 def listing(workspace,document):
-    try:enabled=bool(document and provider_for(document))
-    except (OSError,ValueError,KeyError,TypeError):enabled=False
+    try:external=bool(document and provider_for(document))
+    except (OSError,ValueError,KeyError,TypeError):external=False
     with LOCK:
         jobs=all_jobs()
         rows=[public(j) for j in jobs.values() if j['workspace']==workspace]
@@ -84,7 +94,9 @@ def listing(workspace,document):
     for kind in ('pdf','latex','bundle'):
         latest=next((j for j in rows if j['format']==kind and j['state']=='complete'),None)
         if latest and latest not in recent:recent.append(latest)
-    return {'enabled':enabled,'bundleEnabled':bool(document),'jobs':recent}
+    return {'enabled':bool(document),'externalProvider':external,
+            'templates':latex_provider.catalog() if document else [],
+            'bundleEnabled':bool(document),'jobs':recent}
 
 def retire_previous_output(job):
     # Called only after the new successful result and its metadata are durable.
@@ -102,10 +114,19 @@ def retire_previous_output(job):
         else:
             JOBS.pop(ident,None)
 
-def start(workspace,document,snapshot,kind,owner=None):
+def start(workspace,document,snapshot,kind,owner=None,template=None,mapping=None):
     if kind not in ('pdf','latex','bundle'):raise ValueError('Invalid export format')
-    command=provider_for(document) if kind!='bundle' else None
-    if kind!='bundle' and not command:raise ValueError('No export provider is configured for this document')
+    command=None
+    if kind!='bundle':
+        if template in (None,'external'):
+            command=provider_for(document)
+            if template=='external' and not command:raise ValueError('No local export provider is configured')
+        if not command:
+            template=template or 'article'
+            mapping={} if mapping is None else mapping
+            latex_provider.validate_mapping(template,mapping,snapshot['thesis'])
+            snapshot={**snapshot,'latexTemplate':template,'latexMapping':mapping}
+            command=builtin_command()
     if kind=='bundle' and owner is None:raise ValueError('Bundle requires a document')
     with LOCK:
         if sum(j['state'] in ('running','cancelling') for j in JOBS.values())>=MAX_RUNNING:
@@ -169,10 +190,12 @@ def run(job,command,snap):
     try:
         env=os.environ.copy()
         env['PYTHONIOENCODING']='utf-8'
+        if command[1]=='--internal-latex-export':env['PYINSTALLER_RESET_ENVIRONMENT']='1'
         with LOCK:
             if job['state']=='cancelling':return
+            cwd=Path(command[0]).parent if command[1]=='--internal-latex-export' else Path(command[1]).parent
             tree=ProcessTree(command+['--snapshot',str(snap),'--format',job['format'],'--result',str(job['result'])],
-                             cwd=str(Path(command[1]).parent),env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                             cwd=str(cwd),env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                              text=True,encoding='utf-8',errors='replace',bufsize=1)
             job['tree']=tree
         with tree.proc as proc:

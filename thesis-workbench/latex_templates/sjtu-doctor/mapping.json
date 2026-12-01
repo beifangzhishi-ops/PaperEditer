@@ -1,0 +1,65 @@
+{
+  "id": "sjtu-doctor",
+  "name": "上海交通大学 · 博士学位论文",
+  "version": 1,
+  "headings": [
+    "chapter",
+    "section",
+    "subsection",
+    "subsubsection",
+    "paragraph"
+  ],
+  "metadata": {
+    "title": "zh / title",
+    "title_en": "en / title",
+    "author": "zh / author",
+    "author_en": "en / author",
+    "supervisor": "zh / supervisor",
+    "supervisor_en": "en / supervisor",
+    "student_id": "id",
+    "major": "zh / major",
+    "major_en": "en / major",
+    "department": "zh / department",
+    "department_en": "en / department",
+    "degree": "zh / degree",
+    "degree_en": "en / degree",
+    "keywords": "zh / keywords",
+    "keywords_en": "en / keywords"
+  },
+  "slots": {
+    "abstract_zh": "abstract_zh",
+    "abstract_en": "abstract_en",
+    "body": "body",
+    "acknowledgements": "acknowledgements",
+    "achievements": "achievements",
+    "resume": "resume"
+  },
+  "required": [
+    "title",
+    "title_en",
+    "author",
+    "author_en",
+    "supervisor",
+    "supervisor_en",
+    "student_id",
+    "major",
+    "major_en",
+    "department",
+    "department_en",
+    "degree",
+    "degree_en"
+  ],
+  "dependencies": [
+    "sjtuthesis.cls",
+    "newtxmath.sty",
+    "titletoc.sty",
+    "bicaption.sty",
+    "enumitem.sty",
+    "biblatex.sty",
+    "gb7714-2015.bbx",
+    "subcaption.sty",
+    "booktabs.sty",
+    "longtable.sty",
+    "multirow.sty"
+  ]
+}

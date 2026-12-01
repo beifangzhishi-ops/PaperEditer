@@ -3840,6 +3840,17 @@ exportButton.setAttribute('aria-controls','exportPanel');
 $('shortcutSettings').before(exportButton);
 const exportPanel=el('section');exportPanel.id='exportPanel';exportPanel.hidden=true;
 exportPanel.setAttribute('aria-label','导出任务');
+const exportTemplateBox=el('div','exportTemplateBox');
+const exportTemplateLabel=el('label','small','LaTeX 模板');
+const exportTemplateSelect=el('select');exportTemplateSelect.id='exportTemplateSelect';
+exportTemplateLabel.htmlFor=exportTemplateSelect.id;
+const exportMappingDetails=el('details');
+const exportMappingSummary=el('summary','small','文档映射（JSON）');
+const exportMappingText=el('textarea');exportMappingText.id='exportMappingText';exportMappingText.rows=9;
+exportMappingText.setAttribute('aria-label','LaTeX 文档映射 JSON');exportMappingText.spellcheck=false;
+const exportMappingHelp=el('div','small');
+exportMappingDetails.append(exportMappingSummary,exportMappingHelp,exportMappingText);
+exportTemplateBox.append(exportTemplateLabel,exportTemplateSelect,exportMappingDetails);
 const exportPdf=btn('导出为 PDF',()=>startExport('pdf'));
 const exportLatex=btn('导出为 LaTeX 包',()=>startExport('latex'));
 const exportBundle=btn('导出为 PaperEditer 文档包',()=>startExport('bundle'));
@@ -3847,11 +3858,39 @@ const exportOptions=el('div','exportOptions');exportOptions.append(exportPdf,exp
 const importButton=btn('导入',showBundleImport);importButton.id='importButton';importButton.hidden=true;exportButton.before(importButton);
 const exportJobs=el('div','exportJobs');
 const exportNotice=el('div','small');
-exportPanel.append(exportOptions,exportNotice,exportJobs);
+exportPanel.append(exportTemplateBox,exportOptions,exportNotice,exportJobs);
 document.body.append(exportPanel);
 let bundleEnabled=false;
 let exportWorkspace=null,exportEnabled=false,exportStarting=false,exportPolling=false,exportTimer=null,exportRows=[];
 let exportGeneration=0;
+let exportTemplates=[],exportExternal=false,exportTemplateSignature='';
+function exportMappingKey(id){return 'paperediter.latex.mapping.'+exportWorkspace+'.'+id}
+function exportReadLocal(key){try{return localStorage.getItem(key)}catch{return null}}
+function exportWriteLocal(key,value){try{localStorage.setItem(key,value)}catch{}}
+function renderExportMapping(){
+    const id=exportTemplateSelect.value,t=exportTemplates.find(x=>x.id===id);
+    exportMappingDetails.hidden=!t;
+    if(!t)return;
+    const blank={metadata:Object.fromEntries(Object.keys(t.metadata).map(k=>[k,''])),placements:Object.fromEntries(Object.keys(t.slots).filter(k=>k!=='body').map(k=>[k,[]])),headings:t.headings};
+    exportMappingText.value=exportReadLocal(exportMappingKey(id))||JSON.stringify(blank,null,2);
+    exportMappingHelp.textContent='必填 metadata：'+t.required.join('、')+'。placements 填目录节点 ID；未指定的章节均输出到正文。';
+}
+function updateExportTemplates(result){
+    exportTemplates=result?.templates||[];exportExternal=!!result?.externalProvider;
+    const signature=JSON.stringify([exportWorkspace,exportExternal,exportTemplates]);
+    if(signature===exportTemplateSignature)return;
+    exportTemplateSignature=signature;
+    const entries=[...(exportExternal?[{id:'external',name:'本机已配置的导出器'}]:[]),...exportTemplates];
+    exportTemplateSelect.replaceChildren(...entries.map(t=>{const o=el('option',null,t.name);o.value=t.id;return o}));
+    const saved=exportReadLocal('paperediter.latex.template.'+exportWorkspace);
+    exportTemplateSelect.value=entries.some(t=>t.id===saved)?saved:(entries[0]?.id||'');
+    renderExportMapping();
+}
+exportTemplateSelect.addEventListener('change',()=>{
+    exportWriteLocal('paperediter.latex.template.'+exportWorkspace,exportTemplateSelect.value);
+    renderExportMapping();
+});
+exportMappingText.addEventListener('input',()=>exportWriteLocal(exportMappingKey(exportTemplateSelect.value),exportMappingText.value));
 const exportStages={queued:'已排队',snapshot:'读取已保存版本',converting:'转换 LaTeX',checking:'自动检查',compiling:'编译 PDF',bibliography:'生成参考文献',rendering:'生成 PDF',compressing:'压缩文件',copying:'保存文件',complete:'已完成',failed:'导出失败',cancelling:'正在取消',cancelled:'已取消'};
 const exportActive=j=>j.state==='running'||j.state==='cancelling';
 const exportCancelling=new Set();
@@ -3866,10 +3905,12 @@ function exportRender(){
     exportButton.hidden=!exportEnabled&&!bundleEnabled;importButton.hidden=!bundleEnabled;
     if(exportButton.hidden)hideExportPanel();
     exportPdf.hidden=exportLatex.hidden=!exportEnabled;exportBundle.hidden=!bundleEnabled;
+    exportTemplateBox.hidden=!exportEnabled||!exportTemplates.length;
     const running=exportRows.find(exportActive);
     const buttonText=running?(running.state==='cancelling'?'正在取消':'导出 '+running.progress+'%'):'导出';
     if(exportButton.textContent!==buttonText)exportButton.textContent=buttonText;
     exportPdf.disabled=exportLatex.disabled=exportBundle.disabled=!!running||exportStarting;
+    exportTemplateSelect.disabled=exportMappingText.disabled=!!running||exportStarting;
     const notice=exportStarting?'正在保存当前版本…':'导出开始后可继续编辑，文件对应开始导出时的已保存版本。';
     if(exportNotice.textContent!==notice&&!nativeUiSelection()?.containsNode(exportNotice,true))exportNotice.textContent=notice;
     const visible=exportRows.filter(j=>j.state!=='cancelled');
@@ -3914,6 +3955,7 @@ function bootstrapExports(workspace,result){
     exportGeneration++;
     if(exportWorkspace!==workspace?.id)hideExportPanel();
     exportWorkspace=workspace?.id||null;
+    updateExportTemplates(result);
     exportEnabled=!!result?.enabled;bundleEnabled=!!result?.bundleEnabled;exportRows=result?.jobs||[];
     exportRender();scheduleExportPoll();
 }
@@ -3925,6 +3967,7 @@ async function pollExports(){
     const generation=exportGeneration;
     if(workspace!==exportWorkspace){
         exportWorkspace=workspace;exportRows=[];exportEnabled=bundleEnabled=false;exportRender();
+        updateExportTemplates(null);
     }
     try{
         if(workspace&&currentWorkspace?.history){
@@ -3933,6 +3976,7 @@ async function pollExports(){
             const previous=new Map(exportRows.map(j=>[j.id,j.state]));
             const rows=result.jobs||[],enabled=!!result.enabled;
             exportEnabled=enabled;bundleEnabled=!!result.bundleEnabled;exportRows=rows;
+            updateExportTemplates(result);
             for(const j of exportRows)if(['running','cancelling'].includes(previous.get(j.id))&&!exportActive(j))showToast(j.state==='complete'?'导出已完成，点击导出下载':j.state==='cancelled'?'导出已取消':'导出失败，点击导出查看原因');
             exportRender();
         }
@@ -3949,7 +3993,14 @@ async function startExport(format){
     exportStarting=true;exportRender();
     try{
         if(!await flushDocument()||workspace!==currentWorkspace?.id)throw new Error('请先保存当前修改后再导出');
-        const job=await api('/api/exports',{format,revision:db.revision});
+        const payload={format,revision:db.revision};
+        if(format!=='bundle'&&exportTemplates.length){
+            payload.template=exportTemplateSelect.value;
+            if(payload.template!=='external'){
+                try{payload.mapping=JSON.parse(exportMappingText.value)}catch{exportMappingDetails.open=true;throw new Error('文档映射必须是有效的 JSON')}
+            }
+        }
+        const job=await api('/api/exports',payload);
         if(workspace!==currentWorkspace?.id)return;
         exportRows=[job,...exportRows.filter(j=>j.id!==job.id)];exportRender();
         showToast('已开始后台导出，可继续编辑');

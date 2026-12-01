@@ -654,7 +654,8 @@ class Handler(BaseHTTPRequestHandler):
                         snapshot['revision']=current['revision']
                         if payload.get('format')=='bundle':
                             snapshot={'revision':current['revision'],'document':doc,'commit':PACKAGE.history.head()}
-                        job=export_jobs.start(info['id'],str(PACKAGE.filename),snapshot,payload.get('format'),PACKAGE)
+                        job=export_jobs.start(info['id'],str(PACKAGE.filename),snapshot,payload.get('format'),PACKAGE,
+                                              template=payload.get('template'),mapping=payload.get('mapping'))
                 return self.respond(202,job)
             if self.path=='/api/settings/stop':
                 if not self.is_admin():return self.respond(403,{'error':'Local launcher required'})
@@ -735,7 +736,8 @@ class Handler(BaseHTTPRequestHandler):
                             snapshot['revision']=current['revision']
                             if payload.get('format')=='bundle':
                                 snapshot={'revision':current['revision'],'document':saved,'commit':doc.history.head()}
-                            job=export_jobs.start(doc.id,str(doc.filename),snapshot,payload.get('format'),doc)
+                            job=export_jobs.start(doc.id,str(doc.filename),snapshot,payload.get('format'),doc,
+                                                  template=payload.get('template'),mapping=payload.get('mapping'))
                         return self.respond(202,job)
                     if action=='export-download':
                         result=export_jobs.download(payload.get('job'),doc.id)
