@@ -522,15 +522,24 @@ function reviewInViewport(pane,target){
     const rect=target.getBoundingClientRect();
     return rect.bottom>reviewViewportTop(pane)&&rect.top<pane.getBoundingClientRect().bottom
 }
+function reviewStoredPosition(pane,stored){
+    if(!stored)return null;
+    const target=reviewElement(stored.node);
+    if(target?.isConnected)return reviewInViewport(pane,target)?reviewPositionAt(pane,stored.node,stored):null;
+    // Returning from the annotation overview reconstructs the body DOM.
+    // Resolve the saved logical position against the new cards instead.
+    const pos=stored.position;
+    if(!pos)return null;
+    const doc=[...pane.querySelectorAll('.visualDocument')].find(d=>d._owner===pos.owner);
+    const card=pos.index===-1?[...pane.querySelectorAll('.editableHeading')].find(h=>h.dataset.bindObject===pos.owner):doc&&reviewCardMap(doc).get(pos.index);
+    return reviewInViewport(pane,card)?pos:null
+}
 function reviewLivePosition(pi,units){
     const pane=paneBox.children[pi],model=panes[pi];if(!pane)return null;
     const key=reviewSelectedFor(pi),selected=key&&units.find(u=>u.key===key);
     if(selected&&reviewInViewport(pane,reviewTarget(selected,pane)))return {key};
-    const stored=reviewCaretTargets.get(model);
-    if(stored&&reviewInViewport(pane,reviewElement(stored.node))){
-        const pos=reviewPositionAt(pane,stored.node,stored);
-        if(pos)return pos
-    }
+    const stored=reviewStoredPosition(pane,reviewCaretTargets.get(model));
+    if(stored)return stored;
     // No caret (e.g. clicking the chapter tree or scrolling): use the first
     // visible body position, before that part rather than a previous jump.
     const top=reviewViewportTop(pane);
@@ -1021,10 +1030,20 @@ function reviewRememberCaret(node,selection=null){
         if(p.history.reviewSelected!==key){p.history.reviewSelected=key;updateHistoryReviewToolbar(pane,p.history)}
     }else if(liveDiff&&reviewPaneMode(pi)!=='normal'&&view==='thesis'){
         const stored={node,focusNode:selection?.focusNode,focusOffset:selection?.focusOffset};
+        const pos=reviewPositionAt(pane,node,stored);stored.position=pos;
         reviewCaretTargets.set(p,stored);
-        const units=currentReviewUnits(pi),pos=reviewPositionAt(pane,node,stored);
+        const units=currentReviewUnits(pi);
         reviewSelect(reviewUnitAtPosition(units,pos)?.key||null,pi)
     }
+}
+function reviewReturnFromNote(pane,chip){
+    const pi=[...paneBox.children].indexOf(pane);
+    if(pi<0||!liveDiff||view!=='thesis'||!reviewIsDiffMode(reviewPaneMode(pi)))return;
+    activateReviewPane(pi);
+    // The note editor has its own selection; resume at its body anchor.
+    if(chip.isConnected)reviewRememberCaret(chip);
+    else reviewSelect(null,pi);
+    pane.tabIndex=-1;pane.focus({preventScroll:true})
 }
 paneBox.addEventListener('pointerdown',e=>{
     if(!liveDiff&&!panes[1]?.history)return;

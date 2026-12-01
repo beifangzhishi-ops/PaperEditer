@@ -1091,6 +1091,43 @@ async function run(){
             }
             console.log('PASS: literal slash runs survive annotation editing, redraw and all Markdown views on desktop/mobile');return
         }
+        if(process.argv.includes('--note-diff-navigation-only')){
+            for(const mobile of [false,true]){
+                const past=structuredClone(data.state),now=structuredClone(data.state),note=now.blocks[0];
+                for(const state of [past,now]){
+                    const n=state.blocks[0];delete n.objectBindings;delete n.freePlacements;n.annotation={owner:state.thesis[0].id};
+                    state.thesis[0].body=(state===past?'Old alpha.':'New alpha.')+'\n\nUnchanged middle. [[embed:'+note.id+']]\n\n'+(state===past?'Old omega.':'New omega.');
+                    n.body=state===past?'Old note.':'New note.';
+                }
+                const entry={id:'a'.repeat(40),time:'2026-12-01T01:00:00Z',message:'Before',source:'editor'};
+                const shared={workspace:{...data.state.workspace,history:true},state:now,reading:{},recent:[],reviewTest:true,history:[entry],versions:{[entry.id]:past}};
+                const {p,context,errors}=await fixture(browser,mobile,shared);
+                try{
+                    await p.evaluate(async e=>{select('demo-start',0);openLiveDiff(e,await historySnapshot(currentWorkspace.id,e.id));editingEnabled=true;syncEditMode()},entry);
+                    const pane=p.locator('#panes > .pane').first(),marker=pane.locator('.inlineAnnotation').first();
+                    const chosen=()=>p.evaluate(()=>currentReviewUnits().find(u=>u.key===reviewSelected)?.newParts?.[0]?.raw);
+                    const caret=()=>pane.locator('.richText').filter({hasText:'Unchanged middle.'}).first().evaluate(e=>{
+                        e.scrollIntoView({block:'center'});e.focus({preventScroll:true});
+                        const r=document.createRange();r.selectNodeContents(e.querySelector('p')||e);r.collapse(true);
+                        getSelection().removeAllRanges();getSelection().addRange(r);document.dispatchEvent(new Event('selectionchange'));
+                    });
+                    for(const mode of ['diff','additions']){
+                        await p.evaluate(m=>setPaneReviewMode(0,m),mode);
+                        await caret();await marker.click();await p.locator('#dialog[open] .richText').first().click();
+                        await p.evaluate(()=>closeWorkbenchDialog());await p.keyboard.press('PageDown');assert.equal(await chosen(),'New omega.');
+                        await caret();await marker.click();
+                        await pane.locator('[data-review-action="prev"]').click();assert.equal(await chosen(),'New alpha.');
+                        assert.equal(await p.locator('#dialog[open]').count(),0);
+                        await caret();await p.evaluate(()=>{setView('blocks');openAnnotationFromList(db.blocks[0].id);setView('thesis')});
+                        await p.keyboard.press('PageDown');assert.equal(await chosen(),'New omega.');
+                        await caret();await p.evaluate(()=>{setView('blocks');openAnnotationFromList(db.blocks[0].id);setView('thesis')});
+                        await pane.locator('[data-review-action="prev"]').click();assert.equal(await chosen(),'New alpha.');
+                    }
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: caret-relative Diff navigation after closing notes and returning from annotation overview (desktop/mobile)');return
+        }
         if(process.argv.includes('--review-navigation-only')){
             for(const mobile of [false,true]){
                 const id='a'.repeat(40),past=structuredClone(data.state),now=structuredClone(data.state);

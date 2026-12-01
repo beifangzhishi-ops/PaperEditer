@@ -1776,12 +1776,16 @@ function switchView(v){
 }
 function setView(v){
     $('menu').hidden=true;
+    const returning=v==='thesis'&&view==='blocks';
     switchView(v);
     if(v==='blocks'){
         if(panes[1]?.history)closeHistoricalVersion(false);
         replacePane(0,null);active=0;
     }
-    renderNav();renderPanes()
+    renderNav();renderPanes();
+    if(returning&&liveDiff&&reviewPaneMode(active)!=='normal'){
+        const pane=paneBox.children[active];if(pane){pane.tabIndex=-1;pane.focus({preventScroll:true})}
+    }
 }
 function select(id,pi=null,object=null,keepAnnotationNav=false){
     if(!find(id))return;
