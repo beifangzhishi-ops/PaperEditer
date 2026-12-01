@@ -131,7 +131,7 @@ let readingReady=false,readingRestored=false,readingInteracted=false,readingTime
 function readPosition(){
     try{return JSON.parse(localStorage.getItem(workspaceStorageKey(READING_KEY))||'null')}catch{return null}
 }
-function panePosition(p){return {id:p.id,reading:p.reading||null}}
+function panePosition(p){return {id:p.id,reading:p.reading||null,...(p.reviewMode?{reviewMode:p.reviewMode}:{})}}
 function positionSnapshot(){
     return {view,active,open:[...open],panes:panes.map(savedPane),pageFolds:pageFoldStates,liveDiff:savedLiveDiff(),...(homeLayout?{home:{active:homeLayout.active,panes:homeLayout.panes.map(savedPane)}}:{})}
 }
@@ -142,7 +142,7 @@ function savedPane(p){
     return state;
 }
 function livePane(p){
-    return {id:typeof p.id==='string'&&find(p.id)?p.id:null,edit:false,reading:p.reading||null};
+    return {id:typeof p.id==='string'&&find(p.id)?p.id:null,edit:false,reading:p.reading||null,...(['normal','diff','review'].includes(p.reviewMode)?{reviewMode:p.reviewMode}:{})};
 }
 async function restoreSavedHistory(p,saved){
     if(!saved?.entry?.id||!currentWorkspace?.history)return false;
@@ -164,7 +164,7 @@ function defaultHomeLayout(){return {panes:[{id:db.thesis.find(n=>n.id==='chap:i
 function replacePane(pi,id,object=null){
     const previous=panes[pi],old=paneBox.children[pi];
     if(old&&old._readingPane===previous)capturePane(old);
-    panes[pi]={id,edit:false,object};
+    panes[pi]={id,edit:false,object,...(previous?.reviewMode?{reviewMode:previous.reviewMode}:{})};
 }
 function flushReading(){
     clearTimeout(readingTimer);
@@ -1125,7 +1125,7 @@ function refreshHistoryDiff(){
         if(editorComposing){historyDiffTimer=setTimeout(run,HISTORY_DIFF_IDLE_MS);return}
         historyDiffTimer=null;
         const pane=host.closest('.pane'),scroll=pane.scrollTop;
-        renderHistoryDiff(host,h);refreshHistoricalAnnotationRanges();pane.scrollTop=scroll;scheduleViewportLines();
+        renderHistoryDiff(host,h);refreshHistoricalAnnotationRanges();updateHistoryReviewToolbar(pane,h);pane.scrollTop=scroll;scheduleViewportLines();
     };
     historyDiffTimer=setTimeout(run,HISTORY_DIFF_IDLE_MS);
     scheduleViewportLines();
@@ -1459,7 +1459,7 @@ function renderHistoricalPage(pane,p,pi){
     toolbar.append(el('div','spacer'),btn('关闭历史',()=>closeHistoricalVersion()));
     page.append(el('h2','historyPreviewHeading',entry.tag?.name||new Date(entry.time).toLocaleString()),el('p','small',entry.id.slice(0,12)+' · '+(entry.message||'')));
     const host=historyRenderHost(h);page.append(host);renderHistoryDiff(host,h);
-    pane.append(toolbar,page);paneBox.append(pane);
+    pane.append(toolbar,page);paneBox.append(pane);updateHistoryReviewToolbar(pane,h);
 }
 async function restoreHistory(entry,objectId){
     if(!confirm('恢复此'+(objectId?'对象':'文档')+'版本？当前版本仍会保留在历史中。'))return;
@@ -1646,10 +1646,11 @@ function setView(v){
 }
 function select(id,pi=null,object=null,keepAnnotationNav=false){
     if(!find(id))return;
-    if(panes[1]?.history)panes[1].history.pageId=null;
+    if(panes[1]?.history){panes[1].history.pageId=null;panes[1].history.reviewSelected=null}
     switchView(spaceOf(id));
     pi=view==='blocks'?0:(pi??active);
     if(pi===1&&panes[1]?.history)pi=0;
+    resetReviewNavigation(pi);
     if(pi>=panes.length)panes.push({id:null,edit:false});
     replacePane(pi,id,object);active=pi;view=spaceOf(id);
     $('treeTab').classList.toggle('active',view==='thesis');$('blockTab').classList.toggle('active',view==='blocks');
@@ -2912,7 +2913,7 @@ function renderPanes(preserveHome=false){
 $('treeTab').onclick=()=>setView('thesis');$('blockTab').onclick=()=>setView('blocks');
 $('drawer').onclick=()=>{$('sidebar').classList.toggle('open');$('overlay').classList.toggle('show')};$('overlay').onclick=mobileClose;
 $('search').oninput=e=>{search=e.target.value;renderNav();if(view==='blocks')refreshAnnotationLists()};$('newNode').onclick=()=>newNode(view);
-$('dual').onclick=()=>{if(view==='blocks')return;if(panes[1]?.history){closeHistoricalVersion();return}if(panes.length===1){panes.push({id:panes[0].id,edit:false});active=1}else{panes=[panes[active]];active=0}renderPanes();renderNav()};
+$('dual').onclick=()=>{if(view==='blocks')return;if(panes[1]?.history){closeHistoricalVersion();return}if(panes.length===1){if(liveDiff)panes[0].reviewMode=reviewPaneMode(0);panes.push({id:panes[0].id,edit:false,...(liveDiff?{reviewMode:'normal'}:{})});active=1}else{panes=[panes[active]];active=0}renderPanes();renderNav()};
 $('refresh').onclick=()=>{if(dialog._commitNote)closeWorkbenchDialog();if(conflict){showSyncConflict();return}if(workspaceChanged||!db){load();return}syncNow(true)};$('closeDialog').onclick=()=>closeWorkbenchDialog();
 $('saveVersion').onclick=markVersion;$('historyButton').onclick=()=>showHistory();
 $('shortcutSettings').onclick=shortcutSettings;
@@ -3021,17 +3022,21 @@ const defaultShortcuts={
     '新建批注':combo('f'),
     '添加公式':{ctrl:false,alt:true,shift:false,key:'='},
     '复制交叉引用':combo('r',true),'撤销':combo('z'),'重做':combo('y'),
-    '显示/隐藏工具栏':combo('t',true)
+    '显示/隐藏工具栏':combo('t',true),
+    '上一处':{ctrl:false,alt:false,shift:false,key:'pageup'},
+    '下一处':{ctrl:false,alt:false,shift:false,key:'pagedown'}
 };
-function shortcutLabel(s){return s?[s.ctrl?'Ctrl':'',s.alt?'Alt':'',s.shift?'Shift':'',s.key.toUpperCase()].filter(Boolean).join('+'):'未设置'}
-function validShortcut(s){return s===null||!!(s&&typeof s.key==='string'&&/^[a-z0-9=]$/.test(s.key)&&['ctrl','alt','shift'].every(k=>typeof s[k]==='boolean')&&(s.ctrl||s.alt))}
+const reviewShortcutTools=new Set(['上一处','下一处']);
+function shortcutKeyLabel(key){return key==='pageup'?'Page Up':key==='pagedown'?'Page Down':key.toUpperCase()}
+function shortcutLabel(s){return s?[s.ctrl?'Ctrl':'',s.alt?'Alt':'',s.shift?'Shift':'',shortcutKeyLabel(s.key)].filter(Boolean).join('+'):'未设置'}
+function validShortcut(s,label){return s===null||!!(s&&typeof s.key==='string'&&/^(?:[a-z0-9=]|pageup|pagedown)$/.test(s.key)&&['ctrl','alt','shift'].every(k=>typeof s[k]==='boolean')&&(s.ctrl||s.alt||reviewShortcutTools.has(label)&&['pageup','pagedown'].includes(s.key)))}
 let toolShortcuts=(()=>{
     const result=clone(defaultShortcuts);
     try{
         const saved=JSON.parse(localStorage.getItem(SHORTCUT_KEY));
         if(saved){
             if(!Object.hasOwn(saved,'新建批注')&&Object.hasOwn(saved,'新建批注/知识块'))saved['新建批注']=saved['新建批注/知识块'];
-            for(const label of Object.keys(result))if(Object.hasOwn(saved,label)&&validShortcut(saved[label]))result[label]=saved[label]
+            for(const label of Object.keys(result))if(Object.hasOwn(saved,label)&&validShortcut(saved[label],label))result[label]=saved[label]
         }
         else{
             const old=JSON.parse(localStorage.getItem('wb:new-note-shortcut:v1'));
@@ -3046,7 +3051,7 @@ let shortcutRevision=null,shortcutRefresh=null,shortcutSaving=false;
 let legacyShortcuts=syncEqual(toolShortcuts,defaultShortcuts)?null:clone(toolShortcuts);
 function applySharedShortcuts(result){
     shortcutRevision=result.revision;
-    toolShortcuts=clone(defaultShortcuts);for(const label of Object.keys(toolShortcuts))if(result.shortcuts&&Object.hasOwn(result.shortcuts,label)&&validShortcut(result.shortcuts[label]))toolShortcuts[label]=result.shortcuts[label];updateShortcutHints();
+    toolShortcuts=clone(defaultShortcuts);for(const label of Object.keys(toolShortcuts))if(result.shortcuts&&Object.hasOwn(result.shortcuts,label)&&validShortcut(result.shortcuts[label],label))toolShortcuts[label]=result.shortcuts[label];updateShortcutHints();
     if(result.shortcuts)legacyShortcuts=null;
 }
 function syncShortcuts(){
@@ -3070,6 +3075,15 @@ function updateShortcutHints(){
     const toggle=$('headerActions'),s=toolShortcuts['显示/隐藏工具栏'];
     toolbarShortcutText=s?' ('+shortcutLabel(s)+')':'';
     toggle.dataset.shortcutHint=toolbarShortcutText
+    updateReviewShortcutHints()
+}
+function updateReviewShortcutHints(scope=document){
+    for(const b of scope.querySelectorAll('[data-review-action="prev"],[data-review-action="next"],[data-history-review-action]')){
+        const label=(b.dataset.reviewAction||b.dataset.historyReviewAction)==='prev'?'上一处':'下一处',s=toolShortcuts[label];
+        b.title=label+(s?' ('+shortcutLabel(s)+')':'');
+        if(s)b.setAttribute('aria-keyshortcuts',[s.ctrl?'Control':'',s.alt?'Alt':'',s.shift?'Shift':'',s.key==='pageup'?'PageUp':s.key==='pagedown'?'PageDown':s.key.toUpperCase()].filter(Boolean).join('+'));
+        else b.removeAttribute('aria-keyshortcuts')
+    }
 }
 let localAdminToken='';
 try{
@@ -3131,10 +3145,11 @@ async function serviceSettingsDialog(){
 function shortcutSettings(){
     const d=showDialog('设置');settingsTabs(d,'shortcuts');let values=clone(toolShortcuts);const revision=shortcutRevision;
     const desc=el('p','small','快捷键由服务端统一保存，所有设备和文档共享。点击组合键输入框后按键，或使用下拉框选择；清除可禁用该工具的自定义快捷键。浏览器原生剪贴快捷键仍可使用。');
-    const list=el('div','shortcutList'),msg=el('p','small','Ctrl+F 默认替代浏览器查找。系统保留的快捷键可能无法使用。');
+    const list=el('div','shortcutList'),msg=el('p','small','Ctrl+F 默认替代浏览器查找。上一处、下一处仅在 Diff／审阅中生效。系统保留的快捷键可能无法使用。');
     const modifiers=[['c','Ctrl'],['a','Alt'],['ca','Ctrl+Alt'],['cs','Ctrl+Shift'],['as','Alt+Shift'],['cas','Ctrl+Alt+Shift']];
     const modValue=v=>v?[v.ctrl?'c':'',v.alt?'a':'',v.shift?'s':''].join(''):'c';
     function set(label,value){
+        if(!validShortcut(value,label)){msg.textContent='请选择有效的组合键；仅上一处／下一处允许不带 Ctrl 或 Alt 的 Page Up／Page Down。';return false}
         if(value?.ctrl&&!value.alt&&!value.shift&&['s','r','w','t','l','n'].includes(value.key)){msg.textContent='请避开保存、刷新和浏览器窗口快捷键。';return false}
         if(value&&Object.entries(values).some(([k,v])=>k!==label&&v&&shortcutLabel(v)===shortcutLabel(value))){msg.textContent=shortcutLabel(value)+' 已分配给其他工具，请先修改或清除。';return false}
         values[label]=value;msg.textContent='';return true
@@ -3146,8 +3161,9 @@ function shortcutSettings(){
             const input=el('input');input.readOnly=true;input.dataset.shortcutCapture='1';input.setAttribute('aria-label',label==='新建批注'?'新建批注快捷键':label+'快捷键');
             const mod=el('select'),key=el('select');
             mod.setAttribute('aria-label',label+'修饰键');key.setAttribute('aria-label',label+'按键');
+            if(reviewShortcutTools.has(label))mod.append(new Option('无修饰键',''),new Option('Shift','s'));
             for(const [v,t] of modifiers)mod.append(new Option(t,v));
-            for(const k of 'abcdefghijklmnopqrstuvwxyz0123456789=')key.append(new Option(k.toUpperCase(),k));
+            for(const k of [...'abcdefghijklmnopqrstuvwxyz0123456789=','pageup','pagedown'])key.append(new Option(shortcutKeyLabel(k),k));
             function sync(){const v=values[label];input.value=shortcutLabel(v);mod.value=modValue(v);key.value=v?.key||'a'}
             function applySelect(){set(label,{ctrl:mod.value.includes('c'),alt:mod.value.includes('a'),shift:mod.value.includes('s'),key:key.value});sync()}
             mod.onchange=applySelect;key.onchange=applySelect;
@@ -3156,7 +3172,7 @@ function shortcutSettings(){
                 e.preventDefault();e.stopPropagation();
                 if(e.key==='Backspace'||e.key==='Delete'){set(label,null);sync();return}
                 const v={ctrl:e.ctrlKey||e.metaKey,alt:e.altKey,shift:e.shiftKey,key:e.key.toLowerCase()};
-                if(validShortcut(v)){set(label,v);sync()}
+                if(validShortcut(v,label)){set(label,v);sync()}
             });
             sync();controls.append(input,mod,key,btn('清除',()=>{set(label,null);sync()}));row.append(name,controls);list.append(row)
         }
@@ -3186,10 +3202,23 @@ document.addEventListener('keydown',e=>{
     if(e.target.closest?.('#bundleImportDialog')||document.querySelector('#bundleImportDialog[open]:not(.bundleModeless)'))return;
     if(e.defaultPrevented||e.isComposing||e.keyCode===229||!db||e.target.closest?.('.shortcutList'))return;
     const key=e.key.toLowerCase(),matches=s=>s&&s.ctrl===(e.ctrlKey||e.metaKey)&&s.alt===e.altKey&&s.shift===e.shiftKey&&s.key===key;
-    if(!editorEventContext(e))return;
     let label=Object.keys(toolShortcuts).find(k=>matches(toolShortcuts[k]));
     if(!label&&shortcutLabel(toolShortcuts['重做'])==='Ctrl+Y'&&(e.ctrlKey||e.metaKey)&&e.shiftKey&&!e.altKey&&key==='z')label='重做';
     if(!label)return;
+    if(reviewShortcutTools.has(label)){
+        if(dialog.open||document.querySelector('#bundleImportDialog[open]')||e.target.closest?.('input:not(.editableTitle),textarea,select,#menu,#exportPanel,.ML__keyboard'))return;
+        const pane=e.target.closest?.('#panes > .pane'),pi=pane?[...paneBox.children].indexOf(pane):active;
+        if(!editorEventContext(e)&&!e.target.closest?.('.reviewControls,.reviewGhost'))return;
+        if(!panes[pi]?.history&&(!liveDiff||view!=='thesis'||reviewPaneMode(pi)==='normal'))return;
+        e.preventDefault();e.stopImmediatePropagation();
+        if(!e.repeat){
+            activateReviewPane(pi);
+            if(panes[pi]?.history)stepHistoryReview(panes[pi].history,label==='上一处'?-1:1);
+            else stepReview(label==='上一处'?-1:1,pi)
+        }
+        return
+    }
+    if(!editorEventContext(e))return;
     if(label==='复制'&&(historicalSelection()||historicalObjectClipboard(document))&&matches(defaultShortcuts[label]))return;
     if(label==='添加公式'){
         if(e.target.closest?.('input,textarea,select,math-field')||dialog.open&&!dialog.querySelector('.visualDocument')||(!dialog.open&&panes[active]?.history))return;

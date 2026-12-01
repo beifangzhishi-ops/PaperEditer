@@ -252,11 +252,14 @@ class WorkspaceTests(unittest.TestCase):
                     values=dict.fromkeys(server.SHORTCUT_TOOLS)
                     values['复制']={'ctrl':True,'alt':True,'shift':False,'key':'b'}
                     values['添加公式']={'ctrl':False,'alt':True,'shift':False,'key':'='}
+                    values.update(server.REVIEW_SHORTCUTS)
+                    old_values={k:v for k,v in values.items() if k not in server.REVIEW_SHORTCUTS}
+                    self.assertEqual(server.shortcut_settings({'toolShortcuts':old_values})['shortcuts'],values)
                     code,first=request({'revision':None,'shortcuts':values});self.assertEqual(code,200)
                     self.assertEqual(request(workspace='b'),(200,first))
                     self.assertEqual(server.shortcut_settings(server.settings_load()),first)
                     self.assertEqual(request({'revision':None,'shortcuts':values},'b')[0],409)
-                    for invalid in ({**values,'剪切':values['复制']},{**values,'复制':{'ctrl':True,'alt':False,'shift':False,'key':'s'}},{**values,'复制':{'ctrl':1,'alt':True,'shift':False,'key':'b'}},{}):
+                    for invalid in ({**values,'剪切':values['复制']},{**values,'复制':{'ctrl':True,'alt':False,'shift':False,'key':'s'}},{**values,'复制':{'ctrl':1,'alt':True,'shift':False,'key':'b'}},{**values,'复制':server.REVIEW_SHORTCUTS['上一处']},{**values,'下一处':values['上一处']},{}):
                         self.assertEqual(request({'revision':first['revision'],'shortcuts':invalid})[0],400)
                     self.assertEqual(request(),(200,first))
                     code,second=request({'revision':first['revision'],'shortcuts':dict.fromkeys(values)},'b')

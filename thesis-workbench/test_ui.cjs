@@ -1025,6 +1025,94 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--review-navigation-only')){
+            for(const mobile of [false,true]){
+                const id='a'.repeat(40),past=structuredClone(data.state),now=structuredClone(data.state);
+                past.thesis[0].body='Old alpha.\n\nUnchanged middle.\n\nOld omega.';
+                now.thesis[0].body='New alpha.\n\nUnchanged middle.\n\nNew omega.';
+                past.thesis[1].body='Old child first.\n\nChild middle.\n\nOld child last.';
+                now.thesis[1].body='New child first.\n\nChild middle.\n\nNew child last.';
+                const entry={id,time:'2026-12-01T01:00:00Z',message:'Before',source:'editor'};
+                const shared={workspace:{...data.state.workspace,history:true},state:now,reading:{},recent:[],reviewTest:true,history:[entry],versions:{[id]:past}};
+                const {p,context,errors}=await fixture(browser,mobile,shared);
+                try{
+                    const pane=i=>p.locator('#panes > .pane').nth(i);
+                    const mode=(i,m)=>pane(i).locator('[data-review-mode="'+m+'"]');
+                    const action=(i,a)=>pane(i).locator('[data-review-action="'+a+'"]');
+                    const chosen=()=>p.evaluate(()=>currentReviewUnits().find(u=>u.key===reviewSelected)?.newParts?.[0]?.raw);
+                    const assertSingle=async()=>{
+                        assert.equal(await p.locator('#panes .reviewSelected').count(),1);
+                        assert.equal(await p.locator('#panes .networkJumpHighlight').count(),0)
+                    };
+                    await p.evaluate(async e=>{select('demo-start',0);openLiveDiff(e,await historySnapshot(currentWorkspace.id,e.id));editingEnabled=true;syncEditMode()},entry);
+                    await action(0,'next').click();assert.equal(await chosen(),'New alpha.');await assertSingle();
+                    await action(0,'next').click();assert.equal(await chosen(),'New omega.');await assertSingle();
+                    await action(0,'prev').click();assert.equal(await chosen(),'New alpha.');await assertSingle();
+                    // A manual chapter jump must discard the previous stop.
+                    await p.evaluate(()=>select('demo-method',0));
+                    await action(0,'next').click();assert.equal(await chosen(),'New child first.');await assertSingle();
+                    await action(0,'next').click();assert.equal(await chosen(),'New child last.');
+                    await p.evaluate(()=>select('demo-start',0));
+                    await action(0,'next').click();assert.equal(await chosen(),'New alpha.');
+                    // An actual caret in unchanged prose is between the two
+                    // differences, even after jumping to another chapter.
+                    async function caret(i,text){
+                        await pane(i).locator('.richText').filter({hasText:text}).first().evaluate(e=>{
+                            e.scrollIntoView({block:'center'});e.focus({preventScroll:true});
+                            const r=document.createRange();r.selectNodeContents(e.querySelector('p')||e);r.collapse(true);
+                            getSelection().removeAllRanges();getSelection().addRange(r);
+                            document.dispatchEvent(new Event('selectionchange'));
+                        })
+                    }
+                    await caret(0,'Unchanged middle.');await action(0,'next').click();assert.equal(await chosen(),'New omega.');
+                    await caret(0,'Unchanged middle.');await action(0,'prev').click();assert.equal(await chosen(),'New alpha.');await assertSingle();
+                    assert.equal(await action(0,'prev').getAttribute('aria-keyshortcuts'),'PageUp');
+                    assert.equal(await action(0,'next').getAttribute('aria-keyshortcuts'),'PageDown');
+                    await caret(0,'Unchanged middle.');await p.keyboard.press('PageDown');assert.equal(await chosen(),'New omega.');await assertSingle();
+                    await p.keyboard.press('PageUp');assert.equal(await chosen(),'New alpha.');await assertSingle();
+                    await headerControl(p,'shortcutSettings');
+                    const nextKey=p.getByRole('textbox',{name:'下一处快捷键',exact:true});
+                    assert.equal(await nextKey.inputValue(),'Page Down');
+                    await nextKey.press('Control+Alt+J');
+                    await p.locator('#dialog').getByRole('button',{name:'保存',exact:true}).click();
+                    await p.waitForFunction(()=>!dialog.open&&toolShortcuts['下一处'].key==='j');
+                    await caret(0,'Unchanged middle.');await p.keyboard.press('Control+Alt+J');assert.equal(await chosen(),'New omega.');
+                    await mode(0,'normal').click();
+                    assert.equal(await p.evaluate(()=>{
+                        const event=new KeyboardEvent('keydown',{key:'j',ctrlKey:true,altKey:true,cancelable:true,bubbles:true});
+                        document.body.dispatchEvent(event);return event.defaultPrevented
+                    }),false);
+                    await mode(0,'diff').click();
+                    await p.evaluate(()=>$('dual').click());
+                    assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['diff','normal']);
+                    assert.equal(await pane(1).locator('.reviewGhost').count(),0);
+                    await mode(1,'review').click();
+                    assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['diff','review']);
+                    await p.evaluate(()=>select('demo-start',1));
+                    await action(1,'next').click();assert.equal(await chosen(),'New alpha.');
+                    await action(1,'accept').click();
+                    assert.equal(await p.evaluate(()=>currentReviewUnits(1).length),3);
+                    assert.equal(await p.evaluate(()=>currentReviewUnits(0).length),4);
+                    await mode(1,'normal').click();
+                    assert.equal(await pane(1).locator('.reviewGhost').count(),0);
+                    assert(await pane(0).locator('.reviewGhost').count()>0);
+                    await p.evaluate(()=>activateReviewPane(0));await mode(0,'review').click();
+                    assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['review','normal']);
+                    await p.evaluate(()=>activateReviewPane(1));await mode(1,'diff').click();
+                    assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['review','diff']);
+                    assert.equal(await p.evaluate(()=>currentReviewUnits(0).length),3);
+                    assert.equal(await p.evaluate(()=>currentReviewUnits(1).length),4);
+                    await p.waitForFunction(()=>!reviewWritePending&&!reviewWriteFlight);
+                    await p.evaluate(async()=>{rememberPosition();await flushReading()});
+                    await p.reload();await p.waitForFunction(()=>readingReady&&liveDiff&&panes.length===2);
+                    assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['review','diff']);
+                    assert.equal(await p.evaluate(()=>currentReviewUnits(0).length),3);
+                    assert.equal(await p.evaluate(()=>currentReviewUnits(1).length),4);
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: single selection, caret-relative review navigation, independent dual-pane modes and persistence (desktop/mobile)');return
+        }
         if(process.argv.includes('--review-only')){
             for(const mobile of [false,true]){
                 const a='a'.repeat(40),b='b'.repeat(40),past=structuredClone(data.state),now=structuredClone(data.state);
@@ -3845,7 +3933,7 @@ async function run(){
         await q.waitForTimeout(550);
         await headerControl(q,'shortcutSettings','tap');
         await tools.waitFor({state:'hidden'});
-        assert.equal(await q.locator('.shortcutRow').count(),10);
+        assert.equal(await q.locator('.shortcutRow').count(),12);
         const copyShortcut=q.getByRole('textbox',{name:'复制快捷键',exact:true});
         await copyShortcut.focus();await copyShortcut.press('Control+Alt+B');
         assert.equal(await copyShortcut.inputValue(),'Ctrl+Alt+B');

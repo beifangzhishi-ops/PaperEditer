@@ -34,24 +34,26 @@ def settings_load():
 def settings_save(settings):
     settings.pop('roots',None)
     write_json(CONFIG,settings)
-SHORTCUT_TOOLS={'切换查看/编辑模式','剪切','复制','粘贴','新建批注','添加公式','复制交叉引用','撤销','重做','显示/隐藏工具栏'}
+REVIEW_SHORTCUTS={'上一处':{'ctrl':False,'alt':False,'shift':False,'key':'pageup'},'下一处':{'ctrl':False,'alt':False,'shift':False,'key':'pagedown'}}
+SHORTCUT_TOOLS={'切换查看/编辑模式','剪切','复制','粘贴','新建批注','添加公式','复制交叉引用','撤销','重做','显示/隐藏工具栏'}|set(REVIEW_SHORTCUTS)
 def shortcut_settings(settings):
     values=settings.get('toolShortcuts')
     if isinstance(values,dict):
         values=dict(values)
         if '新建批注/知识块' in values:values.setdefault('新建批注',values.pop('新建批注/知识块'))
         values.pop('插入批注/知识块',None)
+        for label,default in REVIEW_SHORTCUTS.items():values.setdefault(label,dict(default))
     return {'shortcuts':values,'revision':None if values is None else sha(json.dumps(values,sort_keys=True))}
 def save_shortcuts(payload):
     if not isinstance(payload,dict) or set(payload)!={'revision','shortcuts'}:raise ValueError('Invalid shortcut settings')
     values=payload['shortcuts']
     if not isinstance(values,dict) or set(values)!=SHORTCUT_TOOLS:raise ValueError('Invalid shortcut tools')
     seen=set()
-    for value in values.values():
+    for label,value in values.items():
         if value is None:continue
-        if not isinstance(value,dict) or set(value)!={'ctrl','alt','shift','key'} or any(type(value[k]) is not bool for k in ('ctrl','alt','shift')) or not isinstance(value['key'],str) or not re.fullmatch(r'[a-z0-9=]',value['key']) or not (value['ctrl'] or value['alt']):raise ValueError('Invalid shortcut')
+        if not isinstance(value,dict) or set(value)!={'ctrl','alt','shift','key'} or any(type(value[k]) is not bool for k in ('ctrl','alt','shift')) or not isinstance(value['key'],str) or not re.fullmatch(r'(?:[a-z0-9=]|pageup|pagedown)',value['key']) or not (value['ctrl'] or value['alt'] or label in REVIEW_SHORTCUTS and value['key'] in ('pageup','pagedown')):raise ValueError('Invalid shortcut')
         combo=(value['ctrl'],value['alt'],value['shift'],value['key'])
-        if combo in seen or (combo[:3]==(True,False,False) and combo[3] in 'srwtln'):raise ValueError('Duplicate or reserved shortcut')
+        if combo in seen or (combo[:3]==(True,False,False) and combo[3] in ('s','r','w','t','l','n')):raise ValueError('Duplicate or reserved shortcut')
         seen.add(combo)
     with LOCK:
         settings=settings_load();current=shortcut_settings(settings)
