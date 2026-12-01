@@ -75,15 +75,15 @@ function reviewUnits(oldDoc,newDoc,notes=false){
         else{
             bodyUnits=[];
             const a=reviewParts(old.body),b=reviewParts(n.body);
-            const pairs=historyPartPairs(a,b);
+            const pairs=historyLayoutPairs(a,b);
             for(let k=0;k<pairs.length;k++){
-                const p=pairs[k];if(p.a?.raw===p.b?.raw)continue;
+                const p=pairs[k];if(p.layoutOnly)continue;
                 const group=[p],side=p.a&&!p.b?'old':p.b&&!p.a?'new':'both';
                 // Consecutive inserted/deleted prose is one navigation stop.
                 if(side!=='both'&&(p.a||p.b).kind==='text'){
                     while(k+1<pairs.length){
                         const q=pairs[k+1],part=q.a||q.b;
-                        if(part?.kind!=='text'||(side==='old'?!!q.b:!!q.a))break;
+                        if(q.layoutOnly||part?.kind!=='text'||(side==='old'?!!q.b:!!q.a))break;
                         group.push(q);k++
                     }
                 }
@@ -99,7 +99,7 @@ function reviewUnits(oldDoc,newDoc,notes=false){
                     start:news[0]?.start??reviewInsertOffset(n,b,p.j),
                     end:news.at(-1)?.end??reviewInsertOffset(n,b,p.j),
                     visualIndex:news[0]?.visualIndex??b[p.j]?.visualIndex??Infinity,
-                    signature:reviewSignature([olds.map(x=>x.raw),news.map(x=>x.raw)])};
+                    signature:reviewSignature([olds.map(historyPartContent),news.map(historyPartContent)])};
                 bodyUnits.push(u)
             }
             cache.set(n.id,{body:n.body,old:old.body,units:bodyUnits})

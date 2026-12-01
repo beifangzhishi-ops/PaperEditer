@@ -801,8 +801,14 @@ function historyDiffInline(a,b,host){
 // Preserve the row layout and keep each changed subfigure selectable in its
 // own old/new container. A replaced slot occupies the same column as before.
 function historyDiffFigureRows(a,b,host){
-    const next=b.cloneNode(false),before=[...a.children],after=[...b.children];
+    const next=b.cloneNode(false),after=[...b.children];let before=[...a.children];
     const identity=row=>JSON.stringify([...row.children].map(image=>image.dataset.subfigure));
+    // Compare images in current rows when only their row boundaries changed.
+    const oldImages=before.flatMap(row=>[...row.children]),newImages=after.flatMap(row=>[...row.children]);
+    if(oldImages.length===newImages.length&&oldImages.every((img,i)=>img.dataset.subfigure===newImages[i].dataset.subfigure)){
+        let offset=0;
+        before=after.map(row=>{const copy=row.cloneNode(false);for(let i=0;i<row.children.length;i++)copy.append(oldImages[offset++].cloneNode(true));return copy});
+    }
     const chunks=window.Diff?.diffArrays(before,after,{comparator:(x,y)=>identity(x)===identity(y),timeout:60})||[{removed:true,value:before},{added:true,value:after}];
     let i=0,j=0;
     const append=(row,kind)=>{const copy=row.cloneNode(true);copy.classList.add(kind);next.append(copy)};
@@ -824,6 +830,9 @@ function historyDiffDOM(a,b,host){
     if(a.nodeType===1&&b.nodeType===1){
         if(a.matches('.figureImageRows')&&b.matches('.figureImageRows'))return historyDiffFigureRows(a,b,host);
         if(a.matches('.historicalFigureImage')&&b.matches('.historicalFigureImage')){
+            if(a.dataset.subfigure===b.dataset.subfigure&&a.firstElementChild.isEqualNode(b.firstElementChild)){
+                host.append(b.cloneNode(true));return false
+            }
             const slot=el('div','historicalFigureDiffSlot');slot.style.width=b.style.width;
             for(const [image,kind] of [[a,'historyRemoved'],[b,'historyAdded']]){
                 const copy=image.cloneNode(true);copy.style.width='100%';copy.classList.add(kind);slot.append(copy);
@@ -831,9 +840,7 @@ function historyDiffDOM(a,b,host){
             host.append(slot);return true;
         }
     }
-    const changedRowLayout=a.nodeType===1&&b.nodeType===1&&a.matches('.figureImageRow')&&b.matches('.figureImageRow')&&
-        [...a.children].map(n=>n.style.width).join('|')!==[...b.children].map(n=>n.style.width).join('|');
-    if(!changedRowLayout&&a.nodeType===1&&b.nodeType===1&&a.tagName===b.tagName&&!a.matches('.historicalMath,.historicalRef,img,svg,pre')&&
+    if(a.nodeType===1&&b.nodeType===1&&a.tagName===b.tagName&&!a.matches('.historicalMath,.historicalRef,img,svg,pre')&&
         a.getAttributeNames().every(k=>a.getAttribute(k)===b.getAttribute(k))&&a.attributes.length===b.attributes.length){
         if(a.matches('p,h1,h2,h3,h4,h5,h6')){if(historyDiffInline(a,b,host))return true}
         else if(a.childNodes.length===b.childNodes.length){
@@ -881,6 +888,46 @@ function historyRenderedPart(p){
 function viewportDiffGroup(part,index){
     const group=el('div','viewportDiffPart');group._viewportPart=part;group._viewportIndex=index;group.dataset.historyAfter=part.raw;return group
 }
+// Presentation-only changes are not reviewable content. Keep original source
+// and offsets for rendering, copying, history, and rejection.
+function historyPartContent(p){
+    if(p.kind!=='figure')return p.raw;
+    const [caption,...rest]=p.body.split('\n'),rows=figureImageRows(rest.join('\n'));
+    if(!rows)return p.raw;
+    const images=rows.flat().map(mark=>{
+        const [,alt,url,title='']=[...mark.matchAll(figureImagePattern())][0];
+        return [alt,url,title.replace(/(?:^|\s)wb-width:\d+(?:\.\d+)?(?=\s|$)/g,'').trim()];
+    });
+    return JSON.stringify([p.kind,p.id,p.flags||'',caption,images])
+}
+function historyLineLayoutEqual(a,b){
+    const gaps=s=>{
+        const whitespace=new Map();let text='',end=0;
+        s=s.replace(/<br\s*\/?\s*>/gi,'\n');
+        for(const m of s.matchAll(/\s+/g)){text+=s.slice(end,m.index);whitespace.set(text.length,m[0]);end=m.index+m[0].length}
+        return {text:text+s.slice(end),whitespace};
+    };
+    const x=gaps(a),y=gaps(b);
+    return x.text===y.text&&[...new Set([...x.whitespace.keys(),...y.whitespace.keys()])].every(i=>{
+        const old=x.whitespace.get(i)||'',now=y.whitespace.get(i)||'';
+        return old===now||/[\r\n]/.test(old+now);
+    })
+}
+function historyLayoutPairs(before,after){
+    const pairs=historyPartPairs(before,after);
+    for(let i=0;i<pairs.length;){
+        const p=pairs[i];
+        if(p.a&&p.b&&historyPartContent(p.a)===historyPartContent(p.b)){p.layoutOnly=true;i++;continue}
+        const text=q=>(!q.a||q.a.kind==='text')&&(!q.b||q.b.kind==='text');
+        if(!text(p)){i++;continue}
+        let j=i+1;
+        while(j<pairs.length&&text(pairs[j])&&!(pairs[j].a&&pairs[j].b&&pairs[j].a.raw===pairs[j].b.raw))j++;
+        const run=pairs.slice(i,j);
+        if(historyLineLayoutEqual(run.filter(q=>q.a).map(q=>q.a.raw).join('\n\n'),run.filter(q=>q.b).map(q=>q.b.raw).join('\n\n')))for(const q of run)q.layoutOnly=true;
+        i=j;
+    }
+    return pairs
+}
 // One alignment for visual Diff and coarse review/navigation units.
 function historyPartPairs(before,after,identity=p=>p.kind==='text'?'text:'+p.raw:p.kind+':'+(p.id||p.ref)){
     const result=[],chunks=window.Diff?.diffArrays(before,after,{comparator:(a,b)=>identity(a)===identity(b),timeout:250})||[{removed:true,value:before},{added:true,value:after}];
@@ -925,8 +972,9 @@ function historyDiffBody(old,now,host,previous=null,moved=new Set()){
         for(const marker of node.querySelectorAll('.historicalAnnotation,.historicalAnnotationEnd'))if(moved.has(marker.dataset.noteId))marker.dataset.historySide=side;
         return node;
     }
-    function pair(a,b){
+    function pair(a,b,layoutOnly=false){
         const oldPlacements=placementKey(a?.raw),newPlacements=placementKey(b?.raw),movedHere=oldPlacements.length||newPlacements.length;
+        if(layoutOnly&&!movedHere){if(!b)return;a=b}
         const key=JSON.stringify([a?.raw??null,b?.raw??null,oldPlacements,newPlacements]),index=b?indexes.get(b):-1;
         let group=reusable.get(key)?.shift();
         if(group){group._viewportPart=b||a;group._viewportIndex=index;host.append(group);changed=group._historyChanged||changed;return}
@@ -942,7 +990,7 @@ function historyDiffBody(old,now,host,previous=null,moved=new Set()){
         after.forEach(part=>pair(part,part));return host._historyBodyChanged=changed;
     }
     const before=visualParts(old||'');
-    for(const {a,b} of historyPartPairs(before,after))pair(a,b);
+    for(const {a,b,layoutOnly} of historyLayoutPairs(before,after))pair(a,b,layoutOnly);
     return host._historyBodyChanged=changed;
 }
 function historyPageNotes(doc,nodes){

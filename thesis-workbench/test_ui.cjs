@@ -1025,6 +1025,42 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--layout-diff-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    const result=await p.evaluate(()=>{
+                        const mark=(id,width,version='same')=>`![${id}](/assets/demo.png?v=${version} "wb-id:${id} wb-width:${width}")`;
+                        const figure=(a,b,sep)=>':::figure layout-fig\nCaption\n\n'+a+sep+b+'\n:::';
+                        const old=figure(mark('a',40),mark('b',60),' ');
+                        const resized=figure(mark('a',25),mark('b',75),' ');
+                        const reflow=figure(mark('a',80),mark('b',100),'\n\n<br>\n\n');
+                        const replaced=figure(mark('a',80,'new'),mark('b',100),'\n\n');
+                        const doc=body=>({thesis:[{id:'layout',body,title:'Layout',parent:null}],blocks:[]});
+                        const diff=(a,b)=>{
+                            const host=document.createElement('div'),changed=historyDiffBody(a,b,host);
+                            return {changed,units:reviewUnits(doc(a),doc(b)).length,marks:host.querySelectorAll('.historyAdded,.historyRemoved').length,
+                                rows:[...host.querySelectorAll('.figureImageRow')].map(r=>r.children.length),images:host.querySelectorAll('.historicalFigureImage').length,
+                                unchanged:[...host.querySelectorAll('[data-subfigure="b"]')].every(n=>!n.closest('.historyAdded,.historyRemoved')),
+                                widths:[...host.querySelectorAll('.historicalFigureImage')].map(n=>n.style.width)};
+                        };
+                        return {resize:diff(old,resized),reflow:diff(old,reflow),replace:diff(old,replaced),
+                            reorder:diff(old,figure(mark('b',60),mark('a',40),' ')),
+                            text:diff('Alpha beta\n\n中文正文','Alpha\n\nbeta\n\n中文\n正文\n\n<br>'),
+                            mixed:diff('Alpha beta\n\n'+old,'Alpha\n\nbeta\n\n'+replaced),
+                            edit:diff('Alpha beta','Alpha gamma')};
+                    });
+                    for(const key of ['resize','reflow','text'])assert.deepEqual([result[key].changed,result[key].units,result[key].marks],[false,0,0],JSON.stringify(result));
+                    assert.deepEqual(result.reflow.rows,[1,0,1]);
+                    assert.equal(result.resize.images,2);
+                    assert.match(result.resize.widths[0],/0\.25/);
+                    for(const key of ['replace','mixed']){assert.equal(result[key].units,1);assert.equal(result[key].marks,2);assert.equal(result[key].unchanged,true)}
+                    for(const key of ['edit','reorder']){assert.equal(result[key].changed,true);assert.equal(result[key].units,1);assert(result[key].marks>0)}
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: layout-only image width, row breaks and prose line breaks; real text/image changes on desktop/mobile');return;
+        }
         if(process.argv.includes('--review-only')){
             for(const mobile of [false,true]){
                 const a='a'.repeat(40),b='b'.repeat(40),past=structuredClone(data.state),now=structuredClone(data.state);
