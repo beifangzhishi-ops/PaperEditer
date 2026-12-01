@@ -1369,16 +1369,32 @@ async function run(){
                 }
                 const deleted={...structuredClone(old),id:'block-deleted-example',body:'Deleted note text'};
                 past.blocks.push(deleted);
+                const figure='\n\n:::figure deleted-note-fig\nCaption\n\n![A](/assets/demo.png "wb-id:deleted-note-a wb-width:40") ![B](/assets/demo.png "wb-id:deleted-note-b wb-width:40")\n:::';
+                for(const state of [past,now])state.thesis[0].body+='\n\nBefore anchor'+(state===past?'[[embed:deleted-inline-note]]':'')+' after anchor'+figure;
+                past.blocks.push({id:'deleted-inline-note',body:'Deleted inline note',annotation:{owner:past.thesis[0].id},parent:null,level:1,order:past.blocks.length});
+                past.blocks.push({id:'deleted-subfigure-note',body:'Deleted subfigure note',objectBindings:[{targetId:'deleted-note-b'}],parent:null,level:1,order:past.blocks.length});
+                past.blocks.push({id:'deleted-free-note',body:'Deleted free note',freePlacements:[{id:'deleted-place',pageId:past.thesis[0].id,x:.5,y:180}],parent:null,level:1,order:past.blocks.length});
                 const unchanged={...structuredClone(old),id:'block-unchanged-example',body:'Unchanged note text'};
                 for(const state of [past,now]){
                     state.blocks.push(structuredClone(unchanged));
-                    state.thesis[0].body+=' [[embed:'+unchanged.id+']]';
+                    state.thesis[0].body+='\n\nUnchanged anchor [[embed:'+unchanged.id+']]';
                 }
                 const entry={id,time:'2026-11-30T12:00:00Z',message:'Before',source:'editor'};
                 const shared={workspace:{...data.state.workspace,history:true},state:now,reading:{},recent:[],reviewTest:true,history:[entry],versions:{[id]:past}};
                 const {p,context,errors}=await fixture(browser,mobile,shared);
                 try{
                     await p.evaluate(async e=>{select('demo-start',0);openLiveDiff(e,await historySnapshot(currentWorkspace.id,e.id))},entry);
+                    const sub=p.locator('.resizeImage[data-subfigure="deleted-note-b"] > [data-deleted-note-id="deleted-subfigure-note"]');
+                    await sub.waitFor();
+                    assert.equal(await p.locator('.resizeImage[data-subfigure="deleted-note-a"] .reviewNoteFallback').count(),0);
+                    const inline=p.locator('.richText [data-deleted-note-id="deleted-inline-note"]');
+                    await inline.waitFor();
+                    assert.equal(await inline.evaluate(e=>e.previousSibling?.textContent),'Before anchor');
+                    assert.equal(await inline.evaluate(e=>e.nextSibling?.textContent),' after anchor');
+                    assert.equal(await p.locator('.page > .reviewFreeNote[data-deleted-note-id="deleted-free-note"]').count(),1);
+                    await sub.click();
+                    assert.match(await p.locator('#dialogBody .reviewNoteDiffPreview').innerText(),/Deleted subfigure note/);
+                    await p.evaluate(()=>closeWorkbenchDialog());
                     const marker=p.locator('.inlineAnnotation[data-note-diff="modified"]').first();
                     await marker.waitFor();
                     assert.equal(await p.locator('.reviewGhost .historyNotePreview').count(),0);
@@ -1404,7 +1420,7 @@ async function run(){
                     await p.waitForFunction(()=>[...(CSS.highlights.get('paper-review-added')||[])].some(r=>dialog.contains(r.startContainer)&&r.toString().includes('new addition')));
                     await p.evaluate(()=>closeWorkbenchDialog());
                     assert.match(await p.evaluate(()=>find('block-unchanged-example').body),/new addition/);
-                    await p.locator('.reviewNoteFallback[data-note-diff="removed"]').first().click();
+                    await p.locator('[data-deleted-note-id="block-deleted-example"]').click();
                     const preview=p.locator('#dialogBody .reviewNoteDiffPreview');
                     await preview.waitFor();assert.match(await preview.innerText(),/Deleted note text/);
                     assert.equal(await preview.locator('[contenteditable=true],math-field').count(),0);

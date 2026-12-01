@@ -774,6 +774,53 @@ function projectReviewNote(additionsOnly){
         projectReviewBody(doc,cards,{pairs:[pair],visualIndex:after[pair.j]?.visualIndex??Infinity},unit,additionsOnly)
     }
 }
+// Deleted labels are projections of the old binding, not new document content.
+function projectDeletedNote(marker,u,pane,docs,mapFor){
+    const old=liveDiff.past.thesis.find(n=>n.id===u.owner),doc=docs.get(u.owner);
+    const binding=objectNoteBindings(u.old)[0];
+    if(binding){
+        const id=binding.targetId;
+        const target=[...pane.querySelectorAll('.editableHeading[data-bind-object],.visualCard[data-object],.resizeImage[data-subfigure]')].find(e=>(e.dataset.subfigure||e.dataset.object||e.dataset.bindObject)===id);
+        const parent=target?.matches('.visualCard')?target.querySelector(':scope > .visualCardHead'):target;
+        if(parent){marker.classList.add('reviewObjectNote');parent.append(marker);return true}
+        // The object itself may also have been removed from the current version.
+        const ghost=[...pane.querySelectorAll('.reviewGhost')].find(e=>{
+            if([...e.querySelectorAll('[data-subfigure]')].some(image=>image.dataset.subfigure===id))return true;
+            const parts=old&&reviewParts(old.body).filter(p=>p.id===id||objectIds({body:p.original}).includes(id));
+            return parts?.some(p=>e._reviewKeys?.has(reviewKey('object',old.id,p.id,'old'))||e._reviewKeys?.has(reviewKey('object-move',p.id)))
+        });
+        if(ghost){const image=[...ghost.querySelectorAll('[data-subfigure]')].find(e=>e.dataset.subfigure===id);(image||ghost).append(marker);return true}
+    }
+    const free=freeNotePlacements(u.old)[0],page=pane.querySelector(':scope > .page');
+    if(free&&page&&pane._readingPane?.id===free.pageId){
+        marker.classList.add('reviewFreeNote');marker.style.left='clamp(0px,'+(free.x*100)+'%,calc(100% - 80px))';marker.style.top='clamp(0px,'+free.y+'px,calc(100% - 24px))';page.append(marker);return true
+    }
+    if(!old||!doc)return false;
+    const before=reviewParts(old.body),after=reviewParts(find(old.id)?.body||''),cards=mapFor(doc);
+    const token='[[embed:'+u.noteId+']]';
+    const oldParts=visualParts(old.body),original=oldParts.find(p=>p.raw.includes(token));
+    if(!original)return false;
+    const pairs=historyLayoutPairs(before,after),pair=pairs.find(p=>p.a?.original.includes(token));
+    const card=pair?.b&&cards.get(pair.b.visualIndex),area=card?.querySelector('.richText');
+    if(area&&original.kind==='text'){
+        const rendered=historyRenderedPart(original),label=[...rendered.querySelectorAll('.historicalAnnotation')].find(e=>e.dataset.noteId===u.noteId);
+        if(label){
+            const source=historyLiveRuns(rendered,true),target=historyLiveRuns(area,true);
+            const offset=source.runs.filter(r=>r.node.compareDocumentPosition(label)&Node.DOCUMENT_POSITION_FOLLOWING).at(-1)?.end||0;
+            const changes=window.Diff?.diffArrays(historyLiveTokens(source),historyLiveTokens(target),{timeout:60});
+            let a=0,b=0,mapped=null;
+            for(const c of changes||[]){const len=c.value.length;if(c.added){b+=len;continue}if(a<=offset&&offset<=a+len){mapped=b+(c.removed?0:offset-a);break}a+=len;if(!c.removed)b+=len}
+            const range=mapped!==null&&reviewInlineBoundary(target,mapped);
+            if(range){marker.classList.add('reviewGhost','reviewInlineGhost','reviewInlineNote');marker.textContent='';marker.contentEditable='false';range.insertNode(marker);return true}
+        }
+    }
+    // A removed paragraph or standalone anchor belongs at its old block boundary.
+    const index=oldParts.indexOf(original);
+    const next=pair?after[pair.j]:pairs.find(p=>p.a?.visualIndex>index&&p.b)?.b;
+    const body=doc.querySelector(':scope > .visualBody');
+    if(body){body.insertBefore(marker,next?cards.get(next.visualIndex)||null:null);return true}
+    return false
+}
 function refreshReviewProjection(additionsOnly=false){
     if(!additionsOnly){clearTimeout(reviewProjectionTimer);reviewProjectionTimer=null}
     const anchors=additionsOnly?[]:[...paneBox.children].map(p=>{const card=[...p.querySelectorAll('.visualCard')].find(c=>c.getClientRects().length&&c.getBoundingClientRect().bottom>p.getBoundingClientRect().top+12);return [p,card,card?.getBoundingClientRect().top]});
@@ -814,7 +861,7 @@ function refreshReviewProjection(additionsOnly=false){
                 if(!markers.length){
                     const doc=docs.get(reviewLocation(u));if(!doc)continue;
                     const marker=btn('批注'+reviewNoteStatusLabel(u),e=>{
-                        reviewSelect(u.key);
+                        reviewSelect(u.key,pi);
                         if(u.now&&find(u.noteId))openAnnotationNote(find(u.noteId),marker,e);
                         else{
                             const d=showDialog('已删除批注',{floating:true,anchorRect:()=>marker.isConnected?marker.getBoundingClientRect():null});
@@ -822,7 +869,9 @@ function refreshReviewProjection(additionsOnly=false){
                         }
                     });
                     marker.classList.add('reviewNoteFallback');marker.dataset.noteDiff=reviewNoteStatus(u);
-                    reviewMark(marker,u);doc.insertBefore(marker,doc.querySelector(':scope > .visualBody'))
+                    marker.setAttribute('aria-label','\u6279\u6ce8'+reviewNoteStatusLabel(u));marker.dataset.deletedNoteId=u.noteId;
+                    reviewMark(marker,u);
+                    if(u.now||!u.old||!projectDeletedNote(marker,u,pane,docs,mapFor))doc.insertBefore(marker,doc.querySelector(':scope > .visualBody'))
                 }
                 continue
             }
