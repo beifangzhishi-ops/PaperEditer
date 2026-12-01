@@ -5,14 +5,22 @@
 ## 开发方式
 
 - 日常开发默认在 `dev`；用户指定分支时按指定分支开发。新分支从最新 `dev` 创建，并使用 `feature/`、`fix/`、`chore/` 等前缀。
-- 开始前检查 `git status`、`git worktree list` 和已有分支；不得覆盖、暂存、提交、重置或清理其他开发会话的未完成改动。测试使用虚构示例或独立临时数据，不接触线上真实论文；独立分支开发期间不得擅自重启线上服务。
-- 运行相关测试，检查差异与公开仓库白名单，将完整改动提交至当前分支，报告提交号和实际测试结果。独立分支在测试通过后使用 `Ready-for-merge: yes` 标记，按下述流程合并与发布。
+- 开始前检查 `git status`、`git worktree list` 和已有分支；不得覆盖、暂存、提交、重置或清理其他开发会话的未完成改动。独立分支开发期间不得擅自重启线上服务。
+- 检查差异与公开仓库白名单，将完整改动提交至当前分支，报告提交号和实际测试结果。独立分支在验证通过后使用 `Ready-for-merge: yes` 标记，按下述流程合并与发布。
+
+## 测试策略
+
+- 测试使用虚构示例或独立临时数据，使用独立的 `PAPEREDITER_USER_DIR` 和端口，不接触线上真实论文。
+- 编辑器交互问题应验证实际交互行为。
+- 独立分支的测试结果可复用，无冲突合并且相关代码未变化时，不重复运行相同测试；存在冲突或关联模块变化时，验证受影响部分。
+- 多个开发分支连续合并时，统一进行必要的集成验证和上线健康检查。
+- 正式版本发布前执行全量回归测试。
 
 ## 合并与发布
 
 - 合并目标为 `dev`，待合并范围为尚未合并至 `dev` 的开发分支。以就绪标记、提交及测试结果判断开发完成状态；存在阻塞时报告原因。用户明确要求单独合并、暂不发布或指定发布范围时，以该指令为准。
 - 用户说“合并”时，只合并已完成、已提交、工作区干净且通过相关测试的开发分支。
-- 逐个合并至 `dev`，保留已上线功能与公开仓库配置。处理冲突后验证新增功能和受影响的回归测试；若验证失败，撤销本次未通过的合并或保持其未上线状态，不将失败改动发布。不得通过复制未提交工作区或强制覆盖来绕过完成条件。
+- 逐个合并至 `dev`，保留已上线功能与公开仓库配置，按测试策略验证合并结果；若验证失败，撤销本次未通过的合并或保持其未上线状态，不将失败改动发布。不得通过复制未提交工作区或强制覆盖来绕过完成条件。
 - 直接维护 `dev` 或合并分支后，相关测试通过且改动需要重启才能生效时，默认重启 PaperEditer 开发版服务并检查监听端口、网页及脚本 HTTP 响应，无需用户另发重启指令。仅文档规则等不影响运行的改动无需重启；没有可合并分支且没有需要上线的 `dev` 改动时，不重启。验证或健康检查失败时不发布失败改动，并明确报告问题。
 - 所有通过验证的 `dev` 提交（含代码、配置、文档及分支合并）默认推送至 GitHub Public 仓库的 `origin/dev`。如需重启，先完成上线健康检查；不需重启的改动验证后直接推送。检查待推送提交与公开仓库白名单，确认远程目标正确，再使用普通 `git push origin dev` 推送，并核对远端提交与本地一致。不推送未完成分支、不强制推送、不改变仓库可见性。报告上线、推送及未合并分支状态，失败时如实说明。
 - `main` 只维护正式稳定发行版，默认分支保持 `main`。只有用户明确要求正式发行时，才将已验证的 `dev` 合并至 `main`、统一版本号、验证、构建安装包、创建 `vMAJOR.MINOR.PATCH` 标签并发布 GitHub Release（安装包与对应源代码）。修复版递增 PATCH，向后兼容的新功能递增 MINOR，不兼容变更递增 MAJOR。日常提交不升级版本号。正式版紧急修复须经用户明确指定，发布后同步回 `dev`。正式发行后将 `main` 同步回 `dev` 并回到开发工作区。
@@ -56,4 +64,4 @@
 
 ## Local application runtime
 
-Use the dev source launcher for the owner's daily running instance. After a verified dev update, stop the current service with paperedit stop and launch the source checkout with python local_runtime.py --background (from thesis-workbench). Do not rebuild or install the distribution unless the user requests a formal release or installation. Both entry points use the same user profile, so a running release must be stopped before starting the new source code. Development tests use an isolated PAPEREDITER_USER_DIR and port. Preserve the user's data and avoid forwarding-tool changes.
+Use the dev source launcher for the owner's daily running instance. After a verified dev update, stop the current service with paperedit stop and launch the source checkout with python local_runtime.py --background (from thesis-workbench). Do not rebuild or install the distribution unless the user requests a formal release or installation. Both entry points use the same user profile, so a running release must be stopped before starting the new source code. Preserve the user's data and avoid forwarding-tool changes.
