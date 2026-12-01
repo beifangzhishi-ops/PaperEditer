@@ -2043,7 +2043,7 @@ function refreshFreeNotes(){
 }
 function openAnnotationNote(n,chip,e,objectBinding=null,freePlacement=null){
     if(dialog.open&&dialog._noteId===n.id)return;
-    const diffUnit=reviewNoteDiffFor(chip,n.id);if(diffUnit)reviewSelect(diffUnit.key);
+    const diffContext=reviewNoteDiffFor(chip,n.id);if(diffContext)reviewSelect(reviewKey('note',n.id),panes.indexOf(diffContext.pane));
     const owner=chip.closest('.visualDocument')?._owner,pane=chip.closest('.pane');
     const anchorRect=()=>{
         if(freePlacement)return freeNoteAnchor(freePlacement,pane);
@@ -2055,15 +2055,15 @@ function openAnnotationNote(n,chip,e,objectBinding=null,freePlacement=null){
     const d=showDialog('',{floating:true,x:e.clientX,y:e.clientY,anchorRect,relativeOffset:freePlacement?.floatOffset||objectBinding?.floatOffset||n.annotation?.floatOffset,onPositionChange:offset=>{if(freePlacement){freePlacement.floatOffset=offset;change(false)}else if(objectBinding){objectBinding.floatOffset=offset;change(false)}else if(n.annotation){n.annotation.floatOffset=offset;change(false)}}});
     dialog.classList.add('blankNoteDialog');
     dialog._noteId=n.id;
-    const doc=visualDocument(n.body,()=>{},n.id),initial=doc.getValue();
+    const doc=visualDocument(n.body,reviewNoteDraftChanged,n.id),initial=doc.getValue();
     dialog._noteValue=()=>doc.getValue();
     dialog._commitNote=()=>{
         const value=doc.getValue();dialog.close();
         if(value!==initial){checkpoint(null,n.id);n.body=value;change(false);renderNav()}
     };
-    d.append(doc.root);attachReviewNoteDiff(d,doc,diffUnit);setupNoteResize(d,n.floatSize,size=>{n.floatSize=size;change(false)});
+    d.append(doc.root);attachReviewNoteDiff(doc,diffContext);setupNoteResize(d,n.floatSize,size=>{n.floatSize=size;change(false)});
     const handle=d.querySelector('h2');handle.classList.add('noteWindowHandle');handle.setAttribute('aria-label','选中批注浮窗');
-    setupNoteLabel(handle,n.id,()=>{if(doc.root.hidden)d.querySelector('.reviewNoteTabs button:last-child')?.click();doc.root.querySelector('.richText,math-field')?.focus({preventScroll:true})},chip._detachNote?()=>{closeWorkbenchDialog();if(chip.isConnected)chip._detachNote()}:null,true);
+    setupNoteLabel(handle,n.id,()=>{doc.root.querySelector('.richText,math-field')?.focus({preventScroll:true})},chip._detachNote?()=>{closeWorkbenchDialog();if(chip.isConnected)chip._detachNote()}:null,true);
     selectNoteLabel(handle);
 }
 function newNode(space,parent=null,body='',onCreated=null,options={}){
