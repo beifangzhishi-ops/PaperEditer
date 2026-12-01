@@ -1025,6 +1025,54 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--page-lock-only')){
+            for(const mobile of [false,true]){
+                const workspace={id:'page-lock',name:'example.json',history:true},state=structuredClone(data.state);
+                state.thesis[0].body=Array.from({length:45},(_,i)=>'Paragraph '+i+' '+('Long example text. '.repeat(15))).join('\n\n');
+                const past=structuredClone(state),entry={id:'a'.repeat(40),time:'2026-11-30T12:00:00Z',message:'Before',source:'editor'};
+                past.thesis[0].body='Old text.\n\n'+past.thesis[0].body;
+                state.thesis[0].body+='\n\n:::equation lock-equation\nx=1\n:::';
+                const shared={workspace,state,reading:{},recent:[workspace],history:[entry],versions:{[entry.id]:past}};
+                const {p,context,errors}=await fixture(browser,mobile,shared);
+                assert(await p.locator('#pageLock').isHidden());
+                await p.evaluate(()=>select('demo-start',0));
+                await headerControl(p,'dual');
+                await p.evaluate(()=>{select('demo-start',0);const pane=paneBox.children[0];pane.scrollTop=1400;capturePane(pane)});
+                const left=await p.evaluate(()=>clone(panes[0].reading));assert(left.top>500);
+                await p.evaluate(()=>select('demo-method',1));
+                await headerControl(p,'pageLock');
+                assert(await p.evaluate(()=>pageLocked&&panes[0].id==='demo-start'&&panes[1].id==='demo-start'));
+                assert.equal(await p.locator('#pageLock').getAttribute('aria-pressed'),'true');
+                await p.waitForFunction(a=>panes[1].reading?.anchor?.owner===a.owner&&panes[1].reading?.anchor?.index===a.index,left.anchor);
+                await p.evaluate(()=>select('demo-method',1));
+                assert(await p.evaluate(()=>panes.every(p=>p.id==='demo-method')&&active===1));
+                await p.evaluate(()=>select('demo-start',0));
+                assert(await p.evaluate(()=>panes.every(p=>p.id==='demo-start')&&active===0));
+                await p.evaluate(()=>{const other=panes[1].reading?.top||0;paneBox.children[0].scrollTop=1200;window.peerTop=other});
+                await p.waitForTimeout(400);
+                assert(await p.evaluate(()=>(panes[1].reading?.top||0)===window.peerTop));
+                await p.evaluate(()=>setView('blocks'));
+                assert(await p.evaluate(()=>homeLayout.pageLocked&&!pageLocked));
+                await p.evaluate(()=>setView('thesis'));
+                assert(await p.evaluate(()=>pageLocked));
+                await p.evaluate(({entry,past})=>openLiveDiff(entry,past),{entry,past});
+                assert(await p.evaluate(()=>lockedPages()));
+                await p.evaluate(()=>select('demo-start',0,'lock-equation'));
+                assert(await p.evaluate(()=>panes[1].reading?.anchor?.object==='lock-equation'||panes[1].reading?.top>500));
+                await p.evaluate(()=>{const unit=currentReviewUnits().find(u=>u.newParts?.some(x=>x.id==='lock-equation'));if(!unit)throw Error('Missing equation diff');jumpReview(unit)});
+                assert(await p.evaluate(()=>panes[1].reading?.anchor?.object==='lock-equation'||panes[1].reading?.top>500));
+                await p.waitForTimeout(700);
+                assert.equal(shared.reading[workspace.id].pageLocked,true);
+                await p.reload();await p.waitForFunction(()=>readingReady&&lockedPages());
+                await p.evaluate(({entry,past})=>openHistoricalVersion(entry,past,{entry:null,doc:{thesis:[],blocks:[]}}),{entry,past});
+                assert(await p.locator('#pageLock').isDisabled());
+                assert(await p.evaluate(()=>!pageLocked));
+                await p.evaluate(()=>closeHistoricalVersion());assert(await p.evaluate(()=>!pageLocked&&!pageLockButton.disabled));
+                await p.evaluate(()=>togglePageLock());await p.evaluate(()=>closeSecondPane());
+                assert(await p.evaluate(()=>!pageLocked&&panes.length===1));assert.deepEqual(errors,[]);await context.close();
+            }
+            console.log('PASS: left-first page lock, bidirectional navigation, independent scroll, review display, reading restoration, version mismatch and mobile');return
+        }
         if(process.argv.includes('--review-only')){
             for(const mobile of [false,true]){
                 const a='a'.repeat(40),b='b'.repeat(40),past=structuredClone(data.state),now=structuredClone(data.state);
