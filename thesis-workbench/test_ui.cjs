@@ -1201,6 +1201,20 @@ async function run(){
                     assert.equal(await left.locator('.reviewGhost,.historyRemoved,[data-note-diff="removed"]').count(),0);
                     assert.match(await p.evaluate(()=>[...(CSS.highlights.get('paper-review-added')||[])].map(r=>r.toString()).join('')),/New/);
                     assert(await p.evaluate(()=>currentReviewUnits(0).every(u=>u.side!=='old'&&(u.kind!=='note'||u.now))));
+                    const noteMarker=left.locator('.inlineAnnotation[data-note-diff="modified"]').first();
+                    await noteMarker.click();
+                    const noteDoc=p.locator('#dialogBody .visualDocument');
+                    await noteDoc.waitFor();
+                    assert.equal(await noteDoc.locator('.reviewGhost,.historyRemoved').count(),0);
+                    assert.equal(await p.locator('#dialogBody .reviewNoteTabs').count(),0);
+                    assert.match(await p.evaluate(()=>[...(CSS.highlights.get('paper-review-added')||[])].filter(r=>dialog.contains(r.startContainer)).map(r=>r.toString()).join('')),/New/);
+                    const editor=noteDoc.locator('.richText').first();
+                    await editor.evaluate(a=>{a.focus();const r=document.createRange();r.selectNodeContents(a.querySelector('p'));r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r)});
+                    await p.keyboard.insertText(' NEW');
+                    await p.waitForFunction(()=>[...(CSS.highlights.get('paper-review-added')||[])].filter(r=>dialog.contains(r.startContainer)).map(r=>r.toString()).join('').includes(' NEW'));
+                    assert.equal(await noteDoc.locator('.reviewGhost,.historyRemoved').count(),0);
+                    await p.evaluate(()=>closeWorkbenchDialog());
+                    assert.match(await p.evaluate(id=>find(id).body,note.id),/NEW/);
                     await p.evaluate(()=>$('dual').click());
                     await p.locator('.pane').last().locator('[data-review-mode="diff"]').click();
                     assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['additions','diff']);
@@ -1355,6 +1369,11 @@ async function run(){
                 }
                 const deleted={...structuredClone(old),id:'block-deleted-example',body:'Deleted note text'};
                 past.blocks.push(deleted);
+                const unchanged={...structuredClone(old),id:'block-unchanged-example',body:'Unchanged note text'};
+                for(const state of [past,now]){
+                    state.blocks.push(structuredClone(unchanged));
+                    state.thesis[0].body+=' [[embed:'+unchanged.id+']]';
+                }
                 const entry={id,time:'2026-11-30T12:00:00Z',message:'Before',source:'editor'};
                 const shared={workspace:{...data.state.workspace,history:true},state:now,reading:{},recent:[],reviewTest:true,history:[entry],versions:{[id]:past}};
                 const {p,context,errors}=await fixture(browser,mobile,shared);
@@ -1364,22 +1383,37 @@ async function run(){
                     await marker.waitFor();
                     assert.equal(await p.locator('.reviewGhost .historyNotePreview').count(),0);
                     await marker.click();
-                    const preview=p.locator('#dialogBody .reviewNoteDiffPreview');
-                    await preview.waitFor();
-                    assert.match(await preview.locator('.historyRemoved').allTextContents().then(a=>a.join(' ')),/Old/);
-                    assert.match(await preview.locator('.historyAdded').allTextContents().then(a=>a.join(' ')),/New/);
-                    await p.locator('.reviewNoteTabs button').last().click();
                     const editor=p.locator('#dialogBody .richText').first();
-                    await editor.waitFor();await editor.fill('Edited current note');
-                    await p.locator('.reviewNoteTabs button').first().click();
-                    assert.match(await preview.innerText(),/Edited/);
+                    await editor.waitFor();
+                    assert.equal(await editor.getAttribute('contenteditable'),'true');
+                    assert.equal(await p.locator('#dialogBody .reviewNoteTabs').count(),0);
+                    assert.match(await editor.locator('.reviewInlineGhost').evaluateAll(gs=>gs.map(g=>g.shadowRoot.textContent).join(' ')),/Old/);
+                    const green=()=>p.evaluate(()=>[...(CSS.highlights.get('paper-review-added')||[])].filter(r=>dialog.contains(r.startContainer)).map(r=>r.toString()).join(''));
+                    assert.match(await green(),/New/);
+                    await editor.fill('Edited current note');
+                    await p.waitForFunction(()=>[...(CSS.highlights.get('paper-review-added')||[])].some(r=>dialog.contains(r.startContainer)&&r.toString().includes('Edited')));
+                    assert.match(await green(),/Edited/);
+                    assert.match(await p.evaluate(id=>find(id).body,note.id),/New note text/);
+                    await p.waitForFunction(()=>dialog.querySelector('.reviewGhost')&&reviewProjectionTimer===null);
+                    assert.match(await p.evaluate(()=>dialog._noteValue()),/Edited current note/);
                     await p.evaluate(()=>closeWorkbenchDialog());
                     assert.match(await p.evaluate(id=>find(id).body,note.id),/Edited current note/);
+                    await p.locator('.inlineAnnotation[data-note-id="block-unchanged-example"]').first().click();
+                    await editor.waitFor();assert.equal(await green(),'');
+                    await editor.fill('Unchanged note text with new addition');
+                    await p.waitForFunction(()=>[...(CSS.highlights.get('paper-review-added')||[])].some(r=>dialog.contains(r.startContainer)&&r.toString().includes('new addition')));
+                    await p.evaluate(()=>closeWorkbenchDialog());
+                    assert.match(await p.evaluate(()=>find('block-unchanged-example').body),/new addition/);
                     await p.locator('.reviewNoteFallback[data-note-diff="removed"]').first().click();
+                    const preview=p.locator('#dialogBody .reviewNoteDiffPreview');
                     await preview.waitFor();assert.match(await preview.innerText(),/Deleted note text/);
-                    assert.equal(await p.locator('#dialogBody .reviewNoteTabs').count(),0);
+                    assert.equal(await preview.locator('[contenteditable=true],math-field').count(),0);
                     await p.evaluate(()=>{closeWorkbenchDialog();setReviewMode('normal')});
                     assert.equal(await p.locator('[data-note-diff],.reviewNoteFallback').count(),0);
+                    await p.locator('.inlineAnnotation[data-note-id="block-unchanged-example"]').first().click();
+                    await editor.waitFor();assert.equal(await green(),'');
+                    assert.equal(await p.locator('#dialogBody .reviewGhost').count(),0);
+                    await p.evaluate(()=>closeWorkbenchDialog());
                     assert.deepEqual(errors,[]);
                 }finally{await context.close()}
             }
