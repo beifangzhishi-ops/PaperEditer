@@ -693,13 +693,15 @@ async function rejectReview(){
 // Inline deletion ghosts have no light-DOM contents. Their isolated shadow
 // tree participates in line wrapping but never in native document ranges,
 // MathLive or serialization. Block deletions remain outside edit hosts.
-function removeReviewGhosts(root,selector='.reviewGhost'){
+function removeReviewGhosts(root,selector='.reviewGhost',shouldRemove=()=>true){
     const parents=new Set();
     for(const ghost of root.querySelectorAll(selector)){
+        if(!shouldRemove(ghost))continue;
         if(ghost.classList.contains('reviewInlineGhost'))parents.add(ghost.parentNode);
         ghost.remove()
     }
-    for(const parent of parents)parent.normalize()
+    for(const parent of parents)parent.normalize();
+    return parents.size>0
 }
 function clearReviewProjection(){
     removeReviewGhosts(paneBox);
@@ -952,12 +954,31 @@ function reviewPaintDeletions(card,target,removed,changes){
     // Insert from right to left so earlier text offsets remain valid.
     for(const {range,deletion} of placements.reverse())reviewInsertInline(range,deletion.node,deletion.unit)
 }
-// Do not let a native Backspace/Delete or IME operation edit a projection
-// marker rather than the adjacent current-version text. Repaint on idle.
+// Keep the last deletion projection during ordinary native typing. Only
+// detach ghosts touched by the edit or blocking a directional deletion.
+function reviewGhostBlocksEdit(ghost,range,direction){
+    if(!range.collapsed)return range.intersectsNode(ghost);
+    if(!direction)return false;
+    const parent=ghost.parentNode,index=[...parent.childNodes].indexOf(ghost);
+    const boundary=direction<0?index+1:index;
+    const side=range.comparePoint(parent,boundary);
+    if(side!==0&&side!==direction)return false;
+    const gap=range.cloneRange();
+    if(direction<0)gap.setStartAfter(ghost);else gap.setEndBefore(ghost);
+    const content=gap.cloneContents();
+    return !content.textContent&&!content.querySelector('math-field,.inlineMathAtom,.visualRef,.inlineAnnotation,.annotationEnd,img,br')
+}
 function reviewClearInlineForInput(e){
     const area=e.target.closest?.('.richText');
     if(!area||!canEditControl(area)||!area.querySelector('.reviewInlineGhost'))return;
-    removeReviewGhosts(area,'.reviewInlineGhost');
+    const selection=getSelection(),range=selection?.rangeCount?selection.getRangeAt(0):null;
+    const type=e.inputType||'',direction=e.key==='Backspace'||/Backward$/.test(type)?-1:e.key==='Delete'||/Forward$/.test(type)?1:0;
+    const targets=[...(e.getTargetRanges?.()||[])].map(r=>{
+        const target=document.createRange();target.setStart(r.startContainer,r.startOffset);target.setEnd(r.endContainer,r.endOffset);return target
+    });
+    const local=range&&area.contains(range.startContainer)&&area.contains(range.endContainer);
+    const removed=removeReviewGhosts(area,'.reviewInlineGhost',ghost=>!local||reviewGhostBlocksEdit(ghost,range,direction)||targets.some(r=>reviewGhostBlocksEdit(ghost,r,0)));
+    if(!removed)return;
     if(!reviewProjectionTimer){
         const run=()=>{if(editorComposing||editorPointer){reviewProjectionTimer=setTimeout(run,250);return}refreshReviewProjection()};
         reviewProjectionTimer=setTimeout(run,2200)

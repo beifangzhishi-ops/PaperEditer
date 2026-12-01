@@ -1371,13 +1371,24 @@ async function run(){
                         const d=new DataTransfer();a.dispatchEvent(new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData:d}));return d.getData('text/plain')
                     });
                     assert.equal(copied,current);
+                    // Ordinary typing and deletion must retain both red fragments
+                    // in the same paragraph while the idle projection is pending.
+                    await area.evaluate(a=>{a._testGhosts=[...a.querySelectorAll('.reviewInlineGhost')];const r=document.createRange();r.selectNodeContents(a.querySelector('p'));r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r)});
+                    await p.keyboard.insertText('X');
+                    await p.waitForFunction(()=>reviewProjectionTimer!==null&&[...(CSS.highlights.get('paper-review-added')||[])].some(r=>r.toString().includes('X')));
+                    assert.equal(await area.evaluate(a=>richMarkdown(a)),current+'X');
+                    assert(await area.evaluate(a=>a._testGhosts.every(g=>g.isConnected)));
+                    await p.keyboard.press('Backspace');
+                    assert.equal(await area.evaluate(a=>richMarkdown(a)),current);
+                    assert(await area.evaluate(a=>a._testGhosts.every(g=>g.isConnected)));
                     // Backspace beside an old fragment must delete live text,
                     // not consume the projection marker or restore old text.
                     await area.evaluate(a=>{const g=a.querySelector('.reviewInlineGhost'),r=document.createRange();a.focus();r.setStartAfter(g);r.collapse(true);getSelection().removeAllRanges();getSelection().addRange(r)});
                     await p.keyboard.press('Backspace');
                     const expected=prefix.slice(0,-1)+middle+'\u660e\u663e\u5f71\u54cd\u3002';
                     await p.waitForFunction(expected=>find('demo-start').body.trim()===expected,expected);
-                    await p.waitForFunction(()=>document.querySelector('.reviewInlineGhost'));
+                    assert(await area.evaluate(a=>a._testGhosts[1].isConnected));
+                    await p.waitForFunction(()=>reviewProjectionTimer===null&&document.querySelector('.reviewInlineGhost'));
                     assert.equal((await inspect()).raw,expected);
                     await p.evaluate(()=>exitLiveDiff());
                     assert.equal(await area.locator('.reviewInlineGhost').count(),0);
