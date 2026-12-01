@@ -13,6 +13,71 @@ import server
 from document import Document
 
 class ExportTests(unittest.TestCase):
+    def test_replace_only_successful_output_of_same_format_and_workspace(self):
+        with TemporaryDirectory(prefix='replace-export-test-',dir=Path(__file__).parent) as tmp:
+            root=Path(tmp);doc=root/'fiction.json';provider=root/'provider.py'
+            provider.write_text("""import argparse,json,time
+from pathlib import Path
+p=argparse.ArgumentParser()
+p.add_argument('--snapshot');p.add_argument('--format');p.add_argument('--result')
+a=p.parse_args()
+s=json.loads(Path(a.snapshot).read_text(encoding='utf-8'))
+time.sleep(.5)
+if s.get('fail'):raise SystemExit(1)
+Path(a.result).write_text(s['revision'],encoding='utf-8')
+""",encoding='utf-8')
+            (root/'export-providers.json').write_text(json.dumps([{'document':str(doc),'command':[sys.executable,str(provider)]}]),encoding='utf-8')
+            def seed(i,kind,workspace='fiction'):
+                ident=f'{i:032x}';directory=root/'exports'/ident;directory.mkdir(parents=True)
+                result=directory/('result.pdf' if kind=='pdf' else 'result.zip');result.write_text(str(i),encoding='utf-8')
+                job=dict(id=ident,workspace=workspace,revision=str(i),format=kind,state='complete',progress=100,stage='complete',warnings=[],error='',created=f'2026-01-{i:02d}T00:00:00Z',filename=result.name)
+                (directory/'job.json').write_text(json.dumps(job),encoding='utf-8')
+                return ident,result
+            old_pdf,old_path=seed(1,'pdf')
+            previous_pdf,previous_path=seed(2,'pdf')
+            old_tex,old_tex_path=seed(3,'latex')
+            bundle1,bundle1_path=seed(4,'bundle')
+            bundle2,bundle2_path=seed(5,'bundle')
+            other_pdf,other_path=seed(6,'pdf','other')
+            with patch.object(export_jobs,'user_dir',return_value=root),patch.object(export_jobs,'JOBS',{}):
+                def completed(kind):
+                    return [j['id'] for j in export_jobs.listing('fiction',doc)['jobs'] if j['state']=='complete' and j['format']==kind]
+                def wait(job):
+                    until=time.monotonic()+10
+                    while time.monotonic()<until:
+                        state=export_jobs.status(job['id'],'fiction')['state']
+                        if state not in ('running','cancelling'):return state
+                        time.sleep(.05)
+                    self.fail('Export did not finish')
+                self.assertEqual(completed('pdf'),[previous_pdf])
+                self.assertEqual(completed('bundle'),[bundle2,bundle1])
+                failed=export_jobs.start('fiction',doc,{'revision':'failed','fail':True},'pdf')
+                self.assertEqual(completed('pdf'),[previous_pdf])
+                self.assertEqual(wait(failed),'failed')
+                self.assertTrue(previous_path.is_file())
+                cancelled=export_jobs.start('fiction',doc,{'revision':'cancelled'},'pdf')
+                export_jobs.cancel(cancelled['id'],'fiction')
+                self.assertEqual(wait(cancelled),'cancelled')
+                self.assertTrue(previous_path.is_file())
+                new_pdf=export_jobs.start('fiction',doc,{'revision':'new-pdf'},'pdf')
+                self.assertEqual(completed('pdf'),[previous_pdf])
+                self.assertEqual(export_jobs.download(previous_pdf,'fiction')[0],previous_path)
+                self.assertEqual(wait(new_pdf),'complete')
+                self.assertEqual(completed('pdf'),[new_pdf['id']])
+                self.assertFalse(old_path.exists())
+                self.assertFalse(previous_path.exists())
+                self.assertIsNone(export_jobs.download(previous_pdf,'fiction'))
+                self.assertEqual(completed('latex'),[old_tex])
+                new_tex=export_jobs.start('fiction',doc,{'revision':'new-tex'},'latex')
+                self.assertEqual(wait(new_tex),'complete')
+                self.assertFalse(old_tex_path.exists())
+                export_jobs.JOBS.clear()
+                self.assertEqual(completed('pdf'),[new_pdf['id']])
+                self.assertEqual(completed('latex'),[new_tex['id']])
+                self.assertEqual(completed('bundle'),[bundle2,bundle1])
+                self.assertTrue(all(p.is_file() for p in (bundle1_path,bundle2_path,other_path)))
+                self.assertEqual(export_jobs.download(other_pdf,'other')[0],other_path)
+
     def test_latest_success_survives_cancelled_history(self):
         with TemporaryDirectory(prefix='history-test-',dir=Path(__file__).parent) as tmp:
             root=Path(tmp);rows={}

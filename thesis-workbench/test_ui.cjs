@@ -1873,8 +1873,8 @@ async function run(){
                     await p.getByRole('button',{name:'导出为 LaTeX 包',exact:true}).click();
                     await p.locator('#exportPanel progress').waitFor();
                     const missing='fig:test-missing-reference';
-                    shared.exportJobs.push({...shared.exportJobs[0],id:'older-job',format:'pdf',state:'complete',progress:100,stage:'complete',warnings:[missing]});
-                    const warning=p.locator('#exportPanel .exportJob[data-job-id="older-job"] .danger');
+                    shared.exportJobs=shared.exportJobs.map(j=>j.id==='previous-pdf'?{...j,warnings:[missing]}:j);
+                    const warning=p.locator('#exportPanel .exportJob[data-job-id="previous-pdf"] .danger');
                     await warning.waitFor();
                     // Even when an editor object still owns focus, a native
                     // selection outside the editor must take precedence.
@@ -1906,9 +1906,19 @@ async function run(){
                     shared.exportJobs[0]={...shared.exportJobs[0],state:'complete',progress:100,stage:'complete'};
                     await p.locator('#exportButton').click();
                     await p.getByRole('link',{name:'下载 LaTeX 压缩包'}).waitFor();
+                    await p.getByRole('button',{name:'导出为 PDF',exact:true}).click();
+                    await p.locator('#exportPanel progress').waitFor();
+                    assert.equal(await previousPdf.count(),1);
+                    const newest={...shared.exportJobs[0],state:'complete',progress:100,stage:'complete',filename:'new.pdf'};
+                    shared.exportJobs=[newest,...shared.exportJobs.slice(1).filter(j=>j.id!=='previous-pdf')];
+                    await p.waitForFunction(()=>!document.querySelector('#exportPanel progress')&&document.querySelector('#exportPanel .exportDownload[download="new.pdf"]'));
+                    assert.equal(await previousPdf.count(),1);
+                    assert.equal(await p.locator('#exportPanel .exportJob[data-job-id="previous-pdf"]').count(),0);
                     assert.deepEqual(errors,[]);
                     const bounds=await p.locator('#exportPanel').boundingBox();assert(bounds.x>=0&&bounds.x+bounds.width<= (mobile?390:1280));
                     await p.reload();await p.locator('#exportButton').waitFor({state:'visible'});await p.locator('#exportButton').click();await p.getByRole('link',{name:'下载 LaTeX 压缩包'}).waitFor();
+                    assert.equal(await previousPdf.count(),1);
+                    assert.equal(await previousPdf.getAttribute('download'),'new.pdf');
                     await p.locator('#exportButton').click();
                     await headerControl(p,'shortcutSettings');
                     const description=p.locator('#dialogBody > p.small').first();

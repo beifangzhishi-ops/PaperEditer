@@ -53,24 +53,54 @@ def saved_job(ident):
 def known_job(ident):
     return JOBS.get(ident) or saved_job(ident)
 
+def all_jobs():
+    jobs=dict(JOBS)
+    for file in (user_dir()/'exports').glob('*/job.json'):
+        ident=file.parent.name
+        if ident not in jobs:
+            job=saved_job(ident)
+            if job:jobs[ident]=job
+    return jobs
+
 def listing(workspace,document):
     try:enabled=bool(document and provider_for(document))
     except (OSError,ValueError,KeyError,TypeError):enabled=False
     with LOCK:
-        jobs=dict(JOBS)
-        for file in (user_dir()/'exports').glob('*/job.json'):
-            ident=file.parent.name
-            if ident not in jobs:
-                job=saved_job(ident)
-                if job:jobs[ident]=job
+        jobs=all_jobs()
         rows=[public(j) for j in jobs.values() if j['workspace']==workspace]
     rows.sort(key=lambda j:j['created'],reverse=True)
+    # PDF and LaTeX are replaceable outputs; document bundles are versions.
+    latest_outputs=set()
+    visible=[]
+    for row in rows:
+        kind=row['format']
+        if row['state']=='complete' and kind in ('pdf','latex'):
+            if kind in latest_outputs:continue
+            latest_outputs.add(kind)
+        visible.append(row)
+    rows=visible
     recent=rows[:12]
     # Cancellation/failure history must never displace the last usable export.
     for kind in ('pdf','latex','bundle'):
         latest=next((j for j in rows if j['format']==kind and j['state']=='complete'),None)
         if latest and latest not in recent:recent.append(latest)
     return {'enabled':enabled,'bundleEnabled':bool(document),'jobs':recent}
+
+def retire_previous_output(job):
+    # Called only after the new successful result and its metadata are durable.
+    # Keep other formats, workspaces and document bundles untouched.
+    for ident,old in all_jobs().items():
+        if (ident==job['id'] or old['workspace']!=job['workspace']
+                or old['format']!=job['format'] or old['state']!='complete'
+                or old['created']>job['created']):
+            continue
+        try:
+            old['result'].unlink(missing_ok=True)
+        except OSError as e:
+            # A file may still be in use by a download on Windows.
+            print('Previous export cleanup:',e,flush=True)
+        else:
+            JOBS.pop(ident,None)
 
 def start(workspace,document,snapshot,kind,owner=None):
     if kind not in ('pdf','latex','bundle'):raise ValueError('Invalid export format')
@@ -180,6 +210,8 @@ def run(job,command,snap):
             job.update(final)
             try:write_json(snap.parent/'job.json',public(job))
             except OSError as e:print('Export metadata:',e,flush=True)
+            else:
+                if job['state']=='complete':retire_previous_output(job)
 
 def download(ident,workspace):
     if not isinstance(ident,str) or not re.fullmatch(r'[a-f0-9]{32}',ident):return None
