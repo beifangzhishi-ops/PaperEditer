@@ -655,7 +655,11 @@ document.addEventListener('keydown',e=>{
     if(e.isComposing||e.keyCode===229)return;
     if(e.ctrlKey||e.metaKey||e.altKey||['Enter','Tab','Escape','Home','End','PageUp','PageDown'].includes(e.key)||e.key.startsWith('Arrow'))endTypingUndo()
 },true);
-function checkpoint(edit=null){if(annotationEditBefore&&annotationEditCheckpointed)return;pushEditHistory(undoStack,annotationEditBefore||reviewUndoSnapshot,annotationEditBefore?null:edit,30);if(annotationEditBefore)annotationEditCheckpointed=true;redoStack=[]}
+function undoOrigin(owner=null){
+    const focus=document.activeElement,doc=focus?.closest('.visualDocument');
+    return {owner:owner||doc?._owner||focus?.closest('.annotationRow')?.dataset.noteId||focus?.closest('[data-bind-object]')?.dataset.bindObject||null,pane:active,overview:view==='blocks'&&!panes[active]?.id}
+}
+function checkpoint(edit=null,owner=null){if(annotationEditBefore&&annotationEditCheckpointed)return;pushEditHistory(undoStack,()=>({...annotationEditBefore||reviewUndoSnapshot(),undoOrigin:undoOrigin(owner)}),annotationEditBefore?null:edit,30);if(annotationEditBefore)annotationEditCheckpointed=true;redoStack=[]}
 function annotationEdit(fn){if(annotationEditBefore)return fn();annotationEditBefore=reviewUndoSnapshot();annotationEditCheckpointed=false;try{return fn()}finally{annotationEditBefore=null;annotationEditCheckpointed=false}}
 function refreshObjectLabels(){
     for(const el of document.querySelectorAll('.visualRef[data-token],a.ref[data-ref]')){
@@ -2680,7 +2684,94 @@ function remapCopiedObjects(s,own=null,force=false,map=new Map()){
     });
     return s.replace(refPattern(),(m,k,id)=>map.has(id)?'[['+k+':'+map.get(id)+']]':m)
 }
-function undo(redo){endTypingUndo();if(reviewBusy)return;const only=reviewOnlyUndo(redo);if(!only&&!requireEditMode())return;const a=redo?redoStack:undoStack,b=redo?undoStack:redoStack;if(!a.length){showToast('无可'+(redo?'重做':'撤销')+'的操作');return}b.push(reviewUndoSnapshot());const s=a.pop();reviewRestoreUndo(s.review);if(s.review?.taskId===reviewTask?.taskId)reviewSelected=s.reviewSelected||null;if(only){refreshReviewUI();const u=currentReviewUnits().find(u=>u.key===reviewSelected);if(u)jumpReview(u);scheduleToolbarUpdate();return}db.thesis=s.thesis;db.blocks=s.blocks;db.trash=s.trash;panes.forEach(p=>{if(!find(p.id))p.id=null});change(true)}
+// Locate the actual changed content in the restored snapshot, not the page
+// that happens to be visible when Undo or Redo is invoked.
+function undoLocation(before,after,origin){
+    const old=[...before.thesis,...before.blocks],now=[...after.thesis,...after.blocks];
+    const oldById=new Map(old.map(n=>[n.id,n])),nowById=new Map(now.map(n=>[n.id,n]));
+    const changed=now.filter(n=>!syncEqual(n,oldById.get(n.id))),removed=old.filter(n=>!nowById.has(n.id));
+    const preferred=changed.find(n=>n.id===origin?.owner)||removed.find(n=>n.id===origin?.owner);
+    const n=preferred||changed.find(n=>!oldById.has(n.id))||removed[0]||changed.find(n=>n.body!==oldById.get(n.id)?.body)||changed[0];
+    if(!n)return null;
+    const note=(after.blocks.some(x=>x.id===n.id)||before.blocks.some(x=>x.id===n.id));
+    if(!nowById.has(n.id)){
+        const list=note?after.blocks:after.thesis,previous=note?before.blocks:before.thesis;
+        const fallback=nowById.get(n.parent)||list[Math.min(previous.findIndex(x=>x.id===n.id),list.length-1)];
+        return {owner:fallback?.id,overview:note,pane:origin?.pane,title:true}
+    }
+    const previous=oldById.get(n.id);
+    if(note&&origin?.overview)return {owner:n.id,overview:true,pane:origin.pane};
+    if(!previous||previous.body===n.body)return {owner:n.id,pane:origin?.pane,title:!note};
+    return {owner:n.id,pane:origin?.pane,...undoBodyLocation(previous.body,n.body)}
+}
+function undoBodyLocation(before,after){
+    const a=visualParts(before),b=visualParts(after);let index=0;
+    while(index<a.length&&index<b.length&&a[index].raw===b[index].raw)index++;
+    const old=a[index],part=b[index];
+    let offset=0;
+    if(old&&part&&old.kind===part.kind)while(offset<old.raw.length&&offset<part.raw.length&&old.raw[offset]===part.raw[offset])offset++;
+    if(index>=b.length){index=Math.max(0,b.length-1);offset=b[index]?.raw.length||0}
+    return {index,object:b[index]?.id||b[index]?.ref,offset}
+}
+function undoTextCaret(area,offset){
+    // Compare serialized prefixes so Markdown formatting and atomic inline
+    // objects do not count as ordinary rendered characters.
+    const range=document.createRange(),prefix=document.createRange();
+    prefix.selectNodeContents(area);
+    const points=[];
+    const walker=document.createTreeWalker(area,NodeFilter.SHOW_TEXT,{acceptNode:n=>n.parentElement.closest('[contenteditable=false],math-field,.reviewInlineGhost')?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT});
+    let node;while(node=walker.nextNode())points.push(node);
+    let lo=0,hi=points.length-1;
+    const length=(n,i)=>{prefix.setEnd(n,i);const fragment=area.cloneNode(false);fragment.append(prefix.cloneContents());return richMarkdown(fragment,true).length};
+    while(lo<hi){const mid=(lo+hi)>>1;if(length(points[mid],points[mid].length)<offset)lo=mid+1;else hi=mid}
+    node=points[lo];
+    if(node){let l=0,h=node.length;while(l<h){const m=(l+h)>>1;if(length(node,m)<offset)l=m+1;else h=m}range.setStart(node,l);range.collapse(true)}
+    else{range.selectNodeContents(area);range.collapse(false)}
+    area.focus({preventScroll:true});const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
+    return caretBounds(range)
+}
+function focusUndoLocation(location){
+    if(!location)return;
+    const {owner,overview}=location;
+    if(overview){
+        if(view!=='blocks'||panes[active]?.id)setView('blocks');
+        const row=[...paneBox.querySelectorAll('.annotationRow')].find(r=>r.dataset.noteId===owner);
+        if(row){row.focus({preventScroll:true});row.scrollIntoView({block:'center',behavior:'instant'})}
+        return
+    }
+    if(!owner||!find(owner))return;
+    const pi=spaceOf(owner)===view&&panes[location.pane]&&!panes[location.pane].history?location.pane:active;
+    const existing=paneBox.children[pi];
+    const contains=spaceOf(owner)===view&&existing&&[...existing.querySelectorAll('.visualDocument')].some(d=>d._owner===owner);
+    if(!contains)select(owner,pi);else activateReviewPane(pi);
+    const pane=paneBox.children[active];if(!pane)return;
+    const doc=[...pane.querySelectorAll('.visualDocument')].find(d=>d._owner===owner);if(!doc)return;
+    for(let parent=doc.parentElement;parent&&parent!==pane;parent=parent.parentElement)if(parent.tagName==='DETAILS')parent.open=true;
+    const cards=[...doc.querySelectorAll(':scope > .visualBody > .visualCard')];
+    const card=(location.object&&cards.find(c=>c.dataset.object===location.object))||cards[Math.min(location.index??0,cards.length-1)];
+    card?._setFolded?.(false);
+    const heading=[...pane.querySelectorAll('.editableHeading')].find(h=>h.dataset.bindObject===owner);
+    const target=location.title?heading||doc:card||doc;
+    const area=card?.matches('.part-text')&&card.querySelector('.richText');
+    let rect;
+    if(location.title){const input=heading?.querySelector('.editableTitle');if(input&&canEditControl(input))input.focus({preventScroll:true})}
+    else if(area&&canEditControl(area))rect=undoTextCaret(area,location.offset??0);
+    else if(card&&card._part.kind!=='text')card._selectWhole?.();
+    pane._restoringReading=false;
+    if(rect?.height)pane.scrollTop+=rect.top-pane.getBoundingClientRect().top-pane.clientHeight/2;
+    else target.scrollIntoView({block:'center',behavior:'instant'});
+    alignLockedPeer(active,{owner,object:card?.dataset.object||null,index:cards.indexOf(card)});
+    capturePane(pane);rememberPosition();scheduleToolbarUpdate()
+}
+function undo(redo){
+    endTypingUndo();if(reviewBusy)return;const only=reviewOnlyUndo(redo);if(!only&&!requireEditMode())return;
+    const a=redo?redoStack:undoStack,b=redo?undoStack:redoStack;if(!a.length){showToast('无可'+(redo?'重做':'撤销')+'的操作');return}
+    const s=a.pop(),current=reviewUndoSnapshot();b.push({...current,undoOrigin:s.undoOrigin});
+    const location=only?null:undoLocation(current,s,s.undoOrigin);
+    reviewRestoreUndo(s.review);if(s.review?.taskId===reviewTask?.taskId)reviewSelected=s.reviewSelected||null;
+    if(only){refreshReviewUI();const u=currentReviewUnits().find(u=>u.key===reviewSelected);if(u)jumpReview(u);scheduleToolbarUpdate();return}
+    db.thesis=s.thesis;db.blocks=s.blocks;db.trash=s.trash;panes.forEach(p=>{if(!find(p.id))p.id=null});change(true);focusUndoLocation(location)
+}
 function math(e,tex,display=false){
     try{katex.render(tex,e,{displayMode:display,throwOnError:false,strict:'ignore',trust:false,macros:{'\\textmu':'\\mu'}})}
     catch(err){e.textContent=tex;e.title=err.message}

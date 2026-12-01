@@ -948,6 +948,35 @@ async function checkAnnotationListDelete(p){
     await p.keyboard.press('Delete');
     await p.waitForFunction(()=>!find('demo-free')&&db.trash.length===1);
 }
+async function checkUndoLocation(browser,mobile){
+    const {p,context,errors}=await fixture(browser,mobile);
+    try{
+        await p.evaluate(()=>{
+            find('demo-start').body=Array.from({length:70},(_,i)=>'Paragraph '+i+' text.').join('\n\n');
+            select('demo-start',0);if(!editingEnabled)toggleEditMode();undoStack=[];redoStack=[]
+        });
+        const area=p.locator('.visualDocument').first().locator('.part-text .richText').nth(50);
+        await area.evaluate(a=>{a.focus();const r=document.createRange();r.selectNodeContents(a.querySelector('p'));r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r)});
+        await p.keyboard.type(' Changed');
+        await p.evaluate(()=>select('demo-method',0));
+        await p.evaluate(()=>toolbarUndo(false));
+        const location=()=>p.evaluate(()=>{
+            const area=document.activeElement,card=area.closest('.visualCard'),pane=card?.closest('.pane'),selection=getSelection();
+            const rect=card?.getBoundingClientRect(),bounds=pane?.getBoundingClientRect();
+            return {owner:card?.closest('.visualDocument')?._owner,index:card?.dataset.paragraphIndex,text:area.textContent.trim(),visible:!!rect&&rect.bottom>bounds.top&&rect.top<bounds.bottom,offset:selection.anchorOffset}
+        });
+        assert.deepEqual(await location(),{owner:'demo-start',index:'50',text:'Paragraph 50 text.',visible:true,offset:18});
+        await p.evaluate(()=>select('demo-method',0));
+        await p.evaluate(()=>toolbarUndo(true));
+        assert.deepEqual(await location(),{owner:'demo-start',index:'50',text:'Paragraph 50 text. Changed',visible:true,offset:18});
+        await p.evaluate(()=>{
+            checkpoint(null,'demo-start');find('demo-start').body+='\n\n:::equation eq-undo-location\nx+1\n:::';change(true);
+            select('demo-method',0);toolbarUndo(false);toolbarUndo(true)
+        });
+        assert(await p.evaluate(()=>{const card=document.querySelector('.visualCard[data-object="eq-undo-location"]');return card?.classList.contains('selectedObject')&&card.closest('.pane').classList.contains('activepane')}));
+        assert.deepEqual(errors,[])
+    }finally{await context.close()}
+}
 async function checkGroupedUndo(browser,mobile){
     const {p,context,errors}=await fixture(browser,mobile);
     await p.evaluate(()=>{find('demo-start').body='Alpha\n\nBeta\n';select('demo-start',0);if(!editingEnabled)toggleEditMode();undoStack=[];redoStack=[]});
@@ -2008,6 +2037,7 @@ async function run(){
             console.log('PASS: inline math caret entry, exit, adjacent formulas, pointer placement and vertical navigation on desktop/mobile');return
         }
         if(process.argv.includes('--close-second-pane-only')){await checkCloseSecondPane(browser,false);await checkCloseSecondPane(browser,true);console.log('PASS: close only secondary pane on desktop/mobile, retain primary selection');return}
+        if(process.argv.includes('--undo-location-only')){await checkUndoLocation(browser,false);await checkUndoLocation(browser,true);console.log('PASS: undo and redo restore the changed paragraph, caret, scroll and object on desktop/mobile');return}
         if(process.argv.includes('--grouped-undo-only')){await checkGroupedUndo(browser,false);await checkGroupedUndo(browser,true);console.log('PASS: grouped typing, deletion, pauses, caret movement, paragraph, paste, IME, title, note undo and redo on desktop/mobile');return}
         if(process.argv.includes('--history-render-memory-only')){
             const {p,context}=await fixture(browser);

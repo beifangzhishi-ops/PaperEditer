@@ -1893,8 +1893,8 @@ function editor(n,host,pi,summary=null){
     const isBlock=spaceOf(n.id)==='blocks';
     if(!isBlock)heading.append(title);else heading.append(el('div','spacer'));
     heading.append(btn('⋯',e=>menuAt(e,sectionMenu()),'sectionMore'));context(heading,sectionMenu,()=>resolve(n.id),true);
-    const doc=visualDocument(n.body,(s,edit)=>{if(s===n.body)return;checkpoint(edit);n.body=s;change(false);if(isBlock)renderNav();for(const card of doc.root.querySelectorAll('.visualCard')){const p=card._part;if(p?.id){const label=card.querySelector('.visualNum');if(label)label.textContent=resolve(p.id)?.number||''}}},n.id,pi);
-    bindCommittedTextInput(title,edit=>{if(!editingEnabled)return;const t=title.value.trim();if(t===n.title)return;checkpoint(edit);n.title=t;change(false);renderNav();if(summary)summary.querySelector('.childCollapsedTitle').textContent=label(n)});
+    const doc=visualDocument(n.body,(s,edit)=>{if(s===n.body)return;checkpoint(edit,n.id);n.body=s;change(false);if(isBlock)renderNav();for(const card of doc.root.querySelectorAll('.visualCard')){const p=card._part;if(p?.id){const label=card.querySelector('.visualNum');if(label)label.textContent=resolve(p.id)?.number||''}}},n.id,pi);
+    bindCommittedTextInput(title,edit=>{if(!editingEnabled)return;const t=title.value.trim();if(t===n.title)return;checkpoint(edit,n.id);n.title=t;change(false);renderNav();if(summary)summary.querySelector('.childCollapsedTitle').textContent=label(n)});
     doc.root._sectionMenu=sectionMenu;
     if(summary){summary.append(heading);title.addEventListener('click',e=>e.stopPropagation());refreshObjectAnnotations(heading)}else host.append(heading);
     host.append(doc.root);refreshObjectAnnotations(host)
@@ -2009,7 +2009,7 @@ function openAnnotationNote(n,chip,e,objectBinding=null,freePlacement=null){
     dialog._noteValue=()=>doc.getValue();
     dialog._commitNote=()=>{
         const value=doc.getValue();dialog.close();
-        if(value!==initial){checkpoint();n.body=value;change(false);renderNav()}
+        if(value!==initial){checkpoint(null,n.id);n.body=value;change(false);renderNav()}
     };
     d.append(doc.root);attachReviewNoteDiff(d,doc,diffUnit);setupNoteResize(d,n.floatSize,size=>{n.floatSize=size;change(false)});
     const handle=d.querySelector('h2');handle.classList.add('noteWindowHandle');handle.setAttribute('aria-label','选中批注浮窗');
