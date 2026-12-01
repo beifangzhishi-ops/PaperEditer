@@ -358,3 +358,5 @@ body.fullscreenHeaderHidden header{display:none}
 .blankNoteDialog .reviewNoteDiffPreview[hidden],.blankNoteDialog .visualDocument[hidden]{display:none!important}
 
 .inlineAnnotation[data-note-diff="modified"],.objectNoteMarkers>.objectNoteMarker[data-note-diff="modified"],.freeNoteMarker[data-note-diff="modified"],.reviewNoteFallback[data-note-diff="modified"]{color:var(--pe-note-text,#a77a19);background:var(--pe-note-bg,#fff2bf)}
+
+.reviewAdditionsOnly [data-note-diff="modified"]{color:var(--pe-added-text,#216c42);background:var(--pe-added-bg,#e0f2e6)}

@@ -213,7 +213,7 @@ function savedPane(p){
     return state;
 }
 function livePane(p){
-    return {id:typeof p.id==='string'&&find(p.id)?p.id:null,edit:false,reading:p.reading||null,...(['normal','diff','review'].includes(p.reviewMode)?{reviewMode:p.reviewMode}:{})};
+    return {id:typeof p.id==='string'&&find(p.id)?p.id:null,edit:false,reading:p.reading||null,...(['normal','diff','review','additions'].includes(p.reviewMode)?{reviewMode:p.reviewMode}:{})};
 }
 async function restoreSavedHistory(p,saved){
     if(!saved?.entry?.id||!currentWorkspace?.history)return false;
