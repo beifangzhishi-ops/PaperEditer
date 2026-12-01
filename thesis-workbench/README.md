@@ -294,3 +294,5 @@ directory. It does not change PATH or Tailscale configuration. The unsigned
 trial installer may trigger Windows SmartScreen.
 
 编辑型 Diff 中，批注变化在原批注标签上标记；打开当前批注浮窗即可查看红绿差异并直接编辑，与正文共用实时新增着色和停笔后的删除投影。未修改批注也支持直接输入并显示差异。已删除的批注使用单独的紧凑标签打开只读历史内容，历史版本的批注仍然只读。
+
+关闭当前批注浮窗后，上一处／下一处从正文批注锚点继续定位；从批注一览返回正文时恢复原页的逻辑光标位置，正文重新渲染后仍可按当前位置导航。
