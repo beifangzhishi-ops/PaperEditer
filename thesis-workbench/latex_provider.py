@@ -43,7 +43,7 @@ def catalog():
 
 def validate_mapping(ident, mapping, nodes):
     template = load_template(ident)
-    require(isinstance(mapping, dict) and not set(mapping)-{'metadata','placements','headings'}, 'Invalid template mapping')
+    require(isinstance(mapping, dict) and not set(mapping)-{'metadata','placements','headings','symbols','references'}, 'Invalid template mapping')
     metadata = mapping.get('metadata', {})
     require(isinstance(metadata, dict) and not set(metadata)-set(template['metadata']) and all(isinstance(v,str) and len(v)<=10000 for v in metadata.values()), 'Invalid metadata fields')
     missing = [key for key in template['required'] if not metadata.get(key,'').strip()]
@@ -59,6 +59,15 @@ def validate_mapping(ident, mapping, nodes):
     headings = mapping.get('headings',template['headings'])
     require(isinstance(headings,list) and len(headings)==len(template['headings']) and all(h in HEADINGS for h in headings), 'Invalid heading mapping')
     require('chapter' not in headings or ident!='article','Article does not support chapter')
+    references=mapping.get('references',{})
+    require(isinstance(references,dict) and all(isinstance(k,str) and isinstance(v,str) and SAFE_ID.fullmatch(k) and SAFE_ID.fullmatch(v) for k,v in references.items()),'Invalid reference mapping')
+    if 'symbols' in mapping:
+        symbols=mapping['symbols']
+        require(ident=='sjtu-doctor' and isinstance(symbols,dict) and {'label','rows'}<=set(symbols)<= {'label','rows','note'},'Invalid symbol table mapping')
+        require(isinstance(symbols['label'],str) and SAFE_ID.fullmatch(symbols['label']),'Invalid symbol table label')
+        rows=symbols['rows']
+        require(isinstance(rows,list) and 2<=len(rows)<=500 and all(isinstance(row,list) and len(row)==2 and all(isinstance(v,str) and len(v)<=10000 for v in row) for row in rows),'Invalid symbol table rows')
+        require(isinstance(symbols.get('note',''),str) and len(symbols.get('note',''))<=10000,'Invalid symbol table note')
     return template,metadata,placements,headings
 
 
@@ -70,6 +79,9 @@ def safe_id(value):
     require(SAFE_ID.fullmatch(value), 'Invalid LaTeX identifier: '+value)
     return value
 
+def citation_key(value):
+    require(re.fullmatch(r'[\w:.-]+',value),'Invalid citation key: '+value)
+    return value
 
 def math_tex(value):
     # TeX expressions are trusted document content; reject common file and
@@ -87,7 +99,7 @@ def prose(text):
         ref=REFERENCE.fullmatch(value)
         if ref:
             keys=ref[2].split(',') if ref[1]=='cite' else [ref[2]]
-            parts.append('\\'+ref[1]+'{'+','.join(safe_id(k.strip()) for k in keys)+'}')
+            parts.append('\\'+ref[1]+'{'+','.join((citation_key if ref[1]=='cite' else safe_id)(k.strip()) for k in keys)+'}')
         elif value.startswith('**'):
             parts.append(r'\textbf{'+prose(value[2:-2])+'}')
         elif value.startswith('*'):
@@ -133,7 +145,7 @@ class Converter:
                 notes.append(line)
         require(rows,'Figure has no images: '+ident)
         count=sum(len(row) for row in rows)
-        result=[]; subcount=0
+        result=[]; subcount=0; image_index=0
         for ri,row in enumerate(rows):
             widths=[]
             for mark in row:
@@ -149,7 +161,9 @@ class Converter:
                 meta=mark[2] or ''
                 sub=re.search(r'(?:^|\s)wb-id:(\S+)',meta)
                 cap=re.search(r'(?:^|\s)wb-caption:([^\s"]*)',meta)
-                label=r'\label{'+safe_id(sub[1])+'}' if sub else ''
+                image_index+=1
+                subid=sub[1] if sub else f'subfig-{ident}-{image_index}'
+                label=r'\label{'+safe_id(subid)+'}'
                 graphic=r'\includegraphics[width=\linewidth,height=.78\textheight,keepaspectratio]{'+self.image(mark[1])+'}'
                 if count>1 or cap:
                     items.append(r'\begin{subfigure}[c]{'+dim+r'}\centering'+graphic+r'\caption{'+escape(unquote(cap[1]) if cap else '')+'}'+label+r'\end{subfigure}')
@@ -229,6 +243,13 @@ def generate(snapshot, ident, mapping, out):
         contents[slot].append(body)
     for slot,parts in contents.items():
         value='\n\n'.join(parts)
+        if slot=='nomenclature' and 'symbols' in mapping:
+            symbols=mapping['symbols']
+            rows=[' & '.join(prose(v) for v in row)+r' \\' for row in symbols['rows']]
+            value+='\n'+ '\n'.join([r'\label{'+symbols['label']+'}',r'\begin{longtable}{@{}p{.25\linewidth}p{.65\linewidth}@{}}',
+                                     r'\toprule',rows[0],r'\midrule',r'\endfirsthead',r'\toprule',rows[0],r'\midrule',r'\endhead',
+                                     *rows[1:],r'\bottomrule',r'\end{longtable}'])
+            if symbols.get('note'):value+='\n'+prose(symbols['note'])
         if value and slot!='body':
             if slot.startswith('abstract'):
                 begin=r'\begin{abstract}'+('[en]' if slot=='abstract_en' else '[zh]' if slot=='abstract_zh' else '')
@@ -243,6 +264,15 @@ def generate(snapshot, ident, mapping, out):
     text='\n'.join(p.read_text(encoding='utf-8') for p in out.glob('*.tex'))
     labels=re.findall(r'\\label\{([^}]+)\}',text)
     require(len(labels)==len(set(labels)),'Duplicate LaTeX labels')
+    references=mapping.get('references',{})
+    require(all(target in labels for target in references.values()),'Reference mapping targets must exist')
+    require(not set(references).intersection(labels),'Reference mapping cannot override a live label')
+    if references:
+        for p in out.glob('*.tex'):
+            source=p.read_text(encoding='utf-8')
+            changed=re.sub(r'\\(ref|eqref)\{([^}]+)\}',lambda m:'\\'+m[1]+'{'+references.get(m[2],m[2])+'}',source)
+            if changed!=source:p.write_text(changed,encoding='utf-8')
+        text='\n'.join(p.read_text(encoding='utf-8') for p in out.glob('*.tex'))
     refs=set(re.findall(r'\\(?:ref|eqref)\{([^}]+)\}',text))
     cites={k.strip() for v in re.findall(r'\\cite\{([^}]+)\}',text) for k in v.split(',')}
     require(not cites-set(BIB_KEY.findall(bib)),'Missing citations: '+', '.join(sorted(cites-set(BIB_KEY.findall(bib)))))

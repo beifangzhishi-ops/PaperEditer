@@ -3863,34 +3863,32 @@ document.body.append(exportPanel);
 let bundleEnabled=false;
 let exportWorkspace=null,exportEnabled=false,exportStarting=false,exportPolling=false,exportTimer=null,exportRows=[];
 let exportGeneration=0;
-let exportTemplates=[],exportExternal=false,exportTemplateSignature='';
-function exportMappingKey(id){return 'paperediter.latex.mapping.'+exportWorkspace+'.'+id}
-function exportReadLocal(key){try{return localStorage.getItem(key)}catch{return null}}
-function exportWriteLocal(key,value){try{localStorage.setItem(key,value)}catch{}}
+let exportTemplates=[],exportTemplateSignature='',exportSavedMappings={},exportDraftMappings={};
 function renderExportMapping(){
     const id=exportTemplateSelect.value,t=exportTemplates.find(x=>x.id===id);
     exportMappingDetails.hidden=!t;
     if(!t)return;
     const blank={metadata:Object.fromEntries(Object.keys(t.metadata).map(k=>[k,''])),placements:Object.fromEntries(Object.keys(t.slots).filter(k=>k!=='body').map(k=>[k,[]])),headings:t.headings};
-    exportMappingText.value=exportReadLocal(exportMappingKey(id))||JSON.stringify(blank,null,2);
+    exportMappingText.value=exportDraftMappings[id]??JSON.stringify(exportSavedMappings[id]||blank,null,2);
     exportMappingHelp.textContent='必填 metadata：'+t.required.join('、')+'。placements 填目录节点 ID；未指定的章节均输出到正文。';
 }
 function updateExportTemplates(result){
-    exportTemplates=result?.templates||[];exportExternal=!!result?.externalProvider;
-    const signature=JSON.stringify([exportWorkspace,exportExternal,exportTemplates]);
+    exportTemplates=result?.templates||[];
+    exportSavedMappings=result?.settings?.mappings||{};
+    const signature=JSON.stringify([exportWorkspace,exportTemplates]);
     if(signature===exportTemplateSignature)return;
     exportTemplateSignature=signature;
-    const entries=[...(exportExternal?[{id:'external',name:'本机已配置的导出器'}]:[]),...exportTemplates];
+    exportDraftMappings={};
+    const entries=exportTemplates;
     exportTemplateSelect.replaceChildren(...entries.map(t=>{const o=el('option',null,t.name);o.value=t.id;return o}));
-    const saved=exportReadLocal('paperediter.latex.template.'+exportWorkspace);
+    const saved=result?.settings?.template;
     exportTemplateSelect.value=entries.some(t=>t.id===saved)?saved:(entries[0]?.id||'');
     renderExportMapping();
 }
 exportTemplateSelect.addEventListener('change',()=>{
-    exportWriteLocal('paperediter.latex.template.'+exportWorkspace,exportTemplateSelect.value);
     renderExportMapping();
 });
-exportMappingText.addEventListener('input',()=>exportWriteLocal(exportMappingKey(exportTemplateSelect.value),exportMappingText.value));
+exportMappingText.addEventListener('input',()=>{exportDraftMappings[exportTemplateSelect.value]=exportMappingText.value});
 const exportStages={queued:'已排队',snapshot:'读取已保存版本',converting:'转换 LaTeX',checking:'自动检查',compiling:'编译 PDF',bibliography:'生成参考文献',rendering:'生成 PDF',compressing:'压缩文件',copying:'保存文件',complete:'已完成',failed:'导出失败',cancelling:'正在取消',cancelled:'已取消'};
 const exportActive=j=>j.state==='running'||j.state==='cancelling';
 const exportCancelling=new Set();
@@ -3996,9 +3994,7 @@ async function startExport(format){
         const payload={format,revision:db.revision};
         if(format!=='bundle'&&exportTemplates.length){
             payload.template=exportTemplateSelect.value;
-            if(payload.template!=='external'){
-                try{payload.mapping=JSON.parse(exportMappingText.value)}catch{exportMappingDetails.open=true;throw new Error('文档映射必须是有效的 JSON')}
-            }
+            try{payload.mapping=JSON.parse(exportMappingText.value)}catch{exportMappingDetails.open=true;throw new Error('文档映射必须是有效的 JSON')}
         }
         const job=await api('/api/exports',payload);
         if(workspace!==currentWorkspace?.id)return;

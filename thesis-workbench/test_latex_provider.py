@@ -60,6 +60,22 @@ class LatexProviderTests(unittest.TestCase):
             for mapping in ({}, {**self.mapping('article'),'placements':{'abstract':['missing']}}, {**self.mapping('article'),'placements':{'abstract':['intro'],'body':['intro']}}, {**self.mapping('article'),'headings':['chapter']*5}):
                 with self.assertRaises(ValueError):lp.validate_mapping('article',mapping,s['thesis'])
 
+    def test_explicit_reference_and_symbol_mappings(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            root=Path(tmp);s=self.fixture(root)
+            s['thesis'][1]['body']=s['thesis'][1]['body'].replace('[[ref:fig-demo]]','[[ref:example-alias]]').replace('wb-id:sub-a ','')
+            key='reference-'+chr(0x6587)
+            s['thesis'][1]['body']=s['thesis'][1]['body'].replace('[[cite:demo]]','[[cite:'+key+']]')
+            bib=Path(s['sources']['demo.bib'])
+            bib.write_text(bib.read_text(encoding='utf-8').replace('{demo,','{'+key+','),encoding='utf-8')
+            mapping=self.mapping('sjtu-doctor')
+            mapping.update(references={'example-alias':'subfig-fig-demo-1'},symbols={'label':'symbols-demo','rows':[['Symbol','Meaning'],['$x$','Example variable']],'note':'Example note'})
+            out=root/'generated';out.mkdir()
+            self.assertEqual(lp.generate(s,'sjtu-doctor',mapping,out),[])
+            self.assertIn(r'\ref{subfig-fig-demo-1}',(out/'body.tex').read_text(encoding='utf-8'))
+            self.assertIn(r'\begin{nomenclature}',(out/'nomenclature.tex').read_text(encoding='utf-8'))
+            self.assertIn('Example note',(out/'nomenclature.tex').read_text(encoding='utf-8'))
+
     def test_background_zip_for_both_templates(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
             root=Path(tmp);s=self.fixture(root);doc=root/'fiction.json'
@@ -78,6 +94,19 @@ class LatexProviderTests(unittest.TestCase):
                         self.assertIn('metadata.tex',z.namelist())
                         self.assertIn(ident,z.read('BUILD.txt').decode())
                         self.assertNotIn('snapshot.json',z.namelist())
+                    self.assertEqual(export_jobs.export_settings(doc)['template'],ident)
+                    self.assertEqual(export_jobs.export_settings(doc)['mappings'][ident],self.mapping(ident))
+                self.assertEqual(set(export_jobs.export_settings(doc)['mappings']),set(lp.IDS))
+                self.assertEqual(export_jobs.export_settings(root/'other.json')['template'],'article')
+                job=export_jobs.start('fiction',doc,s,'latex')
+                deadline=time.monotonic()+30
+                while time.monotonic()<deadline:
+                    state=export_jobs.status(job['id'],'fiction')
+                    if state['state']!='running':break
+                    time.sleep(.05)
+                self.assertEqual(state['state'],'complete',state)
+                with zipfile.ZipFile(export_jobs.download(job['id'],'fiction')[0]) as z:
+                    self.assertIn('sjtu-doctor',z.read('BUILD.txt').decode())
 
     @unittest.skipUnless(shutil.which('xelatex') and shutil.which('biber') and shutil.which('kpsewhich'),'TeX Live not installed')
     def test_real_pdf(self):

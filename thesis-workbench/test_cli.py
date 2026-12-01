@@ -84,8 +84,7 @@ class CLITests(unittest.TestCase):
     def test_export_cli(self):
         provider=self.root/'export_provider.py'
         provider.write_text("import argparse,json,time\nfrom pathlib import Path\np=argparse.ArgumentParser();p.add_argument('--snapshot');p.add_argument('--format');p.add_argument('--result');a=p.parse_args()\nprint(json.dumps(dict(progress=30,stage='converting')),flush=True)\ntime.sleep(.5)\nPath(a.result).write_bytes(b'example export')\nprint(json.dumps(dict(progress=100,stage='complete')),flush=True)\n",encoding='utf-8')
-        (self.root/'export-providers.json').write_text(json.dumps([{'document':str(self.file),'command':[sys.executable,str(provider)]}]),encoding='utf-8')
-        with patch.object(export_jobs,'user_dir',return_value=self.root),patch.object(export_jobs,'JOBS',{}):
+        with patch.object(export_jobs,'user_dir',return_value=self.root),patch.object(export_jobs,'JOBS',{}),patch.object(export_jobs,'builtin_command',return_value=[sys.executable,str(provider)]),patch.object(export_jobs.latex_provider,'validate_mapping'):
             self.assertTrue(self.run_cli('export-status')['enabled'])
             self.run_cli('export','pdf','--revision','stale',success=False)
             result=self.run_cli('export','latex','--output','test.zip')

@@ -43,7 +43,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             if(!shared?.exportTest)return r.fulfill({json:{enabled:false,jobs:[]}});
             if(r.request().method()==='GET'){
                 if(shared.headerTest)await shared.exportGate;
-                return r.fulfill({json:{enabled:shared.exportEnabled!==false,bundleEnabled:!!shared.bundleTest,jobs:shared.exportJobs||[],templates:shared.exportTemplates||[],externalProvider:!!shared.exportExternal}});
+                return r.fulfill({json:{enabled:shared.exportEnabled!==false,bundleEnabled:!!shared.bundleTest,jobs:shared.exportJobs||[],templates:shared.exportTemplates||[],settings:shared.exportSettings||{}}});
             }
             const payload=r.request().postDataJSON();
             assert.equal(payload.revision,currentState().revision);
@@ -68,7 +68,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             const state=currentState();if(u.searchParams.get('since')===state.revision&&u.searchParams.get('workspace')===state.workspace.id)return r.fulfill({json:{unchanged:true,revision:state.revision,workspace:state.workspace,reviewState:state.reviewState}});
             if(u.searchParams.get('bootstrap')==='1'){
                 if(shared?.headerTest){shared.bootstrapRequests=(shared.bootstrapRequests||0)+1;await new Promise(r=>setTimeout(r,250))}
-                return r.fulfill({json:{...state,exports:{enabled:!!shared?.exportTest&&shared.exportEnabled!==false,bundleEnabled:!!shared?.bundleTest,jobs:shared?.exportJobs||[],templates:shared?.exportTemplates||[],externalProvider:!!shared?.exportExternal}}});
+            return r.fulfill({json:{...state,exports:{enabled:!!shared?.exportTest&&shared.exportEnabled!==false,bundleEnabled:!!shared?.bundleTest,jobs:shared?.exportJobs||[],templates:shared?.exportTemplates||[],settings:shared?.exportSettings||{}}}});
             }
             return r.fulfill({json:state});
         }
@@ -1848,13 +1848,14 @@ async function run(){
             for(const mobile of [false,true]){
                 const shared={workspace:{...data.state.workspace,history:true},state:structuredClone(data.state),reading:{},recent:[],exportTest:true,exportJobs:[],exportTemplates:['article','sjtu-doctor'].map(id=>JSON.parse(fs.readFileSync(require('node:path').join(__dirname,'latex_templates',id,'mapping.json'),'utf8')))};
                 shared.exportJobs.push({id:'previous-pdf',workspace:shared.workspace.id,revision:'previous-revision',format:'pdf',state:'complete',progress:100,stage:'complete',created:'2026-01-01T00:00:00Z',filename:'previous.pdf',warnings:[]});
+                shared.exportSettings={template:'sjtu-doctor',mappings:{'sjtu-doctor':{metadata:{title:'Fictional thesis'},placements:{}}}};
                 const {p,context,errors}=await fixture(browser,mobile,shared);
                 try{
                     await p.locator('#exportButton').waitFor({state:'visible'});
                     await p.locator('#exportButton').click();
                     assert.deepEqual(await p.locator('#exportPanel .exportOptions button:visible').allTextContents(),['导出为 PDF','导出为 LaTeX 包']);
-                    assert.equal(await p.locator('#exportTemplateSelect').inputValue(),'article');
-                    await p.locator('#exportTemplateSelect').selectOption('sjtu-doctor');
+                    assert.equal(await p.locator('#exportTemplateSelect').inputValue(),'sjtu-doctor');
+                    assert.deepEqual(JSON.parse(await p.locator('#exportMappingText').inputValue()),shared.exportSettings.mappings['sjtu-doctor']);
                     await p.locator('#exportTemplateSelect').selectOption('article');
                     await p.locator('#exportPanel summary').click();
                     const articleMapping={metadata:{title:'Fictional article',author:'Example Author'},placements:{}};

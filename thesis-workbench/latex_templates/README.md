@@ -24,9 +24,9 @@ tlmgr install collection-latexrecommended collection-latexextra collection-langc
 1. 打开文档，选择右上「导出」中的 LaTeX 模板。
 2. 展开「文档映射（JSON）」，填写 metadata 必填项，按实际目录节点 ID 配置 placements。默认正文全部参与导出。
 3. 选择 PDF 或 LaTeX 包。后台任务固定已保存正文版本与该次映射。成功后下载；取消或失败保留上一版。
-4. 浏览器按文档和模板保存映射草稿；换浏览器需重新填写或复制 JSON。正文文件、协作文档包与正文历史不包含映射。
+4. 提交导出时，服务端按文档保存选中的模板及其 JSON 映射；换浏览器、重启服务和 CLI 均可使用已保存配置。正文文件、协作文档包与正文历史不包含映射。
 
-本机已登记专用导出器的文档默认仍选择该导出器；可手动切换内置模板，且不修改正文。切换模板不会自动改变论文内容。
+新文档默认选择 Article；每份文档记住上次提交导出时选择的模板。切换模板不会修改正文。
 
 ## 文档级映射
 
@@ -91,7 +91,7 @@ paperedit export latex --template article --mapping mapping.json --wait --output
 paperedit export pdf --template sjtu-doctor --mapping mapping.json --wait --output dissertation.pdf
 ```
 
-使用 --workspace 指定其他已登记文档；使用 --template external 调用本机已登记的专用提供器。映射文件属于用户私有配置，不应提交到公开模板仓库。
+使用 --workspace 指定其他已登记文档。省略 --template 和 --mapping 时使用文档已保存的模板和映射。映射文件属于用户私有配置，不应提交到公开模板仓库。
 
 ## 模板级映射与生成物
 
@@ -108,8 +108,13 @@ paperedit export pdf --template sjtu-doctor --mapping mapping.json --wait --outp
 | 文献引用 | cite、登记的 BibTeX 来源 |
 | 批注 | 不进入正式正文 |
 
-图片逐行生成浮动体，后续行使用 continued float；超高图像按版心高度等比例缩放。未解析的对象、无法读取的资源和缺失文献键报错；悬空交叉引用作为导出警告。普通文字按文本处理；公式保留数学 TeX 语法。需要特殊原生 TeX 环境的文档使用专用提供器或导出后调整 TeX 工程。
+图片逐行生成浮动体，后续行使用 continued float；超高图像按版心高度等比例缩放。未解析的对象、无法读取的资源和缺失文献键报错；悬空交叉引用作为导出警告。普通文字按文本处理；公式保留数学 TeX 语法。特殊原生 TeX 环境可以在导出后的 TeX 工程中调整。
 
 LaTeX ZIP 包含完整生成的 TeX、文献与当前图片，以及 BUILD.txt。解压至新目录后执行 xelatex main.tex，存在参考文献时执行 biber main，再执行两次 xelatex main.tex。编译依赖由本机 TeX Live 提供。
 
-内置 PDF 编译禁用 shell escape，并设置受限 TeX 文件读取和写入选项。只编译可信文档与 BibTeX 资源；TeX 编译不是操作系统级隔离沙箱。自定义本机提供器属于本机所有者信任配置，网页不能指定可执行命令或外部模板路径。
+内置 PDF 编译禁用 shell escape，并设置受限 TeX 文件读取和写入选项。只编译可信文档与 BibTeX 资源；TeX 编译不是操作系统级隔离沙箱。网页不能指定可执行命令或外部模板路径。
+
+## 可选映射字段
+
+- `references`：JSON 对象，键为正文引用使用的标识符，值为当前实际生成的对象 ID。导出时将 ref/eqref 转到目标；目标不存在或试图覆盖现存标签时拒绝导出。
+- 交大模板的 `placements.nomenclature` 可以指定符号表所在目录节点；也可使用独立的 `symbols` 对象（`label`、`rows`、可选 `note`）。rows 为两列数组，首行表头，其余行为符号和释义。单元格支持行内数学及正文格式，长表自动分页。

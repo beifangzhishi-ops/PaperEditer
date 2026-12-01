@@ -26,7 +26,6 @@ time.sleep(.5)
 if s.get('fail'):raise SystemExit(1)
 Path(a.result).write_text(s['revision'],encoding='utf-8')
 """,encoding='utf-8')
-            (root/'export-providers.json').write_text(json.dumps([{'document':str(doc),'command':[sys.executable,str(provider)]}]),encoding='utf-8')
             def seed(i,kind,workspace='fiction'):
                 ident=f'{i:032x}';directory=root/'exports'/ident;directory.mkdir(parents=True)
                 result=directory/('result.pdf' if kind=='pdf' else 'result.zip');result.write_text(str(i),encoding='utf-8')
@@ -39,7 +38,7 @@ Path(a.result).write_text(s['revision'],encoding='utf-8')
             bundle1,bundle1_path=seed(4,'bundle')
             bundle2,bundle2_path=seed(5,'bundle')
             other_pdf,other_path=seed(6,'pdf','other')
-            with patch.object(export_jobs,'user_dir',return_value=root),patch.object(export_jobs,'JOBS',{}):
+            with patch.object(export_jobs,'user_dir',return_value=root),patch.object(export_jobs,'JOBS',{}),patch.object(export_jobs,'builtin_command',return_value=[sys.executable,str(provider)]),patch.object(export_jobs.latex_provider,'validate_mapping'):
                 def completed(kind):
                     return [j['id'] for j in export_jobs.listing('fiction',doc)['jobs'] if j['state']=='complete' and j['format']==kind]
                 def wait(job):
@@ -51,15 +50,15 @@ Path(a.result).write_text(s['revision'],encoding='utf-8')
                     self.fail('Export did not finish')
                 self.assertEqual(completed('pdf'),[previous_pdf])
                 self.assertEqual(completed('bundle'),[bundle2,bundle1])
-                failed=export_jobs.start('fiction',doc,{'revision':'failed','fail':True},'pdf')
+                failed=export_jobs.start('fiction',doc,{'thesis':[],'revision':'failed','fail':True},'pdf')
                 self.assertEqual(completed('pdf'),[previous_pdf])
                 self.assertEqual(wait(failed),'failed')
                 self.assertTrue(previous_path.is_file())
-                cancelled=export_jobs.start('fiction',doc,{'revision':'cancelled'},'pdf')
+                cancelled=export_jobs.start('fiction',doc,{'thesis':[],'revision':'cancelled'},'pdf')
                 export_jobs.cancel(cancelled['id'],'fiction')
                 self.assertEqual(wait(cancelled),'cancelled')
                 self.assertTrue(previous_path.is_file())
-                new_pdf=export_jobs.start('fiction',doc,{'revision':'new-pdf'},'pdf')
+                new_pdf=export_jobs.start('fiction',doc,{'thesis':[],'revision':'new-pdf'},'pdf')
                 self.assertEqual(completed('pdf'),[previous_pdf])
                 self.assertEqual(export_jobs.download(previous_pdf,'fiction')[0],previous_path)
                 self.assertEqual(wait(new_pdf),'complete')
@@ -68,7 +67,7 @@ Path(a.result).write_text(s['revision'],encoding='utf-8')
                 self.assertFalse(previous_path.exists())
                 self.assertIsNone(export_jobs.download(previous_pdf,'fiction'))
                 self.assertEqual(completed('latex'),[old_tex])
-                new_tex=export_jobs.start('fiction',doc,{'revision':'new-tex'},'latex')
+                new_tex=export_jobs.start('fiction',doc,{'thesis':[],'revision':'new-tex'},'latex')
                 self.assertEqual(wait(new_tex),'complete')
                 self.assertFalse(old_tex_path.exists())
                 export_jobs.JOBS.clear()
@@ -93,8 +92,7 @@ Path(a.result).write_text(s['revision'],encoding='utf-8')
             root=Path(tmp);doc=root/'fiction.json';provider=root/'provider.py';beat=root/'heartbeat'
             child="from pathlib import Path\nimport time,sys\np=Path(sys.argv[1])\nwhile True:\n p.write_text(str(time.monotonic()));time.sleep(.05)\n"
             provider.write_text('import subprocess,sys,time,json\nfrom pathlib import Path\nsubprocess.Popen([sys.executable,"-c",'+repr(child)+','+repr(str(beat))+'])\nprint(json.dumps(dict(progress=30,stage="compiling")),flush=True)\ntime.sleep(60)\n',encoding='utf-8')
-            (root/'export-providers.json').write_text(json.dumps([{'document':str(doc),'command':[sys.executable,str(provider)]}]),encoding='utf-8')
-            with patch.object(export_jobs,'user_dir',return_value=root),patch.object(export_jobs,'JOBS',{}):
+            with patch.object(export_jobs,'user_dir',return_value=root),patch.object(export_jobs,'JOBS',{}),patch.object(export_jobs,'builtin_command',return_value=[sys.executable,str(provider)]),patch.object(export_jobs.latex_provider,'validate_mapping'):
                 job=export_jobs.start('fiction',doc,{'revision':'saved','thesis':[]},'pdf')
                 ident=job['id']
                 try:
@@ -148,8 +146,7 @@ s=json.loads(Path(a.snapshot).read_text(encoding='utf-8'))
 Path(a.result).write_text(s['thesis'][0]['body'],encoding='utf-8')
 print(json.dumps({'progress':100,'stage':'complete','warnings':['example-ref']}),flush=True)
 """,encoding='utf-8')
-            (root/'export-providers.json').write_text(json.dumps([{'document':str(doc),'command':[sys.executable,str(provider)]}]),encoding='utf-8')
-            with patch.object(export_jobs,'user_dir',return_value=root),patch.object(export_jobs,'JOBS',{}):
+            with patch.object(export_jobs,'user_dir',return_value=root),patch.object(export_jobs,'JOBS',{}),patch.object(export_jobs,'builtin_command',return_value=[sys.executable,str(provider)]),patch.object(export_jobs.latex_provider,'validate_mapping'):
                 snapshot={'revision':'example-rev','thesis':[{'body':'original'}],'assets':{},'sources':{},'assetHashes':{}}
                 started=time.monotonic()
                 job=export_jobs.start('fiction',doc,snapshot,'pdf')
@@ -160,7 +157,7 @@ print(json.dumps({'progress':100,'stage':'complete','warnings':['example-ref']})
                     export_jobs.start('fiction',doc,snapshot,'latex')
                 self.assertIsNone(export_jobs.download(job['id'],'other'))
                 self.assertTrue(export_jobs.listing('other',root/'other.json')['enabled'])
-                self.assertFalse(export_jobs.listing('other',root/'other.json')['externalProvider'])
+                self.assertEqual(export_jobs.listing('other',root/'other.json')['settings']['template'],'article')
                 deadline=time.monotonic()+15
                 while time.monotonic()<deadline:
                     state=export_jobs.listing('fiction',doc)['jobs'][0]

@@ -234,7 +234,7 @@ def main():
     p = sub.add_parser("export", help="Start a background PDF or LaTeX ZIP export of the saved revision")
     p.add_argument("format", choices=["pdf", "latex", "bundle"])
     p.add_argument("--revision", help="Expected saved revision (default: current saved revision)")
-    p.add_argument("--template", choices=["article","sjtu-doctor","external"], help="LaTeX template")
+    p.add_argument("--template", choices=["article","sjtu-doctor"], help="LaTeX template")
     p.add_argument("--mapping", type=Path, help="UTF-8 document mapping JSON")
     p.add_argument("--wait", action="store_true", help="Wait for completion; print stage progress to stderr")
     p.add_argument("--output", help="Download completed result to this new file or existing directory (implies --wait)")

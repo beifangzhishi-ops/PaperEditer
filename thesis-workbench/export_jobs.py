@@ -1,8 +1,5 @@
-"""Background document export through explicitly configured local providers.
-
-The trusted configuration is installed by the local owner; no HTTP request
-or document content can select an executable, output path, or shell command.
-"""
+"""Background document export through the built-in LaTeX converter."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -23,19 +20,24 @@ LOCK=threading.RLock()
 JOBS={}
 MAX_RUNNING=1
 
-def provider_for(document):
-    config=user_dir()/'export-providers.json'
-    if not config.is_file():return None
-    records=json.loads(config.read_text(encoding='utf-8'))
-    for record in records:
-        if path_key(record['document'])!=path_key(document):continue
-        command=record['command']
-        if not isinstance(command,list) or len(command)<2 or not all(isinstance(x,str) for x in command):
-            raise ValueError('Invalid export provider configuration')
-        if not all(Path(x).is_absolute() and Path(x).is_file() for x in command[:2]):
-            raise ValueError('Export provider executable or script is unavailable')
-        return list(command)
-    return None
+def settings_path(document):
+    key=hashlib.sha256(path_key(document).encode('utf-8')).hexdigest()
+    return user_dir()/'latex-mappings'/(key+'.json')
+
+def export_settings(document):
+    if not document:return {'template':'article','mappings':{}}
+    path=settings_path(document)
+    if not path.is_file():return {'template':'article','mappings':{}}
+    value=json.loads(path.read_text(encoding='utf-8'))
+    if value.get('template') not in latex_provider.IDS or not isinstance(value.get('mappings'),dict):
+        raise ValueError('Invalid LaTeX export settings')
+    return value
+
+def save_settings(document,template,mapping):
+    value=export_settings(document)
+    value['template']=template
+    value['mappings'][template]=mapping
+    write_json(settings_path(document),value)
 
 def builtin_command():
     if getattr(sys,'frozen',False):
@@ -73,8 +75,7 @@ def all_jobs():
     return jobs
 
 def listing(workspace,document):
-    try:external=bool(document and provider_for(document))
-    except (OSError,ValueError,KeyError,TypeError):external=False
+    settings=export_settings(document)
     with LOCK:
         jobs=all_jobs()
         rows=[public(j) for j in jobs.values() if j['workspace']==workspace]
@@ -94,7 +95,7 @@ def listing(workspace,document):
     for kind in ('pdf','latex','bundle'):
         latest=next((j for j in rows if j['format']==kind and j['state']=='complete'),None)
         if latest and latest not in recent:recent.append(latest)
-    return {'enabled':bool(document),'externalProvider':external,
+    return {'enabled':bool(document),'settings':settings,
             'templates':latex_provider.catalog() if document else [],
             'bundleEnabled':bool(document),'jobs':recent}
 
@@ -118,19 +119,17 @@ def start(workspace,document,snapshot,kind,owner=None,template=None,mapping=None
     if kind not in ('pdf','latex','bundle'):raise ValueError('Invalid export format')
     command=None
     if kind!='bundle':
-        if template in (None,'external'):
-            command=provider_for(document)
-            if template=='external' and not command:raise ValueError('No local export provider is configured')
-        if not command:
-            template=template or 'article'
-            mapping={} if mapping is None else mapping
-            latex_provider.validate_mapping(template,mapping,snapshot['thesis'])
-            snapshot={**snapshot,'latexTemplate':template,'latexMapping':mapping}
-            command=builtin_command()
+        settings=export_settings(document)
+        template=template or settings['template']
+        mapping=settings['mappings'].get(template,{}) if mapping is None else mapping
+        latex_provider.validate_mapping(template,mapping,snapshot['thesis'])
+        snapshot={**snapshot,'latexTemplate':template,'latexMapping':mapping}
+        command=builtin_command()
     if kind=='bundle' and owner is None:raise ValueError('Bundle requires a document')
     with LOCK:
         if sum(j['state'] in ('running','cancelling') for j in JOBS.values())>=MAX_RUNNING:
             raise ValueError('An export is already running')
+        if kind!='bundle':save_settings(document,template,mapping)
         ident=uuid.uuid4().hex
         directory=user_dir()/'exports'/ident
         directory.mkdir(parents=True,exist_ok=False)
