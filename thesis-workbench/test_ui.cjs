@@ -1179,6 +1179,55 @@ async function run(){
             }
             console.log('PASS: single selection, caret-relative review navigation, independent dual-pane modes and persistence (desktop/mobile)');return
         }
+        if(process.argv.includes('--additions-view-only')){
+            for(const mobile of [false,true]){
+                const past=structuredClone(data.state),now=structuredClone(data.state);
+                const note=now.blocks[0],old=past.blocks[0];
+                old.body='Old note text';note.body='New note text';
+                for(const state of [past,now]){
+                    const n=state.blocks[0];delete n.objectBindings;delete n.freePlacements;n.annotation={owner:state.thesis[0].id};
+                }
+                const anchor=' [[embed:'+note.id+']]';
+                past.thesis[0].body='Old text'+anchor+'\n\nKeep paragraph.\n\nDeleted paragraph.';
+                now.thesis[0].body='New text'+anchor+'\n\nKeep paragraph.';
+                past.blocks.push({...structuredClone(old),id:'block-deleted-example',body:'Deleted note text'});
+                const entry={id:'a'.repeat(40),time:'2026-11-30T12:00:00Z',message:'Before',source:'editor'};
+                const shared={workspace:{...data.state.workspace,history:true},state:now,reading:{},recent:[],reviewTest:true,history:[entry],versions:{[entry.id]:past}};
+                const {p,context,errors}=await fixture(browser,mobile,shared);
+                try{
+                    await p.evaluate(async e=>{select('demo-start',0);openLiveDiff(e,await historySnapshot(currentWorkspace.id,e.id));if(!editingEnabled)toggleEditMode()},entry);
+                    await p.locator('[data-review-mode="additions"]').click();
+                    const left=p.locator('.pane').first();
+                    assert.equal(await left.locator('.reviewGhost,.historyRemoved,[data-note-diff="removed"]').count(),0);
+                    assert.match(await p.evaluate(()=>[...(CSS.highlights.get('paper-review-added')||[])].map(r=>r.toString()).join('')),/New/);
+                    assert(await p.evaluate(()=>currentReviewUnits(0).every(u=>u.side!=='old'&&(u.kind!=='note'||u.now))));
+                    const noteMarker=left.locator('.inlineAnnotation[data-note-diff="modified"]').first();
+                    await noteMarker.click();
+                    const noteDoc=p.locator('#dialogBody .visualDocument');
+                    await noteDoc.waitFor();
+                    assert.equal(await noteDoc.locator('.reviewGhost,.historyRemoved').count(),0);
+                    assert.equal(await p.locator('#dialogBody .reviewNoteTabs').count(),0);
+                    assert.match(await p.evaluate(()=>[...(CSS.highlights.get('paper-review-added')||[])].filter(r=>dialog.contains(r.startContainer)).map(r=>r.toString()).join('')),/New/);
+                    const editor=noteDoc.locator('.richText').first();
+                    await editor.evaluate(a=>{a.focus();const r=document.createRange();r.selectNodeContents(a.querySelector('p'));r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r)});
+                    await p.keyboard.insertText(' NEW');
+                    await p.waitForFunction(()=>[...(CSS.highlights.get('paper-review-added')||[])].filter(r=>dialog.contains(r.startContainer)).map(r=>r.toString()).join('').includes(' NEW'));
+                    assert.equal(await noteDoc.locator('.reviewGhost,.historyRemoved').count(),0);
+                    await p.evaluate(()=>closeWorkbenchDialog());
+                    assert.match(await p.evaluate(id=>find(id).body,note.id),/NEW/);
+                    await p.evaluate(()=>$('dual').click());
+                    await p.locator('.pane').last().locator('[data-review-mode="diff"]').click();
+                    assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['additions','diff']);
+                    assert.equal(await left.locator('.reviewGhost,.historyRemoved,[data-note-diff="removed"]').count(),0);
+                    assert(await p.locator('.pane').last().locator('.reviewGhost').count()>0);
+                    await p.evaluate(async()=>{rememberPosition();await flushReading()});
+                    await p.reload();await p.waitForFunction(()=>readingReady&&liveDiff&&panes.length===2);
+                    assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['additions','diff']);
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: green-only view, deleted notes, independent panes and persistence (desktop/mobile)');return
+        }
         if(process.argv.includes('--live-diff-additions-only')){
             for(const mobile of [false,true]){
                 const past=structuredClone(data.state),now=structuredClone(data.state);
