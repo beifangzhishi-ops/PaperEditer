@@ -567,6 +567,10 @@ function jumpReview(unit,pi=active){
     refreshReviewProjection();const target=reviewTarget(unit,dest);
     if(target){target.closest('.visualCard')?._setFolded?.(false);dest._restoringReading=false;target.scrollIntoView({block:'center',behavior:'instant'})}
     else showToast('已定位到修改所在章节');
+    if(lockedPages()){
+        const body=unit.kind==='objectMove'?unit.source:unit;
+        alignLockedPeer(pi,{owner,object:body.newParts?.[0]?.id||null,visualIndex:body.visualIndex,index:body.visualIndex==null?0:undefined});
+    }
     paintReviewSelection();updateReviewToolbar()
 }
 function stepReview(delta,pi=active){
