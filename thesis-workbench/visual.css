@@ -117,7 +117,7 @@
 /* Review overlays remain outside all editable content and object source. */
 .reviewControls{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
 .reviewModes,.reviewNavigation{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
-.reviewNavigation[hidden],.reviewNavigation button[hidden]{display:none}
+.reviewNavigation[hidden],.reviewNavigation button[hidden],.reviewControls > button[hidden]{display:none}
 .reviewModes button.active{background:var(--pe-active,#d9eafb);border-color:var(--pe-accent,#3977b5)}
 .reviewCount{white-space:nowrap}
 .reviewGhost{display:block;padding:3px 7px;margin:3px 0;border-inline-start:2px solid var(--pe-removed-text,#9c3030);overflow-wrap:anywhere;user-select:text;cursor:text}

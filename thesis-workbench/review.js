@@ -371,13 +371,17 @@ function openLiveDiff(entry,past,imported=false){
         reviewCaretTargets.delete(p)
     }
     if(dialog.open)dialog.close();$('menu').hidden=true;mobileClose();readingInteracted=true;
-    if(imported)startReview();
     renderNav();renderPanes();rememberPosition();return true
 }
 function exitLiveDiff(){
     if(reviewBusy)return;liveDiff=null;reviewSelected=null;reviewSelectionPane=null;
     for(const p of [...panes,...(homeLayout?.panes||[])]){delete p.reviewMode;reviewCaretTargets.delete(p)}
     refreshReviewUI();readingInteracted=true;rememberPosition()
+}
+function exitPaneDiff(pi){
+    if(!liveDiff||reviewBusy)return;
+    if(panes.some((p,i)=>i!==pi&&!p.history&&reviewPaneMode(i)!=='normal'))setReviewMode('normal',pi);
+    else exitLiveDiff()
 }
 function reviewDocumentChanged(origin='local'){
     reviewReconcile(origin);
@@ -423,9 +427,8 @@ function reviewControls(pane){
     const controls=el('div','reviewControls');
     const modes=el('div','reviewModes');
     const paneIndex=()=>[...paneBox.children].indexOf(pane);
-    for(const [mode,label] of [['normal','正常'],['review','审阅'],['diff','Diff'],['additions','增量']]){
-        const button=btn(label,()=>setReviewMode(mode,paneIndex()));button.dataset.reviewMode=mode;modes.append(button)
-    }
+    const toggle=btn('Diff',()=>{const pi=paneIndex();setReviewMode(reviewPaneMode(pi)==='diff'?'additions':'diff',pi)});
+    toggle.dataset.reviewToggle='';modes.append(toggle);
     controls.append(modes);
     const nav=el('div','reviewNavigation');
     for(const [key,label,fn] of [['prev','上一处',()=>stepReview(-1,paneIndex())],['next','下一处',()=>stepReview(1,paneIndex())],
@@ -433,7 +436,7 @@ function reviewControls(pane){
         const button=btn(label,()=>{activateReviewPane(paneIndex());fn()});button.dataset.reviewAction=key;nav.append(button)
     }
     const count=el('span','small reviewCount');nav.append(count);controls.append(nav);
-    const exit=btn('退出 Diff',exitLiveDiff);exit.dataset.reviewAction='exit';controls.append(exit);
+    const exit=btn('退出 Diff',()=>exitPaneDiff(paneIndex()));exit.dataset.reviewAction='exit';controls.append(exit);
     bar.append(controls);updateReviewShortcutHints(controls)
 }
 function updateReviewToolbar(){
@@ -443,7 +446,12 @@ function updateReviewToolbar(){
         if(!existing)reviewControls(pane);
         const c=pane.querySelector('.reviewControls'),mode=reviewPaneMode(pi);
         const units=currentReviewUnits(pi),index=units.findIndex(u=>u.key===reviewSelectedFor(pi));
-        for(const b of c.querySelectorAll('[data-review-mode]')){b.classList.toggle('active',b.dataset.reviewMode===mode);b.setAttribute('aria-pressed',String(b.dataset.reviewMode===mode));b.disabled=reviewBusy}
+        const toggle=c.querySelector('[data-review-toggle]');
+        toggle.textContent=mode==='additions'?'增量':'Diff';
+        toggle.classList.toggle('active',reviewIsDiffMode(mode));
+        toggle.title=mode==='diff'?'当前 Diff · 切换为增量':mode==='additions'?'当前增量 · 切换为 Diff':'进入 Diff';
+        toggle.setAttribute('aria-label',toggle.title);toggle.disabled=reviewBusy;
+        const exit=c.querySelector('[data-review-action="exit"]');exit.hidden=mode==='normal';exit.disabled=reviewBusy;
         const nav=c.querySelector('.reviewNavigation');nav.hidden=mode==='normal';
         c.querySelector('.reviewCount').textContent=mode==='review'&&!units.length?'审阅完成':(index>=0?(index+1)+' / ':'')+units.length+(mode==='review'?' 处待审阅':' 处差异');
         for(const b of nav.querySelectorAll('button')){

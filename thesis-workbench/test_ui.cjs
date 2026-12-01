@@ -1103,7 +1103,7 @@ async function run(){
                 const {p,context,errors}=await fixture(browser,mobile,shared);
                 try{
                     const pane=i=>p.locator('#panes > .pane').nth(i);
-                    const mode=(i,m)=>pane(i).locator('[data-review-mode="'+m+'"]');
+                    const toggle=i=>pane(i).locator('[data-review-toggle]');
                     const action=(i,a)=>pane(i).locator('[data-review-action="'+a+'"]');
                     const chosen=()=>p.evaluate(()=>currentReviewUnits().find(u=>u.key===reviewSelected)?.newParts?.[0]?.raw);
                     const assertSingle=async()=>{
@@ -1143,28 +1143,44 @@ async function run(){
                     await p.locator('#dialog').getByRole('button',{name:'保存',exact:true}).click();
                     await p.waitForFunction(()=>!dialog.open&&toolShortcuts['下一处'].key==='j');
                     await caret(0,'Unchanged middle.');await p.keyboard.press('Control+Alt+J');assert.equal(await chosen(),'New omega.');
-                    await mode(0,'normal').click();
+                    assert.equal(await toggle(0).textContent(),'Diff');
+                    await toggle(0).click();
+                    assert.equal(await toggle(0).textContent(),'增量');
+                    assert.equal(await p.evaluate(()=>reviewPaneMode(0)),'additions');
+                    await toggle(0).click();
+                    assert.equal(await toggle(0).textContent(),'Diff');
+                    await action(0,'exit').click();
+                    assert.equal(await p.evaluate(()=>liveDiff),null);
                     assert.equal(await p.evaluate(()=>{
                         const event=new KeyboardEvent('keydown',{key:'j',ctrlKey:true,altKey:true,cancelable:true,bubbles:true});
                         document.body.dispatchEvent(event);return event.defaultPrevented
                     }),false);
-                    await mode(0,'diff').click();
+                    await p.evaluate(async e=>openLiveDiff(e,await historySnapshot(currentWorkspace.id,e.id)),entry);
                     await p.evaluate(()=>$('dual').click());
                     assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['diff','normal']);
                     assert.equal(await pane(1).locator('.reviewGhost').count(),0);
-                    await mode(1,'review').click();
+                    assert.equal(await pane(1).locator('.reviewModes button').count(),1);
+                    assert.equal(await toggle(1).textContent(),'Diff');
+                    assert.equal(await action(1,'exit').isVisible(),false);
+                    await toggle(1).click();
+                    assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['diff','diff']);
+                    await toggle(1).click();
+                    assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['diff','additions']);
+                    await action(1,'exit').click();
+                    assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['diff','normal']);
+                    await p.evaluate(()=>setReviewMode('review',1));
                     assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['diff','review']);
                     await p.evaluate(()=>select('demo-start',1));
                     await action(1,'next').click();assert.equal(await chosen(),'New alpha.');
                     await action(1,'accept').click();
                     assert.equal(await p.evaluate(()=>currentReviewUnits(1).length),3);
                     assert.equal(await p.evaluate(()=>currentReviewUnits(0).length),4);
-                    await mode(1,'normal').click();
+                    await action(1,'exit').click();
                     assert.equal(await pane(1).locator('.reviewGhost').count(),0);
                     assert(await pane(0).locator('.reviewGhost').count()>0);
-                    await p.evaluate(()=>activateReviewPane(0));await mode(0,'review').click();
+                    await p.evaluate(()=>setReviewMode('review',0));
                     assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['review','normal']);
-                    await p.evaluate(()=>activateReviewPane(1));await mode(1,'diff').click();
+                    await p.evaluate(()=>activateReviewPane(1));await toggle(1).click();
                     assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['review','diff']);
                     assert.equal(await p.evaluate(()=>currentReviewUnits(0).length),3);
                     assert.equal(await p.evaluate(()=>currentReviewUnits(1).length),4);
@@ -1196,7 +1212,10 @@ async function run(){
                 const {p,context,errors}=await fixture(browser,mobile,shared);
                 try{
                     await p.evaluate(async e=>{select('demo-start',0);openLiveDiff(e,await historySnapshot(currentWorkspace.id,e.id));if(!editingEnabled)toggleEditMode()},entry);
-                    await p.locator('[data-review-mode="additions"]').click();
+                    const toggle=p.locator('[data-review-toggle]');
+                    assert.equal(await toggle.textContent(),'Diff');
+                    await toggle.click();
+                    assert.equal(await toggle.textContent(),'增量');
                     const left=p.locator('.pane').first();
                     assert.equal(await left.locator('.reviewGhost,.historyRemoved,[data-note-diff="removed"]').count(),0);
                     assert.match(await p.evaluate(()=>[...(CSS.highlights.get('paper-review-added')||[])].map(r=>r.toString()).join('')),/New/);
@@ -1216,13 +1235,21 @@ async function run(){
                     await p.evaluate(()=>closeWorkbenchDialog());
                     assert.match(await p.evaluate(id=>find(id).body,note.id),/NEW/);
                     await p.evaluate(()=>$('dual').click());
-                    await p.locator('.pane').last().locator('[data-review-mode="diff"]').click();
+                    await p.locator('.pane').last().locator('[data-review-toggle]').click();
                     assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['additions','diff']);
                     assert.equal(await left.locator('.reviewGhost,.historyRemoved,[data-note-diff="removed"]').count(),0);
                     assert(await p.locator('.pane').last().locator('.reviewGhost').count()>0);
                     await p.evaluate(async()=>{rememberPosition();await flushReading()});
                     await p.reload();await p.waitForFunction(()=>readingReady&&liveDiff&&panes.length===2);
                     assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['additions','diff']);
+                    assert.deepEqual(await p.locator('[data-review-toggle]').allTextContents(),['增量','Diff']);
+                    await p.evaluate(()=>activateReviewPane(0));
+                    await left.locator('[data-review-action="exit"]').click();
+                    assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['normal','diff']);
+                    await p.evaluate(()=>activateReviewPane(1));
+                    await p.locator('.pane').last().locator('[data-review-action="exit"]').click();
+                    assert.equal(await p.evaluate(()=>liveDiff),null);
+                    assert.equal(await p.locator('[data-review-toggle]').count(),0);
                     assert.deepEqual(errors,[]);
                 }finally{await context.close()}
             }
@@ -1496,7 +1523,10 @@ async function run(){
                 try{
                     await p.evaluate(async e=>{select('demo-start',0);openLiveDiff(e,await historySnapshot(currentWorkspace.id,e.id))},entry);
                     assert(await p.evaluate(()=>liveDiff.mode==='diff'&&!reviewTask&&panes.length===1));
-                    await p.locator('[data-review-mode="review"]').click();
+                    assert.equal(await p.locator('[data-review-mode="review"]').count(),0);
+                    await p.evaluate(async e=>openLiveDiff(e,await historySnapshot(currentWorkspace.id,e.id),true),entry);
+                    assert(await p.evaluate(()=>liveDiff.mode==='diff'&&!reviewTask));
+                    await p.evaluate(()=>setReviewMode('review'));
                     assert.equal(await p.evaluate(()=>reviewPendingCount()),2);
                     await p.locator('[data-review-action="next"]').click();
                     assert(await p.evaluate(()=>!!reviewSelected));
