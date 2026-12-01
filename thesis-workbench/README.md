@@ -282,3 +282,5 @@ shortcut and optionally starts the service on sign-in, preserves the user
 data directory on uninstall, and ships paperedit.exe in the installation
 directory. It does not change PATH or Tailscale configuration. The unsigned
 trial installer may trigger Windows SmartScreen.
+
+编辑型 Diff 中，批注变化只在原批注标签上标记；点击浮窗查看红绿差异，可切换编辑当前批注。已删除的批注使用单独的紧凑标签打开只读历史内容。

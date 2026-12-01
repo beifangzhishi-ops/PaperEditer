@@ -1203,6 +1203,47 @@ async function run(){
             }
             console.log('PASS: layout-only image width, row breaks and prose line breaks; real text/image changes on desktop/mobile');return;
         }
+        if(process.argv.includes('--annotation-diff-popup-only')){
+            for(const mobile of [false,true]){
+                const id='a'.repeat(40),past=structuredClone(data.state),now=structuredClone(data.state);
+                const note=now.blocks[0],old=past.blocks[0];
+                old.body='Old note text';note.body='New note text';
+                for(const state of [past,now]){
+                    state.thesis[0].body='Paragraph [[embed:'+note.id+']]';
+                    const n=state.blocks[0];delete n.objectBindings;delete n.freePlacements;n.annotation={owner:state.thesis[0].id};
+                }
+                const deleted={...structuredClone(old),id:'block-deleted-example',body:'Deleted note text'};
+                past.blocks.push(deleted);
+                const entry={id,time:'2026-11-30T12:00:00Z',message:'Before',source:'editor'};
+                const shared={workspace:{...data.state.workspace,history:true},state:now,reading:{},recent:[],reviewTest:true,history:[entry],versions:{[id]:past}};
+                const {p,context,errors}=await fixture(browser,mobile,shared);
+                try{
+                    await p.evaluate(async e=>{select('demo-start',0);openLiveDiff(e,await historySnapshot(currentWorkspace.id,e.id))},entry);
+                    const marker=p.locator('.inlineAnnotation[data-note-diff="modified"]').first();
+                    await marker.waitFor();
+                    assert.equal(await p.locator('.reviewGhost .historyNotePreview').count(),0);
+                    await marker.click();
+                    const preview=p.locator('#dialogBody .reviewNoteDiffPreview');
+                    await preview.waitFor();
+                    assert.match(await preview.locator('.historyRemoved').allTextContents().then(a=>a.join(' ')),/Old/);
+                    assert.match(await preview.locator('.historyAdded').allTextContents().then(a=>a.join(' ')),/New/);
+                    await p.locator('.reviewNoteTabs button').last().click();
+                    const editor=p.locator('#dialogBody .richText').first();
+                    await editor.waitFor();await editor.fill('Edited current note');
+                    await p.locator('.reviewNoteTabs button').first().click();
+                    assert.match(await preview.innerText(),/Edited/);
+                    await p.evaluate(()=>closeWorkbenchDialog());
+                    assert.match(await p.evaluate(id=>find(id).body,note.id),/Edited current note/);
+                    await p.locator('.reviewNoteFallback[data-note-diff="removed"]').first().click();
+                    await preview.waitFor();assert.match(await preview.innerText(),/Deleted note text/);
+                    assert.equal(await p.locator('#dialogBody .reviewNoteTabs').count(),0);
+                    await p.evaluate(()=>{closeWorkbenchDialog();setReviewMode('normal')});
+                    assert.equal(await p.locator('[data-note-diff],.reviewNoteFallback').count(),0);
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: editable annotation diff popup, deleted note and normal mode');return
+        }
         if(process.argv.includes('--review-only')){
             for(const mobile of [false,true]){
                 const a='a'.repeat(40),b='b'.repeat(40),past=structuredClone(data.state),now=structuredClone(data.state);
