@@ -1113,6 +1113,46 @@ async function run(){
             }
             console.log('PASS: single selection, caret-relative review navigation, independent dual-pane modes and persistence (desktop/mobile)');return
         }
+        if(process.argv.includes('--live-diff-additions-only')){
+            for(const mobile of [false,true]){
+                const past=structuredClone(data.state),now=structuredClone(data.state);
+                past.thesis[0].body=now.thesis[0].body='First paragraph.\n\nSecond paragraph.';
+                const entry={id:'a'.repeat(40),time:'2026-11-30T12:00:00Z',message:'Before',source:'editor'};
+                const shared={workspace:{...data.state.workspace,history:true},state:now,reading:{},recent:[],reviewTest:true,history:[entry],versions:{[entry.id]:past}};
+                const {p,context,errors}=await fixture(browser,mobile,shared);
+                try{
+                    await p.evaluate(async e=>{select('demo-start',0);openLiveDiff(e,await historySnapshot(currentWorkspace.id,e.id));if(!editingEnabled)toggleEditMode()},entry);
+                    const area=p.locator('.pane .part-text .richText').first();
+                    const paint=()=>p.evaluate(()=>[...(CSS.highlights.get('paper-review-added')||[])].map(r=>r.toString()).join(''));
+                    await area.evaluate(a=>{a.focus();const r=document.createRange();r.selectNodeContents(a.querySelector('p'));r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r)});
+                    await p.keyboard.insertText(' NEW');
+                    await p.waitForFunction(()=>[...(CSS.highlights.get('paper-review-added')||[])].map(r=>r.toString()).join('')===' NEW',null,{timeout:1000});
+                    await p.keyboard.insertText(' TEXT');
+                    await p.waitForFunction(()=>[...(CSS.highlights.get('paper-review-added')||[])].map(r=>r.toString()).join('')===' NEW TEXT',null,{timeout:1000});
+                    assert(await p.evaluate(()=>reviewProjectionTimer!==null));
+                    assert.equal(await area.evaluate(a=>richMarkdown(a)),'First paragraph. NEW TEXT');
+                    await p.waitForFunction(()=>reviewProjectionTimer===null);
+                    assert.equal(await paint(),' NEW TEXT');
+                    for(let i=0;i<9;i++)await p.keyboard.press('Backspace');
+                    await p.waitForFunction(()=>!CSS.highlights.get('paper-review-added'),null,{timeout:1000});
+                    assert.equal(await area.evaluate(a=>richMarkdown(a)),'First paragraph.');
+                    await area.evaluate(a=>{const r=document.createRange();r.setStart(a.querySelector('p').firstChild,0);r.setEnd(a.querySelector('p').firstChild,5);getSelection().removeAllRanges();getSelection().addRange(r)});
+                    await p.keyboard.insertText('Other');
+                    await p.waitForFunction(()=>!!CSS.highlights.get('paper-review-added'),null,{timeout:1000});
+                    const replacement=await paint();assert(replacement.includes('O'),replacement);
+                    await p.waitForFunction(()=>reviewProjectionTimer===null);
+                    assert.equal(await paint(),replacement);
+                    assert(await area.locator('.reviewInlineGhost').count());
+                    assert.equal(await area.evaluate(a=>richMarkdown(a)),'Other paragraph.');
+                    await p.evaluate(()=>setReviewMode('normal'));
+                    assert.equal(await paint(),'');
+                    await p.evaluate(()=>setReviewMode('diff'));
+                    assert.equal(await paint(),replacement);
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: immediate live Diff additions, continued typing, idle repaint and removal (desktop/mobile)');return;
+        }
         if(process.argv.includes('--inline-diff-anchor-only')){
             for(const mobile of [false,true]){
                 const past=structuredClone(data.state),now=structuredClone(data.state);

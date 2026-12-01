@@ -59,6 +59,8 @@ jobs:
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --review-navigation-only
       - name: Inline diff deletion anchors
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --inline-diff-anchor-only
+      - name: Live diff additions while typing
+        run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --live-diff-additions-only
       - name: History annotation regression tests
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --history-annotation-only
       - name: Moved annotation history regression tests

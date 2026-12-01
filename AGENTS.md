@@ -46,6 +46,8 @@
 
 - 导出文档包固定已保存快照，成功才创建精确到秒且与默认文件名一致的历史标记；回收站不导出，资源绝对路径由核心转换。导入前自动保存，覆盖流程禁止编辑，合并预览允许编辑、选择历史基准及取消，最终写入校验 revision。合并和覆盖均保留旧历史与资源，网页和 CLI 共用核心。
 
+- 编辑型 Diff／审阅中的新增文字随输入实时着色；删除片段和导航标记在停笔后重绘，不干扰原生选区、输入法或光标。
+
 ## Local application runtime
 
 Use the dev source launcher for the owner's daily running instance. After a verified dev update, stop the current service with paperedit stop and launch the source checkout with python local_runtime.py --background (from thesis-workbench). Do not rebuild or install the distribution unless the user requests a formal release or installation. Both entry points use the same user profile, so a running release must be stopped before starting the new source code. Development tests use an isolated PAPEREDITER_USER_DIR and port. Preserve the user's data and avoid forwarding-tool changes.
