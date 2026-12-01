@@ -2084,6 +2084,48 @@ async function run(){
             console.log('PASS: rendered history LRU, live pair replacement, closed update, live and historical diff reuse on desktop/mobile');return;
         }
         if(process.argv.includes('--history-point-only')){await checkHistoryPointDiff(browser,false);await checkHistoryPointDiff(browser,true);console.log('PASS: previous point, folded group across pagination, expanded row, initial version and live comparison on desktop/mobile');return}
+        if(process.argv.includes('--subfigure-caption-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    const source=':::figure cap-fig\nTotal\n\n![A](/assets/demo.png "wb-id:cap-a wb-width:40") ![B](/assets/demo.png "wb-id:cap-b wb-width:40")\n:::';
+                    await p.evaluate(source=>{find('demo-start').body=source;reindex();select('demo-start',0);if(!editingEnabled)toggleEditMode()},source);
+                    const fig=p.locator('.pane [data-object="cap-fig"]'),a=fig.locator('[data-subfigure="cap-a"]'),b=fig.locator('[data-subfigure="cap-b"]');
+                    assert.deepEqual(await fig.locator('.subfigureCaptionNumber').allTextContents(),['(a)','(b)']);
+                    await contextAt(p,a.locator('img'));
+                    await p.locator('#menu').getByText('添加子图题',{exact:true}).click();
+                    const input=a.locator('.subfigureCaptionInput'),caption='实验 50% & x_1 (A) "B"';
+                    await input.fill(caption);
+                    await input.press('Enter');
+                    const value=()=>p.evaluate(()=>{const m=[...find('demo-start').body.matchAll(figureImagePattern())][0];return {caption:subfigureCaption(m[3]),id:figureImageId(m[3],'cap-fig',0),width:figureWidth(m[3])}});
+                    assert.deepEqual(await value(),{caption,id:'cap-a',width:40});
+                    await p.evaluate(()=>renderPanes());
+                    assert.equal(await input.inputValue(),caption);
+                    const diff=await p.evaluate(source=>{
+                        const old=historyRenderedPart(visualParts(source)[0]),now=historyRenderedPart(visualParts(find('demo-start').body)[0]),h=el('div');
+                        historyDiffDOM(old,now,h);
+                        return {added:h.querySelector('.subfigureCaption .historyAdded')?.textContent,images:h.querySelectorAll('.historicalFigureImage').length}
+                    },source);
+                    assert.deepEqual(diff,{added:caption,images:2});
+                    await contextAt(p,a.locator('img'));
+                    await p.locator('#menu').getByText('复制',{exact:true}).click();
+                    await p.waitForFunction(caption=>localClipboard?.startsWith(':::subfigure')&&subfigureCaption([...localClipboard.matchAll(figureImagePattern())][0][3])===caption,caption);
+                    await p.evaluate(()=>toggleEditMode());
+                    assert(await input.evaluate(x=>x.readOnly));
+                    await p.evaluate(()=>toggleEditMode());
+                    await contextAt(p,a.locator('img'));
+                    await p.locator('#menu').getByText('仅显示子图编号',{exact:true}).click();
+                    assert.equal((await value()).caption,'');
+                    await contextAt(p,a.locator('img'));
+                    await p.locator('#menu').getByText('删除子图题',{exact:true}).click();
+                    assert.equal((await value()).caption,null);
+                    assert.equal(await a.locator('.subfigureCaptionInput').count(),0);
+                    assert.equal(await b.locator('.subfigureCaptionNumber').innerText(),'(b)');
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: independent child captions, encoding, editing, history diff, clipboard, number-only and read-only on desktop/mobile');return
+        }
         if(process.argv.includes('--figure-rows-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);

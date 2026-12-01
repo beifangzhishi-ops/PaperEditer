@@ -1528,7 +1528,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
             ['添加公式',()=>addFormula(area,position,anchor)],
             ...(area?[['添加独立公式',()=>addFormula(null,null,anchor,true)]]:[])
         ];
-        return [...formulas,...(card?._figureEmptyRowMenu?.(e)||[]),...insertMenu().map(([name,action])=>[name,()=>{
+        return [...(card?._subfigureCaptionMenu?.(e)||[]),...formulas,...(card?._figureEmptyRowMenu?.(e)||[]),...insertMenu().map(([name,action])=>[name,()=>{
             clearMixed();
             selectedPart=anchor;focused=area&&root.contains(area)?area:null;selection=focused?caret:null;
             action()
@@ -1626,7 +1626,31 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
                 let imageSource=normalizeFigureImages(rest,p.id);
                 const imgs=el('div','visualImages');
                 const imageId=mark=>[...mark.matchAll(figureImagePattern())][0][3].match(/(?:^|\s)wb-id:([^\s"]+)/)[1];
-                function saveImages(){p.body=richMarkdown(cap).replace(/\n+/g,' ')+'\n\n'+imageSource;objectRaw(p)}
+                function saveImages(edit=null){p.body=richMarkdown(cap).replace(/\n+/g,' ')+'\n\n'+imageSource;objectRaw(p,edit)}
+                function setCaption(id,value,edit=null){
+                    let index=0;
+                    imageSource=imageSource.replace(figureImagePattern(),(m,alt,url,title)=>{
+                        const current=figureImageId(title,p.id,index++);
+                        return current===id?subfigureCaptionMarkup(alt,url,title,id,value):m
+                    });
+                    saveImages(edit)
+                }
+                card._subfigureCaptionMenu=e=>{
+                    const wrap=e.target.closest('.resizeImage[data-subfigure]')||imgs.querySelector('.selectedImage');
+                    if(!wrap||!imgs.contains(wrap))return [];
+                    const id=wrap.dataset.subfigure,mark=[...imageSource.matchAll(figureImagePattern())].find((m,i)=>figureImageId(m[3],p.id,i)===id);
+                    if(!mark)return [];
+                    const value=subfigureCaption(mark[3]);
+                    const apply=(next,focus=false)=>{
+                        if(!canEditControl(root))return;
+                        setCaption(id,next);displayImages();clearObject();
+                        const current=[...imgs.querySelectorAll('.resizeImage')].find(w=>w.dataset.subfigure===id);
+                        if(focus)current?.querySelector('.subfigureCaptionInput')?.focus({preventScroll:true});
+                        else if(current)card._selectImage(current)
+                    };
+                    return [[value===null?'添加子图题':'编辑子图题',()=>apply(value??'',true)],
+                        ...(value!==null?[['仅显示子图编号',()=>apply('')],['删除子图题',()=>apply(null)]]:[])]
+                };
                 function updateRows(rows,selectId=null,focusSlot=null){
                     imageSource=rows.map(r=>r.length?r.join(' '):'<br>').join('\n\n');
                     saveImages();clearObject();displayImages();
@@ -1745,7 +1769,25 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
                         const m=records[i];if(!m)return;
                         wrap.dataset.imageIndex=i;
                         const id=figureImageId(m[3],p.id,i);wrap.dataset.object=id;wrap.dataset.subfigure=id;wrap.title=internal?(m[1]||'图片'):'子图 '+(resolve(id)?.number||subfigureLetter(i));
-                        wrap.addEventListener('contextmenu',()=>card._selectImage(wrap),true)
+                        const value=subfigureCaption(m[3]);
+                        if(records.length>1||value!==null){
+                            const line=subfigureCaptionLine(i,null);
+                            if(value!==null){
+                                const field=el('textarea','subfigureCaptionInput');field.rows=1;field.cols=1;
+                                field.value=value;field.placeholder='输入子图题';field.setAttribute('aria-label','子图题 ('+subfigureLetter(i)+')');field._noteEditor=internal;field.spellcheck=false;
+                                setEditorControlMode(field);
+                                field.addEventListener('focusin',()=>{clearMixed();clearObject();selectedPart=p});
+                                field.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();e.stopPropagation();field.blur()}});
+                                bindCommittedTextInput(field,edit=>{
+                                    const value=field.value.replace(/\r?\n/g,' ');
+                                    if(value!==field.value){const a=field.selectionStart,b=field.selectionEnd;field.value=value;field.setSelectionRange(a,b)}
+                                    setCaption(id,value,edit)
+                                });
+                                line.append(field)
+                            }
+                            wrap.append(line)
+                        }
+                        wrap.addEventListener('contextmenu',e=>{if(!e.target.closest('.subfigureCaptionInput'))card._selectImage(wrap)},true)
                     });
                     if(!imgs.querySelector('img'))imgs.append(btn('添加图片',()=>chooseImages(p),'emptyFigureAdd'));
                     refreshObjectAnnotations(card)
@@ -1827,6 +1869,14 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         else showToast('已复制，粘贴将生成新 ID')
     }
     root._clipboardMenu=e=>{
+        const field=e.target.closest('.subfigureCaptionInput');
+        if(field){
+            const a=field.selectionStart,b=field.selectionEnd;
+            const put=value=>{if(!canEditControl(field)||field.readOnly||!field.isConnected)return;field.focus();field.setRangeText(value.replace(/\r?\n/g,' '),a,b,'end');field.dispatchEvent(new Event('input',{bubbles:true}))};
+            return [['剪切',async()=>{if(!canEditControl(field))return;await writeEditorClipboard(field.value.slice(a,b));put('')},a===b],
+                ['复制',()=>writeEditorClipboard(field.value.slice(a,b)),a===b],
+                ['粘贴',async()=>{const value=await readEditorClipboard();if(value!=null)put(value)}]]
+        }
         const inline=inlineObjectClipboard();if(inline&&e.target.closest('.selectedInlineObject')===selectedInline)return [['复制',()=>writeEditorClipboard(inline)]];
         const multi=clipboardRange();if(multi)return mixedMenu(multi,localRangeArea(multi)?null:e);
         const card=e.target.closest('.visualCard'),p=card?._part||(e.target===root&&Number.isFinite(e.clientY)?cards().filter(c=>c.getBoundingClientRect().top<=e.clientY).at(-1)?._part||parts[0]:selectedPart);
@@ -1876,7 +1926,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     };
     root.addEventListener('copy',e=>objectClipboard(e,false));
     root.addEventListener('cut',e=>objectClipboard(e,true));
-    root.addEventListener('paste',e=>{if(e.defaultPrevented||!editorEventContext(e)||e.target.closest('math-field'))return;if(pasteImage(e,selectedPart))return;if(!e.target.closest('[contenteditable=true],input,textarea')){const tex=formulaClipboardLatex(e.clipboardData);if(tex){e.preventDefault();pasteFormula(null,tex,selectedPart,e.clipboardData?.getData('text/plain')||'');return}const text=e.clipboardData?.getData('text/plain');if(text){e.preventDefault();if(!pasteSubfigure(text,selectedPart))insertPaste(text,selectedPart)}}});
+    root.addEventListener('paste',e=>{if(e.defaultPrevented||!editorEventContext(e)||e.target.closest('math-field,.subfigureCaptionInput'))return;if(pasteImage(e,selectedPart))return;if(!e.target.closest('[contenteditable=true],input,textarea')){const tex=formulaClipboardLatex(e.clipboardData);if(tex){e.preventDefault();pasteFormula(null,tex,selectedPart,e.clipboardData?.getData('text/plain')||'');return}const text=e.clipboardData?.getData('text/plain');if(text){e.preventDefault();if(!pasteSubfigure(text,selectedPart))insertPaste(text,selectedPart)}}});
     root.addEventListener('click',e=>{if(!e.target.closest('.richText,math-field,input,textarea,button,summary,a,img,.resizeHandle,.visualRef')){selectedPart=e.target.closest('.visualCard')?._part||selectedPart;root.focus({preventScroll:true})}});
     root.tabIndex=0;draw();
     return {root,getValue:value};
