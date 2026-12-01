@@ -338,3 +338,14 @@ body.fullscreenHeaderHidden header{display:none}
 
 /* A citation is independent of the preceding word, even without a space. */
 .citationRef{display:inline-block;max-width:100%;overflow-wrap:anywhere;vertical-align:baseline}
+
+.inlineAnnotation[data-note-diff],.objectNoteMarkers>.objectNoteMarker[data-note-diff],.freeNoteMarker[data-note-diff],.reviewNoteFallback[data-note-diff]{color:var(--pe-added-text,#216c42);background:var(--pe-added-bg,#e0f2e6);border-radius:3px}
+[data-note-diff="modified"]:not(.reviewNoteFallback)::after{content:"*"}
+[data-note-diff="added"]:not(.reviewNoteFallback)::after{content:"+"}
+.reviewNoteFallback[data-note-diff="removed"]{color:var(--pe-removed-text,#9c3030);background:var(--pe-removed-bg,#f7e1e1)}
+.reviewNoteFallback{display:block;font-size:.82em;margin:3px 0;padding:1px 6px;cursor:pointer}
+.reviewNoteTabs{display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:none;padding:5px 0}
+.reviewNoteDiffPreview{flex:1 1 0;min-height:0;overflow:auto;overflow-wrap:anywhere;user-select:text}
+.blankNoteDialog .reviewNoteDiffPreview[hidden],.blankNoteDialog .visualDocument[hidden]{display:none!important}
+
+.inlineAnnotation[data-note-diff="modified"],.objectNoteMarkers>.objectNoteMarker[data-note-diff="modified"],.freeNoteMarker[data-note-diff="modified"],.reviewNoteFallback[data-note-diff="modified"]{color:var(--pe-note-text,#a77a19);background:var(--pe-note-bg,#fff2bf)}

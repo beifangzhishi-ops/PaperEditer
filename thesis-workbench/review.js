@@ -153,6 +153,32 @@ function reviewNotePosition(doc,n){
     if(freeNotePlacements(n).length)return name+' · 自由位置';
     return '未放置'
 }
+function reviewNoteStatus(u){return !u.old?'added':!u.now?'removed':'modified'}
+function reviewNoteStatusLabel(u){return !u.old?'\u65b0\u589e':!u.now?'\u5220\u9664':'\u5df2\u4fee\u6539'}
+function reviewNoteDiffPreview(u,body=u.now?.body||''){
+    const preview=el('div','historyPageDiff historyNotePreview reviewNoteDiffPreview');
+    if(u.moved||!u.old||!u.now){
+        const position=el('div','small');
+        position.append(el('span','historyRemoved',reviewNotePosition(liveDiff.past,u.old)),document.createTextNode(' → '),el('span','historyAdded',reviewNotePosition(db,u.now)));preview.append(position)
+    }
+    historyDiffBody(u.old?.body||'',body,preview);return preview
+}
+function reviewNoteDiffFor(chip,id){
+    if(liveDiff?.mode!=='diff'||panes[1]?.history||!chip.closest('.pane')||chip.closest('.historicalPane'))return null;
+    return currentReviewUnits().find(u=>u.kind==='note'&&u.noteId===id)||null
+}
+function attachReviewNoteDiff(d,doc,unit){
+    if(!unit)return;
+    const bar=el('div','reviewNoteTabs');let preview=reviewNoteDiffPreview(unit);
+    const diff=btn('差异',()=>switchTab(true)),edit=btn('编辑当前批注',()=>switchTab(false));
+    function switchTab(showDiff){
+        if(showDiff&&!doc.root.hidden){const next=reviewNoteDiffPreview(unit,doc.getValue());preview.replaceWith(next);preview=next}
+        preview.hidden=!showDiff;doc.root.hidden=showDiff;
+        diff.classList.toggle('active',showDiff);edit.classList.toggle('active',!showDiff);
+        diff.setAttribute('aria-pressed',String(showDiff));edit.setAttribute('aria-pressed',String(!showDiff));
+    }
+    bar.append(el('span','small',reviewNoteStatusLabel(unit)),diff,edit);d.insertBefore(bar,doc.root);d.insertBefore(preview,doc.root);switchTab(true)
+}
 function reviewPendingCount(){
     if(!reviewTask||!reviewBase||!db)return 0;
     return reviewUnits(reviewBase,db).filter(u=>reviewTask.units[u.key]?.status!=='accepted').length
@@ -477,7 +503,8 @@ async function rejectReview(){
 // Read-only deletion ghosts are siblings of editing hosts. Never add removed
 // text to contenteditable, MathLive, serialization, or the document itself.
 function clearReviewProjection(){
-    for(const ghost of paneBox.querySelectorAll('.reviewGhost'))ghost.remove();
+    for(const ghost of paneBox.querySelectorAll('.reviewGhost,.reviewNoteFallback'))ghost.remove();
+    for(const marker of paneBox.querySelectorAll('[data-note-diff]')){delete marker.dataset.noteDiff;marker.removeAttribute('aria-description')}
     for(const e of paneBox.querySelectorAll('[data-review-unit]')){
         delete e.dataset.reviewUnit;e.classList.remove('reviewSelected','reviewGreen','reviewTitleAdded');delete e._reviewPaint
     }
@@ -562,20 +589,29 @@ function refreshReviewProjection(){
             if(u.kind==='section'&&u.side==='new'){
                 for(const id of u.ids){const doc=docs.get(id),h=heading(id);if(h){h.querySelector('.editableTitle')?.classList.add('reviewTitleAdded');reviewMark(h,u)}if(doc)for(const card of doc.querySelectorAll('.visualCard')){card.classList.add('reviewGreen');reviewMark(card,u)}}continue
             }
+            if(u.kind==='note'){
+                const markers=[...pane.querySelectorAll('.inlineAnnotation,.objectNoteMarker,.freeNoteMarker')].filter(e=>e.dataset.noteId===u.noteId);
+                for(const marker of markers){marker.dataset.noteDiff=reviewNoteStatus(u);marker.setAttribute('aria-description',reviewNoteStatusLabel(u));reviewMark(marker,u)}
+                if(!markers.length){
+                    const doc=docs.get(reviewLocation(u));if(!doc)continue;
+                    const marker=btn('批注'+reviewNoteStatusLabel(u),e=>{
+                        reviewSelect(u.key);
+                        if(u.now&&find(u.noteId))openAnnotationNote(find(u.noteId),marker,e);
+                        else{
+                            const d=showDialog('已删除批注',{floating:true,anchorRect:()=>marker.isConnected?marker.getBoundingClientRect():null});
+                            d.append(reviewNoteDiffPreview(u))
+                        }
+                    });
+                    marker.classList.add('reviewNoteFallback');marker.dataset.noteDiff=reviewNoteStatus(u);
+                    reviewMark(marker,u);doc.insertBefore(marker,doc.querySelector(':scope > .visualBody'))
+                }
+                continue
+            }
             const location=reviewLocation(u),doc=docs.get(location);
             if(!doc&&!(u.kind==='section'&&!db.thesis.length))continue;
             const host=doc||pane.querySelector('.page'),ghost=reviewGhost(u,host,doc?.querySelector(':scope > .visualBody')||null);
             if(u.kind==='section'){
                 for(const n of u.nodes){ghost.append(el('h3','historyRemoved',n.title||'未命名'));for(const p of reviewParts(n.body)){const r=historyRenderedPart(p);r.classList.add('historyRemoved');ghost.append(r)}}
-            }else if(u.kind==='note'){
-                ghost.append(el('div','small','批注差异'));
-                if(u.moved||!u.old||!u.now){
-                    const position=el('div','small');
-                    position.append(el('span','historyRemoved',reviewNotePosition(liveDiff.past,u.old)),document.createTextNode(' → '),el('span','historyAdded',reviewNotePosition(db,u.now)));ghost.append(position)
-                }
-                const content=el('div','historyPageDiff');historyDiffBody(u.old?.body||'',u.now?.body||'',content);ghost.append(content);
-                if(u.now&&find(u.noteId))ghost.append(btn('打开批注',e=>openAnnotationNote(find(u.noteId),e.currentTarget,e)));
-                if(!u.old||!u.now)ghost.classList.add(u.old?'historyRemoved':'historyAdded')
             }
             reviewMark(ghost,u)
         }

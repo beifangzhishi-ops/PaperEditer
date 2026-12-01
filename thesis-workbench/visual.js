@@ -1992,6 +1992,7 @@ function refreshFreeNotes(){
 }
 function openAnnotationNote(n,chip,e,objectBinding=null,freePlacement=null){
     if(dialog.open&&dialog._noteId===n.id)return;
+    const diffUnit=reviewNoteDiffFor(chip,n.id);if(diffUnit)reviewSelect(diffUnit.key);
     const owner=chip.closest('.visualDocument')?._owner,pane=chip.closest('.pane');
     const anchorRect=()=>{
         if(freePlacement)return freeNoteAnchor(freePlacement,pane);
@@ -2009,9 +2010,9 @@ function openAnnotationNote(n,chip,e,objectBinding=null,freePlacement=null){
         const value=doc.getValue();dialog.close();
         if(value!==initial){checkpoint();n.body=value;change(false);renderNav()}
     };
-    d.append(doc.root);setupNoteResize(d,n.floatSize,size=>{n.floatSize=size;change(false)});
+    d.append(doc.root);attachReviewNoteDiff(d,doc,diffUnit);setupNoteResize(d,n.floatSize,size=>{n.floatSize=size;change(false)});
     const handle=d.querySelector('h2');handle.classList.add('noteWindowHandle');handle.setAttribute('aria-label','选中批注浮窗');
-    setupNoteLabel(handle,n.id,()=>{doc.root.querySelector('.richText,math-field')?.focus({preventScroll:true})},chip._detachNote?()=>{closeWorkbenchDialog();if(chip.isConnected)chip._detachNote()}:null,true);
+    setupNoteLabel(handle,n.id,()=>{if(doc.root.hidden)d.querySelector('.reviewNoteTabs button:last-child')?.click();doc.root.querySelector('.richText,math-field')?.focus({preventScroll:true})},chip._detachNote?()=>{closeWorkbenchDialog();if(chip.isConnected)chip._detachNote()}:null,true);
     selectNoteLabel(handle);
 }
 function newNode(space,parent=null,body='',onCreated=null,options={}){
