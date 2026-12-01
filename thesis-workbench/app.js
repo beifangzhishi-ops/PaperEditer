@@ -2857,6 +2857,9 @@ function showImagePreview(src,alt){
         }catch{status.textContent='复制失败，请检查剪贴板权限，或右键/长按图片复制'}
         finally{copyButton.disabled=false}
     });
+    copyButton.classList.add('imagePreviewCopy');
+    copyButton.setAttribute('aria-keyshortcuts','Control+C Meta+C');
+    copyButton.title='Ctrl+C / ⌘C';
     const saveButton=btn('保存图像',async()=>{
         saveButton.disabled=true;status.textContent='';
         try{
@@ -3442,6 +3445,10 @@ function shortcutSettings(){
 updateShortcutHints();
 document.addEventListener('keydown',e=>{
     if(e.target.closest?.('#bundleImportDialog')||document.querySelector('#bundleImportDialog[open]:not(.bundleModeless)'))return;
+    const previewCopy=dialog.open&&dialog.querySelector('.imagePreviewCopy');
+    if(previewCopy&&!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&(e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==='c'){
+        e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)previewCopy.click();return
+    }
     if(e.defaultPrevented||e.isComposing||e.keyCode===229||!db||e.target.closest?.('.shortcutList'))return;
     const key=e.key.toLowerCase(),matches=s=>s&&s.ctrl===(e.ctrlKey||e.metaKey)&&s.alt===e.altKey&&s.shift===e.shiftKey&&s.key===key;
     let label=Object.keys(toolShortcuts).find(k=>matches(toolShortcuts[k]));

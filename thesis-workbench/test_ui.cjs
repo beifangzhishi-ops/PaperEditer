@@ -2181,23 +2181,39 @@ async function run(){
                     const image=p.locator('.pane [data-object="preview-fig"] .resizeImage img'),modal=p.locator('#dialog'),preview=modal.locator('.imagefull');
                     const open=async()=>{await image.dblclick();await preview.waitFor({state:'visible'});await p.waitForFunction(()=>document.querySelector('.imagefull')?.naturalWidth>0)};
                     const closed=()=>modal.waitFor({state:'hidden'});
+                    const copyObject=async()=>{
+                        await image.click();await p.keyboard.press('Control+C');
+                        await p.waitForFunction(async()=> (await navigator.clipboard.readText()).startsWith(':::subfigure'));
+                        assert.match(await p.evaluate(()=>navigator.clipboard.readText()),/\/assets\/demo\.png/);
+                    };
+                    await copyObject();
+                    const objectClipboard=await p.evaluate(()=>localClipboard);
                     await open();
                     const appearance=await modal.evaluate(d=>({background:getComputedStyle(d).backgroundColor,backdrop:getComputedStyle(d,'::backdrop').backgroundColor,fit:d.querySelector('.imagefull').getBoundingClientRect().width<=innerWidth}));
                     assert.equal(appearance.background,'rgba(0, 0, 0, 0)');assert.equal(appearance.backdrop,'rgba(0, 0, 0, 0.76)');assert(appearance.fit);
                     await preview.click();assert(await modal.isVisible());
-                    await modal.getByRole('button',{name:'复制图像',exact:true}).click();
-                    await p.waitForFunction(()=>document.querySelector('.imagePreviewStatus')?.textContent==='图像已复制');
-                    const copied=await p.evaluate(async()=>{const items=await navigator.clipboard.read();const blob=await items[0].getType('image/png');const img=await createImageBitmap(blob);return [img.width,img.height]});
-                    assert.deepEqual(copied,await preview.evaluate(i=>[i.naturalWidth,i.naturalHeight]));
+                    const checkImageCopy=async action=>{
+                        await p.evaluate(()=>navigator.clipboard.writeText('stale'));
+                        await action();
+                        await p.waitForFunction(async()=> (await navigator.clipboard.read()).some(i=>i.types.includes('image/png')));
+                        await p.waitForFunction(()=>document.querySelector('.imagePreviewStatus')?.textContent==='图像已复制');
+                        const copied=await p.evaluate(async()=>{const items=await navigator.clipboard.read();const blob=await items[0].getType('image/png');const img=await createImageBitmap(blob);return [img.width,img.height]});
+                        assert.deepEqual(copied,await preview.evaluate(i=>[i.naturalWidth,i.naturalHeight]));
+                        assert.equal(await p.evaluate(()=>localClipboard),objectClipboard);
+                    };
+                    await checkImageCopy(()=>p.keyboard.press('Control+C'));
+                    await checkImageCopy(()=>p.keyboard.press('Meta+C'));
+                    await checkImageCopy(()=>modal.getByRole('button',{name:'复制图像',exact:true}).click());
                     const pending=p.waitForEvent('download');await modal.getByRole('button',{name:'保存图像',exact:true}).click();const download=await pending;
                     assert.equal(download.suggestedFilename(),'demo.png');assert.deepEqual(fs.readFileSync(await download.path()),Buffer.from(data.image,'base64'));
                     await modal.getByRole('button',{name:'关闭',exact:true}).click();await closed();
+                    await copyObject();
                     await open();await p.keyboard.press('Escape');await closed();
                     await open();await p.mouse.click(2,2);await closed();
                     assert.deepEqual(errors,[]);
                 }finally{await context.close()}
             }
-            console.log('PASS: immersive image preview, actual image clipboard, byte-identical download, close button, Escape and backdrop (desktop/mobile)');return
+            console.log('PASS: immersive image preview, Ctrl/Cmd+C image clipboard, object clipboard outside preview, byte-identical download, close button, Escape and backdrop (desktop/mobile)');return
         }
         if(process.argv.includes('--tree-alignment-only')){
             for(const mobile of [false,true]){
