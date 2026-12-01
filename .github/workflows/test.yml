@@ -55,6 +55,8 @@ jobs:
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --review-only
       - name: Caret-relative review navigation and independent pane modes
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --review-navigation-only
+      - name: Inline diff deletion anchors
+        run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --inline-diff-anchor-only
       - name: History annotation regression tests
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --history-annotation-only
       - name: Moved annotation history regression tests

@@ -1133,13 +1133,17 @@ function refreshHistoryDiff(){
 // Mirror only the new side of the rendered diff, without inserting markup
 // into editable prose (which would affect selection, clipboard and saving).
 function historyLiveRuns(root,ignoreNotes=false){
-    const runs=[];let text='';
+    const runs=[],removed=[];let text='';
     function walk(node,added=false){
         if(node.nodeType===Node.TEXT_NODE){
             if(!node.data)return;
             runs.push({node,start:text.length,end:text.length+node.data.length,added});text+=node.data;return;
         }
-        if(node.nodeType!==Node.ELEMENT_NODE||node.matches('.historyRemoved,.objectNoteMarkers,[hidden]')||ignoreNotes&&node.matches('.inlineAnnotation,.annotationEnd,.historicalAnnotation,.historicalAnnotationEnd'))return;
+        if(node.nodeType!==Node.ELEMENT_NODE)return;
+        if(node.matches('.historyRemoved')){
+            removed.push({node,offset:text.length});return
+        }
+        if(node.matches('.objectNoteMarkers,[hidden]')||ignoreNotes&&node.matches('.inlineAnnotation,.annotationEnd,.historicalAnnotation,.historicalAnnotationEnd'))return;
         added=added||node.classList.contains('historyAdded');
         if(node.matches('.inlineMathAtom,.historicalMath,.visualRef,.historicalRef,math-field,img,br')){
             const tex=node.matches('.inlineMathAtom')?node.querySelector('math-field')?.dataset.tex:node.dataset.tex;
@@ -1148,7 +1152,7 @@ function historyLiveRuns(root,ignoreNotes=false){
         }
         for(const child of node.childNodes)walk(child,added);
     }
-    walk(root,!!root.closest('.historyAdded'));return {text,runs};
+    walk(root,!!root.closest('.historyAdded'));return {text,runs,removed};
 }
 // A native editing host may contain several serialized paragraphs.
 function liveCardParts(card){

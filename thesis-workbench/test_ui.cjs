@@ -1113,6 +1113,60 @@ async function run(){
             }
             console.log('PASS: single selection, caret-relative review navigation, independent dual-pane modes and persistence (desktop/mobile)');return
         }
+        if(process.argv.includes('--inline-diff-anchor-only')){
+            for(const mobile of [false,true]){
+                const past=structuredClone(data.state),now=structuredClone(data.state);
+                const prefix='Chen [[cite:Chen2026Preferential]] $\\alpha_g$ \u7814\u7a76\u53d1\u73b0\u5c3d\u7ba1\u603b\u4f53\u542b\u6c14\u7387\u6781\u4f4e';
+                const deleted='\uff08\u53ea\u6709 0.003%\uff09',middle='\uff0c\u8fd1\u58c1\u5fae\u6c14\u6ce1\u4ecd\u53ef\u5bf9\u6d41\u52a8\u963b\u529b\u4ea7\u751f';
+                const old=prefix+deleted+middle+'\u975e\u5e38\u660e\u663e\u5f71\u54cd\u3002';
+                const current=prefix+middle+'\u660e\u663e\u5f71\u54cd\u3002';
+                past.thesis[0].body=old;now.thesis[0].body=current;
+                const entry={id:'a'.repeat(40),time:'2026-11-30T12:00:00Z',message:'Before',source:'editor'};
+                const shared={workspace:{...data.state.workspace,history:true},state:now,reading:{},recent:[],reviewTest:true,history:[entry],versions:{[entry.id]:past}};
+                const {p,context,errors}=await fixture(browser,mobile,shared);
+                try{
+                    await p.evaluate(async e=>{select('demo-start',0);openLiveDiff(e,await historySnapshot(currentWorkspace.id,e.id))},entry);
+                    const area=p.locator('.pane .part-text .richText').first();
+                    const inspect=()=>area.evaluate(a=>{
+                        const ghosts=[...a.querySelectorAll('.reviewInlineGhost')];
+                        return {raw:richMarkdown(a),fragments:ghosts.map(g=>{
+                            const r=document.createRange();r.selectNodeContents(a);r.setEndBefore(g);
+                            const holder=el('div');holder.append(r.cloneContents());
+                            return {removed:g.shadowRoot.lastElementChild.textContent,before:richMarkdown(holder,true),visible:g.getBoundingClientRect().width>0,editable:g.isContentEditable,empty:!g.textContent}
+                        }),blocks:a.closest('.visualCard').querySelectorAll('.reviewGhost:not(.reviewInlineGhost)').length}
+                    });
+                    for(const mode of ['diff','review']){
+                        await p.evaluate(mode=>setReviewMode(mode),mode);
+                        let result=await inspect();
+                        assert.equal(result.raw,current,JSON.stringify(result));
+                        assert.equal(result.blocks,0,JSON.stringify(result));
+                        assert.equal(result.fragments.length,2,JSON.stringify(result));
+                        assert.deepEqual(result.fragments.map(x=>x.removed),[deleted,'\u975e\u5e38']);
+                        assert.equal(result.fragments[0].before,prefix);
+                        assert.equal(result.fragments[1].before,prefix+middle);
+                        assert(result.fragments.every(x=>x.visible&&!x.editable&&x.empty));
+                    }
+                    await p.evaluate(()=>{if(!editingEnabled)toggleEditMode()});
+                    const copied=await area.evaluate(a=>{
+                        a.focus();const r=document.createRange();r.selectNodeContents(a);const s=getSelection();s.removeAllRanges();s.addRange(r);
+                        const d=new DataTransfer();a.dispatchEvent(new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData:d}));return d.getData('text/plain')
+                    });
+                    assert.equal(copied,current);
+                    // Backspace beside an old fragment must delete live text,
+                    // not consume the projection marker or restore old text.
+                    await area.evaluate(a=>{const g=a.querySelector('.reviewInlineGhost'),r=document.createRange();a.focus();r.setStartAfter(g);r.collapse(true);getSelection().removeAllRanges();getSelection().addRange(r)});
+                    await p.keyboard.press('Backspace');
+                    const expected=prefix.slice(0,-1)+middle+'\u660e\u663e\u5f71\u54cd\u3002';
+                    await p.waitForFunction(expected=>find('demo-start').body.trim()===expected,expected);
+                    await p.waitForFunction(()=>document.querySelector('.reviewInlineGhost'));
+                    assert.equal((await inspect()).raw,expected);
+                    await p.evaluate(()=>exitLiveDiff());
+                    assert.equal(await area.locator('.reviewInlineGhost').count(),0);
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: inline deletion anchors, isolated clipboard and native Backspace in live Diff/review on desktop/mobile');return;
+        }
         if(process.argv.includes('--review-only')){
             for(const mobile of [false,true]){
                 const a='a'.repeat(40),b='b'.repeat(40),past=structuredClone(data.state),now=structuredClone(data.state);

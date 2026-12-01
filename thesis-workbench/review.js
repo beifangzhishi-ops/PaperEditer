@@ -624,10 +624,19 @@ async function rejectReview(){
     }catch(e){showToast(e.message);if(e.status===409)syncNeeded=true}
     finally{saving=false;paneBox.inert=false;reviewBusy=false;updateReviewToolbar();queueReviewWrite();scheduleToolbarUpdate();if(syncNeeded||syncSignalPending)syncNow()}
 }
-// Read-only deletion ghosts are siblings of editing hosts. Never add removed
-// text to contenteditable, MathLive, serialization, or the document itself.
+// Inline deletion ghosts have no light-DOM contents. Their isolated shadow
+// tree participates in line wrapping but never in native document ranges,
+// MathLive or serialization. Block deletions remain outside edit hosts.
+function removeReviewGhosts(root,selector='.reviewGhost'){
+    const parents=new Set();
+    for(const ghost of root.querySelectorAll(selector)){
+        if(ghost.classList.contains('reviewInlineGhost'))parents.add(ghost.parentNode);
+        ghost.remove()
+    }
+    for(const parent of parents)parent.normalize()
+}
 function clearReviewProjection(){
-    for(const ghost of paneBox.querySelectorAll('.reviewGhost'))ghost.remove();
+    removeReviewGhosts(paneBox);
     for(const e of paneBox.querySelectorAll('[data-review-unit]')){
         delete e.dataset.reviewUnit;e.classList.remove('reviewSelected','reviewGreen','reviewTitleAdded');delete e._reviewPaint;delete e._reviewKeys
     }
@@ -653,14 +662,18 @@ function reviewMark(target,unit){
 function reviewCardMap(doc){
     const map=new Map();let index=0;
     for(const card of doc.querySelectorAll(':scope > .visualBody > .visualCard')){
-        const parts=liveCardParts(card);
+        const parts=liveCardParts(card);card._reviewVisualStart=index;
         for(const p of parts)map.set(index++,card)
     }
     return map
 }
-function reviewOldFragments(group,part){
+function reviewInlineDeletion(node){
+    return !!node.parentElement?.closest('p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote')&&
+        !node.matches('p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,div,section,table,ul,ol,pre');
+}
+function reviewOldFragments(group,part,inline=false){
     const removed=[...group.querySelectorAll('.historyRemoved')].filter(e=>!e.parentElement.closest('.historyRemoved'));
-    if(part?.kind==='text')return removed.map(e=>e.cloneNode(true));
+    if(part?.kind==='text')return removed.filter(e=>!inline||!reviewInlineDeletion(e)).map(e=>e.cloneNode(true));
     if(!removed.length)return [];
     // Preserve complete table/figure/math geometry rather than extracting
     // a table cell or image from its required layout context.
@@ -685,7 +698,7 @@ function refreshReviewProjection(){
                 const card=p.b?cards.get(p.b.visualIndex):cards.get(u.visualIndex);
                 const group=reviewPairDOM(p.a,p.b);
                 if(p.a){
-                    const fragments=reviewOldFragments(group,p.a);
+                    const fragments=reviewOldFragments(group,p.a,!!(p.b?.kind==='text'&&card?.querySelector('.richText')));
                     if(fragments.length){
                         const host=card||doc,first=card?card.querySelector(':scope > .visualCardContent'):null;
                         const ghost=reviewGhost(unit,host,first);ghost.append(...fragments);reviewMark(ghost,unit)
@@ -694,7 +707,7 @@ function refreshReviewProjection(){
                 if(p.b&&card){
                     reviewMark(card,unit);
                     if(p.b.kind==='text'){
-                        (card._reviewPaint||=[]).push({group,part:p.b})
+                        (card._reviewPaint||=[]).push({group,part:p.b,unit})
                     }else if(group.querySelector('.historyAdded'))card.classList.add('reviewGreen')
                 }
             }
@@ -731,9 +744,69 @@ function refreshReviewProjection(){
             reviewMark(ghost,u)
         }
     }
+    paintReviewAdditions();
     for(const [p,c,y] of anchors)if(c?.isConnected)p.scrollTop+=c.getBoundingClientRect().top-y;
-    paintReviewSelection();paintReviewAdditions();scheduleViewportLines()
+    paintReviewSelection();scheduleViewportLines()
 }
+// Project the old fragment at the exact new-side boundary. Resolve against
+// text/atomic runs rather than DOM child indices (annotations and formulas
+// have different rendered structures in the historical and native editors).
+function reviewInlineBoundary(target,offset){
+    const candidates=target.runs.filter(r=>r.start<=offset&&offset<=r.end);
+    const run=candidates.find(r=>(r.node.parentElement||r.node).closest('p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote'))||candidates[0];
+    if(!run)return null;
+    const range=document.createRange();
+    if(run.atomic){
+        if(offset===run.start)range.setStartBefore(run.node);else range.setStartAfter(run.node)
+    }else range.setStart(run.node,offset-run.start);
+    range.collapse(true);return range
+}
+function reviewInsertInline(range,fragment,unit){
+    const ghost=el('span','reviewGhost reviewInlineGhost historyRemoved');
+    ghost.contentEditable='false';ghost.setAttribute('aria-hidden','true');
+    ghost.dataset.reviewUnit=unit.key;
+    const shadow=ghost.attachShadow({mode:'open'});
+    if(fragment.matches('.historicalMath')||fragment.querySelector('.katex')){
+        const link=el('link');link.rel='stylesheet';link.href='/vendor/katex/dist/katex.min.css';shadow.append(link)
+    }
+    const style=el('style');style.textContent='.historicalMath{display:inline-block;vertical-align:middle}.historicalRef{font-size:.9em}.historyRemoved{background:inherit;color:inherit;text-decoration:line-through}';
+    shadow.append(style,fragment.cloneNode(true));range.insertNode(ghost)
+}
+function reviewPaintDeletions(card,target,removed,changes){
+    let a=0,b=0;const equal=[];
+    for(const c of changes||[]){
+        const len=c.value.length;
+        if(!c.added&&!c.removed)equal.push({start:a,end:a+len,target:b});
+        if(!c.added)a+=len;if(!c.removed)b+=len
+    }
+    const placements=[];
+    for(const deletion of removed){
+        const span=equal.find(s=>s.start<=deletion.offset&&deletion.offset<=s.end);
+        const range=span&&reviewInlineBoundary(target,span.target+deletion.offset-span.start);
+        if(range)placements.push({range,deletion});
+        else{
+            // If a native edit is still settling, do not guess a character
+            // position. Keep the change visible until the next projection.
+            const ghost=reviewGhost(deletion.unit,card,card.querySelector(':scope > .visualCardContent'));
+            ghost.append(deletion.node.cloneNode(true));reviewMark(ghost,deletion.unit)
+        }
+    }
+    // Insert from right to left so earlier text offsets remain valid.
+    for(const {range,deletion} of placements.reverse())reviewInsertInline(range,deletion.node,deletion.unit)
+}
+// Do not let a native Backspace/Delete or IME operation edit a projection
+// marker rather than the adjacent current-version text. Repaint on idle.
+function reviewClearInlineForInput(e){
+    const area=e.target.closest?.('.richText');
+    if(!area||!canEditControl(area)||!area.querySelector('.reviewInlineGhost'))return;
+    removeReviewGhosts(area,'.reviewInlineGhost');
+    if(!reviewProjectionTimer){
+        const run=()=>{if(editorComposing||editorPointer){reviewProjectionTimer=setTimeout(run,250);return}refreshReviewProjection()};
+        reviewProjectionTimer=setTimeout(run,2200)
+    }
+}
+for(const type of ['beforeinput','compositionstart'])document.addEventListener(type,reviewClearInlineForInput,true);
+document.addEventListener('keydown',e=>{if(['Backspace','Delete'].includes(e.key)&&!e.isComposing)reviewClearInlineForInput(e)},true);
 function paintReviewAdditions(){
     if(!liveDiff||editorComposing)return;
     const ranges=[];
@@ -743,15 +816,16 @@ function paintReviewAdditions(){
         for(const n of area.querySelectorAll('.reviewGreen'))n.classList.remove('reviewGreen');
         const target=historyLiveRuns(area,true);
         // Map changed rendered text onto the untouched native edit host.
-        const source={text:'',runs:[]};
+        const source={text:'',runs:[]},removed=[];
         const parts=liveCardParts(card);
-        for(const p of parts){
-            const hit=card._reviewPaint.find(x=>x.part.raw===reviewStrip(p.raw).trim());
+        for(const [i,p] of parts.entries()){
+            const hit=card._reviewPaint.find(x=>x.part.visualIndex===card._reviewVisualStart+i);
             const layout=historyLiveRuns(hit?.group||historyRenderedPart(p),true),offset=source.text.length;
-            source.text+=layout.text;source.runs.push(...layout.runs.map(r=>({...r,start:r.start+offset,end:r.end+offset,added:!!hit&&r.added})))
+            source.text+=layout.text;source.runs.push(...layout.runs.map(r=>({...r,start:r.start+offset,end:r.end+offset,added:!!hit&&r.added})));
+            if(hit)for(const deletion of layout.removed)if(reviewInlineDeletion(deletion.node))removed.push({...deletion,offset:offset+deletion.offset,unit:hit.unit})
         }
         const changes=window.Diff?.diffArrays(historyLiveTokens(source),historyLiveTokens(target),{timeout:60});
-        if(!changes)continue;
+        if(!changes){reviewPaintDeletions(card,target,removed,null);continue}
         let a=0,b=0;
         for(const c of changes){
             const len=c.value.length;
@@ -766,6 +840,7 @@ function paintReviewAdditions(){
             }
             if(!c.added)a+=len;if(!c.removed)b+=len
         }
+        reviewPaintDeletions(card,target,removed,changes)
     }
     CSS.highlights?.delete('paper-review-added');
     if(ranges.length&&window.Highlight){const h=new Highlight(...ranges);h.priority=-2;CSS.highlights.set('paper-review-added',h)}

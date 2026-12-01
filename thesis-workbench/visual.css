@@ -121,6 +121,7 @@
 .reviewModes button.active{background:var(--pe-active,#d9eafb);border-color:var(--pe-accent,#3977b5)}
 .reviewCount{white-space:nowrap}
 .reviewGhost{display:block;padding:3px 7px;margin:3px 0;border-inline-start:2px solid var(--pe-removed-text,#9c3030);overflow-wrap:anywhere;user-select:text;cursor:text}
+.reviewGhost.reviewInlineGhost{display:inline;padding:0;margin:0;border:0;user-select:none;-webkit-user-select:none;pointer-events:none;cursor:inherit}
 .reviewGhost .historyRenderedPart{margin:0}
 .reviewGhost img{max-width:100%;opacity:.65}
 .reviewGhost .historyRemoved{padding:1px 2px}

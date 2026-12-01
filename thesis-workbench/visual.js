@@ -425,6 +425,7 @@ function richMarkdown(host,fragment=false){
         if(n.nodeType===Node.TEXT_NODE)return (n.textContent||'').replace(/\u00a0/g,' ');
         if(n.nodeType!==Node.ELEMENT_NODE)return '';
         if(n.tagName==='MATH-FIELD')return inlineFormulaSource(n.dataset.tex??(n._texChanged?n.value:n._texOriginal||n.value||''));
+        if(n.matches('.reviewInlineGhost'))return '';
         if(n.dataset.token)return n.dataset.token;
         const inner=[...n.childNodes].map(walk).join('');
         if(n.tagName==='BR')return '\n';
@@ -720,7 +721,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     function clipboardRange(){
         const r=activeMixed();if(r)return r;
         const local=nativeRange(),area=localRangeArea(local);
-        return local&&!local.collapsed&&area?.closest('.part-text')&&mathAtomsInRange(local,area).some(atom=>!atom.contains(local.startContainer)||!atom.contains(local.endContainer))?local:null
+        return local&&!local.collapsed&&area?.closest('.part-text')&&(mathAtomsInRange(local,area).some(atom=>!atom.contains(local.startContainer)||!atom.contains(local.endContainer))||[...area.querySelectorAll('.reviewInlineGhost')].some(ghost=>local.intersectsNode(ghost)))?local:null
     }
     const handles=[el('span','rangeHandle rangeStart'),el('span','rangeHandle rangeEnd')];
     for(const h of handles){h.hidden=true;root.append(h);h.setAttribute('aria-hidden','true')}
