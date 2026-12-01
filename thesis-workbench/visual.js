@@ -15,7 +15,7 @@ function noteParts(raw){
     const parts=[];
     for(const p of visualParts(raw)){
         if(p.kind!=='text'){parts.push(p);continue}
-        const tokens=marked.lexer(p.raw);
+        const tokens=proseMarkdown.lexer(p.raw);
         if(tokens.length!==1||tokens[0].type!=='paragraph'||!tokens[0].tokens?.some(t=>t.type==='image'&&figureImagePattern().test(t.raw))){parts.push(p);continue}
         let pending='';
         const flush=()=>{if(pending.trim())parts.push({kind:'text',raw:pending.trim()});pending=''};
@@ -371,7 +371,7 @@ function visualRef(kind,id){
     return chip
 }
 // Share the inline token grammar between initial rendering and clipboard insertion.
-function inlineTokenPattern(){return /(?<!\\)\$\$([\s\S]+?)\$\$|(?<!\\)\$([^\n$]+?)\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\[\[(ref|eqref|embed|endembed|cite):([^\]\n]+)\]\]/g}
+function inlineTokenPattern(){return /(?<!\\)\$\$([\s\S]+?)\$\$|(?<!\\)\$([^\n$]+?)\$|(?<!\\)\\\[([\s\S]+?)\\\]|(?<!\\)\\\(([\s\S]+?)\\\)|\[\[(ref|eqref|embed|endembed|cite):([^\]\n]+)\]\]/g}
 // The browser owns the provisional IME text and selection until compositionend.
 // Serialize only committed text, so model updates cannot disturb the native IME.
 function bindCommittedTextInput(host,changed){
@@ -394,7 +394,7 @@ function visualRich(raw,changed,compact=false,note=false){
     const tokens=[];
     function token(kind,value){const i=tokens.push({kind,value})-1;return '<span data-wb-token="'+i+'"></span>'}
     const src=raw.replace(inlineTokenPattern(),(m,dm,im,bd,bi,k,id)=>dm!=null?token('math',dm):im!=null?token('math',im):bd!=null?token('math',bd):bi!=null?token('math',bi):token(k,id));
-    host.innerHTML=DOMPurify.sanitize(marked.parse(src,{gfm:true,breaks:false}),{ADD_ATTR:['data-wb-token']});
+    host.innerHTML=DOMPurify.sanitize(proseMarkdown.parse(src,{gfm:true,breaks:false}),{ADD_ATTR:['data-wb-token']});
     for(const p of host.querySelectorAll('[data-wb-token]')){
         const t=tokens[Number(p.dataset.wbToken)];if(!t){p.remove();continue}
         if(t.kind==='math'){

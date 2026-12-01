@@ -1054,6 +1054,43 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--literal-slashes-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    const samples=['// start','middle // end','end //',String.raw`\\ start`,String.raw`middle \\ end`,String.raw`end \\`,String.raw`\\server\share`,String.raw`\\(x\\)`,String.raw`\\[x\\]`,String.raw`\\\\`];
+                    await p.evaluate(samples=>{
+                        find('demo-note').body=samples.join('\n\n');
+                        reindex();select('demo-note');
+                        if(!editingEnabled)toggleEditMode();
+                    },samples);
+                    const areas=p.locator('.pane .richText');
+                    assert.deepEqual((await areas.allTextContents()).map(s=>s.trim()),samples);
+                    await areas.first().evaluate(e=>{
+                        e.querySelector('p').append(String.fromCharCode(92,92)+' // typed');
+                        e.dispatchEvent(new Event('input',{bubbles:true}));
+                    });
+                    samples[0]+=String.fromCharCode(92,92)+' // typed';
+                    assert.equal(await p.evaluate(()=>find('demo-note').body.trimEnd()),samples.join('\n\n'));
+                    await p.evaluate(()=>{select('demo-start');select('demo-note')});
+                    assert.deepEqual((await areas.allTextContents()).map(s=>s.trim()),samples);
+                    const checks=await p.evaluate(samples=>samples.map(s=>{
+                        const editor=visualRich(s,()=>{}),preview=el('div'),history=el('div');
+                        markdown(s,preview);historyMarkdown(s,history);
+                        return [editor.textContent.trim(),richMarkdown(editor),preview.textContent.trim(),history.textContent.trim()];
+                    }),samples);
+                    assert.deepEqual(checks,samples.map(s=>[s,s,s,s]));
+                    const mathCheck=await p.evaluate(()=>{
+                        const s=String.raw`\(\frac{a}{b}\)`,editor=visualRich(s,()=>{}),preview=el('div'),history=el('div');
+                        markdown(s,preview);historyMarkdown(s,history);
+                        return [editor.querySelector('math-field')?.dataset.tex,!!preview.querySelector('.katex'),!!history.querySelector('.historicalMath .katex')];
+                    });
+                    assert.deepEqual(mathCheck,[String.raw`\frac{a}{b}`,true,true]);
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: literal slash runs survive annotation editing, redraw and all Markdown views on desktop/mobile');return
+        }
         if(process.argv.includes('--review-navigation-only')){
             for(const mobile of [false,true]){
                 const id='a'.repeat(40),past=structuredClone(data.state),now=structuredClone(data.state);
