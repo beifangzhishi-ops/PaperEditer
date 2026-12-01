@@ -1060,6 +1060,20 @@ async function run(){
                     await p.evaluate(async e=>openLiveDiff(e,await historySnapshot(currentWorkspace.id,e.id)),other);
                     assert.equal(shared.reviewPrompts,1);assert.equal(await p.evaluate(()=>liveDiff.entry.id),'a'.repeat(40));
                     await p.evaluate(()=>exitLiveDiff());assert.equal(await p.evaluate(()=>reviewPendingCount()),2);
+                    // Moving pending prose to another chapter must not
+                    // silently turn it into an accepted local insertion.
+                    await p.evaluate(()=>{
+                        const source=find('demo-start'),dest=find('demo-method');
+                        checkpoint();source.body=source.body.replace('New first paragraph.','Old first paragraph.');
+                        dest.body+='\n\nNew first paragraph.';change(true)
+                    });
+                    assert(await p.evaluate(()=>reviewUnits(reviewBase,db).some(u=>u.owner==='demo-method'&&reviewTask.units[u.key]?.status==='pending')));
+                    // Split pending prose; both pieces require review.
+                    await p.evaluate(()=>{
+                        const dest=find('demo-method');checkpoint();
+                        dest.body=dest.body.replace('New first paragraph.','New first\n\nparagraph.');change(true)
+                    });
+                    assert(await p.evaluate(()=>reviewUnits(reviewBase,db).some(u=>u.owner==='demo-method'&&u.newParts?.some(x=>x.raw.includes('paragraph.'))&&reviewTask.units[u.key]?.status==='pending')));
                     assert.deepEqual(errors,[]);
                 }finally{await context.close()}
             }

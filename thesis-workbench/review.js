@@ -3,6 +3,7 @@
 let liveDiff=null,reviewTask=null,reviewBase=null,reviewVersion=0,reviewSelected=null,reviewBusy=false;
 let reviewWriteTimer=null,reviewWriteFlight=null,reviewWritePending=false,reviewProjectionTimer=null;
 const reviewIndexCache=new WeakMap();
+let reviewPrevious=null;
 const reviewStrip=raw=>String(raw||'').replace(/\[\[(?:embed|endembed):[^\]\n]+\]\]/g,'');
 const reviewKey=(...values)=>JSON.stringify(values);
 function reviewSignature(value){
@@ -116,12 +117,12 @@ function reviewUnits(oldDoc,newDoc,notes=false){
     }
     if(notes){
         const a=new Map((oldDoc.blocks||[]).map(n=>[n.id,n])),b=new Map((newDoc.blocks||[]).map(n=>[n.id,n]));
-        const movedNotes=historyMovedAnnotations([...a.values()],[...b.values()],oldNodes,newNodes);
+        const movedNotes=historyMovedAnnotations([...a.values()],[...b.values()],[...oldNodes,...a.values()],[...newNodes,...b.values()]);
         for(const id of new Set([...b.keys(),...a.keys()])){
             const x=a.get(id),y=b.get(id);
-            if(syncEqual(nodeContent(x),nodeContent(y))&&!movedNotes.has(id))continue;
+            if(syncEqual(reviewNoteValue(x),reviewNoteValue(y))&&!movedNotes.has(id))continue;
             const owner=reviewNoteOwner(newDoc,y)||reviewNoteOwner(oldDoc,x);
-            add({key:reviewKey('note',id),kind:'note',owner:owner||newNodes[0]?.id||oldNodes[0]?.id,old:x,now:y,noteId:id},
+            add({key:reviewKey('note',id),kind:'note',owner:owner||newNodes[0]?.id||oldNodes[0]?.id,old:x,now:y,noteId:id,moved:movedNotes.has(id)},
                 [x,y,movedNotes.has(id)])
         }
     }
@@ -135,6 +136,23 @@ function reviewUnits(oldDoc,newDoc,notes=false){
         (b.kind==='move'||b.kind==='section'?-2:b.kind==='title'?-1:b.visualIndex??Infinity))
 }
 function reviewTaskMatches(){return !!reviewTask&&reviewTask.entry.id===liveDiff?.entry.id}
+function reviewNoteValue(n){
+    if(!n)return null;
+    const {file,order,floatSize,...value}=n;
+    for(const field of ['objectBindings','freePlacements'])if(Array.isArray(value[field]))value[field]=value[field].map(({floatOffset,...binding})=>binding);
+    if(value.annotation){const {floatOffset,...annotation}=value.annotation;value.annotation=annotation}
+    return value
+}
+function reviewNotePosition(doc,n){
+    if(!n)return '不存在';
+    const placement=historyAnnotationPlacements([...(doc.thesis||[]),...(doc.blocks||[])]),anchor=placement.anchors.get(n.id)?.embed;
+    const owner=reviewNoteOwner(doc,n),name=doc.thesis.find(x=>x.id===owner)?.title||'批注';
+    if(anchor){const body=placement.texts.get(anchor.owner)||'';return name+' · '+body.slice(Math.max(0,anchor.offset-16),anchor.offset)+'│'+body.slice(anchor.offset,anchor.offset+16)}
+    const object=objectNoteBindings(n)[0];
+    if(object)return name+' · '+(object.targetId===owner?'章节':'对象 '+object.targetId);
+    if(freeNotePlacements(n).length)return name+' · 自由位置';
+    return '未放置'
+}
 function reviewPendingCount(){
     if(!reviewTask||!reviewBase||!db)return 0;
     return reviewUnits(reviewBase,db).filter(u=>reviewTask.units[u.key]?.status!=='accepted').length
@@ -153,22 +171,58 @@ function reviewOnlyUndo(redo){
     return !!s&&s.review?.taskId===reviewTask?.taskId&&!!reviewTask&&
         syncEqual({thesis:s.thesis,blocks:s.blocks,trash:s.trash},editableSnapshot())
 }
+// Follow pending content through local splits, joins, and cross-owner moves.
+function reviewPendingFragments(units,old){
+    const result=new Set();
+    if(reviewPrevious?.taskId!==reviewTask.taskId)return result;
+    const pending=reviewPrevious.units.filter(u=>old[u.key]?.status==='pending');
+    const byOwner=new Map();
+    for(const u of pending){
+        for(const part of u.kind==='objectMove'?[u.source,u.destination]:u.kind==='body'?[u]:[]){
+            if(!part.newParts.length)continue;
+            if(!byOwner.has(part.owner))byOwner.set(part.owner,[]);
+            byOwner.get(part.owner).push(part)
+        }
+    }
+    for(const [owner,items] of byOwner){
+        const before=reviewPrevious.bodies.get(owner),after=find(owner)?.body;
+        if(before==null||after==null||before===after)continue;
+        const pairs=historyPartPairs(reviewParts(before),reviewParts(after)),indices=new Set();
+        const touched=p=>p.a&&items.some(u=>u.newParts.some(x=>x.visualIndex===p.a.visualIndex));
+        for(let i=0;i<pairs.length;){
+            const p=pairs[i++];
+            if(p.a&&p.b&&p.a.raw===p.b.raw){if(touched(p))indices.add(p.b.visualIndex);continue}
+            const run=[p];
+            while(i<pairs.length&&(!pairs[i].a||!pairs[i].b||pairs[i].a.raw!==pairs[i].b.raw))run.push(pairs[i++]);
+            if(run.some(touched))for(const x of run)if(x.b)indices.add(x.b.visualIndex)
+        }
+        for(const u of units)if(u.kind==='body'&&u.owner===owner&&u.newParts.some(p=>indices.has(p.visualIndex)))result.add(u.key)
+    }
+    for(const u of units){
+        const parts=u.kind==='objectMove'?u.source.newParts:u.kind==='body'?u.newParts:[];
+        if(!parts.length)continue;
+        if(pending.some(p=>p.owner!==u.owner&&(p.kind==='objectMove'?p.source.newParts:p.kind==='body'?p.newParts:[]).some(x=>parts.some(y=>x.id?x.id===y.id:x.raw===y.raw))))result.add(u.key)
+    }
+    return result
+}
 function reviewReconcile(origin='remote'){
     if(!reviewTask||!reviewBase||!db)return;
     const old=reviewTask.units,units=reviewUnits(reviewBase,db),next={};
     // When identities become ambiguous after a split/join, keep the pending
     // state rather than accidentally accepting unseen text.
     const pending=Object.values(old).filter(x=>x.status==='pending');
+    const fragments=origin==='local'?reviewPendingFragments(units,old):new Set();
     for(const u of units){
         const previous=old[u.key];
         const ambiguous=pending.some(x=>x.owner===u.owner&&(
             u.kind==='body'&&x.kind==='body'&&Number.isInteger(x.anchorStart)&&
             u.anchorStart<=x.anchorEnd&&x.anchorStart<=u.anchorEnd||
             x.kind==='section'||u.kind==='section'));
-        const status=previous?(origin==='remote'&&previous.signature!==u.signature?'pending':previous.status):
+        const status=fragments.has(u.key)?'pending':previous?(origin==='remote'&&previous.signature!==u.signature?'pending':previous.status):
             origin==='local'&&!ambiguous?'accepted':'pending';
         next[u.key]={status,owner:u.owner,signature:u.signature,kind:u.kind,...(u.kind==='body'?{anchorStart:u.anchorStart,anchorEnd:u.anchorEnd}:{})}
     }
+    reviewPrevious={taskId:reviewTask.taskId,units,bodies:new Map(db.thesis.map(n=>[n.id,n.body]))};
     if(!syncEqual(old,next)){reviewTask.units=next;queueReviewWrite()}
 }
 function queueReviewWrite(){
@@ -515,7 +569,12 @@ function refreshReviewProjection(){
                 for(const n of u.nodes){ghost.append(el('h3','historyRemoved',n.title||'未命名'));for(const p of reviewParts(n.body)){const r=historyRenderedPart(p);r.classList.add('historyRemoved');ghost.append(r)}}
             }else if(u.kind==='note'){
                 ghost.append(el('div','small','批注差异'));
+                if(u.moved||!u.old||!u.now){
+                    const position=el('div','small');
+                    position.append(el('span','historyRemoved',reviewNotePosition(liveDiff.past,u.old)),document.createTextNode(' → '),el('span','historyAdded',reviewNotePosition(db,u.now)));ghost.append(position)
+                }
                 const content=el('div','historyPageDiff');historyDiffBody(u.old?.body||'',u.now?.body||'',content);ghost.append(content);
+                if(u.now&&find(u.noteId))ghost.append(btn('打开批注',e=>openAnnotationNote(find(u.noteId),e.currentTarget,e)));
                 if(!u.old||!u.now)ghost.classList.add(u.old?'historyRemoved':'historyAdded')
             }
             reviewMark(ghost,u)
