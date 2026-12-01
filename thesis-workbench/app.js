@@ -31,6 +31,22 @@ function figureRowWidths(widths){
 function figureRowWidthStyle(width){return 'calc((100% - var(--figure-row-gaps, 0px)) * '+width/100+')'}
 function figureRowGapStyle(row,count){row.style.setProperty('--figure-row-gaps',Math.max(0,count-1)*10+'px')}
 function subfigureLetter(i){let s='';for(i++;i>0;i=Math.floor((i-1)/26))s=String.fromCharCode(97+(i-1)%26)+s;return s}
+// Caption metadata travels with the image's stable ID through rows and clipboard.
+function subfigureCaption(title){
+    const match=title?.match(/(?:^|\s)wb-caption:([^\s"]*)/);
+    if(!match)return null;
+    try{return decodeURIComponent(match[1])}catch{return match[1]}
+}
+function subfigureCaptionMarkup(alt,url,title,id,caption){
+    const meta=(title||'').replace(/(?:^|\s)wb-caption:[^\s"]*/g,'').trim();
+    return figureImageMarkup(alt,url,[meta,caption===null?'':'wb-caption:'+encodeURIComponent(caption)].filter(Boolean).join(' '),id)
+}
+function subfigureCaptionLine(index,value){
+    const line=el('div','subfigureCaption');
+    line.append(el('span','subfigureCaptionNumber','('+subfigureLetter(index)+')'));
+    if(value)line.append(el('span','subfigureCaptionText',value));
+    return line
+}
 let db, view='thesis', panes=[{id:null,edit:false}], active=0, homeLayout=null, open=new Set(), targets=new Map(), numbers=new Map(), aliases=new Map(), search='', dragging=null, timer, saving=false, dirty=false, conflict=false, version=0, toastTimer, longTimer;
 let undoStack=[], redoStack=[];
 let trashSupported=false;
@@ -328,7 +344,7 @@ function reindex(){
                 if(o.kind==='figure'){
                     let i=0;for(const m of o.body.matchAll(figureImagePattern())){
                         const id=figureImageId(m[3],o.id,i),letter=subfigureLetter(i++);
-                        if(!targets.has(id))targets.set(id,{kind:'subfigure',id,parentId:o.id,owner:n.id,number:o.number?o.number+letter:letter,title:'子图 '+(o.number||'')+letter});
+                        if(!targets.has(id))targets.set(id,{kind:'subfigure',id,parentId:o.id,owner:n.id,number:o.number?o.number+letter:letter,title:subfigureCaption(m[3])||'子图 '+(o.number||'')+letter});
                     }
                 }
             }
@@ -622,14 +638,14 @@ let annotationEditBefore=null,annotationEditCheckpointed=false;
 const UNDO_TYPING_IDLE=1000;
 let typingUndoGroup=null,typingBefore=null,clipboardEdit=false;
 function endTypingUndo(){typingUndoGroup=null;typingBefore=null}
-function typingHost(target){return target?.closest?.('.richText,.editableTitle')}
+function typingHost(target){return target?.closest?.('.richText,.editableTitle,.subfigureCaptionInput')}
 document.addEventListener('beforeinput',e=>{
     const host=typingHost(e.target);typingBefore=null;
     if(!host||e.target.closest?.('math-field'))return;
     if(['historyUndo','historyRedo'].includes(e.inputType)&&e.cancelable&&canEditControl(host)){
         e.preventDefault();toolbarUndo(e.inputType==='historyRedo');return
     }
-    const selected=host.matches('input')?host.selectionStart!==host.selectionEnd:!getSelection()?.isCollapsed;
+    const selected=host.matches('input,textarea')?host.selectionStart!==host.selectionEnd:!getSelection()?.isCollapsed;
     typingBefore={host,type:e.inputType,selected};
 },true);
 function typingEdit(e,host){
@@ -886,7 +902,16 @@ function historyDiffDOM(a,b,host){
         if(a.matches('.figureImageRows')&&b.matches('.figureImageRows'))return historyDiffFigureRows(a,b,host);
         if(a.matches('.historicalFigureImage')&&b.matches('.historicalFigureImage')){
             if(a.dataset.subfigure===b.dataset.subfigure&&a.firstElementChild.isEqualNode(b.firstElementChild)){
-                host.append(b.cloneNode(true));return false
+                const copy=b.cloneNode(true),old=a.querySelector('.subfigureCaption'),now=b.querySelector('.subfigureCaption');
+                const before=old?.querySelector('.subfigureCaptionText')?.textContent||'',after=now?.querySelector('.subfigureCaptionText')?.textContent||'';
+                host.append(copy);
+                if(before===after&&!!old===!!now)return false;
+                const line=copy.querySelector('.subfigureCaption')||old.cloneNode(true);
+                if(!line.parentNode)copy.append(line);
+                line.querySelector('.subfigureCaptionText')?.remove();
+                if(!old||!now){line.classList.add(now?'historyAdded':'historyRemoved');if(before||after)line.append(el('span','subfigureCaptionText',after||before))}
+                else{const value=el('span','subfigureCaptionText');historyDiffText(before,after,value);line.append(value)}
+                return true
             }
             const slot=el('div','historicalFigureDiffSlot');slot.style.width=b.style.width;
             for(const [image,kind] of [[a,'historyRemoved'],[b,'historyAdded']]){
@@ -921,15 +946,17 @@ function historyRenderedPart(p){
         else if(p.kind==='figure'){
             const [caption,...rest]=p.body.split('\n'),rows=figureImageRows(rest.join('\n'));
             if(rows){
-                const images=el('div','figureImageRows');let index=0;
+                const images=el('div','figureImageRows'),count=rows.flat().length;let index=0;
                 for(const marks of rows){
                     const row=el('div','figureImageRow'+(!marks.length?' figureEmptyRow':''));
                     const widths=figureRowWidths(marks.map(mark=>figureWidth([...mark.matchAll(figureImagePattern())][0][3])));
                     figureRowGapStyle(row,marks.length);
                     for(const mark of marks){
                         const m=[...mark.matchAll(figureImagePattern())][0],wrap=el('div','historicalFigureImage'),img=el('img');
-                        wrap.dataset.subfigure=figureImageId(m[3],p.id,index++);wrap.style.width=figureRowWidthStyle(widths[row.children.length]);
-                        img.src=m[2];img.alt=m[1];wrap.append(img);row.append(wrap)
+                        wrap.dataset.subfigure=figureImageId(m[3],p.id,index);wrap.style.width=figureRowWidthStyle(widths[row.children.length]);
+                        img.src=m[2];img.alt=m[1];wrap.append(img);
+                        const value=subfigureCaption(m[3]);if(count>1||value!==null)wrap.append(subfigureCaptionLine(index,value));
+                        index++;row.append(wrap)
                     }
                     images.append(row)
                 }
@@ -1899,7 +1926,7 @@ let floatingToolsEnabled=(()=>{try{const stored=localStorage.getItem(FLOATING_TO
 let editingEnabled=!(matchMedia('(pointer:coarse)').matches||innerWidth<=760);
 const MODE_TOOL='切换查看/编辑模式';
 const MORE_TOOL='更多操作';
-const MORE_ACTIONS=new Set(['添加公式','添加独立公式','插入交叉引用','插入空行','删除空行']);
+const MORE_ACTIONS=new Set(['添加公式','添加独立公式','插入交叉引用','插入空行','删除空行','添加子图题','编辑子图题','仅显示子图编号','删除子图题']);
 const mobileMathQuery=matchMedia('(pointer:coarse), (max-width:760px)');
 let mobileMathKeyboardEnabled=false;
 function mathKeyboardPolicy(editable){return editable&&(!mobileMathQuery.matches||mobileMathKeyboardEnabled)?'auto':'manual'}
@@ -1939,7 +1966,7 @@ function setEditorControlMode(node){
         node.contentEditable=String(editingEnabled);
         node.setAttribute('aria-readonly',String(!editingEnabled));
         if(editingEnabled)node.removeAttribute('inputmode');else node.setAttribute('inputmode','none')
-    }else if(node.matches('.editableTitle')){
+    }else if(node.matches('.editableTitle,.subfigureCaptionInput')){
         node.readOnly=!editingEnabled;
         if(editingEnabled)node.removeAttribute('inputmode');else node.setAttribute('inputmode','none')
     }else if(node.matches('math-field')){
@@ -1957,7 +1984,7 @@ function setEditorControlMode(node){
 }
 function syncEditMode(){
     document.body.classList.toggle('viewMode',!editingEnabled);
-    for(const node of document.querySelectorAll('.richText,.editableTitle,math-field'))setEditorControlMode(node);
+    for(const node of document.querySelectorAll('.richText,.editableTitle,.subfigureCaptionInput,math-field'))setEditorControlMode(node);
     for(const doc of document.querySelectorAll('.visualDocument')){if(editingEnabled)doc._clearInlineObject?.();doc._syncRange?.()}
     $('newNode').disabled=!editingEnabled;
     for(const b of document.querySelectorAll('.annotationDelete,.createBlockButton'))b.disabled=!editingEnabled;
