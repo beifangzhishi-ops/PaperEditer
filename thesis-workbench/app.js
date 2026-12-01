@@ -968,7 +968,7 @@ function historyRenderedPart(p){
                 }
                 box.append(images);historyMarkdown(caption,box)
             }else historyMarkdown(p.body,box)
-        }else historyMarkdown(p.body,box);
+        }else if(p.kind!=='table'||!renderAcademicTable(p.body,box,historyMarkdown))historyMarkdown(p.body,box);
         host.append(box);
     }
     return host;
@@ -979,6 +979,7 @@ function viewportDiffGroup(part,index){
 // Presentation-only changes are not reviewable content. Keep original source
 // and offsets for rendering, copying, history, and rejection.
 function historyPartContent(p){
+    if(p.kind==='table')return tableContentSignature(p);
     if(p.kind!=='figure')return p.raw;
     const [caption,...rest]=p.body.split('\n'),rows=figureImageRows(rest.join('\n'));
     if(!rows)return p.raw;
@@ -1070,6 +1071,7 @@ function historyDiffBody(old,now,host,previous=null,moved=new Set()){
         changed=group._historyChanged||changed;
         if(!a||!b){const node=render(a||b,a?'old':'new');node.classList.add(a?'historyRemoved':'historyAdded');group.append(node);return}
         if(a.raw===b.raw&&!movedHere){group.append(historyRenderedPart(b));return}
+        if(historyAcademicTableDiff(a,b,group))return;
         const x=render(a,'old'),y=render(b,'new');
         if(a.kind===b.kind&&a.kind!=='equation'){historyDiffDOM(x,y,group);if(b.kind==='text')group._viewportBaselineNode=y}
         else{ x.classList.add('historyRemoved');y.classList.add('historyAdded');group.append(x,y)}
@@ -2947,7 +2949,7 @@ function renderBody(n,host,trail=[n.id]){
         if(resolve(id)){h.append(btn('⋯',e=>menuAt(e,[...refMenu(t),['复制对象源码',()=>copy(raw)]])));context(box,()=>refMenu(t),()=>resolve(t.id))}
         box.append(h);
         if(kind==='equation'){const b=el('div','mathscroll');math(b,body.trim(),true);box.append(b)}
-        else {const lines=body.split('\n');const cap=lines.shift();const b=el('div');markdown(lines.join('\n'),b,trail);const c=el('div','caption');markdown(cap,c,trail);if(kind==='table')box.append(c,b);else box.append(b,c)}
+        else if(kind!=='table'||!renderAcademicTable(body,box,(raw,host)=>markdown(raw,host,trail))){const lines=body.split('\n');const cap=lines.shift();const b=el('div');markdown(lines.join('\n'),b,trail);const c=el('div','caption');markdown(cap,c,trail);if(kind==='table')box.append(c,b);else box.append(b,c)}
         host.append(box)
     }
     markdown(n.body.slice(pos),host,trail);

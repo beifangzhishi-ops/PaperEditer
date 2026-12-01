@@ -28,7 +28,7 @@ jobs:
       - run: npm ci
       - run: python -m unittest test_server
       - run: python -m unittest test_exports test_bundles
-      - run: python -m unittest test_document
+      - run: python -m unittest test_document test_tables
       - run: python -m unittest test_cli
       - run: python -m unittest test_local_runtime
       - name: Browser regression tests
@@ -61,6 +61,8 @@ jobs:
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --inline-diff-anchor-only
       - name: Live diff additions while typing
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --live-diff-additions-only
+      - name: Academic table interaction
+        run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --academic-table-only
       - name: History annotation regression tests
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --history-annotation-only
       - name: Moved annotation history regression tests

@@ -716,7 +716,7 @@ function clearReviewProjection(){
 }
 function clearReviewAdditions(){
     for(const root of [paneBox,dialog]){
-        for(const card of root.querySelectorAll('.visualCard'))delete card._reviewPaint;
+        for(const card of root.querySelectorAll('.visualCard')){delete card._reviewPaint;delete card._reviewTablePaint}
         for(const e of root.querySelectorAll('.reviewGreen,.reviewTitleAdded'))e.classList.remove('reviewGreen','reviewTitleAdded');
     }
     CSS.highlights?.delete('paper-review-added')
@@ -724,6 +724,7 @@ function clearReviewAdditions(){
 function reviewPairDOM(a,b){
     const host=el('div','reviewPair');
     if(!a||!b){const node=historyRenderedPart(a||b);node.classList.add(a?'historyRemoved':'historyAdded');host.append(node)}
+    else if(historyAcademicTableDiff(a,b,host)){}
     else if(a.kind===b.kind&&a.kind!=='equation')historyDiffDOM(historyRenderedPart(a),historyRenderedPart(b),host);
     else for(const [p,cls] of [[a,'historyRemoved'],[b,'historyAdded']]){const node=historyRenderedPart(p);node.classList.add(cls);host.append(node)}
     return host
@@ -763,6 +764,11 @@ function projectReviewBody(doc,cards,u,unit,additionsOnly){
     for(const p of u.pairs){
         const card=p.b?cards.get(p.b.visualIndex):cards.get(u.visualIndex);
         if(additionsOnly&&(!p.b||!card))continue;
+        if(card&&tableSameStructure(p.a,p.b)){
+            const fields=tableChangedFields(p.a,p.b);card._reviewTablePaint=fields.map(field=>({...field,unit}));
+            for(const field of fields){const dest=field.key==='caption'?card.querySelector('.tableCaption'):field.key==='note'?card.querySelector('.academicTableNote'):[...card.querySelectorAll('[data-cell]')].find(c=>c.dataset.cell===field.key);if(dest&&!additionsOnly)reviewMark(dest,unit)}
+            continue
+        }
         const group=reviewPairDOM(p.a,p.b);
         if(p.a&&!additionsOnly&&reviewShowsDeletions(doc)){
             const fragments=reviewOldFragments(group,p.a,!!(p.b?.kind==='text'&&card?.querySelector('.richText')));
@@ -990,6 +996,11 @@ function paintReviewAdditions(inlineDeletions=true){
     if(!liveDiff||editorComposing)return;
     const ranges=[];
     for(const card of [...paneBox.querySelectorAll('.visualCard'),...(dialog.open?dialog.querySelectorAll('.visualCard'):[])]){
+        for(const field of card._reviewTablePaint||[]){
+            const area=field.key==='caption'?card.querySelector('.tableCaption'):field.key==='note'?card.querySelector('.academicTableNote'):[...card.querySelectorAll('[data-cell]')].find(c=>c.dataset.cell===field.key)?.querySelector('.richText');if(!area)continue;
+            const diff=el('div');tableFieldDiff(field,diff);const source=historyLiveRuns(diff,true),target=historyLiveRuns(area,true);
+            projectRuns(card,source,target,source.removed.map(x=>({...x,unit:field.unit})))
+        }
         if(!card._reviewPaint?.length)continue;
         const area=card.querySelector('.richText');if(!area)continue;
         for(const n of area.querySelectorAll('.reviewGreen'))n.classList.remove('reviewGreen');
@@ -1003,8 +1014,11 @@ function paintReviewAdditions(inlineDeletions=true){
             source.text+=layout.text;source.runs.push(...layout.runs.map(r=>({...r,start:r.start+offset,end:r.end+offset,added:!!hit&&r.added})));
             if(hit)for(const deletion of layout.removed)if(reviewInlineDeletion(deletion.node))removed.push({...deletion,offset:offset+deletion.offset,unit:hit.unit})
         }
+        projectRuns(card,source,target,removed)
+    }
+    function projectRuns(card,source,target,removed){
         const changes=window.Diff?.diffArrays(historyLiveTokens(source),historyLiveTokens(target),{timeout:60});
-        if(!changes){if(inlineDeletions&&reviewShowsDeletions(card))reviewPaintDeletions(card,target,removed,null);continue}
+        if(!changes){if(inlineDeletions&&reviewShowsDeletions(card))reviewPaintDeletions(card,target,removed,null);return}
         let a=0,b=0;
         for(const c of changes){
             const len=c.value.length;

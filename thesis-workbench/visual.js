@@ -916,6 +916,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     }
     root.addEventListener('pointerdown',e=>{
         if(e.target.closest('.rangeHandle'))return;
+        if(canEditControl(root)&&e.target.closest('.academicTableFrame,.academicTableTools,.newTablePicker')){clearMixed();clearObject();selectedPart=e.target.closest('.visualCard')?._part||selectedPart;return}
         suppressDragClick=false;
         const touchProse=proseTouchTarget(e.target);
         if(e.pointerType==='touch'&&e.isPrimary&&e.button===0&&!isActionSurface(e.target)&&!e.target.closest('.resizeHandle,.noteResizeHandle')){
@@ -1145,6 +1146,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     root.addEventListener('keydown',e=>{
         if(e.isComposing||e.keyCode===229)return;
         if(!editorEventContext(e))return;
+        if(canEditControl(root)&&e.target.closest('.academicTableFrame'))return;
         if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==='a'){
             // Preserve local selection inside a formula or a native control.
             if(e.composedPath().some(n=>n.matches?.('math-field,input,textarea,select')))return;
@@ -1513,8 +1515,18 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
             if(atom.isConnected){area.focus({preventScroll:true});s.removeAllRanges();s.addRange(inlineMathEdge(atom,true));remember()}
         })
     }
-    function insertMenu(){return internal?[]:[
-        ['插入交叉引用',()=>visualPick(s=>{const m=[...s.matchAll(refPattern())][0];if(m)insertInline(visualRef(m[1],m[2]))})]
+    function chooseTable(after=selectedPart){
+        if(!canEditControl(root))return;
+        const host=el('div','newTablePicker'),title=el('p','small','选择表格行列数'),grid=el('div','newTableGrid');host.append(title,grid);
+        const options=[];
+        for(let r=1;r<=8;r++)for(let c=1;c<=8;c++){
+            const b=btn('',()=>{const id='table-'+uid(),body=tableSource('表题',newTableData(r,c));host.remove();add({kind:'table',id,flags:'',body,raw:':::table '+id+'\n'+body+'\n:::'},after)});b.setAttribute('aria-label',r+' 行 '+c+' 列');b.addEventListener('pointerenter',()=>{title.textContent=r+' 行 × '+c+' 列';options.forEach(o=>o.b.classList.toggle('active',o.r<=r&&o.c<=c))});grid.append(b);options.push({b,r,c});
+        }
+        host.append(btn('取消',()=>host.remove()));root.querySelector('.newTablePicker')?.remove();const parent=cards().find(c=>c._part===after)?.querySelector('.visualCardContent')||root;parent.append(host);host.scrollIntoView({block:'nearest'});
+    }
+    function insertMenu(){return [
+        ['插入表格',()=>chooseTable(selectedPart)],
+        ...(!internal?[['插入交叉引用',()=>visualPick(s=>{const m=[...s.matchAll(refPattern())][0];if(m)insertInline(visualRef(m[1],m[2]))})]]:[])
     ]}
     root._contentInsertMenu=e=>{
         const cards=[...body.children],clicked=e.target.closest('.visualCard'),area=e.target.closest('.richText');
@@ -1528,7 +1540,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
             ['添加公式',()=>addFormula(area,position,anchor)],
             ...(area?[['添加独立公式',()=>addFormula(null,null,anchor,true)]]:[])
         ];
-        return [...(card?._subfigureCaptionMenu?.(e)||[]),...formulas,...(card?._figureEmptyRowMenu?.(e)||[]),...insertMenu().map(([name,action])=>[name,()=>{
+        return [...(card?._tableMenu?.(e)||[]),...(card?._subfigureCaptionMenu?.(e)||[]),...formulas,...(card?._figureEmptyRowMenu?.(e)||[]),...insertMenu().map(([name,action])=>[name,()=>{
             clearMixed();
             selectedPart=anchor;focused=area&&root.contains(area)?area:null;selection=focused?caret:null;
             action()
@@ -1827,6 +1839,8 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
                 bindRich(cap,p);content.append(imgs,cap);
                 extra=[['添加图片',()=>chooseImages(p)]];
                 displayImages()
+            }else if(p.kind==='table'&&tableData(p.body)){
+                extra=editAcademicTable(p,content,card,root,internal,bindRich,objectRaw);
             }else if(p.kind==='table'){
                 const lines=p.body.split('\n'),caption=lines.shift()||'',rest=lines.join('\n').trim();
                 const cap=visualRich(caption,edit=>commitTable(edit),true,internal);const wrap=el('div','tablescroll');const table=el('table','visualTable');wrap.append(table);
@@ -1927,7 +1941,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     root.addEventListener('copy',e=>objectClipboard(e,false));
     root.addEventListener('cut',e=>objectClipboard(e,true));
     root.addEventListener('paste',e=>{if(e.defaultPrevented||!editorEventContext(e)||e.target.closest('math-field,.subfigureCaptionInput'))return;if(pasteImage(e,selectedPart))return;if(!e.target.closest('[contenteditable=true],input,textarea')){const tex=formulaClipboardLatex(e.clipboardData);if(tex){e.preventDefault();pasteFormula(null,tex,selectedPart,e.clipboardData?.getData('text/plain')||'');return}const text=e.clipboardData?.getData('text/plain');if(text){e.preventDefault();if(!pasteSubfigure(text,selectedPart))insertPaste(text,selectedPart)}}});
-    root.addEventListener('click',e=>{if(!e.target.closest('.richText,math-field,input,textarea,button,summary,a,img,.resizeHandle,.visualRef')){selectedPart=e.target.closest('.visualCard')?._part||selectedPart;root.focus({preventScroll:true})}});
+    root.addEventListener('click',e=>{if(!e.target.closest('.richText,math-field,input,textarea,button,summary,a,img,.resizeHandle,.visualRef,.academicTableFrame')){selectedPart=e.target.closest('.visualCard')?._part||selectedPart;root.focus({preventScroll:true})}});
     root.tabIndex=0;draw();
     return {root,getValue:value};
 }

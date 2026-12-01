@@ -2,7 +2,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, unquote, parse_qs
 import json, hashlib, mimetypes, uuid, os, threading, re, datetime, base64, traceback, contextlib
-from workspace import Package
+from workspace import Package, OBJECT
 from document import Document, content, object_value, create_document, EXAMPLE_IMAGE, REF, validate_annotation_locations, path_status, path_key, registered_history_paths
 from merge import merge_content, strip_annotation_titles
 from local_runtime import user_dir, service_settings, validate_port_settings, bind_server, write_json, runtime_path, ensure_git, check_profile, FROZEN
@@ -10,6 +10,7 @@ import secrets, hmac
 from document import file_lock
 import export_jobs
 import bundles
+import tables
 import time
 ROOT=Path(__file__).resolve().parent
 DEFAULT_WORKSPACE_DIR=user_dir()/'workspaces'
@@ -275,6 +276,10 @@ def check(nodes,space):
         ids.add(n['id'])
         if space=='thesis' and (not isinstance(n.get('title'),str) or len(n['title'])>500):raise ValueError('Invalid title')
         if not isinstance(n.get('body'),str) or len(n['body'])>3000000:raise ValueError('Invalid body')
+        for match in OBJECT.finditer(n['body']):
+            if match[1]=='table':
+                try:tables.parse(match[4])
+                except (KeyError,TypeError,ValueError,OverflowError) as exc:raise ValueError('Invalid structured table: '+match[2]) from exc
         p=path(n,space)
         if p in files:raise ValueError('Duplicate path')
         files.add(p)
@@ -500,7 +505,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.image_response(data,name)
             if p.startswith('/vendor/'):return self.file(ROOT/'node_modules'/p[len('/vendor/'):],ROOT/'node_modules')
             if p=='/workbench.js':
-                return self.respond(200,('\n;\n'.join(read(ROOT/name) for name in ('app.js','visual.js','review.js'))).encode('utf-8'),'text/javascript; charset=utf-8')
+                return self.respond(200,('\n;\n'.join(read(ROOT/name) for name in ('app.js','visual.js','table.js','review.js'))).encode('utf-8'),'text/javascript; charset=utf-8')
             if p=='/manifest.webmanifest':return self.respond(200,(ROOT/'manifest.webmanifest').read_bytes(),'application/manifest+json')
             if p in ['/','/index.html','/app.js','/visual.js','/style.css','/visual.css','/app-icon-192.png','/app-icon-512.png']:return self.file(ROOT/('index.html' if p=='/' else p[1:]),ROOT)
             return self.respond(404,{'error':'Not found'})

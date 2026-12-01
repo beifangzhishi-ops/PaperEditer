@@ -143,7 +143,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             shared.state={...shared.versions[req.id],revision:'restore-'+shared.restoreCalls};return r.fulfill({json:{revision:shared.state.revision}});
         }
         if(name==='/assets/demo.png')return r.fulfill({body:Buffer.from(data.image,'base64'),contentType:'image/png'});
-        if(name==='/workbench.js')return r.fulfill({body:['app.js','visual.js','review.js'].map(n=>fs.readFileSync(path.join(__dirname,n),'utf8')).join('\n;\n'),contentType:'text/javascript'});
+        if(name==='/workbench.js')return r.fulfill({body:['app.js','visual.js','table.js','review.js'].map(n=>fs.readFileSync(path.join(__dirname,n),'utf8')).join('\n;\n'),contentType:'text/javascript'});
         const file=name==='/'?'index.html':name.startsWith('/vendor/')?'node_modules/'+name.slice(8):name.slice(1);
         const resolved=path.resolve(__dirname,file);
         if(!resolved.startsWith(__dirname+path.sep)||!fs.existsSync(resolved))return r.fulfill({status:404});
@@ -1054,6 +1054,27 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--academic-table-only')){
+            const {p,context,errors}=await fixture(browser,false);
+            try{
+                await p.evaluate(()=>{const m=newTableData(3,3);m.cells.forEach((c,i)=>c.text='V'+i);find('demo-start').body=':::table academic-test\n'+tableSource('Caption',m)+'\n:::\n';reindex();select('demo-start')});
+                const card=p.locator('.part-table[data-object="academic-test"]'),frame=card.locator('.academicTableFrame'),cells=frame.locator('[data-cell]');
+                const model=()=>p.evaluate(()=>tableData(visualParts(find('demo-start').body).find(p=>p.id==='academic-test').body));
+                await cells.first().click();await cells.nth(1).click({modifiers:['Shift']});assert.equal(await frame.locator('.tableCellSelected').count(),2);
+                await card.getByRole('button',{name:'合并',exact:true}).click();assert.equal(await cells.count(),8);let m=await model();assert.equal(m.cells[0].cs,2);assert.equal(m.cells[0].text,'V0\n\nV1');
+                await card.getByRole('button',{name:'拆分',exact:true}).click();assert.equal(await cells.count(),9);m=await model();assert.equal(m.cells[0].text,'V0\n\nV1');
+                const sig=await p.evaluate(()=>tableContentSignature(visualParts(find('demo-start').body)[0]));
+                await card.getByLabel('表格样式',{exact:true}).selectOption('grid');assert.equal((await model()).style,'grid');assert.equal(await p.evaluate(()=>tableContentSignature(visualParts(find('demo-start').body)[0])),sig);
+                await cells.nth(3).dblclick();await p.keyboard.press('End');await p.keyboard.type('z');assert((await model()).cells.some(c=>c.text==='V3z'));
+                await p.keyboard.press('Tab');assert.equal(await p.evaluate(()=>document.activeElement.closest('[data-cell]')?.dataset.cell),(await model()).cells.find(c=>c.r===1&&c.c===1).id);
+                await p.keyboard.press('Escape');await cells.nth(4).click();await frame.evaluate(f=>{const d=new DataTransfer();d.setData('text/plain','X\tY\nZ\tW');f.dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true}))});m=await model();assert.equal(m.cells.find(c=>c.r===1&&c.c===1).text,'X',JSON.stringify({cells:m.cells.map(c=>[c.r,c.c,c.text]),errors}));assert.equal(m.cells.find(c=>c.r===2&&c.c===2).text,'W');
+                const diff=await p.evaluate(()=>{const a=newTableData(2,2);a.cells[0].text='Old value';a.cells[1].text='Unchanged';const b=structuredClone(a);b.cells[0].text='New value';b.width=75;const raw=m=>':::table diff-tab\n'+tableSource('Title',m)+'\n:::';const host=el('div');historyDiffBody(raw(a),raw(b),host);const cell=host.querySelector('[data-cell="'+a.cells[0].id+'"]');return {tables:host.querySelectorAll('table').length,red:cell.querySelectorAll('.historyRemoved').length,green:cell.querySelectorAll('.historyAdded').length,unrelated:host.querySelector('[data-cell="'+a.cells[1].id+'"]').querySelectorAll('.historyRemoved,.historyAdded').length}});assert.equal(diff.tables,1);assert(diff.red&&diff.green);assert.equal(diff.unrelated,0);
+                await card.getByRole('button',{name:'行列操作',exact:true}).click();await menu(p,'在下方插入行').click();assert.equal((await model()).rows.length,4);
+                await contextAt(p,card.locator('.partLabel'));await menu(p,'插入表格').click();await p.getByRole('button',{name:'2 行 3 列',exact:true}).click();assert.equal(await p.locator('.part-table .academicTable').count(),2);
+                await p.evaluate(()=>toggleEditMode());assert.equal(await card.locator('.academicTableTools').isVisible(),false);
+                assert.deepEqual(errors,[]);console.log('PASS: academic table selection, merge/split, styles, native cell editing, Tab, grid paste and read mode');
+            }finally{await context.close()}return;
+        }
         if(process.argv.includes('--literal-slashes-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
