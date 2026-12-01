@@ -1152,7 +1152,8 @@ async function run(){
                     await p.evaluate(()=>$('dual').click());
                     assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['diff','normal']);
                     assert.equal(await pane(1).locator('.reviewGhost').count(),0);
-                    await mode(1,'review').click();
+                    assert.equal(await p.locator('[data-review-mode="review"]').count(),0);
+                    await p.evaluate(()=>setReviewMode('review',1));
                     assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['diff','review']);
                     await p.evaluate(()=>select('demo-start',1));
                     await action(1,'next').click();assert.equal(await chosen(),'New alpha.');
@@ -1162,7 +1163,7 @@ async function run(){
                     await mode(1,'normal').click();
                     assert.equal(await pane(1).locator('.reviewGhost').count(),0);
                     assert(await pane(0).locator('.reviewGhost').count()>0);
-                    await p.evaluate(()=>activateReviewPane(0));await mode(0,'review').click();
+                    await p.evaluate(()=>setReviewMode('review',0));
                     assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['review','normal']);
                     await p.evaluate(()=>activateReviewPane(1));await mode(1,'diff').click();
                     assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['review','diff']);
@@ -1480,7 +1481,10 @@ async function run(){
                 try{
                     await p.evaluate(async e=>{select('demo-start',0);openLiveDiff(e,await historySnapshot(currentWorkspace.id,e.id))},entry);
                     assert(await p.evaluate(()=>liveDiff.mode==='diff'&&!reviewTask&&panes.length===1));
-                    await p.locator('[data-review-mode="review"]').click();
+                    assert.equal(await p.locator('[data-review-mode="review"]').count(),0);
+                    await p.evaluate(async e=>openLiveDiff(e,await historySnapshot(currentWorkspace.id,e.id),true),entry);
+                    assert(await p.evaluate(()=>liveDiff.mode==='diff'&&!reviewTask));
+                    await p.evaluate(()=>setReviewMode('review'));
                     assert.equal(await p.evaluate(()=>reviewPendingCount()),2);
                     await p.locator('[data-review-action="next"]').click();
                     assert(await p.evaluate(()=>!!reviewSelected));

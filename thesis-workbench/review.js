@@ -371,7 +371,6 @@ function openLiveDiff(entry,past,imported=false){
         reviewCaretTargets.delete(p)
     }
     if(dialog.open)dialog.close();$('menu').hidden=true;mobileClose();readingInteracted=true;
-    if(imported)startReview();
     renderNav();renderPanes();rememberPosition();return true
 }
 function exitLiveDiff(){
@@ -423,7 +422,7 @@ function reviewControls(pane){
     const controls=el('div','reviewControls');
     const modes=el('div','reviewModes');
     const paneIndex=()=>[...paneBox.children].indexOf(pane);
-    for(const [mode,label] of [['normal','正常'],['review','审阅'],['diff','Diff'],['additions','增量']]){
+    for(const [mode,label] of [['normal','正常'],['diff','Diff'],['additions','增量']]){
         const button=btn(label,()=>setReviewMode(mode,paneIndex()));button.dataset.reviewMode=mode;modes.append(button)
     }
     controls.append(modes);
