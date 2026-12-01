@@ -209,7 +209,7 @@ function positionSnapshot(){
 function savedPane(p){
     const state=panePosition(p);
     const h=p.history;
-    if(h)state.history={entry:{id:h.entry.id,time:h.entry.time,message:h.entry.message,tag:h.entry.tag},comparison:h.comparison?{entry:h.comparison.entry?{id:h.comparison.entry.id}:null}:null,previous:h.previous?savedPane(h.previous):null,reading:h.reading||null};
+    if(h)state.history={entry:{id:h.entry.id,time:h.entry.time,message:h.entry.message,tag:h.entry.tag},comparison:h.comparison?{entry:h.comparison.entry?{id:h.comparison.entry.id}:null}:null,previous:h.previous?savedPane(h.previous):null,reading:h.reading||null,mode:h.mode||'diff'};
     return state;
 }
 function livePane(p){
@@ -219,7 +219,7 @@ async function restoreSavedHistory(p,saved){
     if(!saved?.entry?.id||!currentWorkspace?.history)return false;
     const workspace=currentWorkspace.id;
     const [past,base]=await Promise.all([historySnapshot(workspace,saved.entry.id),saved.comparison?.entry?.id?historySnapshot(workspace,saved.comparison.entry.id):null]);
-    p.history={entry:saved.entry,past,comparison:saved.comparison?{entry:saved.comparison.entry,doc:base||{thesis:[],blocks:[]}}:null,previous:saved.previous?livePane(saved.previous):null,reading:saved.reading||null};
+    p.history={entry:saved.entry,past,comparison:saved.comparison?{entry:saved.comparison.entry,doc:base||{thesis:[],blocks:[]}}:null,previous:saved.previous?livePane(saved.previous):null,reading:saved.reading||null,mode:saved.mode==='additions'?'additions':'diff'};
     return true;
 }
 async function restoreLayout(saved){
@@ -264,7 +264,7 @@ function capturePane(pane){
         if(pane._historyReadingKey!==historyRenderKey(h))return;
         const top=pane.getBoundingClientRect().top;
         const parts=[...pane.querySelectorAll('.viewportDiffPart')];
-        const part=parts.find(c=>c.getBoundingClientRect().bottom>top+8);
+        const part=parts.find(c=>c.getClientRects().length&&c.getBoundingClientRect().bottom>top+8);
         let anchor=null;
         if(part&&pane.scrollTop>0){
             const section=part.closest('.historyDiffSection'),rect=part.getBoundingClientRect();
@@ -819,7 +819,8 @@ function openHistoricalVersion(entry,past,comparison=null){
     pageLocked=false;
     readingInteracted=true;
     const previous=panes[1]?.history?panes[1].history.previous:panes[1]||null;
-    panes[1]={id:previous?.id||panes[0]?.id||null,edit:false,history:{entry,past,previous,comparison}};
+    const mode=panes[1]?.history?.mode||(reviewPaneMode(active)==='additions'?'additions':'diff');
+    panes[1]={id:previous?.id||panes[0]?.id||null,edit:false,history:{entry,past,previous,comparison,mode}};
     if(dialog.open)dialog.close();$('menu').hidden=true;mobileClose();active=1;renderNav();renderPanes(true);
 }
 function historyPageNodes(doc,id){
@@ -1065,7 +1066,7 @@ function historyDiffBody(old,now,host,previous=null,moved=new Set()){
         const key=JSON.stringify([a?.raw??null,b?.raw??null,oldPlacements,newPlacements]),index=b?indexes.get(b):-1;
         let group=reusable.get(key)?.shift();
         if(group){group._viewportPart=b||a;group._viewportIndex=index;host.append(group);changed=group._historyChanged||changed;return}
-        group=viewportDiffGroup(b||a,index);group._historyPair=key;group._historyChanged=!a||!b||a.raw!==b.raw||!!movedHere;group.dataset.historyBefore=a?.raw||'';group.dataset.historyAfter=b?.raw||'';host.append(group);
+        group=viewportDiffGroup(b||a,index);group.classList.toggle('historyDeletedPart',!b);group._historyPair=key;group._historyChanged=!a||!b||a.raw!==b.raw||!!movedHere;group.dataset.historyBefore=a?.raw||'';group.dataset.historyAfter=b?.raw||'';host.append(group);
         changed=group._historyChanged||changed;
         if(!a||!b){const node=render(a||b,a?'old':'new');node.classList.add(a?'historyRemoved':'historyAdded');group.append(node);return}
         if(a.raw===b.raw&&!movedHere){group.append(historyRenderedPart(b));return}
@@ -1157,6 +1158,7 @@ function detachHistoryRender(){
     page?.querySelector(':scope > .historyPageDiff')?.remove();
 }
 function renderHistoryDiff(host,h){
+    host.classList.toggle('historyAdditionsOnly',h.mode==='additions');
     if(h.comparison&&host._diffSignature!==undefined)return;
     const id=h.pageId||panes[0]?.id,oldDoc=h.comparison?h.comparison.doc:h.past,newDoc=h.comparison?h.past:db;
     const oldNodes=historyPageNodes(oldDoc,id),newNodes=historyPageNodes(newDoc,id);
@@ -1192,7 +1194,7 @@ function renderHistoryDiff(host,h){
         }
     }
     sections(oldNodes,newNodes);
-    if(oldNotes.length||newNotes.length){host.append(el('h3','historyDiffHeading','本页批注'));sections(oldNotes,newNotes,true)}
+    if(oldNotes.length||newNotes.length){host.append(el('h3','historyDiffHeading historyNotesHeading','本页批注'));sections(oldNotes,newNotes,true)}
     const pageSections=[...host.querySelectorAll(':scope > .historyDiffSection')].filter(s=>!s._viewportNote);
     const sideOf=e=>e.dataset.historySide||(e.closest('.historyRemoved')?'old':e.closest('.historyAdded')?'new':'both');
     const onSide=(items,side)=>items.find(e=>sideOf(e)===side)||items.find(e=>sideOf(e)==='both');
@@ -1237,6 +1239,7 @@ function renderHistoryDiff(host,h){
         marker.setAttribute('aria-label',marker.title);marker.setAttribute('role','button');marker.tabIndex=0;
         const open=()=>{
             const d=showDialog('批注差异',{floating:true,anchorRect:()=>marker.isConnected?marker.getBoundingClientRect():null}),preview=el('div','historyPreview historyPageDiff historyNotePreview');
+            preview.classList.toggle('historyAdditionsOnly',h.mode==='additions');
             const copy=section.cloneNode(true);
             copy.querySelector('.historyAnnotationJump')?.remove();
             for(const nested of copy.querySelectorAll('.historicalAnnotation')){nested.removeAttribute('role');nested.removeAttribute('tabindex');nested.title='批注';nested.setAttribute('aria-label','批注')}
@@ -1523,6 +1526,7 @@ function updateViewportLines(){
             const probes=[];
             for(const group of page.querySelectorAll('.viewportDiffPart')){
                 const part=group._viewportPart,index=group._viewportIndex;
+                if(history?.mode==='additions'&&!group.getClientRects().length)continue;
                 if(index<0||part.kind!=='text')continue;
                 // Current-page prose uses the live layout; folded sections
                 // have no current-page coordinates to measure or project.
@@ -1548,6 +1552,7 @@ function updateViewportLines(){
             for(const section of page.querySelectorAll('.historyDiffSection')){
                 const owner=section._viewportOwner,fromLive=compareLive&&!section._viewportNote,source=fromLive?live.get(owner):null;
                 for(const group of section.querySelectorAll(':scope > .viewportDiffPart')){
+                    if(history?.mode==='additions'&&!group.getClientRects().length)continue;
                     const index=group._viewportIndex,part=group._viewportPart;
                     if(index<0){label(page,section,owner,index,viewportObjectY(group),'–');continue}
                     const current=[...group.children].find(n=>!n.classList.contains('historyRemoved'))||group;

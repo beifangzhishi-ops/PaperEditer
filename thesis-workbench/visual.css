@@ -164,6 +164,7 @@
 .historyDiffSection{border-top:1px solid var(--pe-border,#e0e5ea);margin:12px 0;padding:8px 0}
 .historyDiffSection h3{font-size:17px;margin:0 0 8px}
 .historyPageDiff .historyAdded,.historyPageDiff .historyRemoved{border-radius:2px}
+.historyAdditionsOnly .historyRemoved,.historyAdditionsOnly .historyDeletedPart,.historyAdditionsOnly .historyNotesHeading:not(:has(~ .historyDiffSection:not(.historyRemoved))){display:none!important}
 .historyPageDiff .historyRenderedPart.historyRemoved,.historyPageDiff .historyRenderedPart.historyAdded,.historyPageDiff .historyDiffSection.historyAdded,.historyPageDiff .historyDiffSection.historyRemoved{padding:4px 8px;border-left:3px solid currentColor}
 .historyPageDiff .historicalMarkdown{overflow-x:auto}
 .historyPageDiff .historicalMath{overflow-x:auto}
