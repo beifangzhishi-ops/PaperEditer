@@ -696,7 +696,7 @@ function refreshObjectLabels(){
     }
     for(const wrap of document.querySelectorAll('[data-subfigure]')){const t=resolve(wrap.dataset.subfigure);if(t)wrap.title='子图 '+t.number}
 }
-function change(structural=false){dirty=true;version++;reindex();reviewDocumentChanged('local');syncStatus();persistDraft();clearTimeout(timer);timer=setTimeout(save,850);if(structural){renderNav();renderPanes()}else{refreshObjectLabels();refreshObjectAnnotations();refreshFreeNotes();refreshAnnotationLists();refreshHistoryDiff()}scheduleToolbarUpdate()}
+function change(structural=false){dirty=true;version++;reindex();reviewDocumentChanged('local');syncStatus();persistDraft();clearTimeout(timer);timer=setTimeout(save,850);if(structural){renderNav();renderPanes()}else{if(view==='thesis'&&search.trim())renderNav();refreshObjectLabels();refreshObjectAnnotations();refreshFreeNotes();refreshAnnotationLists();refreshHistoryDiff()}scheduleToolbarUpdate()}
 async function save(){
     if(!dirty||saving||conflict||workspaceChanged||syncLoading||syncBusy)return;
     if(syncNeeded){await syncNow();return}
@@ -2509,6 +2509,10 @@ function focusAnnotationNav(id){
 function openAnnotationFromList(id,keepAnnotationNav=false){
     select(id,null,null,keepAnnotationNav);focusAnnotationNav(id)
 }
+function numberedSearchLabel(t){
+    const kind={figure:'\u56fe',subfigure:'\u5b50\u56fe',table:'\u8868',equation:'\u516c\u5f0f'}[t.kind];
+    return kind&&t.number?kind+' '+t.number:'';
+}
 function renderNav(){
     if(!db)return;
     const focusedAnnotation=document.activeElement?.matches('.annotationNavRow')?document.activeElement.dataset.nodeId:null;
@@ -2545,14 +2549,14 @@ function renderNav(){
     $('newNode').title=view==='blocks'?'新建批注':'新建章节';
     const list=db[view];
     const query=search.trim().toLowerCase();
-    function add(n,depth,hit=false){
+    function add(n,depth,hit=false,source=n.body){
         const row=el('div','navrow treeNavRow'+(panes[active].id===n.id?' selected':''));
         row.style.paddingLeft=Math.min(depth,8)*12+'px';row.dataset.nodeId=n.id;row.draggable=true;
         const kids=children(view,n.id);
         const toggle=btn(kids.length?(open.has(n.id)?'▾':'▸'):'·',()=>{if(open.has(n.id))open.delete(n.id);else open.add(n.id);renderNav()},'navToggle');
         const rowMenu=()=>view==='blocks'?[...nodeMenu(n),['删除',()=>deleteNode(n)]]:nodeMenu(n);
         const t=el('span','navlabel',label(n));row.append(toggle,t,btn('⋯',e=>menuAt(e,rowMenu())));
-        if(hit){const excerpt=n.body.toLowerCase().indexOf(query);if(excerpt>=0){const sub=el('span','searchhit',n.body.slice(Math.max(0,excerpt-14),excerpt+40));t.append(sub)}}
+        if(hit){const excerpt=source.toLowerCase().indexOf(query);if(excerpt>=0){const sub=el('span','searchhit',source.slice(Math.max(0,excerpt-14),excerpt+40));t.append(sub)}}
         row.addEventListener('click',()=>select(n.id));context(row,rowMenu,()=>resolve(n.id),true);
         row.addEventListener('dragstart',e=>{if(!editingEnabled){e.preventDefault();return}clearTreeDrop();dragging=n.id;e.dataTransfer.setData('text/plain',n.id);row.classList.add('dragging')});
         row.addEventListener('dragend',()=>{clearTreeDrop();dragging=null;row.classList.remove('dragging')});
@@ -2561,7 +2565,25 @@ function renderNav(){
         row.addEventListener('drop',e=>{e.preventDefault();const where=updateTreeDrop(row,n,e),id=dragging;clearTreeDrop();dragging=null;if(where)moveTo(id,n.id,where)});
         nav.append(row);if(!hit&&open.has(n.id))for(const child of kids)add(child,depth+1);
     }
-    if(query){for(const n of list.filter(n=>(n.title+' '+n.body).toLowerCase().includes(query)))add(n,0,true)}
+    if(query){
+        const compact=s=>s.toLowerCase().replace(/\s+/g,'');
+        const numberQuery=compact(query);
+        for(const t of targets.values()){
+            const name=numberedSearchLabel(t);
+            if(!name||!compact(name).includes(numberQuery))continue;
+            // A bare parent figure number already has its own result.
+            const parent=t.kind==='subfigure'&&resolve(t.parentId);
+            if(parent&&(numberQuery===compact(parent.number)||numberQuery===compact(numberedSearchLabel(parent))))continue;
+            const row=el('div','navrow objectSearchRow');row.dataset.searchObject=t.id;
+            const heading=el('span','navlabel',name+(t.kind==='equation'||t.kind==='subfigure'?'':' '+t.title));
+            heading.append(el('span','searchhit',label(find(t.owner))));row.append(heading);
+            row.addEventListener('click',()=>jump(t.id));nav.append(row);
+        }
+        for(const n of list){
+            const rendered=n.body.replace(refPattern(),(m,k,id)=>['ref','eqref'].includes(k)?referenceLabel(k,id):m);
+            if((label(n)+' '+n.body+' '+rendered).toLowerCase().includes(query))add(n,0,true,rendered.toLowerCase().includes(query)?rendered:n.body);
+        }
+    }
     else for(const n of children(view,null))add(n,0);
     if(!list.length)nav.append(el('div','empty','尚无章节，点击 ＋ 新建。'));
     rememberPosition();

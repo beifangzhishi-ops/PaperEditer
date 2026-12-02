@@ -1055,6 +1055,27 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--numbered-search-only')){
+            const {p,context,errors}=await fixture(browser,false);
+            try{
+                await p.evaluate(()=>{
+                    const n=find('demo-start');
+                    n.body=Array.from({length:25},(_,i)=>':::figure search-fig-'+i+'\nEarlier figure\n:::\n\n').join('')+n.body;
+                    reindex();renderNav();renderPanes();
+                });
+                const input=p.locator('#search'),result=id=>p.locator('#nav [data-search-object="'+id+'"]');
+                await input.fill('1.26');assert.equal(await result('demo-fig').count(),1);assert.equal(await result('demo-subfig').count(),0);
+                assert.match(await result('demo-fig').innerText(),/1\.26/);
+                await input.fill('\u56fe1.26');await result('demo-fig').click();await p.locator('.pane [data-object="demo-fig"].highlight').waitFor();
+                await input.fill('1.26a');await result('demo-subfig').click();await p.locator('.pane [data-object="demo-subfig"].highlight').waitFor();
+                await input.fill('\u8868 1.1');await result('demo-table').click();await p.locator('.pane [data-object="demo-table"].highlight').waitFor();
+                await input.fill('\u516c\u5f0f1.1');await result('demo-eq').click();await p.locator('.pane [data-object="demo-eq"].highlight').waitFor();
+                await input.fill('cross-references');assert.equal(await p.locator('#nav [data-node-id="demo-method"]').count(),1);
+                await input.fill('1.26');await p.evaluate(()=>{const n=find('demo-start');n.body=n.body.replace(':::figure search-fig-0\nEarlier figure\n:::\n\n','');change()});
+                assert.equal(await result('demo-fig').count(),0);await input.fill('\u56fe1.25');assert.equal(await result('demo-fig').count(),1);
+                assert.deepEqual(errors,[]);console.log('PASS: numbered object search, direct jump, text search and live renumbering');
+            }finally{await context.close()}return;
+        }
         if(process.argv.includes('--academic-table-only')){
             const {p,context,errors}=await fixture(browser,false);
             try{
