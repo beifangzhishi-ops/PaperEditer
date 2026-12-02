@@ -1116,8 +1116,7 @@ function stepHistoryReview(h,delta){
         const u=reviewStepUnit(units,historyReviewPosition(pane,h,units),delta,h.comparison?h.comparison.doc:h.past,h.comparison?h.past:db);
         if(!u)return;
         clearReviewJumpSelection(pane);
-        if(find(u.owner)&&spaceOf(u.owner)==='thesis'){h.pageId=null;select(u.owner,0)}
-        else{h.pageId=u.owner;renderPanes()}
+        selectHistoricalPage(u.owner);
         h.reviewSelected=u.key;reviewCaretTargets.delete(panes[1]);
         active=1;for(const [i,p] of [...paneBox.children].entries())p.classList.toggle('activepane',i===1);
         const dest=paneBox.children[1],target=historyReviewTarget(dest,u);
@@ -1166,7 +1165,7 @@ function historyReviewTarget(pane,u){
 function historyPositionAt(pane,target,units){
     target=reviewElement(target);
     const section=target?.closest('.historyDiffSection');
-    if(!section||!pane.contains(section))return {owner:panes[1]?.history?.pageId||panes[0]?.id,index:-3};
+    if(!section||!pane.contains(section))return {owner:panes[1]?.id,index:-3};
     const owner=section._viewportOwner,group=target.closest('.viewportDiffPart');
     const unit=units.find(u=>u.kind==='note'&&u.noteId===owner||
         u.kind==='section'&&u.ids.includes(owner)||

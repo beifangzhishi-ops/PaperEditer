@@ -1716,6 +1716,7 @@ async function run(){
                 const past=structuredClone(state),entry={id:'a'.repeat(40),time:'2026-11-30T12:00:00Z',message:'Before',source:'editor'};
                 past.thesis[0].body='Old text.\n\n'+past.thesis[0].body;
                 state.thesis[0].body+='\n\n:::equation lock-equation\nx=1\n:::';
+                state.thesis.find(n=>n.id==='demo-method').body+='\n\nIndependent history navigation example.';
                 const shared={workspace,state,reading:{},recent:[workspace],history:[entry],versions:{[entry.id]:past}};
                 const {p,context,errors}=await fixture(browser,mobile,shared);
                 assert(await p.locator('#pageLock').isHidden());
@@ -1724,6 +1725,7 @@ async function run(){
                 await p.evaluate(()=>{select('demo-start',0);const pane=paneBox.children[0];pane.scrollTop=1400;capturePane(pane)});
                 const left=await p.evaluate(()=>clone(panes[0].reading));assert(left.top>500);
                 await p.evaluate(()=>select('demo-method',1));
+                assert(await p.evaluate(()=>!lockedPages()&&panes[0].id==='demo-start'&&panes[1].id==='demo-method'));
                 await headerControl(p,'pageLock');
                 assert(await p.evaluate(()=>pageLocked&&panes[0].id==='demo-start'&&panes[1].id==='demo-start'));
                 assert.equal(await p.locator('#pageLock').getAttribute('aria-pressed'),'true');
@@ -1751,6 +1753,20 @@ async function run(){
                 await p.evaluate(({entry,past})=>openHistoricalVersion(entry,past,{entry:null,doc:{thesis:[],blocks:[]}}),{entry,past});
                 assert(await p.locator('#pageLock').isDisabled());
                 assert(await p.evaluate(()=>!pageLocked));
+                await p.evaluate(()=>select('demo-start',0));
+                await p.evaluate(()=>activateReviewPane(1));
+                if(mobile)await p.locator('#drawer').tap();
+                await p.locator('.treeNavRow[data-node-id="demo-method"] .navlabel').click();
+                assert(await p.evaluate(()=>active===1&&panes[0].id==='demo-start'&&panes[1].id==='demo-method'));
+                assert(await p.evaluate(()=>[...document.querySelectorAll('.historicalPane .historyDiffSection')].some(s=>s._viewportOwner==='demo-method')));
+                await p.evaluate(()=>select('demo-method',0));
+                await p.evaluate(()=>select('demo-start',1));
+                assert(await p.evaluate(()=>panes[0].id==='demo-method'&&panes[1].id==='demo-start'));
+                await p.waitForTimeout(700);await p.reload();
+                await p.waitForFunction(()=>readingReady&&panes[1]?.history&&panes[0].id==='demo-method'&&panes[1].id==='demo-start');
+                await p.evaluate(({entry,past})=>{openHistoricalVersion(entry,past);select('demo-method',1);const h=panes[1].history,pane=paneBox.children[1],unit=historyReviewUnits(h).find(u=>u.owner==='demo-method');if(!unit)throw Error('Missing method diff');h.reviewSelected=unit.key;historyReviewTarget(pane,unit).scrollIntoView({block:'center',behavior:'instant'});updateHistoryReviewToolbar(pane,h)},{entry,past});
+                await p.locator('.historicalPane [data-history-review-action="prev"]').click();
+                assert(await p.evaluate(()=>panes[0].id==='demo-method'&&panes[1].id==='demo-start'));
                 await p.evaluate(()=>closeHistoricalVersion());assert(await p.evaluate(()=>!pageLocked&&!pageLockButton.disabled));
                 await p.evaluate(()=>togglePageLock());await p.evaluate(()=>closeSecondPane());
                 assert(await p.evaluate(()=>!pageLocked&&panes.length===1));assert.deepEqual(errors,[]);await context.close();
