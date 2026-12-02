@@ -172,8 +172,8 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(self.req('/api/access/observe',{'url':url},headers=headers)[0],200)
         self.assertEqual(cli('service','status')['shareUrl'],url)
         result=cli('service','config','--anonymous-enabled','true')
-        self.assertEqual(result['collaboration']['guestDocument'],self.second['id'])
-        self.assertEqual(cli('service','config','--anonymous-enabled','false')['collaboration']['guestDocument'],'')
+        self.assertTrue(result['collaboration']['anonymousEnabled'])
+        self.assertFalse(cli('service','config','--anonymous-enabled','false')['collaboration']['anonymousEnabled'])
         result=cli('account','create','Charlie', '--password-stdin',raw=b'Test-Charlie-123\n');ident=result['account']['id']
         self.assertEqual(result['login']['url'],url);self.assertEqual(result['login']['password'],'Test-Charlie-123')
         self.assertEqual(cli('account','credentials',ident)['login'],result['login'])
@@ -205,14 +205,24 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(collaboration.Accounts().credentials(self.alice)[0]['password'],'Replacement-password-456')
 
     def test_guest_annotation_permission(self):
-        collaboration.save_config({**collaboration.config(),'guestDocument':self.first['id']})
+        legacy=collaboration.config();legacy.pop('anonymousEnabled');legacy['guestDocument']=self.first['id']
+        collaboration.write_json(collaboration.config_path(),legacy)
+        self.assertFalse(collaboration.config()['anonymousEnabled'])
+        self.assertEqual(self.req('/api/state')[0],401)
+        collaboration.save_config({**collaboration.config(),'anonymousEnabled':True})
         code,html,headers=self.req('/');self.assertEqual(code,200);self.assertIn(b'/paperediter/workbench.js',html)
         cookie=headers['Set-Cookie'].split(';',1)[0]
         actor=self.req('/api/session',cookie=cookie)[1]['user'];self.assertTrue(actor['guest'])
+        catalog=self.req('/api/workspaces',cookie=cookie)[1]
+        self.assertEqual({f['path'] for f in catalog['files']},{self.first['id'],self.second['id']})
+        self.assertEqual(self.req('/api/workspaces/open',{'path':self.first['id']},cookie=cookie)[0],200)
         state=self.req('/api/state',cookie=cookie)[1];self.assertEqual(state['workspace']['id'],self.first['id']);self.assertFalse(state['workspace']['history'])
         self.assertEqual(state['trash'],[])
         for route in ('/api/account','/api/history','/api/history/item'):self.assertEqual(self.req(route,cookie=cookie)[0],403)
-        self.assertEqual(self.req('/api/workspaces/open',{'path':self.second['id']},cookie=cookie)[0],403)
+        self.assertEqual(self.req('/api/workspaces/open',{'path':self.second['id']},cookie=cookie)[0],200)
+        self.assertEqual(self.req('/api/state',cookie=cookie)[1]['workspace']['id'],self.second['id'])
+        self.assertEqual(self.req('/api/workspaces/open',{'path':self.first['path']},cookie=cookie)[0],400)
+        self.assertEqual(self.req('/api/workspaces/open',{'path':self.first['id']},cookie=cookie)[0],200)
         head={'X-PaperEditer-Workspace':self.first['id']}
         invalid=copy.deepcopy(state);invalid['thesis'][0]['body']+='Unauthorized edit'
         self.assertEqual(self.req('/api/save',invalid,cookie=cookie,headers=head)[0],400)
@@ -224,8 +234,10 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(saved['annotationAuthors'][note]['created']['id'],actor['id'])
         state=self.req('/api/state',cookie=cookie)[1];state['blocks'][-1]['body']='Updated guest note\n'
         self.assertEqual(self.req('/api/save',state,cookie=cookie,headers=head)[0],200)
-        other=self.req('/')[2]['Set-Cookie'].split(';',1)[0];state=self.req('/api/state',cookie=other)[1];state['blocks'][-1]['body']='Not mine'
+        other=self.req('/')[2]['Set-Cookie'].split(';',1)[0];self.req('/api/workspaces/open',{'path':self.first['id']},cookie=other);state=self.req('/api/state',cookie=other)[1];state['blocks'][-1]['body']='Not mine'
         self.assertEqual(self.req('/api/save',state,cookie=other,headers=head)[0],400)
+        collaboration.save_config({**collaboration.config(),'anonymousEnabled':False})
+        self.assertEqual(self.req('/api/state',cookie=cookie)[0],401)
 
     @unittest.skipUnless(os.environ.get('PAPEREDITER_COLLAB_BROWSER')=='1','Run with PAPEREDITER_COLLAB_BROWSER=1 for browser checks')
     def test_browser_login_and_edit(self):

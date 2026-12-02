@@ -885,7 +885,6 @@ def public_catalog(actor):
     prefs=collaboration.Accounts().preferences(actor['id'])
     favorites=prefs.get('favorites',[])
     catalog=registered_documents()
-    if actor.get('guest'):catalog={i:p for i,p in catalog.items() if i==collaboration.config()['guestDocument']}
     order=[i for i in favorites if i in catalog]+[i for i in catalog if i not in favorites]
     return {'files':[{'path':ident,'name':Path(path).name,'active':bool(current_package() and current_package().id==ident),
                       'favorite':ident in favorites,'availability':path_status(path)} for ident in order for path in [catalog[ident]]],
@@ -893,9 +892,6 @@ def public_catalog(actor):
 
 
 def selected_public_document(actor):
-    if actor.get('guest'):
-        try:return public_document(collaboration.config()['guestDocument'])
-        except (OSError,ValueError,RuntimeError):return None
     accounts=collaboration.Accounts();prefs=accounts.preferences(actor['id'])
     registered=registered_documents()
     ident=prefs.get('workspace')
@@ -936,23 +932,11 @@ def manage_collaboration(payload):
     elif action=='update':accounts.update(payload['id'],**{k:payload[k] for k in ('name','password','enabled') if k in payload})
     elif action=='config':
         changes=payload['config']
-        if not isinstance(changes,dict) or not changes or set(changes)-(set(collaboration.DEFAULTS)|{'anonymousEnabled'}):raise ValueError('Invalid collaboration settings')
-        changes=dict(changes)
-        if 'anonymousEnabled' in changes:
-            enabled=changes.pop('anonymousEnabled')
-            if type(enabled) is not bool or 'guestDocument' in changes:raise ValueError('Invalid anonymous access setting')
-            if enabled:
-                shared=collaboration.config()['guestDocument']
-                if not shared:
-                    if not isinstance(PACKAGE,Document):raise ValueError('Open a document before enabling anonymous access')
-                    shared=PACKAGE.id
-                changes['guestDocument']=shared
-            else:changes['guestDocument']=''
+        if not isinstance(changes,dict) or not changes or set(changes)-set(collaboration.DEFAULTS):raise ValueError('Invalid collaboration settings')
         value=collaboration.validate_config({**collaboration.config(),**changes})
         local=service_settings(settings_load())
         if value['enabled'] and local['portMode']=='fixed' and value['port']==local['preferredPort']:raise ValueError('Management and collaboration ports must differ')
         if any(x['name'].casefold()==value['adminName'].casefold() for x in accounts.listing()):raise ValueError('Administrator name is already in use')
-        if value['guestDocument'] and value['guestDocument'] not in registered_documents():raise ValueError('Choose a registered document for anonymous access')
         apply_public_settings(value,save=True)
     else:raise ValueError('Unknown account management action')
     notify_change()
@@ -1002,7 +986,7 @@ class PublicHandler(Handler):
         accounts=collaboration.Accounts();token=self.session_token()
         actor=accounts.session(token)
         if actor:return actor
-        if cfg['guestDocument'] and token and token.startswith('g_'):return accounts.guest(token)[0]
+        if cfg['anonymousEnabled'] and token and token.startswith('g_'):return accounts.guest(token)[0]
         return None
 
     def set_session(self,token):
@@ -1058,7 +1042,7 @@ class PublicHandler(Handler):
             actor=self.web_account()
             if not actor:
                 if path in ('/','/index.html'):
-                    if collaboration.config()['guestDocument']:
+                    if collaboration.config()['anonymousEnabled']:
                         actor,token=collaboration.Accounts().guest(create=True);self.set_session(token)
                     else:return self.respond(200,self.mounted_html(LOGIN_HTML),'text/html; charset=utf-8')
                 else:return self.respond(401,{'error':'请登录'})
@@ -1110,7 +1094,7 @@ class PublicHandler(Handler):
                 with collaboration.as_actor(actor):return self.mcp(self.json_body())
             actor=self.web_account()
             if not actor:return self.respond(401,{'error':'请登录'})
-            if actor.get('guest') and path not in ('/api/save','/api/merge','/api/reading','/api/shortcuts','/api/auth/logout'):
+            if actor.get('guest') and path not in ('/api/save','/api/merge','/api/reading','/api/shortcuts','/api/auth/logout','/api/workspaces/open','/api/workspaces/favorite','/api/workspaces/reorder'):
                 return self.respond(403,{'error':'Login required'})
             if path=='/api/auth/logout':
                 accounts.logout(self.session_token());self.set_session(None);return self.respond(200,{'ok':True})
