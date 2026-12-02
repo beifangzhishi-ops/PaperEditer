@@ -24,7 +24,7 @@ ADMIN_ID = 'admin'
 SESSION_COOKIE = 'paperediter_session'
 SESSION_SECONDS = 365 * 86400
 ITERATIONS = 600000
-DEFAULTS = {'enabled': False, 'port': 8766, 'publicUrl': '', 'adminName': '管理员', 'guestDocument': ''}
+DEFAULTS = {'enabled': False, 'port': 8766, 'publicUrl': '', 'adminName': '管理员', 'anonymousEnabled': False}
 LOCK = threading.RLock()
 
 
@@ -60,14 +60,18 @@ def validate_config(value):
     if type(value['enabled']) is not bool or type(value['port']) is not int or not 1024 <= value['port'] <= 65535:
         raise ValueError('Invalid collaboration port')
     url = validate_url(value['publicUrl'])
-    if not isinstance(value['guestDocument'],str) or (value['guestDocument'] and not re.fullmatch(r'[a-f0-9]{32}',value['guestDocument'])):
-        raise ValueError('Invalid anonymous document')
+    if type(value['anonymousEnabled']) is not bool:
+        raise ValueError('Invalid anonymous access setting')
     return {**value, 'publicUrl': url, 'adminName': username(value['adminName'])}
 
 
 def config():
     path = config_path()
-    return validate_config({**DEFAULTS, **json.loads(path.read_text(encoding='utf-8'))}) if path.is_file() else dict(DEFAULTS)
+    if not path.is_file():return dict(DEFAULTS)
+    value=json.loads(path.read_text(encoding='utf-8'))
+    # A formerly shared single document must not silently expose the full catalog.
+    value.pop('guestDocument',None)
+    return validate_config(value)
 
 
 def save_config(value):
@@ -207,6 +211,7 @@ class Accounts:
                     CREATE TABLE IF NOT EXISTS sessions (
                     token TEXT PRIMARY KEY, account TEXT NOT NULL, expires REAL NOT NULL);
                     CREATE TABLE IF NOT EXISTS credentials (account TEXT PRIMARY KEY, ciphertext BLOB NOT NULL);
+                    CREATE TABLE IF NOT EXISTS guest_preferences (id TEXT PRIMARY KEY, preferences TEXT NOT NULL);
                     CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL);
                     CREATE TABLE IF NOT EXISTS attempts (name TEXT PRIMARY KEY, count INTEGER NOT NULL, until REAL NOT NULL);''')
                 yield db
@@ -358,9 +363,13 @@ class Accounts:
 
     def preferences(self, ident):
         with self.db() as db:
-            row = db.execute('SELECT preferences FROM accounts WHERE id=?', (ident,)).fetchone()
+            table='guest_preferences' if ident.startswith('guest_') else 'accounts'
+            row = db.execute(f'SELECT preferences FROM {table} WHERE id=?', (ident,)).fetchone()
             return json.loads(row[0]) if row else {}
 
     def save_preferences(self, ident, values):
         with self.db() as db:
-            db.execute('UPDATE accounts SET preferences=? WHERE id=?', (json.dumps(values, ensure_ascii=False), ident))
+            encoded=json.dumps(values,ensure_ascii=False)
+            if ident.startswith('guest_'):
+                db.execute('INSERT INTO guest_preferences(id,preferences) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET preferences=excluded.preferences',(ident,encoded))
+            else:db.execute('UPDATE accounts SET preferences=? WHERE id=?', (encoded, ident))

@@ -191,7 +191,7 @@ def add_management_commands(sub):
     cfg.add_argument('--collab-port',type=int)
     cfg.add_argument('--collab-enabled',choices=['true','false'])
     cfg.add_argument('--public-url',help='HTTPS invitation URL; auto or empty selects automatic discovery')
-    cfg.add_argument('--anonymous-enabled',choices=['true','false'],help='Enable anonymous viewing and annotations for the current document, or disable it')
+    cfg.add_argument('--anonymous-enabled',choices=['true','false'],help='Allow anonymous viewing and annotations of all registered documents, or disable it')
     cfg.add_argument('--restart',action='store_true',help='Restart after saving management listener settings')
     account=sub.add_parser('account',help='Manage collaboration identities locally')
     commands=account.add_subparsers(dest='action',required=True)

@@ -3804,23 +3804,17 @@ async function serviceSettingsDialog(){
         });
         const address='http://127.0.0.1:'+data.port,locationRow=el('div','edittools');locationRow.append(el('span','small',address),btn('复制地址',()=>copy(address)));
         local.append(el('p','small','完整管理权限，无需登录。仅监听回环地址，外部访问由独立转发工具控制；不要公开此端口。'),controls,locationRow);
-        local.append(save,msg,el('p','small','配置文件：'+data.configPath));panel.append(local);
+        local.append(save,msg);panel.append(local);
         const remote=await api('/api/collaboration');if(!valid())return;
         const cfg=remote.config,section=el('section','networkSettingsSection');section.append(el('h3','','协作服务'));
         const enable=el('input');enable.type='checkbox';enable.checked=cfg.enabled;const line=el('label','accountEnable');line.append(enable,el('span','','启用协作服务（登录及 MCP）'));
         const publicPort=accountField('监听端口','number',String(cfg.port)),url=accountField('外部访问地址（选填）','url',cfg.publicUrl);url.input.placeholder='留空自动识别';
-        const target=el('p','small'),result=el('p','small',remote.running?'协作服务运行中':'协作服务未启动'),observed=el('p','small','自动识别地址：'+(remote.observedUrl||'尚未识别'));
-        const guest=el('input');guest.type='checkbox';guest.checked=!!cfg.guestDocument;const guestLabel=el('label','accountEnable');guestLabel.append(guest,el('span','','允许匿名查看及批注'));
-        const guestInfo=el('p','small');const current=remote.documents.find(item=>item.id===currentWorkspace?.id);
-        function guestTarget(){return cfg.guestDocument||current?.id||''}
-        function updateGuest(){const item=remote.documents.find(item=>item.id===guestTarget());guestInfo.textContent=guest.checked?(item?'共享文档：'+item.name+'（固定，不随管理员切换）':'请先打开要共享的文档。'):'关闭时须登录才能查看文档。'}
-        guest.addEventListener('change',updateGuest);updateGuest();
-        function targetURL(){return 'http://127.0.0.1:'+publicPort.input.value}
-        function updateTarget(){target.textContent='反向代理目标：'+targetURL()}
-        publicPort.input.addEventListener('input',updateTarget);updateTarget();
-        const apply=btn('保存并应用',async()=>{const shared=guest.checked?guestTarget():'';if(guest.checked&&!shared){result.textContent='请先打开要共享的文档。';return}if(shared&&shared!==cfg.guestDocument&&!confirm('文档 '+(remote.documents.find(item=>item.id===shared)?.name||'')+' 的当前正文及批注将无需账号即可访问，允许访客新增批注。继续？'))return;apply.disabled=true;try{const r=await api('/api/collaboration',{action:'config',config:{enabled:enable.checked,port:Number(publicPort.input.value),publicUrl:url.input.value.trim(),guestDocument:shared}});result.textContent=r.running?'协作服务运行中，设置已应用':'协作服务已关闭，设置已保存';url.input.value=r.config.publicUrl;observed.textContent='自动识别地址：'+(r.observedUrl||'尚未识别');Object.assign(cfg,r.config);updateTarget();updateGuest();if(r.running&&!r.config.publicUrl&&!r.observedUrl)alert('配置好反向代理后，建议手动访问一次外部登录页以自动识别网址，或手动输入外部访问地址。')}catch(e){result.textContent=e.message}finally{apply.disabled=false}});
-        section.append(line,publicPort.wrap,url.wrap,observed,guestLabel,guestInfo,apply,result,target,btn('复制转发目标',()=>copy(targetURL())),el('p','small','配置文件：'+remote.configPath));panel.append(section);
-        const process=el('section','networkSettingsSection');process.append(el('h3','','程序'),el('p','small','数据目录：'+data.dataDir),exit);panel.append(process);
+        const result=el('p','small',remote.running?'协作服务运行中':'协作服务未启动'),observed=el('p','small','自动识别地址：'+(remote.observedUrl||'尚未识别'));
+        const guest=el('input');guest.type='checkbox';guest.checked=cfg.anonymousEnabled;const guestLabel=el('label','accountEnable');guestLabel.append(guest,el('span','','允许匿名查看及批注'));
+        const guestInfo=el('p','small','开启后访客无需登录即可查看所有已登记文档及添加批注。');
+        const apply=btn('保存并应用',async()=>{if(guest.checked&&!cfg.anonymousEnabled&&!confirm('开启后，所有已登记的文档（包括以后登记的文档）均可匿名查看及批注。继续？'))return;apply.disabled=true;try{const r=await api('/api/collaboration',{action:'config',config:{enabled:enable.checked,port:Number(publicPort.input.value),publicUrl:url.input.value.trim(),anonymousEnabled:guest.checked}});result.textContent=r.running?'协作服务运行中，设置已应用':'协作服务已关闭，设置已保存';url.input.value=r.config.publicUrl;observed.textContent='自动识别地址：'+(r.observedUrl||'尚未识别');Object.assign(cfg,r.config);if(r.running&&!r.config.publicUrl&&!r.observedUrl)alert('配置好反向代理后，建议手动访问一次外部登录页以自动识别网址，或手动输入外部访问地址。')}catch(e){result.textContent=e.message}finally{apply.disabled=false}});
+        section.append(line,publicPort.wrap,url.wrap,observed,guestLabel,guestInfo,apply,result);panel.append(section);
+        const process=el('section','networkSettingsSection');process.append(exit);panel.append(process);
     }catch(e){message.textContent=e.message||'无法读取服务设置。'}
 }
 function shortcutSettings(){
@@ -4554,5 +4548,5 @@ document.addEventListener('DOMContentLoaded',async()=>{
     syncShortcuts();
     if(publicEditor&&location.protocol==='https:')api('/api/access/observe',{url:location.origin+appBasePath}).catch(()=>{});
     await load(false,renderReady);
-    if(guestEditor){$('openWorkspace').hidden=true;const login=btn('登录',guestLoginDialog);$('shortcutSettings').before(login);if(!sessionStorage.getItem('pe:guest-view:'+appBasePath)){sessionStorage.setItem('pe:guest-view:'+appBasePath,'1');guestLoginDialog()}}
+    if(guestEditor){const login=btn('登录',guestLoginDialog);$('shortcutSettings').before(login);if(!sessionStorage.getItem('pe:guest-view:'+appBasePath)){sessionStorage.setItem('pe:guest-view:'+appBasePath,'1');guestLoginDialog()}}
 });
