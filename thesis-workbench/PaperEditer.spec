@@ -18,7 +18,7 @@ resources.append((str(root.parent / "LICENSE"), "licenses/PaperEditer"))
 python_license = Path(sys.base_prefix) / "LICENSE.txt"
 if python_license.is_file():
     resources.append((str(python_license), "licenses/Python"))
-for project in ("Pillow", "PyInstaller"):
+for project in ("Pillow", "PyInstaller", "cryptography", "cffi", "pycparser"):
     dist = distribution(project)
     for item in dist.files or ():
         if item.name.upper().startswith(("LICENSE", "COPYING")) and dist.locate_file(item).is_file():

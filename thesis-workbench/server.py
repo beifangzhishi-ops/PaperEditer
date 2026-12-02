@@ -469,6 +469,10 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:return self.respond(200,service_status(self))
             if p=='/api/collaboration':
                 with LOCK:return self.respond(200,collaboration_status())
+            if p=='/api/collaboration/credentials':
+                with LOCK:
+                    ident=parse_qs(u.query).get('id',[None])[0]
+                    return self.respond(200,{'accounts':collaboration.Accounts().credentials(ident),'shareUrl':collaboration.share_url()})
             if p=='/api/session':return self.respond(200,{'public':False,'user':collaboration.identity()})
             if p=='/session.js':return self.session_script(False,collaboration.identity())
             if p=='/api/events':return self.events()
