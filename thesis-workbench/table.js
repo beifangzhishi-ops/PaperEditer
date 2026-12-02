@@ -89,8 +89,13 @@ function editAcademicTable(p,content,card,root,internal,bindRich,save){
     if(!m)return null;
     const wrap=el('div','tablescroll academicTableWrap'),tools=el('div','academicTableTools'),frame=el('div','academicTableFrame');frame.tabIndex=0;
     const cap=visualRich(p.body.split('\n')[0],commit,true,internal),note=visualRich(m.note,edit=>{const value=richMarkdown(note);m.note=value.replace(/<br>/g,'').trim()?value:'';commit(edit)},false,internal);cap.classList.add('tableCaption');note.classList.add('academicTableNote');
-    bindRich(cap,p);bindRich(note,p);wrap.append(frame);content.append(cap,tools,wrap,note);
-    function commit(edit=null){p.body=tableSource(richMarkdown(cap),m);save(p,edit)}
+    bindRich(cap,p);bindRich(note,p);wrap.append(frame);content.append(cap,wrap,tools,note);
+    card.classList.add('academicTableCard');
+    card._tableActivate=()=>card.classList.add('academicTableActive');
+    card._tableDeactivate=()=>{card.classList.remove('academicTableActive');selection=anchor=null;paint()};
+    function noteState(){note.classList.toggle('tableNoteEmpty',!m.note.trim())}
+    noteState();
+    function commit(edit=null){noteState();p.body=tableSource(richMarkdown(cap),m);save(p,edit)}
     const editable=()=>canEditControl(root);
     const blank=(r,c)=>tableCell(r,c);
     function rect(a,b=a){
@@ -99,7 +104,7 @@ function editAcademicTable(p,content,card,root,internal,bindRich,save){
     }
     function chosen(){return selection?m.cells.filter(c=>c.r>=selection.r&&c.r<=selection.endR&&c.c>=selection.c&&c.c<=selection.endC):[]}
     function paint(){const ids=new Set(chosen().map(c=>c.id));for(const td of table?.querySelectorAll('[data-cell]')||[])td.classList.toggle('tableCellSelected',ids.has(td.dataset.cell));frame.classList.toggle('tableHasSelection',!!selection)}
-    function select(cell,extend=false){if(!extend||!anchor)anchor=cell;selection=rect(anchor,cell);paint()}
+    function select(cell,extend=false){card._tableActivate();if(!extend||!anchor)anchor=cell;selection=rect(anchor,cell);paint()}
     function selectRange(r,c,endR,endC){const g=tableGrid(m);anchor=g[r][c];selection=rect(anchor,g[endR][endC]);paint()}
     function selected(){if(!selection)select(m.cells[0]);return selection}
     function byId(id){return m.cells.find(c=>c.id===id)}
@@ -126,14 +131,24 @@ function editAcademicTable(p,content,card,root,internal,bindRich,save){
     function menu(){const x=selected();return [
         ['在上方插入行',()=>change(()=>addAxis('r',x.r))],['在下方插入行',()=>change(()=>addAxis('r',x.endR+1))],['在左侧插入列',()=>change(()=>addAxis('c',x.c))],['在右侧插入列',()=>change(()=>addAxis('c',x.endC+1))],['删除行',()=>change(()=>deleteAxis('r'))],['删除列',()=>change(()=>deleteAxis('c'))],['合并单元格',()=>change(merge),chosen().length<2],['拆分单元格',()=>change(split),!chosen().some(c=>c.rs>1||c.cs>1)],['平均列宽',()=>change(()=>{const cols=m.cols.slice(x.c,x.endC+1),avg=cols.reduce((s,c)=>s+c.width,0)/cols.length;cols.forEach(c=>c.width=avg)})],['平均行高',()=>change(()=>{const rs=[...table.rows].slice(x.r,x.endR+1),avg=rs.reduce((s,r)=>s+r.getBoundingClientRect().height,0)/rs.length;m.rows.slice(x.r,x.endR+1).forEach(r=>r.height=Math.min(1000,avg))})],['表头至当前行',()=>change(()=>{m.header=x.endR+1})],['取消表头',()=>change(()=>{m.header=0})],['清空单元格',()=>change(()=>chosen().forEach(c=>c.text=''))]
     ]}
-    card._tableMenu=e=>{if(!editable())return [];const cell=cellAt(e.target);if(cell&&!chosen().includes(cell))select(cell);return menu()};
-    function addSelect(label,values,onChange){const s=el('select');s.title=label;s.setAttribute('aria-label',label);for(const [value,text] of values){const o=el('option','',text);o.value=value;s.append(o)}s.addEventListener('change',()=>{if(editable())onChange(s.value)});tools.append(s);return s}
+    card._tableMenu=e=>{if(!editable())return [];card._tableActivate();const cell=cellAt(e.target);if(cell&&!chosen().includes(cell))select(cell);return menu()};
+    function addSelect(label,values,onChange){
+        let current=values[0][0];
+        const control=btn('',()=>{
+            if(!editable()||!card.isConnected)return;
+            const rect=control.getBoundingClientRect();
+            menuAt({target:control,clientX:rect.left,clientY:rect.bottom+3},values.filter(([value])=>value!=='').map(([value,text])=>[text,()=>{if(!editable()||!card.isConnected)return;choice.value=value;onChange(value)}]));
+        },'tableChoice');
+        control.title=label;control.setAttribute('aria-label',label);control.setAttribute('aria-haspopup','menu');
+        const choice={get value(){return current},set value(v){current=v;control.textContent=values.find(([value])=>value===v)?.[1]||label}};
+        choice.value=current;tools.append(control);return choice
+    }
     const style=addSelect('表格样式',[['three','三线表'],['grid','全边框'],['horizontal','仅横线'],['none','无边框']],value=>change(()=>{m.style=value;m.cells.forEach(c=>delete c.edges)}));
     const align=addSelect('水平对齐',[['','水平对齐'],['left','左对齐'],['center','居中'],['right','右对齐']],value=>{if(value)change(()=>chosen().forEach(c=>c.align=value))});
     const valign=addSelect('垂直对齐',[['','垂直对齐'],['top','顶端'],['middle','居中'],['bottom','底端']],value=>{if(value)change(()=>chosen().forEach(c=>c.valign=value))});
     const weight=addSelect('边框线宽',[['0','无线'],['0.5','0.5 pt'],['1','1 pt'],['1.5','1.5 pt'],['2','2 pt']],()=>{});weight.value='0.5';
     const border=addSelect('边框位置',[['','边框'],['top','上边框'],['bottom','下边框'],['left','左边框'],['right','右边框'],['outer','外边框'],['horizontal','内部横线'],['vertical','内部竖线'],['all','全部边框']],value=>{if(value)change(()=>{selected();setBorders(value,Number(weight.value))})});
-    tools.append(btn('行列操作',e=>{if(editable())menuAt(e,menu())}),btn('合并',()=>change(merge)),btn('拆分',()=>change(split)));
+    tools.append(btn('行列操作',e=>{if(editable()){const rect=e.currentTarget.getBoundingClientRect();menuAt({target:e.currentTarget,clientX:rect.left,clientY:rect.bottom+3},menu())}}),btn('合并',()=>change(merge)),btn('拆分',()=>change(split)));
     function startEdit(cell){if(!editable())return;select(cell);const area=[...table.querySelectorAll('[data-cell]')].find(td=>td.dataset.cell===cell.id)?.querySelector('.richText');area?.focus({preventScroll:true});if(area){const range=document.createRange();range.selectNodeContents(area);range.collapse(false);getSelection().removeAllRanges();getSelection().addRange(range)}}
     function nextCell(cell,step){const cells=m.cells.slice().sort((a,b)=>a.r-b.r||a.c-b.c),i=cells.findIndex(c=>c.id===cell.id);if(i+step>=cells.length){change(()=>addAxis('r',m.rows.length));startEdit(tableGrid(m).at(-1)[0])}else if(i+step>=0)startEdit(cells[i+step])}
     function axisControls(){
@@ -142,8 +157,22 @@ function editAcademicTable(p,content,card,root,internal,bindRich,save){
             b.addEventListener('click',()=>{if(!editable())return;axis==='r'?selectRange(i,0,i,m.cols.length-1):selectRange(0,i,m.rows.length-1,i);frame.focus({preventScroll:true})});
             b.addEventListener('dragstart',e=>{e.dataTransfer.setData('application/x-paperedit-table-axis',axis+':'+i);e.dataTransfer.effectAllowed='move'});
             b.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('application/x-paperedit-table-axis'))e.preventDefault()});b.addEventListener('drop',e=>{const [a,n]=e.dataTransfer.getData('application/x-paperedit-table-axis').split(':');if(a===axis){e.preventDefault();e.stopPropagation();change(()=>moveAxis(axis,Number(n),i))}});return b}
-        function resize(target,axis,i){const h=el('span','tableResize '+(axis==='c'?'tableResizeCol':'tableResizeRow'));h.title=axis==='c'?'拖动调整列宽':'拖动调整行高';target.append(h);h.addEventListener('pointerdown',e=>{if(!editable())return;e.preventDefault();e.stopPropagation();h.setPointerCapture(e.pointerId);const start=axis==='c'?e.clientX:e.clientY,initial=axis==='c'?m.cols[i].width:table.rows[i].getBoundingClientRect().height,unit=axis==='c'?total/table.getBoundingClientRect().width:1;let value=initial;const move=ev=>{value=Math.max(axis==='c'?.05:16,Math.min(axis==='c'?10000:1000,initial+((axis==='c'?ev.clientX:ev.clientY)-start)*unit));if(axis==='c')table.querySelectorAll('col')[i].style.width=(100*value/(total-initial+value))+'%';else table.rows[i].style.height=value+'px'};const end=()=>{h.removeEventListener('pointermove',move);h.removeEventListener('pointerup',end);h.removeEventListener('pointercancel',cancel);change(()=>{if(axis==='c')m.cols[i].width=value;else m.rows[i].height=value})};const cancel=()=>{h.removeEventListener('pointermove',move);h.removeEventListener('pointerup',end);h.removeEventListener('pointercancel',cancel);draw()};h.addEventListener('pointermove',move);h.addEventListener('pointerup',end);h.addEventListener('pointercancel',cancel)})}
-        m.cols.forEach((c,i)=>{const b=handle('c',i);b.style.flex=c.width;resize(b,'c',i);top.append(b)});m.rows.forEach((r,i)=>{const b=handle('r',i);b.style.height=table.rows[i].getBoundingClientRect().height+'px';resize(b,'r',i);left.append(b)});frame.append(top,left);const resizeObserver=new ResizeObserver(()=>{if(!left.isConnected){resizeObserver.disconnect();return}[...left.children].forEach((b,i)=>{b.style.height=table.rows[i]?.getBoundingClientRect().height+'px'});left.style.top=table.offsetTop+'px'});resizeObserver.observe(table);left.style.top=table.offsetTop+'px';
+        function resize(target,axis,i,inside=false){
+            if(axis==='c'&&i>=m.cols.length-1)return;
+            const h=el('span','tableResize '+(axis==='c'?'tableResizeCol':'tableResizeRow')+(inside?' tableCellResize':''));h.title=axis==='c'?'拖动调整列宽':'拖动调整行高';h.dataset.axis=axis;h.dataset.index=i;target.append(h);
+            h.addEventListener('pointerdown',e=>{
+                if(!editable()||e.button!==0)return;e.preventDefault();e.stopPropagation();h.setPointerCapture(e.pointerId);card._tableActivate();
+                const col=axis==='c',start=col?e.clientX:e.clientY,initial=col?m.cols[i].width:table.rows[i].getBoundingClientRect().height,neighbor=col?m.cols[i+1].width:0,unit=col?total/table.getBoundingClientRect().width:1;
+                const min=col?Math.min(initial,neighbor,Math.max(.0001,20*unit)):16,cols=table.querySelectorAll('col');let value=initial,moved=false;
+                const move=ev=>{const delta=(col?ev.clientX:ev.clientY)-start;if(!moved&&Math.abs(delta)<2)return;moved=true;value=Math.max(min,Math.min(col?initial+neighbor-min:1000,initial+delta*unit));if(col){cols[i].style.width=100*value/total+'%';cols[i+1].style.width=100*(initial+neighbor-value)/total+'%';top.children[i].style.flex=value;top.children[i+1].style.flex=initial+neighbor-value}else table.rows[i].style.height=value+'px'};
+                const clean=()=>{h.removeEventListener('pointermove',move);h.removeEventListener('pointerup',end);h.removeEventListener('pointercancel',cancel);h.removeEventListener('lostpointercapture',cancel)};
+                const end=()=>{clean();if(moved)change(()=>{if(col){m.cols[i].width=value;m.cols[i+1].width=initial+neighbor-value}else m.rows[i].height=value})};
+                const cancel=()=>{clean();if(moved)draw()};h.addEventListener('pointermove',move);h.addEventListener('pointerup',end);h.addEventListener('pointercancel',cancel);h.addEventListener('lostpointercapture',cancel)
+            })
+        }
+        m.cols.forEach((c,i)=>{const b=handle('c',i);b.style.flex=c.width;resize(b,'c',i);top.append(b)});m.rows.forEach((r,i)=>{const b=handle('r',i);b.style.height=table.rows[i].getBoundingClientRect().height+'px';resize(b,'r',i);left.append(b)});
+        for(const td of table.querySelectorAll('[data-cell]')){const cell=byId(td.dataset.cell);resize(td,'c',cell.c+cell.cs-1,true);resize(td,'r',cell.r+cell.rs-1,true)}
+        frame.append(top,left);const resizeObserver=new ResizeObserver(()=>{if(!left.isConnected){resizeObserver.disconnect();return}[...left.children].forEach((b,i)=>{b.style.height=table.rows[i]?.getBoundingClientRect().height+'px'});left.style.top=table.offsetTop+'px'});resizeObserver.observe(table);left.style.top=table.offsetTop+'px';
         const size=el('div','tableWidthControl');const range=el('input');range.type='range';range.min=10;range.max=100;range.value=m.width;range.title='表格总宽度';range.setAttribute('aria-label','表格总宽度');range.addEventListener('input',()=>{if(editable()){table.style.width=range.value+'%';top.style.width=range.value+'%'}});range.addEventListener('change',()=>change(()=>{m.width=Number(range.value)}));size.append(el('span','small','表宽'),range,el('span','small',m.width+'%'));frame.append(size)
     }
     function draw(){

@@ -2002,6 +2002,7 @@ function syncEditMode(){
     document.body.classList.toggle('viewMode',!editingEnabled);
     for(const node of document.querySelectorAll('.richText,.editableTitle,.subfigureCaptionInput,math-field'))setEditorControlMode(node);
     for(const doc of document.querySelectorAll('.visualDocument')){if(editingEnabled)doc._clearInlineObject?.();doc._syncRange?.()}
+    if(!editingEnabled)for(const card of document.querySelectorAll('.academicTableActive'))if(!canEditControl(card))card._tableDeactivate?.();
     $('newNode').disabled=!editingEnabled;
     for(const b of document.querySelectorAll('.annotationDelete,.createBlockButton'))b.disabled=!editingEnabled;
     const b=$('editModeToggle');

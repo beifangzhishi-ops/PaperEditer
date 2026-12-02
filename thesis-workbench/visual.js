@@ -916,7 +916,9 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     }
     root.addEventListener('pointerdown',e=>{
         if(e.target.closest('.rangeHandle'))return;
-        if(canEditControl(root)&&e.target.closest('.academicTableFrame,.academicTableTools,.newTablePicker')){clearMixed();clearObject();selectedPart=e.target.closest('.visualCard')?._part||selectedPart;return}
+        const tableCard=e.target.closest('.visualCard');
+        if(!isActionSurface(e.target))activateAcademicTable(canEditControl(root)?tableCard:null);
+        if(canEditControl(root)&&e.target.closest('.academicTableFrame,.academicTableTools,.newTablePicker')){clearMixed();clearObject();selectedPart=tableCard?._part||selectedPart;return}
         suppressDragClick=false;
         const touchProse=proseTouchTarget(e.target);
         if(e.pointerType==='touch'&&e.isPrimary&&e.button===0&&!isActionSurface(e.target)&&!e.target.closest('.resizeHandle,.noteResizeHandle')){
@@ -1201,6 +1203,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         if(e.inputType?.startsWith('insert')){e.preventDefault();if(e.inputType==='insertText'&&e.data)replaceMixed(r,e.data)}
     },true);
     function selectObject(p,card){
+        activateAcademicTable(canEditControl(root)?card:null);
         clearInlineObject();
         selectedObject=p.kind==='text'?null:p;
         document.querySelectorAll('.selectedImage').forEach(x=>x.classList.remove('selectedImage'));
@@ -1218,7 +1221,12 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         const host=el('div');host.append(selectedInline.cloneNode(true));return richMarkdown(host)
     }
     function clearObject(){clearInlineObject();selectedObject=null;for(const c of body.children){c.classList.remove('selectedObject');c.querySelectorAll('.selectedImage').forEach(x=>x.classList.remove('selectedImage'))}}
-    root._clearObject=clearObject;
+    function activateAcademicTable(card){
+        for(const current of body.querySelectorAll('.academicTableActive'))if(current!==card)current._tableDeactivate?.();
+        if(card?._tableActivate)card._tableActivate();
+    }
+    root._clearObject=()=>{clearObject();activateAcademicTable(null)};
+    root.addEventListener('focusin',e=>{const card=e.target.closest('.visualCard');if(card)activateAcademicTable(canEditControl(root)?card:null)},true);
     root._clearInlineObject=clearInlineObject;
     root.addEventListener('pointerdown',e=>{if(!e.target.closest('.visualCard'))clearObject()},true);
     function placeIn(area,end=false){

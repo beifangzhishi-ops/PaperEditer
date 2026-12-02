@@ -1082,20 +1082,40 @@ async function run(){
                 await p.evaluate(()=>{const m=newTableData(3,3);m.cells.forEach((c,i)=>c.text='V'+i);find('demo-start').body=':::table academic-test\n'+tableSource('Caption',m)+'\n:::\n';reindex();select('demo-start')});
                 const card=p.locator('.part-table[data-object="academic-test"]'),frame=card.locator('.academicTableFrame'),cells=frame.locator('[data-cell]');
                 const model=()=>p.evaluate(()=>tableData(visualParts(find('demo-start').body).find(p=>p.id==='academic-test').body));
+                const tools=card.locator('.academicTableTools'),table=card.locator('.academicTable');
+                assert.equal(await tools.isVisible(),false);assert.equal(await frame.locator('.tableColHandles').isVisible(),false);assert.equal(await card.locator('.tableNoteEmpty').isVisible(),false);
+                const initialBox=await table.boundingBox(),initial=await model();
+                await cells.first().click();assert.equal(await tools.isVisible(),true);assert.equal(await frame.locator('.tableColHandles').isVisible(),true);assert.equal(await card.locator('.tableNoteEmpty').isVisible(),true);assert(Math.abs((await table.boundingBox()).width-initialBox.width)<1);
+                const dragBoundary=async(axis,index,delta)=>{const h=frame.locator(`.tableCellResize[data-axis="${axis}"][data-index="${index}"]`).first();await h.scrollIntoViewIfNeeded();const box=await h.boundingBox(),x=box.x+box.width/2,y=box.y+box.height/2;await p.mouse.move(x,y);await p.mouse.down();await p.mouse.move(x+(axis==='c'?delta:0),y+(axis==='r'?delta:0),{steps:6});await p.mouse.up()};
+                await dragBoundary('c',0,30);let sized=await model();assert(sized.cols[0].width>initial.cols[0].width);assert(sized.cols[1].width<initial.cols[1].width);assert(Math.abs(sized.cols.reduce((s,c)=>s+c.width,0)-initial.cols.reduce((s,c)=>s+c.width,0))<1e-8);assert.equal(sized.width,initial.width);
+                await dragBoundary('r',0,22);sized=await model();assert(sized.rows[0].height>0);
+                await card.locator('.partLabel').click();assert.equal(await tools.isVisible(),true);
                 await cells.first().click();await cells.nth(1).click({modifiers:['Shift']});assert.equal(await frame.locator('.tableCellSelected').count(),2);
                 await card.getByRole('button',{name:'合并',exact:true}).click();assert.equal(await cells.count(),8);let m=await model();assert.equal(m.cells[0].cs,2);assert.equal(m.cells[0].text,'V0\n\nV1');
                 await card.getByRole('button',{name:'拆分',exact:true}).click();assert.equal(await cells.count(),9);m=await model();assert.equal(m.cells[0].text,'V0\n\nV1');
                 const sig=await p.evaluate(()=>tableContentSignature(visualParts(find('demo-start').body)[0]));
-                await card.getByLabel('表格样式',{exact:true}).selectOption('grid');assert.equal((await model()).style,'grid');assert.equal(await p.evaluate(()=>tableContentSignature(visualParts(find('demo-start').body)[0])),sig);
+                await card.getByLabel('表格样式',{exact:true}).click();await menu(p,'全边框').waitFor({state:'visible'});assert.equal(await tools.isVisible(),true);await menu(p,'全边框').click();assert.equal((await model()).style,'grid');assert.equal(await p.evaluate(()=>tableContentSignature(visualParts(find('demo-start').body)[0])),sig);
+                await card.getByLabel('边框线宽',{exact:true}).click();await menu(p,'1.5 pt').click();await card.getByLabel('边框位置',{exact:true}).click();await menu(p,'上边框').click();assert.equal((await model()).cells[0].edges.top,1.5);
                 await cells.nth(3).dblclick();await p.keyboard.press('End');await p.keyboard.type('z');assert((await model()).cells.some(c=>c.text==='V3z'));
                 await p.keyboard.press('Tab');assert.equal(await p.evaluate(()=>document.activeElement.closest('[data-cell]')?.dataset.cell),(await model()).cells.find(c=>c.r===1&&c.c===1).id);
                 await p.keyboard.press('Escape');await cells.nth(4).click();await frame.evaluate(f=>{const d=new DataTransfer();d.setData('text/plain','X\tY\nZ\tW');f.dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true}))});m=await model();assert.equal(m.cells.find(c=>c.r===1&&c.c===1).text,'X',JSON.stringify({cells:m.cells.map(c=>[c.r,c.c,c.text]),errors}));assert.equal(m.cells.find(c=>c.r===2&&c.c===2).text,'W');
                 const diff=await p.evaluate(()=>{const a=newTableData(2,2);a.cells[0].text='Old value';a.cells[1].text='Unchanged';const b=structuredClone(a);b.cells[0].text='New value';b.width=75;const raw=m=>':::table diff-tab\n'+tableSource('Title',m)+'\n:::';const host=el('div');historyDiffBody(raw(a),raw(b),host);const cell=host.querySelector('[data-cell="'+a.cells[0].id+'"]');return {tables:host.querySelectorAll('table').length,red:cell.querySelectorAll('.historyRemoved').length,green:cell.querySelectorAll('.historyAdded').length,unrelated:host.querySelector('[data-cell="'+a.cells[1].id+'"]').querySelectorAll('.historyRemoved,.historyAdded').length}});assert.equal(diff.tables,1);assert(diff.red&&diff.green);assert.equal(diff.unrelated,0);
                 await card.getByRole('button',{name:'行列操作',exact:true}).click();await menu(p,'在下方插入行').click();assert.equal((await model()).rows.length,4);
                 await contextAt(p,card.locator('.partLabel'));await menu(p,'插入表格').click();await p.getByRole('button',{name:'2 行 3 列',exact:true}).click();assert.equal(await p.locator('.part-table .academicTable').count(),2);
+                const second=p.locator('.part-table').last();await cells.first().click();assert.equal(await tools.isVisible(),true);await second.locator('.academicTable td,.academicTable th').first().click();assert.equal(await tools.isVisible(),false);assert.equal(await second.locator('.academicTableTools').isVisible(),true);assert.equal(await frame.locator('.tableCellSelected').count(),0);
+                await p.locator('.editableTitle').first().click();assert.equal(await second.locator('.academicTableTools').isVisible(),false);
                 await p.evaluate(()=>toggleEditMode());assert.equal(await card.locator('.academicTableTools').isVisible(),false);
-                assert.deepEqual(errors,[]);console.log('PASS: academic table selection, merge/split, styles, native cell editing, Tab, grid paste and read mode');
-            }finally{await context.close()}return;
+                assert.deepEqual(errors,[]);console.log('PASS: academic table selection, contextual tools, boundary resizing, menus, merge/split, native editing and read mode');
+            }finally{await context.close()}
+            const mobileFixture=await fixture(browser,true),mp=mobileFixture.p;
+            try{
+                await mp.evaluate(()=>{const m=newTableData(2,2);m.cells[0].text='First';find('demo-start').body=':::table academic-touch\n'+tableSource('Caption',m)+'\n:::\n\nOutside table';reindex();select('demo-start');if(!editingEnabled)toggleEditMode()});
+                const mc=mp.locator('[data-object="academic-touch"]'),mt=mc.locator('.academicTableTools');assert.equal(await mt.isVisible(),false);
+                await mc.locator('[data-cell]').first().tap();assert.equal(await mt.isVisible(),true);
+                await mc.getByLabel('表格样式',{exact:true}).tap();await menu(mp,'全边框').waitFor({state:'visible'});await menu(mp,'全边框').tap();assert.equal(await mp.evaluate(()=>tableData(visualParts(find('demo-start').body)[0].body).style),'grid');
+                await mc.getByLabel('表格样式',{exact:true}).tap();await menu(mp,'三线表').tap();assert.equal(await mp.evaluate(()=>tableData(visualParts(find('demo-start').body)[0].body).style),'three');
+                await mp.locator('.part-text .richText').first().tap();assert.equal(await mt.isVisible(),false);assert.deepEqual(mobileFixture.errors,[]);console.log('PASS: touch table selection and repeated menus');
+            }finally{await mobileFixture.context.close()}return;
         }
         if(process.argv.includes('--literal-slashes-only')){
             for(const mobile of [false,true]){
