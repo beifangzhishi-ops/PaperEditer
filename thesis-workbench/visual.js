@@ -584,6 +584,7 @@ function visualPick(onSelect){
         list.append(btn((t.kind==='equation'?'式 ':t.kind==='figure'?'图 ':t.kind==='table'?'表 ':'')+(t.number||'')+' '+(t.title||t.id),()=>{onSelect(refToken(t));if(existing)container.remove();else dialog.close()}))
     }}q.addEventListener('input',draw);draw();q.focus()
 }
+let mouseRangeDragActive=false;
 function visualDocument(raw,onUpdate,owner=null,pi=null){
     const internal=owner===null||spaceOf(owner)==='blocks',parseParts=internal?noteParts:visualParts;
     let parts=parseParts(raw),focused=null,selection=null;
@@ -645,7 +646,9 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     function rangeOf(a,b){const r=collapsed(a);if(compare(a,b)<=0)r.setEnd(b.node,b.offset);else r.setStart(b.node,b.offset);return r}
     function selectedPieces(r,serialize=false,allowCaret=false){
         if(!r||r.collapsed&&!allowCaret||!body.contains(r.startContainer)||!body.contains(r.endContainer))return [];
-        return cards().flatMap(card=>{
+        const first=cardOf(r.startContainer),last=cardOf(r.endContainer);
+        const candidates=first&&first===last&&first.parentElement===body?[first]:cards();
+        return candidates.flatMap(card=>{
             const bounds=document.createRange();bounds.selectNode(card);
             if(r.compareBoundaryPoints(Range.END_TO_START,bounds)>=0||r.compareBoundaryPoints(Range.START_TO_END,bounds)<=0)return [];
             const p=card._part;
@@ -677,14 +680,23 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         parts=parts.filter(p=>p.raw.trim());if(!parts.length)parts=[{kind:'text',raw:''}];
         draw();flush()
     };
-    function selectedRangeNotes(r,pieces=selectedPieces(r,true)){
+    function selectedRangeNotes(r,pieces=selectedPieces(r)){
         if(internal||!pieces.length)return [];
         const selected=new Map(),ids=new Set();
         for(const piece of pieces){
-            for(const m of piece.raw.matchAll(refPattern()))if(m[1]==='embed'){
+            // Selection painting only needs annotation tokens, not the serialized
+            // selection and both unselected fragments of every paragraph.
+            let raw=piece.raw;
+            if(raw===undefined){
+                if(!piece.local)raw=piece.card._clipboardRaw?.()||piece.p.raw;
+                else if(piece.card.querySelector('.inlineAnnotation')||piece.local.toString().includes('[[embed:')){
+                    const host=el('div');host.append(piece.local.cloneContents());raw=richMarkdown(host,true)
+                }else continue;
+            }
+            for(const m of raw.matchAll(refPattern()))if(m[1]==='embed'){
                 const note=db.blocks.find(n=>n.id===m[2]);if(note)selected.set(note.id,{note,piece});
             }
-            if(!piece.local)for(const id of objectIds({body:piece.raw}))ids.add(id);
+            if(!piece.local)for(const id of objectIds({body:raw}))ids.add(id);
         }
         for(const {chip,range,card} of textAnnotationRanges){
             if(!chip.isConnected||!body.contains(chip)||range.collapsed)continue;
@@ -693,14 +705,15 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
             const note=db.blocks.find(n=>n.id===chip.dataset.noteId);
             if(note&&!selected.has(note.id))selected.set(note.id,{note,piece,highlightOnly:true});
         }
-        for(const note of db.blocks)for(const binding of objectNoteBindings(note))if(ids.has(binding.targetId)&&!selected.has(note.id))selected.set(note.id,{note,binding});
+        if(ids.size)for(const note of db.blocks)for(const binding of objectNoteBindings(note))if(ids.has(binding.targetId)&&!selected.has(note.id))selected.set(note.id,{note,binding});
         // Free annotations have no text anchor. Include only markers whose
         // page coordinates lie between the selected range endpoints.
         const page=root.closest('.page'),first=pieces[0],last=pieces.at(-1);
-        if(pieces.length>1&&page&&page.parentElement?._readingPane?.id===owner){
+        const markers=pieces.length>1&&page?.parentElement?._readingPane?.id===owner?page.querySelectorAll(':scope > .freeNoteLayer .freeNoteMarker'):[];
+        if(markers.length){
             const bounds=(piece,end)=>{if(!piece.local)return piece.card.getBoundingClientRect();const range=piece.local.cloneRange();range.collapse(!end);return caretBounds(range)||piece.card.getBoundingClientRect()};
             const top=bounds(first,false).top,bottom=bounds(last,true).bottom;
-            for(const marker of page.querySelectorAll(':scope > .freeNoteLayer .freeNoteMarker')){
+            for(const marker of markers){
                 const b=marker.getBoundingClientRect(),y=(b.top+b.bottom)/2,note=db.blocks.find(n=>n.id===marker.dataset.noteId);
                 if(note&&y>=top&&y<=bottom&&!selected.has(note.id)){
                     const piece=pieces.find(p=>p.card.getBoundingClientRect().bottom>=y)||last;
@@ -774,7 +787,8 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     function syncCaretHandle(r){
         const area=proseCaretArea(r),editable=area?.isContentEditable;
         const visible=matchMedia('(pointer:coarse)').matches&&area&&(!dialog.open||dialog.contains(root))&&(editable?document.activeElement===area:readingCaretActive);
-        const b=visible&&caretBounds(r),pane=root.closest('.pane'),clip=(dialog.contains(root)?root:pane||root).getBoundingClientRect();
+        if(!visible){if(!caretDragging)caretHandle.hidden=true;return}
+        const b=caretBounds(r),pane=root.closest('.pane'),clip=(dialog.contains(root)?root:pane||root).getBoundingClientRect();
         const top=Math.max(0,clip.top,pane?.querySelector(':scope > .toolbar')?.getBoundingClientRect().bottom||0),bottom=Math.min(innerHeight,clip.bottom);
         if(!b||b.bottom<=top||b.bottom>=bottom||b.left<Math.max(0,clip.left)||b.left>Math.min(innerWidth,clip.right)){
             if(!caretDragging)caretHandle.hidden=true;return
@@ -790,9 +804,9 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     let highlightedNotes=[];
     function clearRangeNotes(){for(const chip of highlightedNotes)chip.classList.remove('rangeNoteSelected','rangeAnnotationMathSelected');highlightedNotes=[]}
     let highlightedMath=new Set();
-    function syncRangeMath(r){
+    function syncRangeMath(r,pieces=selectedPieces(r)){
         const next=new Set();
-        if(r&&!r.collapsed)for(const atom of body.querySelectorAll('.inlineMathAtom')){
+        if(r&&!r.collapsed)for(const {card} of pieces)for(const atom of card.querySelectorAll('.inlineMathAtom')){
             if(atom.closest('.visualDocument')!==root||atom.closest('.visualCard.rangeSelected'))continue;
             // The outer prose range selects the atom, not MathLive's internal selection.
             if(atom.contains(r.startContainer)&&atom.contains(r.endContainer))continue;
@@ -810,10 +824,12 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         if(!cross||!canEditControl(root))releaseRangeInput();
         syncReadingCaret(r);
         syncCaretHandle(r);
-        for(const c of cards())c.classList.toggle('rangeSelected',cross&&pieces.some(x=>x.card===c&&!x.local));
-        syncRangeMath(r);
+        const selectedCards=new Set(cross?pieces.filter(x=>!x.local).map(x=>x.card):[]);
+        for(const c of body.querySelectorAll(':scope > .rangeSelected'))if(!selectedCards.has(c))c.classList.remove('rangeSelected');
+        for(const c of selectedCards)c.classList.add('rangeSelected');
+        syncRangeMath(r,pieces);
         clearRangeNotes();
-        const ids=new Set(cross?selectedRangeNotes(cross).map(x=>x.note.id):[]);
+        const ids=new Set(cross?selectedRangeNotes(cross,pieces).map(x=>x.note.id):[]);
         if(cross){highlightedNotes=[...(root.closest('.page')||root).querySelectorAll(noteLabelSelector)].filter(chip=>ids.has(chip.dataset.noteId));for(const chip of highlightedNotes)chip.classList.add('rangeNoteSelected')}
         if(cross)for(const {chip,math} of textAnnotationRanges)if(body.contains(chip)&&ids.has(chip.dataset.noteId))for(const atom of math||[]){atom.classList.add('rangeAnnotationMathSelected');highlightedNotes.push(atom)}
         if(cross&&window.CSS?.highlights&&window.Highlight){CSS.highlights.set('paper-range',new Highlight(...pieces.map(x=>x.local).filter(Boolean)));const h=new Highlight(...textAnnotationRanges.filter(x=>body.contains(x.chip)&&ids.has(x.chip.dataset.noteId)&&x.card._part.kind==='text').map(x=>x.range));h.priority=1;CSS.highlights.set('paper-range-annotation',h);ownsHighlight=true}else clearHighlight();
@@ -827,13 +843,20 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         rangeInput.style.left=handles[1].style.left;rangeInput.style.top=handles[1].style.top;
     }
     root._syncRange=syncRange;
+    root._syncNativeRange=()=>{
+        // Logical ranges are painted directly by setRange; removing the native
+        // selection must not repeat that entire pass in selectionchange.
+        if(mixed&&!mixed.collapsed&&body.contains(mixed.startContainer)&&body.contains(mixed.endContainer))return;
+        if(nativeRange()||mixed||ownsHighlight||highlightedMath.size||highlightedNotes.length||readingCaretActive||!caretHandle.hidden)syncRange()
+    };
     function setRange(a,b){
-        anchorPoint=a;focusPoint=b;const r=rangeOf(a,b);clearObject();mixed=r;
-        const s=getSelection();root.focus({preventScroll:true});
+        if(dragging&&mixed&&anchorPoint?.node===a.node&&anchorPoint.offset===a.offset&&focusPoint?.node===b.node&&focusPoint.offset===b.offset)return;
+        anchorPoint=a;focusPoint=b;const r=rangeOf(a,b);if(selectedObject||selectedInline)clearObject();mixed=r;
+        const s=getSelection();if(document.activeElement!==root)root.focus({preventScroll:true});
         // The logical range and CSS highlight are authoritative. Keeping a
         // native selection across independent hosts makes mobile Chromium
         // intercept the next toolbar tap to dismiss its native selection UI.
-        if(window.CSS?.highlights&&window.Highlight)s.removeAllRanges();
+        if(window.CSS?.highlights&&window.Highlight){if(s.rangeCount)s.removeAllRanges()}
         else try{s.setBaseAndExtent(a.node,a.offset,b.node,b.offset)}catch{}
         syncRange();scheduleToolbarUpdate()
     }
@@ -877,7 +900,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         const lo=bounds?point(bounds.startContainer,bounds.startOffset):point(hit.startContainer,hit.startOffset),hi=bounds?point(bounds.endContainer,bounds.endOffset):lo;
         let a=lo;const start={x:e.clientX,y:e.clientY};
         const scroller=root.closest('.blankNoteDialog .visualDocument,.pane')||root;
-        let crossed=false,latest=start,frame=0;
+        let crossed=false,latest=start,frame=0,pending=false;
         function update(){
             if(!root.isConnected||!root.contains(a.node))return;
             const rect=scroller.getBoundingClientRect(),x=Math.max(0,Math.min(innerWidth-1,Math.max(rect.left,Math.min(rect.right-1,latest.x)))),y=Math.max(0,Math.min(innerHeight-1,Math.max(rect.top,Math.min(rect.bottom-1,latest.y))));
@@ -898,18 +921,22 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
             frame=0;if(!root.isConnected||!root.contains(a.node)){finish();return}
             const r=scroller.getBoundingClientRect(),top=Math.max(r.top,0),bottom=Math.min(r.bottom,innerHeight),margin=28;
             const delta=latest.y<top+margin?-Math.min(22,(top+margin-latest.y)/3):latest.y>bottom-margin?Math.min(22,(latest.y-bottom+margin)/3):0;
-            if(delta){const before=scroller.scrollTop;scroller.scrollTop+=delta;if(before!==scroller.scrollTop)update()}
+            let scrolled=false;if(delta){const before=scroller.scrollTop;scroller.scrollTop+=delta;scrolled=before!==scroller.scrollTop}
+            if(pending||scrolled){pending=false;update()}
             if(crossed)frame=requestAnimationFrame(scroll)
         }
         function move(ev){
             if(!(ev.buttons&1)||!root.isConnected||!root.contains(a.node)){finish();return}
             latest={x:ev.clientX,y:ev.clientY};
             if(!crossed&&Math.hypot(latest.x-start.x,latest.y-start.y)<4)return;
-            update();if(crossed){ev.preventDefault();if(!frame)frame=requestAnimationFrame(scroll)}
+            mouseRangeDragActive=true;
+            if(crossed)pending=true;else update();
+            if(crossed){ev.preventDefault();if(!frame)frame=requestAnimationFrame(scroll)}
         }
         function finish(ev){
             if(ev?.type==='mouseup'&&crossed){latest={x:ev.clientX,y:ev.clientY};update();ev.preventDefault();suppressDragClick=true}
             dragging=false;cancelAnimationFrame(frame);
+            if(mouseRangeDragActive){mouseRangeDragActive=false;scheduleToolbarUpdate();syncReviewCaretFromSelection()}
             document.removeEventListener('mousemove',move,true);document.removeEventListener('mouseup',finish,true);window.removeEventListener('blur',finish);
         }
         document.addEventListener('mousemove',move,true);document.addEventListener('mouseup',finish,true);window.addEventListener('blur',finish);
@@ -1955,7 +1982,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
 }
 document.addEventListener('pointerdown',e=>{if(isActionSurface(e.target)||e.pointerType==='touch')return;for(const root of document.querySelectorAll('.visualDocument'))if(!root.contains(e.target)){root._clearObject?.();root._clearMixed?.()}},true);
 document.addEventListener('click',e=>{if(e.pointerType!=='touch'||isActionSurface(e.target)||e.target.closest('.rangeHandle')||Date.now()-touchMenuAt<500)return;for(const root of document.querySelectorAll('.visualDocument'))if(!root.contains(e.target)){root._clearObject?.();root._clearMixed?.()}},true);
-document.addEventListener('selectionchange',()=>{for(const root of document.querySelectorAll('.visualDocument'))root._syncRange?.()});
+document.addEventListener('selectionchange',()=>{for(const root of document.querySelectorAll('.visualDocument'))root._syncNativeRange?.()});
 document.addEventListener('scroll',()=>{for(const root of document.querySelectorAll('.visualDocument'))root._syncRange?.()},true);
 function editor(n,host,pi,summary=null){
     const title=el('input','editableTitle');title.value=n.title||'';title.placeholder='标题';title.setAttribute('aria-label','章节标题');

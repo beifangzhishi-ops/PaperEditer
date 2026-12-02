@@ -634,6 +634,39 @@ async function checkMouseRange(browser){
     await drag(0,6,2,5);await p.keyboard.press('Delete');await p.waitForFunction(()=>find('demo-start').body==='Alpha  end\n');
     assert.deepEqual(errors,[]);await context.close();
 }
+async function checkDragSelectionPerformance(browser){
+    const {p,context,errors}=await fixture(browser);
+    try{
+        await p.evaluate(()=>{
+            const n=find('demo-start');
+            n.body=['Alpha beta gamma delta','Second paragraph text',...Array.from({length:80},(_,i)=>'Unchanged paragraph '+i)].join('\n\n');
+            clearAnnotationPlacement(find('demo-free'));reindex();select(n.id);
+            const past=structuredClone(db);past.thesis.find(x=>x.id===n.id).body=n.body.replace('Unchanged paragraph 79','Old paragraph 79');
+            openLiveDiff({id:'a'.repeat(40),message:'Before'},past);
+            if(!floatingToolsEnabled)toggleFloatingTools();
+        });
+        const areas=p.locator('.pane .visualDocument').first().locator('.part-text .richText');
+        const at=(i,offset)=>areas.nth(i).evaluate((a,offset)=>{const r=document.createRange();r.setStart(a.querySelector('p').firstChild,offset);r.collapse(true);const b=r.getBoundingClientRect();return {x:b.x,y:b.y+b.height/2}},offset);
+        const start=await at(0,0),mid=await at(0,6),end=await at(0,16),cross=await at(1,6);
+        await p.evaluate(()=>{
+            window.dragCost={clones:0,reviews:0,toolbars:0};
+            const clone=Range.prototype.cloneContents,units=reviewUnits,toolbar=currentToolbarItems;
+            Range.prototype.cloneContents=function(){dragCost.clones++;return clone.call(this)};
+            reviewUnits=(...a)=>{dragCost.reviews++;return units(...a)};
+            currentToolbarItems=(...a)=>{dragCost.toolbars++;return toolbar(...a)};
+        });
+        await p.mouse.move(start.x,start.y);await p.mouse.down();await p.mouse.move(mid.x,mid.y,{steps:5});
+        await p.waitForFunction(()=>mouseRangeDragActive);
+        await p.evaluate(()=>{dragCost.clones=dragCost.reviews=dragCost.toolbars=0});
+        await p.mouse.move(end.x,end.y,{steps:15});await p.mouse.move(cross.x,cross.y,{steps:15});
+        await p.waitForFunction(()=>document.querySelector('.pane .visualDocument')._mixedRange());
+        assert.deepEqual(await p.evaluate(()=>({...dragCost})),{clones:0,reviews:0,toolbars:0});
+        await p.mouse.move(end.x,end.y,{steps:10});await p.mouse.up();
+        assert.equal(await p.evaluate(()=>getSelection().toString()),'Alpha beta gamma');
+        await p.waitForFunction(()=>!mouseRangeDragActive&&dragCost.toolbars>0&&dragCost.reviews>0);
+        assert.deepEqual(errors,[]);
+    }finally{await context.close()}
+}
 async function checkRangeAnnotations(browser){
     const {p,context,errors}=await fixture(browser);
     const raw='Alpha start [[embed:demo-note]]\n\n:::equation drag-eq\nx^2\n:::\n\n:::figure drag-fig\nCaption\n\n![Demo](/assets/demo.png "wb-id:drag-sub")\n:::\n\n:::table drag-tab\nCaption\n\n| A |\n| --- |\n| 1 |\n:::\n\n[[embed:standalone-note]]\n\nOmega end\n';
@@ -4185,6 +4218,7 @@ async function run(){
         if(process.argv.includes('--newline-only')){await checkNewlineDeletion(browser,false);await checkNewlineDeletion(browser,true);console.log('PASS: paragraph joins, caret, undo, inline objects, desktop and mobile beforeinput');return}
         if(process.argv.includes('--local-annotation-range-only')){await checkLocalRangeAnnotations(browser);console.log('PASS: same-paragraph annotation highlight selection, copy, cut, delete and undo');return}
         if(process.argv.includes('--inline-math-range-only')){await checkInlineMathRange(browser);await checkMixedRange(browser,false);await checkMixedRange(browser,true);console.log('PASS: inline math range highlight, reverse and shrink, native MathLive editing, desktop and mobile mixed ranges');return}
+        if(process.argv.includes('--drag-performance-only')){await checkDragSelectionPerformance(browser);console.log('PASS: long Diff document drag avoids serialization, review and toolbar rebuilds until release');return}
         if(process.argv.includes('--mouse-range-only')){await checkMouseRange(browser);await checkRangeAnnotations(browser);await checkLocalRangeAnnotations(browser);console.log('PASS: mouse drag across paragraphs, objects and annotations, reverse, copy, cut, delete and undo');return}
         if(process.argv.includes('--select-all-range-only')){await checkSelectAllRange(browser);console.log('PASS: full document range, copy, cut, delete, undo, single paragraph and native controls');return}
         if(process.argv.includes('--mixed-range-only')){await checkMixedRange(browser,false);await checkMixedRange(browser,true);console.log('PASS: desktop Shift and mobile long-press cross-object selection, copy, cut and undo');return}

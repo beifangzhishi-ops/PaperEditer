@@ -2251,7 +2251,7 @@ function positionFloatingTools(){
 let toolbarFrame=0;
 function scheduleToolbarUpdate(){
     if(toolbarFrame)return;
-    toolbarFrame=requestAnimationFrame(()=>{toolbarFrame=0;if(!editorComposing&&floatingToolsEnabled&&db){
+    toolbarFrame=requestAnimationFrame(()=>{toolbarFrame=0;if(!mouseRangeDragActive&&!editorComposing&&floatingToolsEnabled&&db){
         const bar=$('floatingTools');
         bar.hidden=dialog.open&&!dialog.querySelector('.visualDocument,.historyPreview');
         if(bar.hidden){hideToolHint();return}
