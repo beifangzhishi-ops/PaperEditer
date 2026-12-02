@@ -1463,6 +1463,9 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     }
     function addFormula(area,caret,anchor,standalone=false){
         if(!requireEditMode(root)||!root.isConnected)return;
+        if(caret&&!caret.collapsed){
+            convertFormulaSelection(area,caret);return
+        }
         clearMixed();clearObject();
         if(!standalone&&area?.isConnected&&root.contains(area)){
             focused=area;selectedPart=area.closest('.visualCard')?._part;selection=caret;
@@ -1472,6 +1475,36 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         const id='eq-'+uid(),tex='\\square';
         add({kind:'equation',id,flags:'',body:tex,raw:':::equation '+id+'\n'+tex+'\n:::'},anchor);
         cards().find(c=>c._part.id===id)?.querySelector('math-field')?.executeCommand?.('selectAll')
+    }
+    function convertFormulaSelection(area,r){
+        if(!area?.isConnected||!area.contains(r.commonAncestorContainer))return;
+        const fragment=r.cloneContents();
+        fragment.querySelectorAll('.reviewInlineGhost,.reviewNoteFallback').forEach(n=>n.remove());
+        const text=fragment.textContent.replace(/\u200b/g,'').replace(/\u00a0/g,' ').trim();
+        if(!text||/[\r\n]/.test(text)||fragment.querySelector('math-field,.inlineMathAtom,[data-token],img,br,[contenteditable=false]')||fragment.querySelectorAll('p,div,li,blockquote,h1,h2,h3,h4,h5,h6').length>1){
+            showToast('请选择同一行的普通文字转换为公式');return
+        }
+        const tex=formulaClipboardLatex(null,text)||text;
+        let field;
+        endTypingUndo();
+        if(formulaOnBlankLine(area,r)){
+            const raw=formulaObjectSource(tex),id=formulaClipboardObject(raw)[2];
+            replaceMixed(r,raw);
+            field=cards().find(c=>c._part.id===id)?.querySelector('math-field')
+        }else{
+            clearMixed();clearObject();
+            field=visualMath(tex,false,()=>area.dispatchEvent(new Event('input',{bubbles:true})),internal);
+            const atom=inlineMathAtom(field),s=getSelection();
+            area.focus({preventScroll:true});r.deleteContents();r.insertNode(atom);
+            s.removeAllRanges();s.addRange(inlineMathEdge(atom,true));
+            area.dispatchEvent(new Event('input',{bubbles:true}));
+        }
+        if(field?.isConnected){
+            field._undoTextConversion=true;
+            field.addEventListener('input',()=>{field._undoTextConversion=false},{once:true});
+            field.addEventListener('focusout',()=>{field._undoTextConversion=false},{once:true});
+            field.focus({preventScroll:true});field.position=field.lastOffset
+        }
     }
     function formulaOnBlankLine(area,r){
         if(!area?.closest('.part-text'))return false;

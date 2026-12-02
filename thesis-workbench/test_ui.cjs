@@ -1088,6 +1088,61 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--formula-selection-only')){
+            const {p,context,errors}=await fixture(browser,false);
+            try{
+                const original='Before x^2+y^2 after.\n\nz=1\n\nExisting $a+b$ here.\n\nNote [[embed:demo-note]]';
+                const noteOriginal='Note a^2+b^2 end.';
+                await p.evaluate(({original,noteOriginal})=>{find('demo-start').body=original;find('demo-note').body=noteOriginal;reindex();select('demo-start',0);if(!editingEnabled)toggleEditMode()},{original,noteOriginal});
+                const doc=p.locator('.pane .visualDocument').first(),areas=doc.locator('.part-text .richText');
+                const selectText=async(area,text)=>area.evaluate((a,text)=>{
+                    a.focus();const w=document.createTreeWalker(a,NodeFilter.SHOW_TEXT);let n;
+                    while((n=w.nextNode()))if(n.data.includes(text)){const i=n.data.indexOf(text),r=document.createRange();r.setStart(n,i);r.setEnd(n,i+text.length);getSelection().removeAllRanges();getSelection().addRange(r);return}throw Error('Missing selection '+text)
+                },text);
+                const key=()=>p.keyboard.press('Alt+Equal');
+                const body=()=>p.evaluate(()=>find('demo-start').body.trim());
+                await selectText(areas.first(),'x^2+y^2');await key();
+                const inline=areas.first().locator('math-field');assert.equal(await inline.count(),1);assert.equal(await inline.evaluate(f=>f.dataset.tex),'x^2+y^2');
+                await p.waitForFunction(()=>document.activeElement?.matches('.pane .inlineMathAtom math-field'));
+                assert.match(await body(),/^Before \$x\^2\+y\^2\$ after\./);
+                await p.keyboard.press('Control+Z');assert.equal(await body(),original);
+                await p.keyboard.press('Control+Y');assert.match(await body(),/^Before \$x\^2\+y\^2\$ after\./);
+                await selectText(areas.nth(1),'z=1');await key();
+                const display=doc.locator('.part-equation math-field');assert.equal(await display.count(),1);assert.equal(await display.evaluate(f=>f.dataset.tex),'z=1');await p.waitForFunction(()=>document.activeElement?.matches('.pane .part-equation math-field'));
+                await p.keyboard.press('Control+Z');assert.equal(await display.count(),0);assert.match(await body(),/\n\nz=1\n\n/);
+                const existing=areas.nth(2);await existing.evaluate(a=>{a.focus();const r=document.createRange();r.selectNodeContents(a);getSelection().removeAllRanges();getSelection().addRange(r)});
+                const before=await body();await key();assert.equal(await body(),before);
+                await existing.locator('math-field').focus();await key();assert.equal(await existing.locator('math-field').count(),1);assert.equal(await body(),before);
+                await p.evaluate(()=>{const n=find('demo-note');openAnnotationNote(n,document.querySelector('.inlineAnnotation'),{clientX:200,clientY:200})});
+                const note=p.locator('#dialogBody .richText').first();await note.waitFor();await selectText(note,'a^2+b^2');await key();
+                assert.equal(await note.locator('math-field').evaluate(f=>f.dataset.tex),'a^2+b^2');await p.waitForFunction(()=>document.activeElement?.matches('#dialogBody math-field'));
+                await p.keyboard.press('Control+Z');assert.equal(await note.locator('math-field').count(),0);assert.equal((await note.innerText()).trim(),noteOriginal);
+                await p.evaluate(()=>closeWorkbenchDialog());
+                await p.evaluate(()=>{
+                    const n=find('demo-start');n.body='Before x^2+y^2 after.\n\nz=1';reindex();select(n.id,0);
+                    const past=structuredClone(db);past.thesis.find(x=>x.id===n.id).body='Before x^2+old+y^2 after.\n\nz=0';
+                    openLiveDiff({id:'a'.repeat(40),time:'2026-11-30T12:00:00Z',message:'Before'},past);
+                });
+                await areas.first().locator('.reviewInlineGhost').waitFor();
+                // Select across the read-only deleted projection; only current text becomes math.
+                await areas.first().evaluate(a=>{
+                    a.focus();const w=document.createTreeWalker(a,NodeFilter.SHOW_TEXT),nodes=[];let n;
+                    while((n=w.nextNode()))nodes.push(n);
+                    const first=nodes.find(n=>n.data.includes('x^2+')),last=nodes.find(n=>n.data.includes('y^2'));
+                    const r=document.createRange();r.setStart(first,first.data.indexOf('x^2+'));r.setEnd(last,last.data.indexOf('y^2')+3);getSelection().removeAllRanges();getSelection().addRange(r)
+                });
+                await key();await p.waitForFunction(()=>document.activeElement?.matches('.pane .inlineMathAtom math-field'));
+                assert.equal(await inline.evaluate(f=>f.dataset.tex),'x^2+y^2');assert.match(await body(),/^Before \$x\^2\+y\^2\$ after\./);
+                await p.evaluate(()=>setReviewMode('additions'));await selectText(areas.nth(1),'z=1');await key();
+                await p.waitForFunction(()=>document.activeElement?.matches('.pane .part-equation math-field'));assert.equal(await display.evaluate(f=>f.dataset.tex),'z=1');
+                await p.keyboard.press('Control+Z');assert.equal(await display.count(),0);
+                await p.evaluate(()=>setReviewMode('normal'));
+                await selectText(areas.nth(1),'z=1');await p.keyboard.press('ArrowRight');await key();
+                assert.equal(await areas.nth(1).locator('math-field').evaluate(f=>f.dataset.tex),'\\square');
+                assert.deepEqual(errors,[]);
+            }finally{await context.close()}
+            console.log('PASS: selected text to inline/display formula, focus, undo/redo, object protection, annotation, Diff/additions and empty insertion');return;
+        }
         if(process.argv.includes('--numbered-search-only')){
             const {p,context,errors}=await fixture(browser,false);
             try{

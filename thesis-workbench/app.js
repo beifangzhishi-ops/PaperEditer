@@ -3506,8 +3506,9 @@ document.addEventListener('keydown',e=>{
     if(['剪切','复制','粘贴'].includes(label)&&matches(defaultShortcuts[label])&&(control||rich)&&!e.target.closest?.('.selectedNoteLabel'))return;
     if(dialog.open&&!dialog.querySelector('.visualDocument')&&label!=='显示/隐藏工具栏')return;
     if(['撤销','重做'].includes(label)&&control&&!rich&&!control.matches('.editableTitle'))return;
-    // Keep the MathLive native undo for its own formula edits.
-    if(['撤销','重做'].includes(label)&&e.target.closest?.('math-field')&&matches(defaultShortcuts[label]))return;
+    // A freshly converted formula has no native edit to undo yet. Restore the
+    // original text through document undo; subsequent math edits stay native.
+    if(['撤销','重做'].includes(label)&&e.target.closest?.('math-field')&&matches(defaultShortcuts[label])&&!(label==='撤销'&&e.target.closest('math-field')._undoTextConversion))return;
     e.preventDefault();e.stopImmediatePropagation();if(e.repeat)return;
     if(label==='显示/隐藏工具栏')toggleFloatingTools();
     else if(label==='撤销'||label==='重做')toolbarUndo(label==='重做');
