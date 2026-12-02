@@ -3,6 +3,8 @@
 let liveDiff=null,reviewTask=null,reviewBase=null,reviewVersion=0,reviewSelected=null,reviewBusy=false;
 let reviewWriteTimer=null,reviewWriteFlight=null,reviewWritePending=false,reviewProjectionTimer=null;
 let reviewAdditionFrame=0;
+let reviewAdditionFull=false,reviewInputNavTimer=null;
+const reviewAdditionDocs=new Set();
 const reviewIndexCache=new WeakMap();
 let reviewPrevious=null;
 let reviewSelectionPane=null;
@@ -181,9 +183,10 @@ function attachReviewNoteDiff(doc,context){
     doc.root._reviewNoteContext={...context,getValue:doc.getValue};
     refreshReviewProjection()
 }
-function reviewNoteDraftChanged(){
-    if(!dialog.querySelector('.visualDocument')?._reviewNoteContext||!liveDiff)return;
-    queueReviewProjection()
+function reviewNoteDraftChanged(value,edit,localText){
+    const doc=dialog.querySelector('.visualDocument');
+    if(!doc?._reviewNoteContext||!liveDiff)return;
+    queueReviewProjection(localText?doc:null)
 }
 function reviewPendingCount(){
     if(!reviewTask||!reviewBase||!db)return 0;
@@ -383,12 +386,28 @@ function exitPaneDiff(pi){
     if(panes.some((p,i)=>i!==pi&&!p.history&&reviewPaneMode(i)!=='normal'))setReviewMode('normal',pi);
     else exitLiveDiff()
 }
-function reviewDocumentChanged(origin='local'){
+function reviewDocumentChanged(origin='local',doc=null){
     reviewReconcile(origin);
     if(!liveDiff)return;
-    updateReviewToolbar();queueReviewProjection()
+    if(canProjectLocalReview(doc)){
+        clearTimeout(reviewInputNavTimer);
+        reviewInputNavTimer=setTimeout(finishReviewInputNavigation,650)
+    }else{clearTimeout(reviewInputNavTimer);reviewInputNavTimer=null;updateReviewToolbar()}
+    queueReviewProjection(doc)
 }
-function queueReviewProjection(){
+function canProjectLocalReview(doc){
+    return !!(doc&&liveDiff&&view==='thesis'&&!panes.some((p,i)=>!p.history&&reviewPaneMode(i)==='review'))
+}
+function finishReviewInputNavigation(){
+    if(reviewInputNavTimer===null)return;
+    if(editorComposing){clearTimeout(reviewInputNavTimer);reviewInputNavTimer=setTimeout(finishReviewInputNavigation,250);return}
+    clearTimeout(reviewInputNavTimer);reviewInputNavTimer=null;
+    if(!liveDiff)return;
+    syncReviewCaretFromSelection();updateReviewToolbar()
+}
+function queueReviewProjection(doc=null){
+    if(canProjectLocalReview(doc))reviewAdditionDocs.add(doc);
+    else reviewAdditionFull=true;
     scheduleReviewAdditions();clearTimeout(reviewProjectionTimer);
     const run=()=>{
         if(editorComposing||editorPointer){reviewProjectionTimer=setTimeout(run,250);return}
@@ -396,13 +415,17 @@ function queueReviewProjection(){
     };
     reviewProjectionTimer=setTimeout(run,2200)
 }
-// Green paint follows the current document on the next frame. Only the
-// read-only deletion projection and navigation markers wait for an idle pause.
+// Green paint follows the edited native hosts on the next frame. Full
+// document navigation and the read-only deletion projection settle on idle.
 function scheduleReviewAdditions(){
     if(!liveDiff||reviewAdditionFrame)return;
     reviewAdditionFrame=requestAnimationFrame(()=>{
         reviewAdditionFrame=0;
-        if(liveDiff&&!editorComposing&&reviewProjectionTimer!==null)refreshReviewProjection(true)
+        if(!liveDiff||editorComposing||reviewProjectionTimer===null)return;
+        const docs=[...reviewAdditionDocs],full=reviewAdditionFull;
+        reviewAdditionDocs.clear();reviewAdditionFull=false;
+        if(full)refreshReviewProjection(true);
+        else if(docs.length)projectLocalReviewAdditions(docs)
     })
 }
 document.addEventListener('compositionend',scheduleReviewAdditions,true);
@@ -611,6 +634,7 @@ function jumpReview(unit,pi=active){
 }
 function stepReview(delta,pi=active){
     if(reviewBusy)return;
+    finishReviewInputNavigation();
     const units=currentReviewUnits(pi);if(!units.length)return;
     const next=reviewStepUnit(units,reviewLivePosition(pi,units),delta,liveDiff.past,db);
     if(next)jumpReview(next,pi)
@@ -716,7 +740,7 @@ function clearReviewProjection(){
 }
 function clearReviewAdditions(){
     for(const root of [paneBox,dialog]){
-        for(const card of root.querySelectorAll('.visualCard')){delete card._reviewPaint;delete card._reviewTablePaint}
+        for(const card of root.querySelectorAll('.visualCard')){delete card._reviewPaint;delete card._reviewTablePaint;delete card._reviewPairKeys;delete card._reviewPaintRaw;delete card._reviewRanges}
         for(const e of root.querySelectorAll('.reviewGreen,.reviewTitleAdded'))e.classList.remove('reviewGreen','reviewTitleAdded');
     }
     CSS.highlights?.delete('paper-review-added')
@@ -764,6 +788,7 @@ function projectReviewBody(doc,cards,u,unit,additionsOnly){
     for(const p of u.pairs){
         const card=p.b?cards.get(p.b.visualIndex):cards.get(u.visualIndex);
         if(additionsOnly&&(!p.b||!card))continue;
+        if(p.b&&card)(card._reviewPairKeys||=[]).push(reviewPaintPairKey(p));
         if(card&&tableSameStructure(p.a,p.b)){
             const fields=tableChangedFields(p.a,p.b);card._reviewTablePaint=fields.map(field=>({...field,unit}));
             for(const field of fields){const dest=field.key==='caption'?card.querySelector('.tableCaption'):field.key==='note'?card.querySelector('.academicTableNote'):[...card.querySelectorAll('[data-cell]')].find(c=>c.dataset.cell===field.key);if(dest&&!additionsOnly)reviewMark(dest,unit)}
@@ -784,6 +809,48 @@ function projectReviewBody(doc,cards,u,unit,additionsOnly){
             }else if(group.querySelector('.historyAdded'))card.classList.add('reviewGreen')
         }
     }
+}
+function reviewPaintPairKey(pair){return JSON.stringify([pair.a?.raw,pair.b?.raw,pair.b?.visualIndex])}
+// The full projection establishes a baseline for all visible cards. Native
+// prose edits only realign their own chapter (or note draft); unchanged cards
+// retain their rendered diff, ranges and existing deletion ghosts.
+function projectLocalReviewAdditions(edited){
+    const docs=new Set();
+    for(const doc of edited){
+        if(doc._reviewNoteContext){if(dialog.open&&dialog.contains(doc))docs.add(doc);continue}
+        for(const pane of paneBox.children){
+            const pi=[...paneBox.children].indexOf(pane);
+            if(panes[pi]?.history||!reviewIsDiffMode(reviewPaneMode(pi)))continue;
+            for(const other of pane.querySelectorAll('.visualDocument'))if(other._owner===doc._owner)docs.add(other)
+        }
+    }
+    const repaint=new Set();
+    for(const doc of docs){
+        const context=doc._reviewNoteContext;
+        if(context&&!reviewIsDiffMode(reviewPaneMode(panes.indexOf(context.pane))))continue;
+        const old=(context?liveDiff.past.blocks:liveDiff.past.thesis).find(n=>n.id===doc._owner);
+        const cards=reviewCardMap(doc);
+        if(!context&&!old){for(const card of cards.values())card.classList.add('reviewGreen');continue}
+        const current=context?context.getValue():find(doc._owner)?.body;
+        if(current===undefined)continue;
+        const pairs=historyLayoutPairs(reviewParts(old?.body||''),reviewParts(current)),byCard=new Map();
+        for(const pair of pairs){
+            if(pair.layoutOnly||!pair.b)continue;
+            const card=cards.get(pair.b.visualIndex);if(!card)continue;
+            if(!byCard.has(card))byCard.set(card,[]);
+            byCard.get(card).push(pair)
+        }
+        for(const card of new Set(cards.values())){
+            const next=byCard.get(card)||[],keys=next.map(reviewPaintPairKey),previous=card._reviewPairKeys||[];
+            if(!keys.length&&!previous.length)continue;
+            if(card._reviewPaintRaw===card._part.raw&&keys.length===previous.length&&keys.every((key,i)=>key===previous[i]))continue;
+            delete card._reviewPaint;delete card._reviewTablePaint;delete card._reviewPairKeys;
+            card.classList.remove('reviewGreen');for(const n of card.querySelectorAll('.reviewGreen'))n.classList.remove('reviewGreen');
+            const unit={key:reviewKey('local-paint',doc._owner)};
+            projectReviewBody(doc,cards,{pairs:next},unit,true);repaint.add(card)
+        }
+    }
+    if(repaint.size)paintReviewAdditions(false,repaint)
 }
 function projectReviewNote(additionsOnly){
     if(!dialog.open)return;
@@ -847,7 +914,7 @@ function projectDeletedNote(marker,u,pane,docs,mapFor){
     return false
 }
 function refreshReviewProjection(additionsOnly=false){
-    if(!additionsOnly){clearTimeout(reviewProjectionTimer);reviewProjectionTimer=null}
+    if(!additionsOnly){clearTimeout(reviewProjectionTimer);reviewProjectionTimer=null;reviewAdditionDocs.clear();reviewAdditionFull=false;finishReviewInputNavigation()}
     const anchors=additionsOnly?[]:[...paneBox.children].map(p=>{const card=[...p.querySelectorAll('.visualCard')].find(c=>c.getClientRects().length&&c.getBoundingClientRect().bottom>p.getBoundingClientRect().top+12);return [p,card,card?.getBoundingClientRect().top]});
     if(additionsOnly)clearReviewAdditions();else clearReviewProjection();
     if(!liveDiff||view!=='thesis'){for(const [p,c,y] of anchors)if(c?.isConnected)p.scrollTop+=c.getBoundingClientRect().top-y;return}
@@ -992,16 +1059,20 @@ function reviewClearInlineForInput(e){
 }
 for(const type of ['beforeinput','compositionstart'])document.addEventListener(type,reviewClearInlineForInput,true);
 document.addEventListener('keydown',e=>{if(['Backspace','Delete'].includes(e.key)&&!e.isComposing)reviewClearInlineForInput(e)},true);
-function paintReviewAdditions(inlineDeletions=true){
+function paintReviewAdditions(inlineDeletions=true,onlyCards=null){
     if(!liveDiff||editorComposing)return;
-    const ranges=[];
-    for(const card of [...paneBox.querySelectorAll('.visualCard'),...(dialog.open?dialog.querySelectorAll('.visualCard'):[])]){
+    const registry=CSS.highlights,existing=onlyCards&&registry?.get('paper-review-added');
+    let highlight=existing||(window.Highlight?new Highlight():null),ranges=[];
+    if(highlight)highlight.priority=-2;
+    for(const card of onlyCards||[...paneBox.querySelectorAll('.visualCard'),...(dialog.open?dialog.querySelectorAll('.visualCard'):[])]){
+        if(existing)for(const range of card._reviewRanges||[])existing.delete(range);
+        ranges=[];card._reviewRanges=ranges;card._reviewPaintRaw=card._part?.raw;
         for(const field of card._reviewTablePaint||[]){
             const area=field.key==='caption'?card.querySelector('.tableCaption'):field.key==='note'?card.querySelector('.academicTableNote'):[...card.querySelectorAll('[data-cell]')].find(c=>c.dataset.cell===field.key)?.querySelector('.richText');if(!area)continue;
             const diff=el('div');tableFieldDiff(field,diff);const source=historyLiveRuns(diff,true),target=historyLiveRuns(area,true);
             projectRuns(card,source,target,source.removed.map(x=>({...x,unit:field.unit})))
         }
-        if(!card._reviewPaint?.length)continue;
+        if(!card._reviewPaint?.length){for(const r of ranges)highlight?.add(r);continue}
         const area=card.querySelector('.richText');if(!area)continue;
         for(const n of area.querySelectorAll('.reviewGreen'))n.classList.remove('reviewGreen');
         const target=historyLiveRuns(area,true);
@@ -1015,6 +1086,7 @@ function paintReviewAdditions(inlineDeletions=true){
             if(hit)for(const deletion of layout.removed)if(reviewInlineDeletion(deletion.node))removed.push({...deletion,offset:offset+deletion.offset,unit:hit.unit})
         }
         projectRuns(card,source,target,removed)
+        for(const r of ranges)highlight?.add(r)
     }
     function projectRuns(card,source,target,removed){
         const changes=window.Diff?.diffArrays(historyLiveTokens(source),historyLiveTokens(target),{timeout:60});
@@ -1035,8 +1107,8 @@ function paintReviewAdditions(inlineDeletions=true){
         }
         if(inlineDeletions&&reviewShowsDeletions(card))reviewPaintDeletions(card,target,removed,changes)
     }
-    CSS.highlights?.delete('paper-review-added');
-    if(ranges.length&&window.Highlight){const h=new Highlight(...ranges);h.priority=-2;CSS.highlights.set('paper-review-added',h)}
+    if(highlight?.size)registry?.set('paper-review-added',highlight);
+    else registry?.delete('paper-review-added')
 }
 function stepHistoryReview(h,delta){
         const pane=paneBox.children[1],units=historyReviewUnits(h);
@@ -1160,7 +1232,7 @@ paneBox.addEventListener('pointerdown',e=>{
     activateReviewPane(pi);reviewRememberCaret(e.target)
 },true);
 function syncReviewCaretFromSelection(){
-    if(mouseRangeDragActive||editorComposing||!liveDiff&&!panes[1]?.history)return;
+    if(mouseRangeDragActive||editorComposing||reviewInputNavTimer!==null||!liveDiff&&!panes[1]?.history)return;
     const selection=getSelection();
     if(selection?.focusNode&&reviewElement(selection.focusNode)?.closest('.pane')===paneBox.children[active])reviewRememberCaret(selection.focusNode,selection)
 }
