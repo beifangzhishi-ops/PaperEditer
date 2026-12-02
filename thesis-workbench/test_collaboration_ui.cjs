@@ -58,6 +58,19 @@ async function main(){
         await owner.waitForFunction(id=>currentWorkspace?.id===id,first);
         await owner.locator('#shortcutSettings').click();await owner.getByRole('button',{name:'网络服务',exact:true}).click();
         const anon=owner.getByLabel('允许匿名查看及批注',{exact:true});await anon.waitFor();assert(!await anon.isChecked());
+        const portRow=owner.locator('.networkPortRow'),copyAddress=owner.getByRole('button',{name:'复制外部访问地址',exact:true});
+        for(const width of [1440,390]){
+            await owner.setViewportSize({width,height:900});
+            const a=await portRow.locator('select').boundingBox(),b=await portRow.locator('input').boundingBox();
+            assert(Math.abs(a.y-b.y)<2&&a.x+a.width<=b.x,'Port mode and number must stay on one row');
+            assert(await owner.locator('.networkSettings').evaluate(n=>n.scrollWidth<=n.clientWidth+1),'Network settings fit viewport');
+        }
+        await copyAddress.click();await owner.waitForFunction(()=>window.__copiedCredentials==='https://papers.example.test/paperediter/');
+        const externalInput=owner.getByLabel('外部访问地址（选填）',{exact:true});await externalInput.fill('');
+        await owner.getByRole('button',{name:'保存并应用',exact:true}).click();
+        await owner.getByText('自动识别地址：https://auto.example.test/paperediter',{exact:true}).waitFor();
+        await copyAddress.click();await owner.waitForFunction(()=>window.__copiedCredentials==='https://auto.example.test/paperediter/');
+        await owner.setViewportSize({width:1440,height:900});
         assert(await owner.getByRole('button',{name:'停止服务',exact:true}).isEnabled());assert(await owner.getByRole('button',{name:'保存管理服务设置',exact:true}).isEnabled());
         assert.equal(await owner.locator('.collaborationSettings input[type=checkbox]').count(),2);
         await anon.check();await owner.getByText('开启后访客无需登录即可查看所有已登记文档及添加批注。',{exact:true}).waitFor();

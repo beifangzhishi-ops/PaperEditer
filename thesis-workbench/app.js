@@ -3806,26 +3806,26 @@ async function serviceSettingsDialog(){
     const d=showDialog('设置');
     settingsTabs(d,'service');
     const generation=dialogPlacementVersion;
-    const panel=el('div','collaborationSettings');d.append(panel);
+    const panel=el('div','collaborationSettings networkSettings');d.append(panel);
     const message=el('p','small','正在读取服务设置...');panel.append(message);
     const valid=()=>d.isConnected&&dialog.open&&generation===dialogPlacementVersion;
     const request=(body,endpoint='/api/settings/service')=>api(endpoint,body);
     try{
         const data=await request();
         if(!d.isConnected||!dialog.open||generation!==dialogPlacementVersion)return;
-        message.textContent=(data.buildType==='release'?'发行版':'开发版')+' · 本机地址 http://127.0.0.1:'+data.port+'/';
+        message.textContent=data.buildType==='release'?'发行版':'开发版';
         const local=el('section','networkSettingsSection');local.append(el('h3','','管理服务'));
         const mode=el('select'),port=el('input');
         mode.append(new Option('自动选择端口','auto'),new Option('固定端口','fixed'));
         mode.value=data.service.portMode;mode.setAttribute('aria-label','端口模式');
         port.type='number';port.min=1024;port.max=65535;port.value=data.service.preferredPort;port.setAttribute('aria-label','端口');
-        const msg=el('p','small','当前监听：127.0.0.1:'+data.port+'。修改端口后下次启动生效。');
+        const msg=el('p','small','修改端口后下次启动生效。');
         const save=btn('保存管理服务设置',async()=>{
             save.disabled=true;
             try{await request({portMode:mode.value,preferredPort:Number(port.value)});msg.textContent='已保存，下次启动生效。'}
             catch(e){msg.textContent=e.message}finally{save.disabled=false}
         });
-        const controls=el('div','edittools');controls.append(mode,port);
+        const controls=el('div','networkPortRow');controls.append(mode,port);
         const exit=btn('停止服务',async()=>{
             if(!confirm('请确认其他窗口和设备已保存。停止后管理服务和协作服务都将关闭，所有设备断开连接。需要在服务器电脑或通过其他管理工具重新启动。继续？'))return;
             exit.disabled=true;
@@ -3837,18 +3837,24 @@ async function serviceSettingsDialog(){
                 for(const control of panel.querySelectorAll('button,input,select'))control.disabled=true;
             }catch(e){msg.textContent=e.message;exit.disabled=false}
         });
-        const address='http://127.0.0.1:'+data.port,locationRow=el('div','edittools');locationRow.append(el('span','small',address),btn('复制地址',()=>copy(address)));
+        const address='http://127.0.0.1:'+data.port,locationRow=el('div','networkAddressRow');locationRow.append(el('span','small','当前监听：'+address),btn('复制地址',()=>copy(address)));
         local.append(el('p','small','完整管理权限，无需登录。仅监听回环地址，外部访问由独立转发工具控制；不要公开此端口。'),controls,locationRow);
-        local.append(save,msg);panel.append(local);
+        const localActions=el('div','networkActions');localActions.append(save,msg);local.append(localActions);panel.append(local);
         const remote=await api('/api/collaboration');if(!valid())return;
         const cfg=remote.config,section=el('section','networkSettingsSection');section.append(el('h3','','协作服务'));
         const enable=el('input');enable.type='checkbox';enable.checked=cfg.enabled;const line=el('label','accountEnable');line.append(enable,el('span','','启用协作服务（登录及 MCP）'));
         const publicPort=accountField('监听端口','number',String(cfg.port)),url=accountField('外部访问地址（选填）','url',cfg.publicUrl);url.input.placeholder='留空自动识别';
-        const result=el('p','small',remote.running?'协作服务运行中':'协作服务未启动'),observed=el('p','small','自动识别地址：'+(remote.observedUrl||'尚未识别'));
+        const result=el('p','small',remote.running?'协作服务运行中':'协作服务未启动'),observed=el('span','small');
+        let externalAddress='';
+        const copyExternal=btn('复制外部访问地址',()=>copy(externalAddress.replace(/\/+$/,'')+'/'));
+        const externalRow=el('div','networkAddressRow');externalRow.append(observed,copyExternal);
+        function updateExternal(state){externalAddress=state.shareUrl||state.config.publicUrl||state.observedUrl||'';observed.textContent=(state.config.publicUrl?'手动地址：':'自动识别地址：')+(externalAddress||'尚未识别');copyExternal.disabled=!externalAddress}
+        updateExternal(remote);
         const guest=el('input');guest.type='checkbox';guest.checked=cfg.anonymousEnabled;const guestLabel=el('label','accountEnable');guestLabel.append(guest,el('span','','允许匿名查看及批注'));
         const guestInfo=el('p','small','开启后访客无需登录即可查看所有已登记文档及添加批注。');
-        const apply=btn('保存并应用',async()=>{if(guest.checked&&!cfg.anonymousEnabled&&!confirm('开启后，所有已登记的文档（包括以后登记的文档）均可匿名查看及批注。继续？'))return;apply.disabled=true;try{const r=await api('/api/collaboration',{action:'config',config:{enabled:enable.checked,port:Number(publicPort.input.value),publicUrl:url.input.value.trim(),anonymousEnabled:guest.checked}});result.textContent=r.running?'协作服务运行中，设置已应用':'协作服务已关闭，设置已保存';url.input.value=r.config.publicUrl;observed.textContent='自动识别地址：'+(r.observedUrl||'尚未识别');Object.assign(cfg,r.config);if(r.running&&!r.config.publicUrl&&!r.observedUrl)alert('配置好反向代理后，建议手动访问一次外部登录页以自动识别网址，或手动输入外部访问地址。')}catch(e){result.textContent=e.message}finally{apply.disabled=false}});
-        section.append(line,publicPort.wrap,url.wrap,observed,guestLabel,guestInfo,apply,result);panel.append(section);
+        const apply=btn('保存并应用',async()=>{if(guest.checked&&!cfg.anonymousEnabled&&!confirm('开启后，所有已登记的文档（包括以后登记的文档）均可匿名查看及批注。继续？'))return;apply.disabled=true;try{const r=await api('/api/collaboration',{action:'config',config:{enabled:enable.checked,port:Number(publicPort.input.value),publicUrl:url.input.value.trim(),anonymousEnabled:guest.checked}});result.textContent=r.running?'协作服务运行中，设置已应用':'协作服务已关闭，设置已保存';url.input.value=r.config.publicUrl;updateExternal(r);Object.assign(cfg,r.config);if(r.running&&!r.config.publicUrl&&!r.observedUrl)alert('配置好反向代理后，建议手动访问一次外部登录页以自动识别网址，或手动输入外部访问地址。')}catch(e){result.textContent=e.message}finally{apply.disabled=false}});
+        const remoteActions=el('div','networkActions');remoteActions.append(apply,result);
+        section.append(line,publicPort.wrap,url.wrap,externalRow,guestLabel,guestInfo,remoteActions);panel.append(section);
         const process=el('section','networkSettingsSection');process.append(exit);panel.append(process);
     }catch(e){message.textContent=e.message||'无法读取服务设置。'}
 }
