@@ -91,4 +91,6 @@
 
 历史列表默认筛选激活页的当前章节或对象，无当前对象时显示全文；支持手动切换全文。历史查询缓存 Git 提交元数据和近期对象的变更索引，新提交增量更新对象索引，标签始终读取最新状态。
 
+历史 Diff 的行内公式保持自然排版与可见溢出，不单独创建滚动容器；长独立公式保留横向滚动。
+
 Use the dev source launcher for the owner's daily running instance. After a verified dev update, stop the current service with paperedit stop and launch the source checkout with python local_runtime.py --background (from thesis-workbench). Do not rebuild or install the distribution unless the user requests a formal release or installation. Both entry points use the same user profile, so a running release must be stopped before starting the new source code. Preserve the user's data and avoid forwarding-tool changes.
