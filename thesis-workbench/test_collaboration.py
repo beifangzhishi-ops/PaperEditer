@@ -1,8 +1,10 @@
 import contextlib
+import copy
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import shutil
 import tempfile
 import threading
@@ -23,11 +25,13 @@ class CollaborationTests(unittest.TestCase):
         root=Path(self.tmp.name)
         stack=contextlib.ExitStack();self.addCleanup(stack.close)
         stack.enter_context(patch.dict(os.environ,{'PAPEREDITER_USER_DIR':str(root/'profile'),'PAPEREDITER_HISTORY_DIR':str(root/'history')}))
-        for name,value in {'CONFIG':root/'settings.json','PACKAGE':None,'WORKSPACE_ERROR':None,'STOPPING':False,'PUBLIC_DOCS':{},'PUBLIC_HTTP':None,'DATA':root/'data'}.items():
+        for name,value in {'CONFIG':root/'settings.json','PACKAGE':None,'WORKSPACE_ERROR':None,'STOPPING':False,'PUBLIC_DOCS':{},'PUBLIC_HTTP':None,'DATA':root/'data','RUNTIME':None}.items():
             stack.enter_context(patch.object(server,name,value))
         self.first=server.new_workspace(str(root/'first.json'))
         self.second=server.new_workspace(str(root/'second.json'))
         self.local=self.start(server.Handler)
+        server.RUNTIME={'port':int(self.local.rsplit(':',1)[1]),'host':'127.0.0.1','instance':'test-instance','token':'a'*64}
+        server.write_json(server.runtime_path(),server.RUNTIME)
         self.public=self.start(server.PublicHandler)
         collaboration.save_config({'enabled':True,'port':int(self.public.rsplit(':',1)[1]),'publicUrl':'https://papers.example.test/paperediter','adminName':'Owner'})
         self.public_root=self.public
@@ -38,6 +42,7 @@ class CollaborationTests(unittest.TestCase):
 
     def start(self,handler):
         http=server.WorkbenchServer(('127.0.0.1',0),handler)
+        if handler is server.PublicHandler:server.PUBLIC_HTTP=http
         thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
         self.addCleanup(lambda:(http.shutdown(),http.server_close(),thread.join(3)))
         return 'http://127.0.0.1:'+str(http.server_port)
@@ -77,11 +82,10 @@ class CollaborationTests(unittest.TestCase):
 
     def test_public_routes_and_account_management(self):
         self.assertIn(b'id="login"',self.req('/')[1]);self.assertEqual(self.req('/api/state')[0],401)
-        for path in ('/','/api/state','/paperediter-other/'):
-            with self.assertRaises(urllib.error.HTTPError) as error:urllib.request.urlopen(self.public_root+path,timeout=10)
-            self.assertEqual(error.exception.code,404)
+        with urllib.request.urlopen(self.public_root+'/another-mount/',timeout=10) as response:
+            self.assertIn(b'/another-mount/login.js',response.read())
         a=self.login('Alice');self.assertEqual(self.req('/api/collaboration',cookie=a)[0],404)
-        self.assertEqual(self.req('/api/account',cookie=a)[1]['url'],'https://papers.example.test/paperediter/mcp')
+        self.assertEqual(self.req('/api/account',cookie=a,headers={'Host':'papers.example.test'})[1]['url'],'https://papers.example.test/paperediter/mcp')
         self.assertEqual(self.req('/api/state',cookie=a,headers={'Host':'papers.example.test','Origin':'https://papers.example.test'})[0],200)
         self.assertIn(b'/paperediter/workbench.js',self.req('/',cookie=a)[1])
         self.assertIn(b'/paperediter/',self.req('/manifest.webmanifest',cookie=a)[1])
@@ -153,6 +157,48 @@ class CollaborationTests(unittest.TestCase):
             validate_shared_math(formula)
         for formula in (r'\input{private}',r'\csname input\endcsname',r'^^5cinput{private}',r'\end{document}',r'x}\\{',r'\begin{matrix}x\end{array}',r'x%hide',r'\let\x\input'):
             with self.assertRaises(ValueError,msg=formula):validate_shared_math(formula)
+
+    def test_external_url_and_cli(self):
+        def cli(*args,raw=None):
+            r=subprocess.run([sys.executable,'paperedit.py',*args],cwd=Path(__file__).resolve().parent,input=raw,capture_output=True,timeout=25)
+            self.assertEqual(r.returncode,0,r.stderr.decode('utf-8','replace'))
+            return json.loads(r.stdout)
+        result=cli('service','config','--public-url','auto')
+        self.assertEqual(result['collaboration']['publicUrl'],'');self.assertEqual(result['shareUrl'],'')
+        headers={'Host':'papers.example.test','Origin':'https://papers.example.test','Sec-Fetch-Site':'same-origin'}
+        url='https://papers.example.test/paperediter'
+        self.assertEqual(self.req('/api/access/observe',{'url':url},headers=headers)[0],200)
+        self.assertEqual(cli('service','status')['shareUrl'],url)
+        result=cli('account','create','Charlie', '--password-stdin',raw=b'Test-Charlie-123\n');ident=result['account']['id']
+        self.assertEqual(result['login']['url'],url);self.assertEqual(result['login']['password'],'Test-Charlie-123')
+        self.assertFalse(cli('account','disable',ident)['account']['enabled'])
+        self.assertTrue(cli('account','enable',ident)['account']['enabled'])
+        self.assertEqual(cli('account','rename',ident,'Charles')['account']['name'],'Charles')
+        self.assertTrue(cli('account','reset-password',ident)['login']['password'])
+        self.assertEqual(cli('service','config','--public-url','https://other.example.test/pe')['shareUrl'],'https://other.example.test/pe')
+
+    def test_guest_annotation_permission(self):
+        collaboration.save_config({**collaboration.config(),'guestDocument':self.first['id']})
+        code,html,headers=self.req('/');self.assertEqual(code,200);self.assertIn(b'/paperediter/workbench.js',html)
+        cookie=headers['Set-Cookie'].split(';',1)[0]
+        actor=self.req('/api/session',cookie=cookie)[1]['user'];self.assertTrue(actor['guest'])
+        state=self.req('/api/state',cookie=cookie)[1];self.assertEqual(state['workspace']['id'],self.first['id']);self.assertFalse(state['workspace']['history'])
+        self.assertEqual(state['trash'],[])
+        for route in ('/api/account','/api/history','/api/history/item'):self.assertEqual(self.req(route,cookie=cookie)[0],403)
+        self.assertEqual(self.req('/api/workspaces/open',{'path':self.second['id']},cookie=cookie)[0],403)
+        head={'X-PaperEditer-Workspace':self.first['id']}
+        invalid=copy.deepcopy(state);invalid['thesis'][0]['body']+='Unauthorized edit'
+        self.assertEqual(self.req('/api/save',invalid,cookie=cookie,headers=head)[0],400)
+        invalid=copy.deepcopy(state);invalid['blocks'][0]['body']+='Unauthorized edit'
+        self.assertEqual(self.req('/api/save',invalid,cookie=cookie,headers=head)[0],400)
+        note='block-guesttest';node={'id':note,'parent':None,'level':1,'number':'','file':'blocks/'+note+'.md','source':'','order':len(state['blocks']),'body':'Guest note\n'}
+        state['blocks'].append(node);state['thesis'][0]['body']+='[[embed:'+note+']]'
+        code,saved,_=self.req('/api/save',state,cookie=cookie,headers=head);self.assertEqual(code,200,saved)
+        self.assertEqual(saved['annotationAuthors'][note]['created']['id'],actor['id'])
+        state=self.req('/api/state',cookie=cookie)[1];state['blocks'][-1]['body']='Updated guest note\n'
+        self.assertEqual(self.req('/api/save',state,cookie=cookie,headers=head)[0],200)
+        other=self.req('/')[2]['Set-Cookie'].split(';',1)[0];state=self.req('/api/state',cookie=other)[1];state['blocks'][-1]['body']='Not mine'
+        self.assertEqual(self.req('/api/save',state,cookie=other,headers=head)[0],400)
 
     @unittest.skipUnless(os.environ.get('PAPEREDITER_COLLAB_BROWSER')=='1','Run with PAPEREDITER_COLLAB_BROWSER=1 for browser checks')
     def test_browser_login_and_edit(self):

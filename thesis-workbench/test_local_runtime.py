@@ -30,6 +30,11 @@ class RuntimeTests(unittest.TestCase):
         for value in (0, 65536, True, "8191"):
             with self.assertRaises(ValueError):
                 rt.validate_port_settings({"portMode": "auto", "preferredPort": value})
+        with rt.bind_server(make, {'service':{'lanEnabled':True}},override=0) as http:
+            self.assertEqual(http.server_address[0],'0.0.0.0')
+        self.assertTrue(rt.private_lan_address('192.168.1.1'))
+        self.assertFalse(rt.private_lan_address('100.64.0.1'))
+        self.assertFalse(rt.private_lan_address('8.8.8.8'))
 
     def test_migration_preserves_originals(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -55,12 +60,17 @@ class RuntimeTests(unittest.TestCase):
                         thread.start()
                         try:
                             url = rt.discover()["url"]
+                            with urllib.request.urlopen(url + "/api/settings/service") as response:
+                                self.assertFalse(json.load(response)['canConfigure'])
+                            with socket.socket() as probe:
+                                probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
+                            payload=json.dumps({'portMode':'fixed','preferredPort':port,'lanEnabled':False}).encode()
                             with self.assertRaises(urllib.error.HTTPError) as result:
-                                urllib.request.urlopen(url + "/api/settings/service")
-                            self.assertEqual(result.exception.code, 403)
-                            req = urllib.request.Request(url + "/api/settings/service", headers={"X-PaperEditer-Admin": record["token"], "Content-Type": "application/json"}, data=b'{"portMode":"fixed","preferredPort":8199}')
+                                urllib.request.urlopen(urllib.request.Request(url+'/api/settings/service',headers={'Content-Type':'application/json'},data=payload))
+                            self.assertEqual(result.exception.code,403)
+                            req = urllib.request.Request(url + "/api/settings/service", headers={"X-PaperEditer-Admin": record["token"], "Content-Type": "application/json"}, data=payload)
                             with urllib.request.urlopen(req) as response:
-                                self.assertEqual(json.load(response)["service"]["preferredPort"], 8199)
+                                self.assertEqual(json.load(response)["service"]["preferredPort"], port)
                             rt.write_json(rt.runtime_path(), dict(record, token="b" * 64))
                             self.assertIsNone(rt.discover())
                         finally:

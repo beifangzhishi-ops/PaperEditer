@@ -232,17 +232,37 @@ python -m unittest test_server
 
 顶部「安装」按钮会调用支持的浏览器安装提示，其他浏览器显示添加到主屏幕的操作说明。PWA 使用独立窗口（standalone），适配手机刘海和底部安全区，安装能力取决于浏览器及访问地址（通常需 HTTPS 或 localhost）。部分手机 Edge 可能只创建普通网页快捷方式，可尝试 Android Chrome 或 iOS Safari。不缓存论文数据，不提供离线编辑，仍需连接服务器。部署更新后如 manifest 或图标路由尚未生效，需重启服务。
 
-### 公网协作
+### 网络服务与账号
 
-本地入口及 CLI 保持固定管理员身份，无需登录。顶部「管理」可配置管理员名称、独立协作端口、公网 HTTPS 地址，创建、改名、停用协作账号或重置密码。协作入口仅绑定回环地址，默认关闭；转发工具由管理员自行配置，绝不能转发本地管理端口。公网账号平等共享已登记的全部文档，禁止访问任意本机路径、创建本机文档及操作管理设置。公网用户在个人账户中获取 MCP 地址、复制 Bearer 密钥和配置或轮换密钥；MCP 与网页写入共用同一账号及 Git 历史。
+管理服务与本地 CLI 使用固定管理员身份，无需登录。设置中的「网络服务」管理两个监听端口与服务状态；管理服务默认仅监听回环地址，可在受信任的私有 IPv4 网络开启内网访问，修改管理监听设置后重启生效。协作服务仅监听回环地址，默认关闭，修改协作设置即时生效。反向代理独立配置，只将协作服务转发到外部网络。设置中的「账号管理」管理管理员名称、协作账号及密码。协作账号平等共享已登记的全部文档；网页与 MCP 共用身份、并发保存和 Git 历史。个人账号页提供实际访问地址对应的 MCP 地址和可轮换的 Bearer 密钥。
 
 文本配置为用户数据目录下的 `collaboration.json`，服务启动时读取：
 
 ```json
-{"enabled": false, "port": 8766, "publicUrl": "", "adminName": "管理员"}
+{"enabled": false, "port": 8766, "publicUrl": "", "adminName": "管理员", "guestDocument": ""}
 ```
 
-公网 HTTPS 地址可包含独立服务路径，例如 `https://example.com/paperediter`。网页、API、MCP、静态资源及会话 Cookie 均使用该路径。Funnel 的转发目标为 `http://127.0.0.1:<port>/paperediter`，`--set-path` 使用同一服务路径，MCP 地址为公网 HTTPS 地址加 `/mcp`。密码至少八个字符，账号凭据、会话及个人阅读状态保存在用户数据目录下的 SQLite 数据库，不进入文档或 Git 历史。
+外部访问地址用于分享登录信息，手动填写优先，留空时从首次同源 HTTPS 页面访问自动记录。未识别地址不影响协作服务或账号创建。反向代理使用 `http://127.0.0.1:<port>`，子路径部署时保持请求 Host 和路径，例如 `/paperediter/`；网页、API、MCP、静态资源及会话 Cookie 自动适配请求路径。MCP 地址由当前访问地址加 `/mcp`。密码至少八个字符，账号凭据、会话及个人阅读状态保存在用户数据目录下的 SQLite 数据库，不进入文档或 Git 历史。创建、重置账号时可复制网址、用户名和新密码，未识别网址时仅复制用户名和密码。
+
+匿名访问默认关闭。在网络服务中选择一份已登记的文档后，登录浮层背景直接显示该文档，访客可以关闭登录浮层进入查看模式并创建、修改自己的批注。访客不能切换到其他文档、修改正文或他人批注、删除内容、访问历史与回收站、使用 MCP 或管理功能。匿名批注使用独立浏览器会话身份写入文档和 Git 历史。
+
+CLI 使用已发现的本地管理服务，输出 JSON；创建和重置账号默认生成随机密码，也可通过 UTF-8 标准输入指定密码。
+
+```sh
+paperedit service status
+paperedit service config --collab-enabled true --collab-port 18866 --public-url auto
+paperedit service config --admin-port 8191 --lan-enabled false --restart
+paperedit service config --guest-document DOCUMENT_ID
+paperedit service config --guest-document off
+paperedit service restart
+paperedit account list
+paperedit account create NAME
+paperedit account rename ACCOUNT_ID NEW_NAME
+paperedit account reset-password ACCOUNT_ID
+paperedit account disable ACCOUNT_ID
+paperedit account enable ACCOUNT_ID
+paperedit account admin-name NAME
+```
 
 公网编辑器和 MCP 均不提供 PDF、LaTeX 或文档包的导入、导出及下载接口。管理员通过本地编辑器或 CLI 导出；包含公网修改的文档在 LaTeX 转换时检查数学命令白名单及公式结构。详见根目录安全说明。
 
@@ -251,16 +271,16 @@ python -m unittest test_server
 
 ## Local-first source application
 
-The source application uses the default browser and runs a loopback-only
+The source application uses the default browser and runs a local
 Python service in the background. Double-click `start_local.pyw` on Windows,
 run `python local_runtime.py`, or use the installed `paperedit launch`.
 For login/startup tasks use `paperedit launch --background`.
 The service discovers a free port, remembers the last working port, and
 advertises the actual port in its user-local runtime record. Use Settings >
-Service from a locally launched browser to choose automatic or fixed port.
+Network services from a locally launched browser to choose automatic or fixed port.
 A changed setting takes effect after saving all open documents, selecting
-Settings > Service > Exit or running `paperedit stop`, and launching again.
-The service never configures Tailscale or other forwarding tools.
+Settings > Network services > Exit or running `paperedit stop`, and launching again.
+Reverse proxies are configured independently of the application.
 
 Default user data: `%LOCALAPPDATA%/PaperEditer` on Windows,
 `~/.local/share/PaperEditer` (or XDG_DATA_HOME) on Linux, and

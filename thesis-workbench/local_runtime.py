@@ -2,6 +2,8 @@
 import argparse
 import hashlib
 import hmac
+import ipaddress
+import socket
 from functools import lru_cache
 import json
 import os
@@ -44,32 +46,60 @@ def write_json(path, value):
 
 
 def service_settings(settings):
-    return {"portMode": "auto", "preferredPort": 8191, "lastPort": None,
+    return {"portMode": "auto", "preferredPort": 8191, "lastPort": None, "lanEnabled": False,
             **settings.get("service", {})}
 
 
 def validate_port_settings(payload):
-    if not isinstance(payload, dict) or set(payload) != {"portMode", "preferredPort"}:
+    if not isinstance(payload, dict) or not {"portMode", "preferredPort"} <= set(payload) or set(payload) - {"portMode", "preferredPort", "lanEnabled"}:
         raise ValueError("Invalid service settings")
     if payload["portMode"] not in ("auto", "fixed") or type(payload["preferredPort"]) is not int or not 1024 <= payload["preferredPort"] <= 65535:
         raise ValueError("Port must be an integer from 1024 to 65535")
+    if "lanEnabled" in payload and type(payload["lanEnabled"]) is not bool:
+        raise ValueError("LAN access must be a boolean")
     return payload
+
+
+LAN_NETWORKS = tuple(ipaddress.ip_network(net) for net in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16'))
+
+
+def private_lan_address(value):
+    try:
+        address = ipaddress.IPv4Address(value)
+    except ValueError:
+        return False
+    return any(address in net for net in LAN_NETWORKS)
+
+
+def local_or_lan_address(value):
+    try:
+        return ipaddress.IPv4Address(value).is_loopback or private_lan_address(value)
+    except ValueError:
+        return False
+
+
+def lan_addresses():
+    try:
+        return sorted({item[4][0] for item in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET) if private_lan_address(item[4][0])})
+    except OSError:
+        return []
 
 
 def bind_server(factory, settings, override=None):
     cfg = service_settings(settings)
-    validate_port_settings({k: cfg[k] for k in ("portMode", "preferredPort")})
+    validate_port_settings({k: cfg[k] for k in ("portMode", "preferredPort", "lanEnabled")})
     preferred = cfg["preferredPort"]
+    host = '0.0.0.0' if cfg['lanEnabled'] else '127.0.0.1'
     if override is not None:
-        return factory(("127.0.0.1", int(override)))
+        return factory((host, int(override)))
     if cfg["portMode"] == "fixed":
-        return factory(("127.0.0.1", preferred))
+        return factory((host, preferred))
     candidates = dict.fromkeys([cfg["lastPort"], preferred, *range(preferred, min(65536, preferred + 100)), 0])
     for port in candidates:
         if port is None or not 0 <= port <= 65535:
             continue
         try:
-            return factory(("127.0.0.1", port))
+            return factory((host, port))
         except OSError as exc:
             if exc.errno not in (48, 98, 10048, 10013, 13):
                 raise

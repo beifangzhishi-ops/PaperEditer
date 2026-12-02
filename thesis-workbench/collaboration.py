@@ -20,7 +20,7 @@ ADMIN_ID = 'admin'
 SESSION_COOKIE = 'paperediter_session'
 SESSION_SECONDS = 365 * 86400
 ITERATIONS = 600000
-DEFAULTS = {'enabled': False, 'port': 8766, 'publicUrl': '', 'adminName': '管理员'}
+DEFAULTS = {'enabled': False, 'port': 8766, 'publicUrl': '', 'adminName': '管理员', 'guestDocument': ''}
 LOCK = threading.RLock()
 
 
@@ -37,22 +37,27 @@ def username(value):
     return value
 
 
-def validate_config(value):
-    if not isinstance(value, dict) or set(value) != set(DEFAULTS):
-        raise ValueError('Invalid collaboration settings')
-    if type(value['enabled']) is not bool or type(value['port']) is not int or not 1024 <= value['port'] <= 65535:
-        raise ValueError('Invalid collaboration port')
-    url = value['publicUrl']
+def validate_url(url):
     if not isinstance(url, str) or len(url) > 512:
-        raise ValueError('Invalid public URL')
+        raise ValueError('Invalid external URL')
     url = url.rstrip('/')
     if url:
         parsed = urlsplit(url)
         if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password or not re.fullmatch(r'(?:/[A-Za-z0-9_-]+)*', parsed.path) or parsed.query or parsed.fragment or any(c.isspace() for c in url):
-            raise ValueError('Public URL must be HTTPS with an optional service path')
+            raise ValueError('External URL must be HTTPS with an optional service path')
         _ = parsed.port
-    if value['enabled'] and not url:
-        raise ValueError('Set the public HTTPS URL before enabling collaboration')
+    return url
+
+
+def validate_config(value):
+    if isinstance(value,dict):value={**DEFAULTS,**value}
+    if not isinstance(value, dict) or set(value) != set(DEFAULTS):
+        raise ValueError('Invalid collaboration settings')
+    if type(value['enabled']) is not bool or type(value['port']) is not int or not 1024 <= value['port'] <= 65535:
+        raise ValueError('Invalid collaboration port')
+    url = validate_url(value['publicUrl'])
+    if not isinstance(value['guestDocument'],str) or (value['guestDocument'] and not re.fullmatch(r'[a-f0-9]{32}',value['guestDocument'])):
+        raise ValueError('Invalid anonymous document')
     return {**value, 'publicUrl': url, 'adminName': username(value['adminName'])}
 
 
@@ -65,6 +70,24 @@ def save_config(value):
     value = validate_config(value)
     write_json(config_path(), value)
     return value
+
+
+def observed_url():
+    path=user_dir()/'collaboration-address.json'
+    try:return validate_url(json.loads(path.read_text(encoding='utf-8'))['url'])
+    except (OSError,ValueError,KeyError,TypeError):return ''
+
+
+def share_url():
+    return config()['publicUrl'] or observed_url()
+
+
+def observe_url(value):
+    value=validate_url(value)
+    if not value:return
+    with LOCK:
+        if not config()['publicUrl'] and not observed_url():
+            write_json(user_dir()/'collaboration-address.json',{'url':value})
 
 
 def identity():
@@ -248,6 +271,18 @@ class Accounts:
         if isinstance(token, str) and re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
             with self.db() as db:
                 db.execute('DELETE FROM sessions WHERE token=?', (token_hash(token),))
+
+    def guest(self,token=None,create=False):
+        with self.db() as db:
+            db.execute("INSERT OR IGNORE INTO secrets VALUES('guest',?)",(secrets.token_hex(32),))
+            secret=bytes.fromhex(db.execute("SELECT value FROM secrets WHERE name='guest'").fetchone()[0])
+            def signature(ident):return hmac.new(secret,ident.encode('ascii'),hashlib.sha256).hexdigest()
+            match=re.fullmatch(r'g_([a-f0-9]{32})_([a-f0-9]{64})',token or '')
+            if match and hmac.compare_digest(signature(match[1]),match[2]):ident=match[1]
+            elif create:
+                ident=uuid.uuid4().hex;token='g_'+ident+'_'+signature(ident)
+            else:return None,None
+            return {'id':'guest_'+ident,'name':'匿名访客 '+ident[:6],'guest':True},token
 
     @staticmethod
     def _key(db, row):
