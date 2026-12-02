@@ -2,8 +2,6 @@
 import argparse
 import hashlib
 import hmac
-import ipaddress
-import socket
 from functools import lru_cache
 import json
 import os
@@ -46,50 +44,23 @@ def write_json(path, value):
 
 
 def service_settings(settings):
-    return {"portMode": "auto", "preferredPort": 8191, "lastPort": None, "lanEnabled": False,
-            **settings.get("service", {})}
+    defaults={"portMode": "auto", "preferredPort": 8191, "lastPort": None}
+    return {k:settings.get("service", {}).get(k,v) for k,v in defaults.items()}
 
 
 def validate_port_settings(payload):
-    if not isinstance(payload, dict) or not {"portMode", "preferredPort"} <= set(payload) or set(payload) - {"portMode", "preferredPort", "lanEnabled"}:
+    if not isinstance(payload, dict) or set(payload) != {"portMode", "preferredPort"}:
         raise ValueError("Invalid service settings")
     if payload["portMode"] not in ("auto", "fixed") or type(payload["preferredPort"]) is not int or not 1024 <= payload["preferredPort"] <= 65535:
         raise ValueError("Port must be an integer from 1024 to 65535")
-    if "lanEnabled" in payload and type(payload["lanEnabled"]) is not bool:
-        raise ValueError("LAN access must be a boolean")
     return payload
-
-
-LAN_NETWORKS = tuple(ipaddress.ip_network(net) for net in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16'))
-
-
-def private_lan_address(value):
-    try:
-        address = ipaddress.IPv4Address(value)
-    except ValueError:
-        return False
-    return any(address in net for net in LAN_NETWORKS)
-
-
-def local_or_lan_address(value):
-    try:
-        return ipaddress.IPv4Address(value).is_loopback or private_lan_address(value)
-    except ValueError:
-        return False
-
-
-def lan_addresses():
-    try:
-        return sorted({item[4][0] for item in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET) if private_lan_address(item[4][0])})
-    except OSError:
-        return []
 
 
 def bind_server(factory, settings, override=None):
     cfg = service_settings(settings)
-    validate_port_settings({k: cfg[k] for k in ("portMode", "preferredPort", "lanEnabled")})
+    validate_port_settings({k: cfg[k] for k in ("portMode", "preferredPort")})
     preferred = cfg["preferredPort"]
-    host = '0.0.0.0' if cfg['lanEnabled'] else '127.0.0.1'
+    host = '127.0.0.1'
     if override is not None:
         return factory((host, int(override)))
     if cfg["portMode"] == "fixed":
@@ -258,7 +229,7 @@ def stop():
         record = discover()
         if not record:
             return False
-        req = urllib.request.Request(record["url"] + "/api/settings/stop", data=b"{}", headers={"X-PaperEditer-Admin": record["token"], "Content-Type": "application/json"})
+        req = urllib.request.Request(record["url"] + "/api/settings/stop", data=b"{}", headers={"Content-Type": "application/json"})
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=120) as response:
             json.load(response)
         with file_lock(directory / "service.lock", timeout=20):
@@ -343,7 +314,7 @@ def launch(background=False):
             if not record:
                 raise RuntimeError("Service failed to start; check user data logs")
     if not background:
-        webbrowser.open(record["url"] + "/#admin=" + record["token"])
+        webbrowser.open(record["url"] + "/")
     return record["url"]
 
 

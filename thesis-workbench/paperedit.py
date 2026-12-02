@@ -188,11 +188,10 @@ def add_management_commands(sub):
     cfg=commands.add_parser('config',help='Read or update service settings')
     cfg.add_argument('--admin-port',type=int)
     cfg.add_argument('--port-mode',choices=['auto','fixed'])
-    cfg.add_argument('--lan-enabled',choices=['true','false'])
     cfg.add_argument('--collab-port',type=int)
     cfg.add_argument('--collab-enabled',choices=['true','false'])
     cfg.add_argument('--public-url',help='HTTPS invitation URL; auto or empty selects automatic discovery')
-    cfg.add_argument('--guest-document',help='Registered document ID or off to disable anonymous access')
+    cfg.add_argument('--anonymous-enabled',choices=['true','false'],help='Enable anonymous viewing and annotations for the current document, or disable it')
     cfg.add_argument('--restart',action='store_true',help='Restart after saving management listener settings')
     account=sub.add_parser('account',help='Manage collaboration identities locally')
     commands=account.add_subparsers(dest='action',required=True)
@@ -221,7 +220,7 @@ def management_command(args):
             emit({'running':False,'management':server.service_settings(server.settings_load()),'collaboration':server.collaboration.config(),'observedUrl':server.collaboration.observed_url()});return
         raise ValueError('Start the local service first with paperedit service start')
     def request(endpoint,payload=None):
-        headers={'X-PaperEditer-Admin':record['token'],'Accept':'application/json'}
+        headers={'Accept':'application/json'}
         if payload is not None:headers['Content-Type']='application/json'
         req=urllib.request.Request(record['url']+endpoint,data=json.dumps(payload,ensure_ascii=False).encode('utf-8') if payload is not None else None,headers=headers)
         try:
@@ -237,21 +236,20 @@ def management_command(args):
             local_changes={}
             if args.admin_port is not None:local_changes.update(preferredPort=args.admin_port,portMode=args.port_mode or 'fixed')
             elif args.port_mode is not None:local_changes['portMode']=args.port_mode
-            if args.lan_enabled is not None:local_changes['lanEnabled']=args.lan_enabled=='true'
             changes={}
             if args.collab_port is not None:changes['port']=args.collab_port
             if args.collab_enabled is not None:changes['enabled']=args.collab_enabled=='true'
             if args.public_url is not None:changes['publicUrl']='' if args.public_url=='auto' else args.public_url
-            if args.guest_document is not None:changes['guestDocument']='' if args.guest_document=='off' else args.guest_document
-            values={k:local['service'][k] for k in ('portMode','preferredPort','lanEnabled')};values.update(local_changes)
+            values={k:local['service'][k] for k in ('portMode','preferredPort')};values.update(local_changes)
             server.validate_port_settings(values)
             candidate=server.collaboration.validate_config({**remote['config'],**changes})
             if candidate['enabled'] and values['portMode']=='fixed' and candidate['port']==values['preferredPort']:raise ValueError('Management and collaboration ports must differ')
+            if args.anonymous_enabled is not None:changes['anonymousEnabled']=args.anonymous_enabled=='true'
             if changes:remote=request(endpoint,{'action':'config','config':changes})
             if local_changes:local=request('/api/settings/service',values)
             if args.restart:
                 stop();launch(True);record=discover();local=request('/api/settings/service');remote=request(endpoint)
-        emit({'running':True,'management':local,'collaboration':remote['config'],'collaborationRunning':remote['running'],'observedUrl':remote['observedUrl'],'shareUrl':remote['shareUrl'],'documents':remote['documents'],'restartRequired':local['service']['lanEnabled']!=local['lanActive'] or (local['service']['portMode']=='fixed' and local['service']['preferredPort']!=local['port'])});return
+        emit({'running':True,'management':local,'collaboration':remote['config'],'collaborationRunning':remote['running'],'observedUrl':remote['observedUrl'],'shareUrl':remote['shareUrl'],'documents':remote['documents'],'restartRequired':local['service']['portMode']=='fixed' and local['service']['preferredPort']!=local['port']});return
     state=request(endpoint)
     if action=='list':emit({'administrator':state['config']['adminName'],'accounts':state['accounts'],'shareUrl':state['shareUrl']});return
     if action=='credentials':

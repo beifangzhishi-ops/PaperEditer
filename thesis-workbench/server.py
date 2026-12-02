@@ -5,7 +5,7 @@ import json, hashlib, mimetypes, uuid, os, threading, re, datetime, base64, trac
 from workspace import Package, OBJECT
 from document import Document, content, object_value, create_document, EXAMPLE_IMAGE, REF, validate_annotation_locations, path_status, path_key, registered_history_paths
 from merge import merge_content, strip_annotation_titles
-from local_runtime import user_dir, service_settings, validate_port_settings, bind_server, write_json, runtime_path, ensure_git, check_profile, FROZEN, local_or_lan_address, lan_addresses
+from local_runtime import user_dir, service_settings, validate_port_settings, bind_server, write_json, runtime_path, ensure_git, check_profile, FROZEN
 import secrets, hmac, socket
 from document import file_lock
 import export_jobs
@@ -371,13 +371,6 @@ def save_legacy(payload):
         return 200,{'revision':state()['revision']}
 class Handler(BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
-    def parse_request(self):
-        if not super().parse_request():return False
-        if self.server.server_address[0]=='0.0.0.0':
-            host=self.headers.get('Host','').split(':',1)[0].lower()
-            if not local_or_lan_address(self.client_address[0]) or not (host=='localhost' or local_or_lan_address(host)):
-                self.respond(403,{'error':'Local and private IPv4 network access only'});return False
-        return True
     def log_message(self,fmt,*args):print(now(),fmt%args,flush=True)
     def respond(self,code,data,ct='application/json; charset=utf-8',etag=None):
         if not isinstance(data,bytes):data=json.dumps(data,ensure_ascii=False).encode('utf-8')
@@ -453,8 +446,7 @@ class Handler(BaseHTTPRequestHandler):
         if p.suffix=='.js':ct='text/javascript'
         self.respond(200,p.read_bytes(),ct)
     def is_admin(self):
-        if collaboration.ACTOR.get() is not None:return False
-        return bool(RUNTIME and self.headers.get('Host')==f"127.0.0.1:{RUNTIME['port']}" and re.fullmatch(r'[a-f0-9]{64}',self.headers.get('X-PaperEditer-Admin','')) and hmac.compare_digest(self.headers['X-PaperEditer-Admin'],RUNTIME['token']))
+        return not isinstance(self,PublicHandler) and collaboration.ACTOR.get() is None
     def do_GET(self):
         try:
             u=urlparse(self.path);p=unquote(u.path)
@@ -710,7 +702,7 @@ class Handler(BaseHTTPRequestHandler):
                                               template=payload.get('template'),mapping=payload.get('mapping'))
                 return self.respond(202,job)
             if self.path=='/api/settings/stop':
-                if not self.is_admin():return self.respond(403,{'error':'Local launcher required'})
+                if not self.is_admin():return self.respond(403,{'error':'Management service required'})
                 with POST_DRAIN:
                     first=not STOPPING
                     STOPPING=True
@@ -722,7 +714,7 @@ class Handler(BaseHTTPRequestHandler):
                     if first:threading.Thread(target=self.server.shutdown,daemon=True).start()
                 return
             if self.path=='/api/settings/service':
-                if not self.is_admin():return self.respond(403,{'error':'Open local launcher for service settings'})
+                if not self.is_admin():return self.respond(403,{'error':'Management service required'})
                 with LOCK:
                     values=validate_port_settings(payload);settings=settings_load()
                     previous=service_settings(settings)
@@ -731,7 +723,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError('Management and collaboration ports must differ')
                     if values['portMode']=='fixed' and values['preferredPort']!=self.server.server_port:
                         with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as probe:
-                            probe.bind(('0.0.0.0' if values.get('lanEnabled',previous['lanEnabled']) else '127.0.0.1',values['preferredPort']))
+                            probe.bind(('127.0.0.1',values['preferredPort']))
                     settings['service']={**previous,**values}
                     if previous['preferredPort']!=values['preferredPort'] or previous['portMode']!=values['portMode']:settings['service']['lastPort']=None
                     settings_save(settings)
@@ -933,10 +925,8 @@ def collaboration_status():
 def service_status(handler):
     runtime=RUNTIME or {}
     port=runtime.get('port',handler.server.server_port)
-    active=runtime.get('host',handler.server.server_address[0])=='0.0.0.0'
-    return {'service':service_settings(settings_load()),'port':port,'lanActive':active,
-            'lanUrls':[f'http://{ip}:{port}/' for ip in lan_addresses()] if active else [],
-            'canConfigure':handler.is_admin(),'configPath':str(CONFIG),'buildType':runtime.get('buildType','source'),'dataDir':str(user_dir())}
+    return {'service':service_settings(settings_load()),'port':port,'listenAddress':'127.0.0.1',
+            'configPath':str(CONFIG),'buildType':runtime.get('buildType','source'),'dataDir':str(user_dir())}
 
 
 def manage_collaboration(payload):
@@ -946,7 +936,18 @@ def manage_collaboration(payload):
     elif action=='update':accounts.update(payload['id'],**{k:payload[k] for k in ('name','password','enabled') if k in payload})
     elif action=='config':
         changes=payload['config']
-        if not isinstance(changes,dict) or not changes or set(changes)-set(collaboration.DEFAULTS):raise ValueError('Invalid collaboration settings')
+        if not isinstance(changes,dict) or not changes or set(changes)-(set(collaboration.DEFAULTS)|{'anonymousEnabled'}):raise ValueError('Invalid collaboration settings')
+        changes=dict(changes)
+        if 'anonymousEnabled' in changes:
+            enabled=changes.pop('anonymousEnabled')
+            if type(enabled) is not bool or 'guestDocument' in changes:raise ValueError('Invalid anonymous access setting')
+            if enabled:
+                shared=collaboration.config()['guestDocument']
+                if not shared:
+                    if not isinstance(PACKAGE,Document):raise ValueError('Open a document before enabling anonymous access')
+                    shared=PACKAGE.id
+                changes['guestDocument']=shared
+            else:changes['guestDocument']=''
         value=collaboration.validate_config({**collaboration.config(),**changes})
         local=service_settings(settings_load())
         if value['enabled'] and local['portMode']=='fixed' and value['port']==local['preferredPort']:raise ValueError('Management and collaboration ports must differ')

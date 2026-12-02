@@ -54,7 +54,16 @@ async function main(){
         const history=await alice.evaluate(()=>api(historyURL('/api/history',{limit:1})));
         assert.equal(history.items[0].author,'Alice');
         await choose(bob,first);assert(await bob.evaluate(()=>find('demo-start').body.includes('Browser collaboration smoke.')));
-        await owner.evaluate(id=>api('/api/collaboration',{action:'config',config:{guestDocument:id}}),first);
+        await owner.evaluate(async()=>{const catalog=await api('/api/workspaces');const doc=catalog.files.find(d=>d.name==='first.json');await api('/api/workspaces/open',{path:doc.path});await load(true)});
+        await owner.waitForFunction(id=>currentWorkspace?.id===id,first);
+        await owner.locator('#shortcutSettings').click();await owner.getByRole('button',{name:'网络服务',exact:true}).click();
+        const anon=owner.getByLabel('允许匿名查看及批注',{exact:true});await anon.waitFor();assert(!await anon.isChecked());
+        assert(await owner.getByRole('button',{name:'停止服务',exact:true}).isEnabled());assert(await owner.getByRole('button',{name:'保存管理服务设置',exact:true}).isEnabled());
+        assert.equal(await owner.locator('.collaborationSettings input[type=checkbox]').count(),2);
+        await anon.check();await owner.getByText('共享文档：first.json（固定，不随管理员切换）',{exact:true}).waitFor();
+        owner.once('dialog',d=>d.accept());await owner.getByRole('button',{name:'保存并应用',exact:true}).click();
+        await owner.waitForFunction(async id=>(await api('/api/collaboration')).config.guestDocument===id,first);
+        await owner.evaluate(()=>dialog.close());
         const guest=await browser.newPage({viewport:{width:1440,height:900}});guest.on('pageerror',e=>errors.push(String(e)));
         await guest.goto(remote+'/');await ready(guest);await guest.getByRole('button',{name:'匿名查看并批注',exact:true}).waitFor();
         assert(await guest.evaluate(()=>guestEditor&&!editingEnabled&&!!db.thesis.length));
