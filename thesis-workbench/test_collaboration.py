@@ -2,6 +2,8 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import subprocess
+import shutil
 import tempfile
 import threading
 import time
@@ -116,25 +118,37 @@ class CollaborationTests(unittest.TestCase):
         failed,result=self.tool(key,'edit',{'document':self.first['id'],'revision':latest['revision'],'operations':[{'op':'resource','name':'private.png','path':self.first['path']}]})
         self.assertTrue(failed,result)
         failed,result=self.tool(key,'status',{'document':self.first['path']});self.assertTrue(failed)
-        failed,result=self.tool(key,'export_start',{'document':self.first['id'],'format':'pdf','revision':latest['revision']});self.assertTrue(failed);self.assertIn('isolated TeX runtime',result['error'])
+        failed,result=self.tool(key,'export_start',{'document':self.first['id'],'format':'pdf','revision':latest['revision']});self.assertTrue(failed);self.assertIn('Unknown tool',result['error'])
         self.assertEqual(self.req('/api/history/item?id='+history['items'][0]['id']+'&workspace='+self.first['id'],cookie=a)[0],200)
         newkey=self.req('/api/account/rotate',{},cookie=b)[1]['key'];self.assertNotEqual(newkey,key)
         self.assertEqual(self.rpc(key,'tools/list')[0],401);self.assertEqual(self.rpc(newkey,'tools/list')[0],200)
         self.assertEqual(self.req('/api/collaboration',{'action':'update','id':self.bob,'password':'New-password-123'},local=True)[0],200)
         self.assertEqual(self.req('/api/state',cookie=b)[0],401)
 
-    def test_remote_bundle_export_and_bearer_download(self):
+    def test_public_export_and_import_are_unavailable(self):
         a=self.login('Alice');key=self.req('/api/account',cookie=a)[1]['key']
-        failed,state=self.tool(key,'status',{'document':self.first['id']});self.assertFalse(failed,state)
-        failed,job=self.tool(key,'export_start',{'document':self.first['id'],'format':'bundle','revision':state['revision']});self.assertFalse(failed,job)
-        for _ in range(100):
-            failed,current=self.tool(key,'export_status',{'document':self.first['id'],'job':job['id']})
-            if current['state']!='running':break
-            time.sleep(.1)
-        self.assertEqual(current['state'],'complete',current)
-        path='/api/exports/download/'+job['id']+'?workspace='+self.first['id']
-        self.assertEqual(self.req(path)[0],401)
-        code,raw,_=self.req(path,key=key);self.assertEqual(code,200);self.assertTrue(raw.startswith(b'PK'))
+        self.select(a,self.first)
+        self.assertNotIn('exports',self.req('/api/state?bootstrap=1',cookie=a)[1])
+        for path in ('/api/exports?workspace='+self.first['id'],'/api/exports/download/'+'a'*32+'?workspace='+self.first['id']):
+            self.assertEqual(self.req(path,cookie=a)[0],404)
+            self.assertEqual(self.req(path,key=key)[0],401)
+        for path in ('/api/exports','/api/exports/cancel','/api/bundle/upload','/api/bundle/import'):
+            self.assertEqual(self.req(path,{},cookie=a)[0],404)
+        names=[t['name'] for t in self.rpc(key,'tools/list')[1]['result']['tools']]
+        self.assertFalse(any('export' in n or 'import' in n for n in names))
+        self.assertTrue(self.req('/api/state?bootstrap=1',local=True)[1]['exports']['enabled'])
+
+    def test_shared_formula_guard(self):
+        from latex_provider import validate_shared_math
+        for formula in (r'\frac{\alpha}{\sqrt{x}}',r'\begin{aligned}x&=y\\z&=1\end{aligned}',r'\left\{x\right\}',r'\text{rate: }x'):
+            validate_shared_math(formula)
+        for formula in (r'\input{private}',r'\csname input\endcsname',r'^^5cinput{private}',r'\end{document}',r'x}\\{',r'\begin{matrix}x\end{array}',r'x%hide',r'\let\x\input'):
+            with self.assertRaises(ValueError,msg=formula):validate_shared_math(formula)
+
+    @unittest.skipUnless(os.environ.get('PAPEREDITER_COLLAB_BROWSER')=='1','Run with PAPEREDITER_COLLAB_BROWSER=1 for browser checks')
+    def test_browser_login_and_edit(self):
+        result=subprocess.run([shutil.which('node'),'test_collaboration_ui.cjs',self.local,self.public,self.first['id'],self.second['id']],cwd=Path(__file__).resolve().parent,capture_output=True,text=True,encoding='utf-8',timeout=120)
+        self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
 
 
 if __name__=='__main__':unittest.main()

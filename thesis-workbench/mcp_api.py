@@ -4,8 +4,6 @@ import json
 from pathlib import Path
 
 from document import content, objects, object_value, revision
-import export_jobs
-import collaboration
 
 PROTOCOLS = ('2025-11-25', '2025-06-18', '2025-03-26')
 TEXT = {'type': 'string'}
@@ -32,10 +30,6 @@ TOOLS = [
     tool('diff', 'Compare a commit against current or another commit.', {'version':TEXT,'other':TEXT,'object':TEXT}, ('version',)),
     tool('tag', 'Name or clear a historical version tag.', {'version':TEXT,'name':TEXT,'clear':BOOL,'revision':TEXT}),
     tool('restore', 'Restore a document or object from history as a new revision.', {'version':TEXT,'revision':TEXT,'object':TEXT}, ('version','revision')),
-    tool('export_list', 'List shared document exports and available templates.'),
-    tool('export_start', 'Start a background PDF, LaTeX or document bundle export.', {'format':{'type':'string','enum':['pdf','latex','bundle']},'revision':TEXT,'template':TEXT,'mapping':{'type':'object'}}, ('format','revision')),
-    tool('export_status', 'Check an export job; complete jobs include a download URL (use Bearer key).', {'job':TEXT}, ('job',)),
-    tool('export_cancel', 'Cancel an export job.', {'job':TEXT}, ('job',)),
 ]
 SCHEMAS = {x['name']:x['inputSchema'] for x in TOOLS}
 PUBLIC_OPS = {'create','update','move','bind','delete'}
@@ -96,14 +90,6 @@ def call(name,args,catalog,get_doc,lock,notify):
             if code!=200:return {'error':result.get('error','Conflict'),**result}
             if result['revision']!=args['revision']:notify()
             return result
-        if name=='export_list':return export_jobs.listing(doc.id,str(doc.filename))
-        if name=='export_start':
-            return export_jobs.start_document(doc,args['revision'],args['format'],args.get('template'),args.get('mapping'))
-        if name in ('export_status','export_cancel'):
-            job=(export_jobs.status if name=='export_status' else export_jobs.cancel)(args['job'],doc.id)
-            if not job:raise ValueError('Export job not found')
-            if job['state']=='complete':job['downloadUrl']=collaboration.config()['publicUrl']+'/api/exports/download/'+job['id']+'?workspace='+doc.id
-            return job
     raise ValueError('Unknown tool')
 
 

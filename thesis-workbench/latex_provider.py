@@ -1,5 +1,6 @@
 """Built-in JSON-to-TeX provider. No document-specific identities or paths."""
 import argparse
+import contextvars
 import hashlib
 import json
 import os
@@ -25,6 +26,47 @@ INLINE = re.compile(MATH + r'|\[\[(?:ref|eqref|cite):[^\]\n]+\]\]|\*\*[^*\n]+\*\
 BIB_KEY = re.compile(r'(?im)^[ \t]*@\w+\s*[{(]\s*([^,\s]+)\s*,')
 SAFE_ID = re.compile(r'[A-Za-z0-9:_.-]+\Z')
 ESC = {'\\':r'\textbackslash{}','{':r'\{','}':r'\}','$':r'\$','%':r'\%','&':r'\&','#':r'\#','_':r'\_','~':r'\textasciitilde{}','^':r'\textasciicircum{}'}
+
+SHARED_MATH=contextvars.ContextVar('shared_math',default=False)
+# Only standard, non-programming mathematical commands in shared content.
+MATH_COMMANDS=set('''alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa varkappa lambda mu nu xi omicron pi varpi rho varrho sigma varsigma tau upsilon phi varphi chi psi omega Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega
+frac dfrac tfrac cfrac sqrt root binom dbinom tbinom overline underline overbrace underbrace widehat widetilde hat tilde bar vec dot ddot dddot breve check acute grave mathring overset underset stackrel boxed cancel bcancel xcancel
+mathrm mathit mathbf mathsf mathtt mathcal mathbb mathfrak boldsymbol bm text textrm textit textbf textsf texttt operatorname mathop mathord mathrel mathbin mathinner mathopen mathclose mathpunct
+sum prod coprod int iint iiint oint oiint lim liminf limsup inf sup min max argmin argmax sin cos tan cot sec csc arcsin arccos arctan sinh cosh tanh coth exp log ln lg det dim ker hom gcd mod bmod pmod Pr deg
+left right middle big Big bigg Bigg bigl bigr Bigl Bigr biggl biggr Biggl Biggr Biggl Biggr langle rangle lbrace rbrace lvert rvert lVert rVert vert Vert floor ceil lfloor rfloor lceil rceil
+le leq leqslant ge geq geqslant ne neq approx sim simeq equiv cong propto asymp ll gg lesssim gtrsim lessapprox gtrapprox prec succ preceq succeq parallel nparallel perp mid nmid models vdash dashv subset supset subseteq supseteq subsetneq supsetneq in ni notin not owns
+times cdot cdotp ast star circ bullet div pm mp otimes oplus odot oslash ominus wedge vee land lor cap cup setminus smallsetminus bigcap bigcup bigvee bigwedge bigoplus bigotimes bigodot uplus biguplus wr amalg
+to gets mapsto rightarrow leftarrow leftrightarrow Rightarrow Leftarrow Leftrightarrow longrightarrow longleftarrow longleftrightarrow Longrightarrow Longleftarrow Longleftrightarrow uparrow downarrow updownarrow Uparrow Downarrow Updownarrow nearrow searrow swarrow nwarrow hookrightarrow hookleftarrow xrightarrow xleftarrow iff implies impliedby
+infty partial nabla ell hbar hslash imath jmath Re Im aleph beth emptyset varnothing forall exists nexists neg lnot top bot angle measuredangle triangle square Box Diamond prime backprime flat natural sharp surd checkmark
+dots ldots cdots vdots ddots dotsb dotsc dotsm dotsi dotso quad qquad enspace thinspace medspace thickspace negthinspace limits nolimits displaylimits displaystyle textstyle scriptstyle scriptscriptstyle phantom hphantom vphantom smash substack strut mathstrut not tag notag nonumber
+begin end array matrix pmatrix bmatrix Bmatrix vmatrix Vmatrix smallmatrix cases aligned alignedat gathered split shortstack hline hdashline multicolumn'''.split())
+MATH_ENVS={'array','matrix','pmatrix','bmatrix','Bmatrix','vmatrix','Vmatrix','smallmatrix','cases','aligned','alignedat','gathered','split'}
+MATH_SYMBOLS=set('\\{}%$#&_ ,;:!|/()[].')
+
+def validate_shared_math(value):
+    require('^^' not in value and not any(ord(c)<32 and c not in '\r\n\t' for c in value),'Unsupported control character in shared formula')
+    depth=0;envs=[];i=0
+    while i<len(value):
+        c=value[i]
+        if c=='\\':
+            match=re.match(r'\\([A-Za-z]+|[^A-Za-z])',value[i:])
+            require(match is not None,'Incomplete shared formula command')
+            command=match[1];i+=len(match[0])
+            require(command in MATH_COMMANDS or (len(command)==1 and command in MATH_SYMBOLS),'Unsupported shared formula command: \\'+command)
+            if command in ('begin','end'):
+                env=re.match(r'\s*\{([A-Za-z]+)\}',value[i:])
+                require(env is not None and env[1] in MATH_ENVS,'Unsupported shared formula environment')
+                if command=='begin':envs.append((env[1],depth))
+                else:
+                    require(bool(envs) and envs.pop()==(env[1],depth),'Unbalanced shared formula environment')
+                i+=len(env[0])
+            continue
+        require(c not in '%#','Unescaped special character in shared formula')
+        if c=='{':depth+=1
+        elif c=='}':
+            depth-=1;require(depth>=0,'Unbalanced shared formula braces')
+        i+=1
+    require(depth==0 and not envs,'Unbalanced shared formula')
 
 
 def require(ok, message):
@@ -87,6 +129,7 @@ def math_tex(value):
     # TeX expressions are trusted document content; reject common file and
     # command execution primitives before invoking the restricted compiler.
     require(not re.search(r'\\(?:input|include|openin|openout|read|write|catcode|csname|usepackage|documentclass|special|directlua|everyjob|scantokens|endinput|loop|def|newcommand)\b',value,re.I), 'Unsupported command in formula')
+    if SHARED_MATH.get():validate_shared_math(value)
     return value
 
 
@@ -219,6 +262,11 @@ def bibliography(snapshot):
 
 
 def generate(snapshot, ident, mapping, out):
+    token=SHARED_MATH.set(bool(snapshot.get('sharedContent')))
+    try:return generate_document(snapshot,ident,mapping,out)
+    finally:SHARED_MATH.reset(token)
+
+def generate_document(snapshot, ident, mapping, out):
     nodes=sorted(snapshot['thesis'],key=lambda n:n['order'])
     template,metadata,placements,headings=validate_mapping(ident,mapping,nodes)
     shutil.copyfile(ROOT/ident/'main.tex',out/'main.tex')

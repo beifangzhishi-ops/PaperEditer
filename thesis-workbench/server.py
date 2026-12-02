@@ -495,7 +495,7 @@ class Handler(BaseHTTPRequestHandler):
                     s['workspace']=workspace_info()
                     s['readingPosition']=reading_position()
                     s['reviewState']=review_state()
-                    if q.get('bootstrap')==['1']:
+                    if q.get('bootstrap')==['1'] and collaboration.ACTOR.get() is None:
                         doc=str(current_package().filename) if isinstance(current_package(),Document) else None
                         try:s['exports']=export_jobs.listing(s['workspace']['id'],doc)
                         except (OSError,ValueError,KeyError,TypeError) as e:
@@ -924,9 +924,9 @@ LOGIN_JS=b'''document.querySelector('form').onsubmit=async e=>{e.preventDefault(
 
 class PublicHandler(Handler):
     """Separate listener, explicit positive route list; no local management API."""
-    GET_ROUTES={'/api/state','/api/events','/api/history','/api/history/item','/api/exports','/api/shortcuts'}
+    GET_ROUTES={'/api/state','/api/events','/api/history','/api/history/item','/api/shortcuts'}
     POST_ROUTES={'/api/save','/api/merge','/api/reading','/api/review','/api/shortcuts','/api/history/tag','/api/history/restore',
-                 '/api/upload','/api/bundle/upload','/api/bundle/import','/api/exports','/api/exports/cancel'}
+                 '/api/upload'}
     STATIC={'/','/index.html','/workbench.js','/app.js','/visual.js','/style.css','/visual.css','/manifest.webmanifest','/app-icon-192.png','/app-icon-512.png'}
 
     def valid_origin(self):
@@ -980,14 +980,6 @@ class PublicHandler(Handler):
             if path=='/login.css':return self.respond(200,LOGIN_CSS,'text/css; charset=utf-8')
             if path=='/login.js':return self.respond(200,LOGIN_JS,'text/javascript; charset=utf-8')
             if path=='/mcp':return self.respond(405,{'error':'Use MCP Streamable HTTP POST'})
-            auth=self.headers.get('Authorization','')
-            if auth.startswith('Bearer ') and re.fullmatch(r'/api/exports/download/[a-f0-9]{32}',path):
-                actor=collaboration.Accounts().bearer(auth[7:])
-                if not actor:return self.respond(401,{'error':'Invalid MCP key'})
-                ident=parse_qs(urlparse(self.path).query).get('workspace',[''])[0]
-                with collaboration.as_actor(actor), LOCK:
-                    doc=public_document(ident);result=export_jobs.download(path.rsplit('/',1)[-1],doc.id)
-                return self.export_download(result)
             actor=self.web_account()
             if not actor:
                 if path in ('/','/index.html'):return self.respond(200,LOGIN_HTML,'text/html; charset=utf-8')
@@ -997,7 +989,7 @@ class PublicHandler(Handler):
             if path=='/api/account':
                 return self.respond(200,{'user':actor,'url':collaboration.config()['publicUrl']+'/mcp','key':collaboration.Accounts().key(actor['id'])})
             if path in self.STATIC or path.startswith('/vendor/'):return Handler.do_GET(self)
-            if path not in self.GET_ROUTES and path!='/api/workspaces' and not re.fullmatch(r'/assets/[\w.-]+|/api/exports/download/[a-f0-9]{32}',path):
+            if path not in self.GET_ROUTES and path!='/api/workspaces' and not re.fullmatch(r'/assets/[\w.-]+',path):
                 return self.respond(404,{'error':'Not found'})
             with self.scope(actor):
                 if path=='/api/workspaces':

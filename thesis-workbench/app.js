@@ -4037,6 +4037,7 @@ function bundleImportPanel(title,modeless){
     return bundleDialog
 }
 async function showBundleImport(){
+    if(publicEditor)return;
     if(bundleImportSession){bundleDialog.focus();showToast('请先完成或取消当前导入');return}
     if(reviewBusy||!reviewConfirmLoss())return;
     if(!await flushDocument())return;
@@ -4247,6 +4248,7 @@ function positionExportPanel(){
 }
 function hideExportPanel(){exportPanel.hidden=true;exportButton.setAttribute('aria-expanded','false')}
 function exportRender(){
+    if(publicEditor){exportButton.hidden=importButton.hidden=true;return}
     exportButton.hidden=!exportEnabled&&!bundleEnabled;importButton.hidden=!bundleEnabled;
     if(exportButton.hidden)hideExportPanel();
     exportPdf.hidden=exportLatex.hidden=!exportEnabled;exportBundle.hidden=!bundleEnabled;
@@ -4293,10 +4295,12 @@ function exportRender(){
     }
 }
 function scheduleExportPoll(){
+    if(publicEditor)return;
     clearTimeout(exportTimer);
     if(currentWorkspace?.history)exportTimer=setTimeout(pollExports,exportRows.some(exportActive)?1200:4000);
 }
 function bootstrapExports(workspace,result){
+    if(publicEditor){exportRender();return}
     exportGeneration++;
     if(exportWorkspace!==workspace?.id)hideExportPanel();
     exportWorkspace=workspace?.id||null;
@@ -4305,6 +4309,7 @@ function bootstrapExports(workspace,result){
     exportRender();scheduleExportPoll();
 }
 async function pollExports(){
+    if(publicEditor)return;
     clearTimeout(exportTimer);
     if(exportPolling)return;
     exportPolling=true;
@@ -4333,6 +4338,7 @@ async function pollExports(){
     }
 }
 async function startExport(format){
+    if(publicEditor)return;
     if(exportStarting||!(format==='bundle'?bundleEnabled:exportEnabled)||!db)return;
     const workspace=currentWorkspace?.id;
     exportStarting=true;exportRender();
@@ -4379,7 +4385,7 @@ const headerIdentityItems=['workspaceName','status'].map(id=>{
     control.before(marker);return {control,marker};
 });
 const headerStatusDetail=el('div');headerStatusDetail.id='headerStatusDetail';headerMorePanel.append(headerStatusDetail);
-const headerMoreItems=['openWorkspace','importButton','historyButton','dual','pageLock','refresh','shortcutSettings','themeToggle','installApp'].map(id=>{
+const headerMoreItems=['openWorkspace','importButton','historyButton','dual','pageLock','refresh','collaborationButton','shortcutSettings','themeToggle','installApp'].map(id=>{
     const control=$(id),marker=document.createComment(id);
     control.before(marker);return {control,marker};
 });
