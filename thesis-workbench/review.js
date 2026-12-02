@@ -1232,8 +1232,21 @@ paneBox.addEventListener('pointerdown',e=>{
     activateReviewPane(pi);reviewRememberCaret(e.target)
 },true);
 function syncReviewCaretFromSelection(){
-    if(mouseRangeDragActive||editorComposing||reviewInputNavTimer!==null||!liveDiff&&!panes[1]?.history)return;
+    if(mouseRangeDragActive||editorComposing||!liveDiff&&!panes[1]?.history)return;
     const selection=getSelection();
+    // Chromium can resolve an element-offset caret to the wrong side of a
+    // shadow-DOM deletion ghost on the next native insertion. Express the
+    // same boundary as a live text offset before the browser edits it.
+    const node=selection?.focusNode;
+    if(liveDiff&&selection?.isCollapsed&&node?.nodeType===Node.ELEMENT_NODE){
+        const area=node.closest('.richText');
+        if(area===document.activeElement&&canEditControl(area)&&!node.closest('[contenteditable=false],math-field')&&area.querySelector('.reviewInlineGhost')){
+            const left=node.childNodes[selection.focusOffset-1],right=node.childNodes[selection.focusOffset];
+            if(left?.nodeType===Node.TEXT_NODE&&left.length)selection.collapse(left,left.length);
+            else if(right?.nodeType===Node.TEXT_NODE&&right.length)selection.collapse(right,0)
+        }
+    }
+    if(reviewInputNavTimer!==null)return;
     if(selection?.focusNode&&reviewElement(selection.focusNode)?.closest('.pane')===paneBox.children[active])reviewRememberCaret(selection.focusNode,selection)
 }
 document.addEventListener('selectionchange',syncReviewCaretFromSelection);

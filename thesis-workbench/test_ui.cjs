@@ -1453,29 +1453,37 @@ async function run(){
                 const {p,context,errors}=await fixture(browser,false,shared);
                 try{
                     await p.evaluate(async ({entry,mode})=>{select('demo-start',0);openLiveDiff(entry,await historySnapshot(currentWorkspace.id,entry.id));setReviewMode(mode);if(!editingEnabled)toggleEditMode()}, {entry,mode});
-                    const result=await p.evaluate(async ()=>{
+                    await p.evaluate(async ()=>{
                         const areas=[...document.querySelectorAll('.pane .visualDocument .part-text .richText')],area=areas[0],other=areas[1];
                         area.focus();const r=document.createRange();r.selectNodeContents(area.querySelector('p'));r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r);
-                        const frame=()=>new Promise(requestAnimationFrame);await frame();await frame();
+                        const caret=()=>{const s=getSelection(),prefix=document.createRange();prefix.selectNodeContents(area);prefix.setEnd(s.focusNode,s.focusOffset);return {prefix:prefix.toString(),node:s.focusNode.nodeName,offset:s.focusOffset}};
+                        const before=caret();refreshReviewProjection();const projected=caret();
+                        const frame=()=>new Promise(requestAnimationFrame);await frame();await frame();const settled=caret();
+                        window.inputPerfState={};
                         const unaffected=[...CSS.highlights.get('paper-review-added')].find(r=>other.contains(r.startContainer));
                         const ghost=area.querySelector('.reviewInlineGhost');
-                        const counts={units:0,pairs:0,lines:0},samples=[],sync=[];
+                        const counts={units:0,pairs:0,lines:0},samples=[];
                         const units=reviewUnits,pair=reviewPairDOM,lines=updateViewportLines;
                         reviewUnits=(...a)=>{counts.units++;return units(...a)};
                         reviewPairDOM=(...a)=>{counts.pairs++;return pair(...a)};
                         updateViewportLines=(...a)=>{counts.lines++;return lines(...a)};
-                        try{
-                            for(const ch of 'XYZABCDE'){
-                                const start=performance.now();document.execCommand('insertText',false,ch);sync.push(performance.now()-start);
-                                await frame();await frame();samples.push(performance.now()-start);
-                            }
+                        window.inputPerfState.begin=()=>performance.now();
+                        window.inputPerfState.sample=async start=>{await frame();await frame();samples.push(performance.now()-start)};
+                        window.inputPerfState.result=()=>{try{
                             const h=CSS.highlights.get('paper-review-added');
-                            return {counts,sync,samples,retained:h.has(unaffected),ghostRetained:!ghost||ghost.isConnected,green:[...h].filter(r=>area.contains(r.startContainer)).map(r=>r.toString()).join(''),text:richMarkdown(area),other:[...h].filter(r=>other.contains(r.startContainer)).map(r=>r.toString()).join('')}
-                        }finally{reviewUnits=units;reviewPairDOM=pair;updateViewportLines=lines}
+                            return {before,projected,settled,counts,samples,retained:h.has(unaffected),ghostRetained:!ghost||ghost.isConnected,green:[...h].filter(r=>area.contains(r.startContainer)).map(r=>r.toString()).join(''),text:richMarkdown(area),other:[...h].filter(r=>other.contains(r.startContainer)).map(r=>r.toString()).join('')}
+                        }finally{reviewUnits=units;reviewPairDOM=pair;updateViewportLines=lines}};
                     });
-                    console.log(mode,JSON.stringify(result));
-                    assert(result.green.includes('XYZABCDE'));assert(result.text.endsWith('XYZABCDE'));assert(result.other);assert(result.ghostRetained);
-                    assert.equal(result.counts.units,0);assert.equal(result.counts.pairs,8);assert(result.retained);
+                    for(const ch of 'XYZABCDE'){
+                        const start=await p.evaluate(()=>inputPerfState.begin());
+                        await p.keyboard.insertText(ch);
+                        await p.evaluate(start=>inputPerfState.sample(start),start);
+                    }
+                    const actual=await p.evaluate(()=>inputPerfState.result());
+                    console.log(mode,JSON.stringify(actual));
+                    assert.equal(actual.projected.prefix,actual.before.prefix);assert.equal(actual.settled.prefix,actual.before.prefix);
+                    assert(actual.green.includes('XYZABCDE'));assert(actual.text.endsWith('XYZABCDE'));assert(actual.other);assert(actual.ghostRetained);
+                    assert.equal(actual.counts.units,0);assert.equal(actual.counts.pairs,8);assert(actual.retained);
                     await p.waitForFunction(()=>reviewProjectionTimer===null);
                     await p.waitForFunction(()=>[...CSS.highlights.get('paper-review-added')].some(r=>r.toString().includes('XYZABCDE')));
                     assert.deepEqual(errors,[]);
