@@ -29,7 +29,9 @@ class CollaborationTests(unittest.TestCase):
         self.second=server.new_workspace(str(root/'second.json'))
         self.local=self.start(server.Handler)
         self.public=self.start(server.PublicHandler)
-        collaboration.save_config({'enabled':True,'port':int(self.public.rsplit(':',1)[1]),'publicUrl':'https://papers.example.test','adminName':'Owner'})
+        collaboration.save_config({'enabled':True,'port':int(self.public.rsplit(':',1)[1]),'publicUrl':'https://papers.example.test/paperediter','adminName':'Owner'})
+        self.public_root=self.public
+        self.public+='/paperediter'
         self.accounts=collaboration.Accounts()
         self.alice=self.accounts.create('Alice','Alice-password-123')
         self.bob=self.accounts.create('Bob','Bob-password-123')
@@ -56,7 +58,7 @@ class CollaborationTests(unittest.TestCase):
     def login(self,name):
         code,_,headers=self.req('/api/auth/login',{'name':name,'password':name+'-password-123'})
         self.assertEqual(code,200)
-        cookie=headers['Set-Cookie'];self.assertIn('HttpOnly',cookie);self.assertIn('Secure',cookie);self.assertIn('SameSite=Strict',cookie)
+        cookie=headers['Set-Cookie'];self.assertIn('HttpOnly',cookie);self.assertIn('Secure',cookie);self.assertIn('SameSite=Strict',cookie);self.assertIn('Path=/paperediter/',cookie)
         return cookie.split(';',1)[0]
 
     def select(self,cookie,doc):
@@ -75,7 +77,14 @@ class CollaborationTests(unittest.TestCase):
 
     def test_public_routes_and_account_management(self):
         self.assertIn(b'id="login"',self.req('/')[1]);self.assertEqual(self.req('/api/state')[0],401)
+        for path in ('/','/api/state','/paperediter-other/'):
+            with self.assertRaises(urllib.error.HTTPError) as error:urllib.request.urlopen(self.public_root+path,timeout=10)
+            self.assertEqual(error.exception.code,404)
         a=self.login('Alice');self.assertEqual(self.req('/api/collaboration',cookie=a)[0],404)
+        self.assertEqual(self.req('/api/account',cookie=a)[1]['url'],'https://papers.example.test/paperediter/mcp')
+        self.assertEqual(self.req('/api/state',cookie=a,headers={'Host':'papers.example.test','Origin':'https://papers.example.test'})[0],200)
+        self.assertIn(b'/paperediter/workbench.js',self.req('/',cookie=a)[1])
+        self.assertIn(b'/paperediter/',self.req('/manifest.webmanifest',cookie=a)[1])
         self.assertEqual(self.req('/api/settings/stop',{},cookie=a)[0],404)
         self.assertEqual(self.req('/api/document',{'path':self.first['path'],'action':'state'},cookie=a)[0],404)
         self.assertEqual(self.req('/api/workspaces/open',{'path':self.first['path']},cookie=a)[0],400)

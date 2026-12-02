@@ -48,8 +48,8 @@ def validate_config(value):
     url = url.rstrip('/')
     if url:
         parsed = urlsplit(url)
-        if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment or any(c.isspace() for c in url):
-            raise ValueError('Public URL must be an HTTPS origin')
+        if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password or not re.fullmatch(r'(?:/[A-Za-z0-9_-]+)*', parsed.path) or parsed.query or parsed.fragment or any(c.isspace() for c in url):
+            raise ValueError('Public URL must be HTTPS with an optional service path')
         _ = parsed.port
     if value['enabled'] and not url:
         raise ValueError('Set the public HTTPS URL before enabling collaboration')

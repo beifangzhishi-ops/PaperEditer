@@ -242,7 +242,7 @@ python -m unittest test_server
 {"enabled": false, "port": 8766, "publicUrl": "", "adminName": "管理员"}
 ```
 
-公网 HTTPS 地址必须为不含路径的 origin；转发目标为 `http://127.0.0.1:<port>`，MCP 地址为公网 HTTPS 地址加 `/mcp`。密码至少八个字符，账号凭据、会话及个人阅读状态保存在用户数据目录下的 SQLite 数据库，不进入文档或 Git 历史。
+公网 HTTPS 地址可包含独立服务路径，例如 `https://example.com/paperediter`。网页、API、MCP、静态资源及会话 Cookie 均使用该路径。Funnel 的转发目标为 `http://127.0.0.1:<port>/paperediter`，`--set-path` 使用同一服务路径，MCP 地址为公网 HTTPS 地址加 `/mcp`。密码至少八个字符，账号凭据、会话及个人阅读状态保存在用户数据目录下的 SQLite 数据库，不进入文档或 Git 历史。
 
 公网编辑器和 MCP 均不提供 PDF、LaTeX 或文档包的导入、导出及下载接口。管理员通过本地编辑器或 CLI 导出；包含公网修改的文档在 LaTeX 转换时检查数学命令白名单及公式结构。详见根目录安全说明。
 
