@@ -89,4 +89,5 @@
 
 大章节的正文、Diff／增量及单次历史分帧加载；保留完整正文模型，优先加载视口附近的章节，已挂载的编辑器保持可编辑。定位操作应优先挂载目标；切换页面取消旧任务，输入法组合及选区拖动期间暂停任务。双页单侧导航不重建未变化的正文页。
 
+历史 Diff 的行内公式保持自然排版与可见溢出，不单独创建滚动容器；长独立公式保留横向滚动。
 Use the dev source launcher for the owner's daily running instance. After a verified dev update, stop the current service with paperedit stop and launch the source checkout with python local_runtime.py --background (from thesis-workbench). Do not rebuild or install the distribution unless the user requests a formal release or installation. Both entry points use the same user profile, so a running release must be stopped before starting the new source code. Preserve the user's data and avoid forwarding-tool changes.

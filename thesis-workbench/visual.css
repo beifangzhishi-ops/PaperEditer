@@ -176,7 +176,7 @@
 .historyAdditionsOnly .historyRemoved,.historyAdditionsOnly .historyDeletedPart,.historyAdditionsOnly .historyNotesHeading:not(:has(~ .historyDiffSection:not(.historyRemoved))){display:none!important}
 .historyPageDiff .historyRenderedPart.historyRemoved,.historyPageDiff .historyRenderedPart.historyAdded,.historyPageDiff .historyDiffSection.historyAdded,.historyPageDiff .historyDiffSection.historyRemoved{padding:4px 8px;border-left:3px solid currentColor}
 .historyPageDiff .historicalMarkdown{overflow-x:auto}
-.historyPageDiff .historicalMath{overflow-x:auto}
+.historyPageDiff div.historicalMath{overflow-x:auto}
 .historyPageDiff .historyRemoved img,.historyPageDiff img.historyRemoved{opacity:.55}
 .historyPageDiff :is(.historicalFigureImage.historyAdded,.historyAdded .historicalFigureImage){background:var(--pe-added-bg,#e0f2e6);border-left:3px solid var(--pe-added-text,#176237);padding:4px;border-radius:2px}
 .historyPageDiff :is(.historicalFigureImage.historyRemoved,.historyRemoved .historicalFigureImage){background:var(--pe-removed-bg,#f9e2e2);border-left:3px solid var(--pe-removed-text,#9c3030);padding:4px;border-radius:2px}

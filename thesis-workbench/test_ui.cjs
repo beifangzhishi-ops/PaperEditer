@@ -2382,6 +2382,29 @@ async function run(){
             console.log('PASS: desktop/mobile annotation deletion toolbar, adjacency, disabled state, trash and undo');return
         }
         if(process.argv.includes('--mode-selection-only')){await checkModeSelection(browser);await checkMobileRangeKeyboard(browser);console.log('PASS: desktop and mobile selection survives enabling edit mode');return}
+        if(process.argv.includes('--history-formula-scroll-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    await p.evaluate(()=>{
+                        const n=find('demo-method'),long=Array(60).fill('x^2').join('+');
+                        n.body='Before $C=(1+\\zeta)H(T)p_{N_2}$, $\\frac{a}{b}$ and $'+long+'$.\n\n:::equation eq-scroll\n'+long+'\n:::\n\nAfter.';
+                        select(n.id,0);const past=structuredClone(db);
+                        openTestHistory({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Formula scroll'},past);
+                    });
+                    const history=p.locator('.historyPageDiff');
+                    await history.locator('span.historicalMath').first().waitFor();
+                    await p.evaluate(()=>document.fonts.ready);
+                    const inline=history.locator('span.historicalMath');
+                    assert.equal(await inline.count(),3);
+                    for(const info of await inline.evaluateAll(nodes=>nodes.map(n=>({x:getComputedStyle(n).overflowX,y:getComputedStyle(n).overflowY}))))assert.deepEqual(info,{x:'visible',y:'visible'});
+                    const display=history.locator('div.historicalMath').first();
+                    assert(await display.evaluate(n=>{n.scrollLeft=100;return n.scrollWidth>n.clientWidth+100&&n.scrollLeft>40}));
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: history inline formulas do not scroll or clip; long display formulas remain scrollable (desktop/mobile)');return;
+        }
         if(process.argv.includes('--mobile-formula-scroll-only')){
             const {p,context,errors}=await fixture(browser,true);
             try{
