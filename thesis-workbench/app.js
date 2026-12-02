@@ -377,7 +377,7 @@ function referenceLabel(kind,id){
 }
 const texTarget=t=>!!t&&spaceOf(t.owner)==='thesis'&&!!(t.number||db.originalLabels?.[t.id]||db.thesis.some(n=>[...n.body.matchAll(refPattern())].some(m=>['ref','eqref'].includes(m[1])&&m[2]===t.id)));
 function showToast(t){$('toast').textContent=t;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,3000)}
-function status(t){$('status').textContent=t}
+function status(t){const node=$('status');if(node.textContent!==t)node.textContent=t}
 async function api(url,body){
     let r;try{r=await fetch(url,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-PaperEditer-Workspace':currentWorkspace?.id||''},body:JSON.stringify(body)})}catch(e){throw Object.assign(e,{temporary:true})}
     let v;try{v=await r.json()}catch(e){throw Object.assign(new Error('HTTP '+r.status),{status:r.status,temporary:r.ok||[502,503,504].includes(r.status)})}
@@ -688,15 +688,16 @@ function refreshObjectLabels(){
         if(m&&['embed','endembed','cite'].includes(m[1])||db.blocks.some(n=>n.id===id))continue;
         const t=resolve(id);
         const formula=m?.[1]==='eqref'||(!m&&t?.kind==='equation');
-        el.textContent=referenceLabel(formula?'eqref':'ref',id);
-        el.title=t?.title||id;
+        const text=referenceLabel(formula?'eqref':'ref',id),title=t?.title||id;
+        if(el.textContent!==text)el.textContent=text;
+        if(el.title!==title)el.title=title;
     }
     for(const card of document.querySelectorAll('.visualCard[data-object]')){
-        const label=card.querySelector('.visualCardHead .visualNum');if(label)label.textContent=resolve(card.dataset.object)?.number||''
+        const label=card.querySelector('.visualCardHead .visualNum'),number=resolve(card.dataset.object)?.number||'';if(label&&label.textContent!==number)label.textContent=number
     }
-    for(const wrap of document.querySelectorAll('[data-subfigure]')){const t=resolve(wrap.dataset.subfigure);if(t)wrap.title='子图 '+t.number}
+    for(const wrap of document.querySelectorAll('[data-subfigure]')){const t=resolve(wrap.dataset.subfigure);if(t&&wrap.title!=='子图 '+t.number)wrap.title='子图 '+t.number}
 }
-function change(structural=false){dirty=true;version++;reindex();reviewDocumentChanged('local');syncStatus();persistDraft();clearTimeout(timer);timer=setTimeout(save,850);if(structural){renderNav();renderPanes()}else{if(view==='thesis'&&search.trim())renderNav();refreshObjectLabels();refreshObjectAnnotations();refreshFreeNotes();refreshAnnotationLists();refreshHistoryDiff()}scheduleToolbarUpdate()}
+function change(structural=false,localTextDoc=null){dirty=true;version++;reindex();reviewDocumentChanged('local',localTextDoc);syncStatus();persistDraft();clearTimeout(timer);timer=setTimeout(save,850);if(structural){renderNav();renderPanes()}else{if(view==='thesis'&&search.trim())renderNav();refreshObjectLabels();refreshObjectAnnotations();refreshFreeNotes();refreshAnnotationLists();refreshHistoryDiff()}scheduleToolbarUpdate()}
 async function save(){
     if(!dirty||saving||conflict||workspaceChanged||syncLoading||syncBusy)return;
     if(syncNeeded){await syncNow();return}

@@ -603,7 +603,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     let selectedPart=parts[0],selectedObject=null,selectedInline=null;
     const value=()=>parts.map(p=>p.raw).filter(x=>x.trim()).join('\n\n')+'\n';
     let lastValue=value(),draftUndo=[],draftRedo=[];
-    function flush(edit=null){
+    function flush(edit=null,localText=false){
         const source=value(),starts=new Map(),ends=new Set(),keep=[];
         // Drop dangling/reversed endpoints and collapse empty intervals to points.
         // The persistent raw parts and their hidden DOM nodes must agree.
@@ -628,7 +628,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         const s=value();
         if(s===lastValue)return;
         if(dialog.contains(root)){pushEditHistory(draftUndo,lastValue,edit,60);draftRedo=[]}
-        lastValue=s;onUpdate(s,edit)
+        lastValue=s;onUpdate(s,edit,localText)
     }
     root._reloadBody=raw=>{
         parts=parseParts(raw);if(!parts.length)parts=[{kind:'text',raw:''}];
@@ -1722,7 +1722,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
                 const n=find(p.ref),chip=visualRef('embed',p.ref);content.append(chip,el('span','small',' '+(n?blockLabel(n.body):'批注不存在')));
                 if(n){chip._detachNote=()=>annotationEdit(()=>{clearAnnotationPlacement(n);removePart(p)});extra=noteLabelMenu(chip)}
             }else if(p.kind==='text'){
-                const area=visualRich(p.raw,edit=>{p.raw=richMarkdown(area);flush(edit)},false,internal);bindRich(area,p);content.append(area)
+                const area=visualRich(p.raw,edit=>{p.raw=richMarkdown(area);flush(edit,true)},false,internal);bindRich(area,p);content.append(area)
             }else if(p.kind==='equation'){
                 const field=visualMath(p.body.trim(),true,value=>{p.body=value;objectRaw(p)},internal);content.append(field);
                 field.addEventListener('focusin',()=>{clearMixed();clearObject();selectedPart=p});
@@ -2052,7 +2052,7 @@ function editor(n,host,pi,summary=null){
     const isBlock=spaceOf(n.id)==='blocks';
     if(!isBlock)heading.append(title);else heading.append(el('div','spacer'));
     heading.append(btn('⋯',e=>menuAt(e,sectionMenu()),'sectionMore'));context(heading,sectionMenu,()=>resolve(n.id),true);
-    const doc=visualDocument(n.body,(s,edit)=>{if(s===n.body)return;checkpoint(edit,n.id);n.body=s;change(false);if(isBlock)renderNav();for(const card of doc.root.querySelectorAll('.visualCard')){const p=card._part;if(p?.id){const label=card.querySelector('.visualNum');if(label)label.textContent=resolve(p.id)?.number||''}}},n.id,pi);
+    const doc=visualDocument(n.body,(s,edit,localText)=>{if(s===n.body)return;checkpoint(edit,n.id);n.body=s;change(false,localText&&!isBlock?doc.root:null);if(isBlock)renderNav()},n.id,pi);
     bindCommittedTextInput(title,edit=>{if(!editingEnabled)return;const t=title.value.trim();if(t===n.title)return;checkpoint(edit,n.id);n.title=t;change(false);renderNav();if(summary)summary.querySelector('.childCollapsedTitle').textContent=label(n)});
     doc.root._sectionMenu=sectionMenu;
     if(summary){summary.append(heading);title.addEventListener('click',e=>e.stopPropagation());refreshObjectAnnotations(heading)}else host.append(heading);
