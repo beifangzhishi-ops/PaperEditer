@@ -60,7 +60,7 @@ function historyAcademicTableDiff(a,b,host){
     host.append(node);return true
 }
 function tableLayout(m,makeCell){
-    const table=el('table','visualTable academicTable');table.style.width=m.width+'%';
+    const table=el('table','visualTable academicTable');
     const group=el('colgroup'),total=m.cols.reduce((s,c)=>s+c.width,0);
     for(const c of m.cols){const col=el('col');col.style.width=(100*c.width/total)+'%';group.append(col)}table.append(group);
     const tbody=el('tbody');table.append(tbody);
@@ -77,19 +77,31 @@ function tableLayout(m,makeCell){
     }
     return table;
 }
+function academicTableFrame(frame,width){
+    frame.style.setProperty('--academic-table-scale',width/100);
+}
+function academicTableScroll(wrap,frame,host){
+    const hint=el('div','academicTableScrollHint','↔ 左右滑动查看完整表格');
+    hint.hidden=true;wrap.append(frame);host.append(wrap,hint);
+    const observer=new ResizeObserver(()=>{
+        if(!wrap.isConnected){observer.disconnect();return}
+        hint.hidden=wrap.scrollWidth<=wrap.clientWidth+1;
+    });
+    observer.observe(wrap);observer.observe(frame);
+}
 function renderAcademicTable(body,host,render){
     const m=tableData(body);if(!m)return false;
     const cap=el('div','caption tableCaption');render(body.split('\n')[0],cap);host.append(cap);
-    const wrap=el('div','tablescroll academicTableRead');wrap.append(tableLayout(m,(td,c)=>render(c.text,td)));host.append(wrap);
+    const wrap=el('div','tablescroll academicTableRead'),frame=el('div','academicTableFrame');academicTableFrame(frame,m.width);frame.append(tableLayout(m,(td,c)=>render(c.text,td)));academicTableScroll(wrap,frame,host);
     if(m.note.replace(/<br>/g,'').trim()){const note=el('div','academicTableNote');render(m.note,note);host.append(note)}
     return true;
 }
 function editAcademicTable(p,content,card,root,internal,bindRich,save){
-    let m=tableData(p.body),table=null,anchor=null,selection=null,drag=null;
+    let m=tableData(p.body),table=null,anchor=null,selection=null,drag=null,tap=null;
     if(!m)return null;
     const wrap=el('div','tablescroll academicTableWrap'),tools=el('div','academicTableTools'),frame=el('div','academicTableFrame');frame.tabIndex=0;
     const cap=visualRich(p.body.split('\n')[0],commit,true,internal),note=visualRich(m.note,edit=>{const value=richMarkdown(note);m.note=value.replace(/<br>/g,'').trim()?value:'';commit(edit)},false,internal);cap.classList.add('tableCaption');note.classList.add('academicTableNote');
-    bindRich(cap,p);bindRich(note,p);wrap.append(frame);content.append(cap,wrap,tools,note);
+    bindRich(cap,p);bindRich(note,p);content.append(cap);academicTableScroll(wrap,frame,content);content.append(tools,note);
     card.classList.add('academicTableCard');
     card._tableActivate=()=>card.classList.add('academicTableActive');
     card._tableDeactivate=()=>{card.classList.remove('academicTableActive');selection=anchor=null;paint()};
@@ -149,10 +161,15 @@ function editAcademicTable(p,content,card,root,internal,bindRich,save){
     const weight=addSelect('边框线宽',[['0','无线'],['0.5','0.5 pt'],['1','1 pt'],['1.5','1.5 pt'],['2','2 pt']],()=>{});weight.value='0.5';
     const border=addSelect('边框位置',[['','边框'],['top','上边框'],['bottom','下边框'],['left','左边框'],['right','右边框'],['outer','外边框'],['horizontal','内部横线'],['vertical','内部竖线'],['all','全部边框']],value=>{if(value)change(()=>{selected();setBorders(value,Number(weight.value))})});
     tools.append(btn('行列操作',e=>{if(editable()){const rect=e.currentTarget.getBoundingClientRect();menuAt({target:e.currentTarget,clientX:rect.left,clientY:rect.bottom+3},menu())}}),btn('合并',()=>change(merge)),btn('拆分',()=>change(split)));
-    function startEdit(cell){if(!editable())return;select(cell);const area=[...table.querySelectorAll('[data-cell]')].find(td=>td.dataset.cell===cell.id)?.querySelector('.richText');area?.focus({preventScroll:true});if(area){const range=document.createRange();range.selectNodeContents(area);range.collapse(false);getSelection().removeAllRanges();getSelection().addRange(range)}}
+    function revealCell(cell){
+        const td=[...table.querySelectorAll('[data-cell]')].find(td=>td.dataset.cell===cell.id);
+        if(td){const r=td.getBoundingClientRect(),w=wrap.getBoundingClientRect();if(r.left<w.left)wrap.scrollLeft+=r.left-w.left;else if(r.right>w.left+wrap.clientWidth)wrap.scrollLeft+=Math.min(r.right-w.left-wrap.clientWidth,r.left-w.left)}
+        return td
+    }
+    function startEdit(cell){if(!editable())return;select(cell);const area=revealCell(cell)?.querySelector('.richText');area?.focus({preventScroll:true});if(area){const range=document.createRange();range.selectNodeContents(area);range.collapse(false);getSelection().removeAllRanges();getSelection().addRange(range)}}
     function nextCell(cell,step){const cells=m.cells.slice().sort((a,b)=>a.r-b.r||a.c-b.c),i=cells.findIndex(c=>c.id===cell.id);if(i+step>=cells.length){change(()=>addAxis('r',m.rows.length));startEdit(tableGrid(m).at(-1)[0])}else if(i+step>=0)startEdit(cells[i+step])}
     function axisControls(){
-        const top=el('div','tableColHandles'),left=el('div','tableRowHandles'),g=tableGrid(m),total=m.cols.reduce((s,c)=>s+c.width,0);top.style.width=m.width+'%';
+        const top=el('div','tableColHandles'),left=el('div','tableRowHandles'),g=tableGrid(m),total=m.cols.reduce((s,c)=>s+c.width,0);
         function handle(axis,i){const b=el('button','tableAxisHandle','⠿');b.type='button';b.title=axis==='r'?'选择或拖动行':'选择或拖动列';b.draggable=true;b.dataset.axis=axis;b.dataset.index=i;
             b.addEventListener('click',()=>{if(!editable())return;axis==='r'?selectRange(i,0,i,m.cols.length-1):selectRange(0,i,m.rows.length-1,i);frame.focus({preventScroll:true})});
             b.addEventListener('dragstart',e=>{e.dataTransfer.setData('application/x-paperedit-table-axis',axis+':'+i);e.dataTransfer.effectAllowed='move'});
@@ -173,19 +190,35 @@ function editAcademicTable(p,content,card,root,internal,bindRich,save){
         m.cols.forEach((c,i)=>{const b=handle('c',i);b.style.flex=c.width;resize(b,'c',i);top.append(b)});m.rows.forEach((r,i)=>{const b=handle('r',i);b.style.height=table.rows[i].getBoundingClientRect().height+'px';resize(b,'r',i);left.append(b)});
         for(const td of table.querySelectorAll('[data-cell]')){const cell=byId(td.dataset.cell);resize(td,'c',cell.c+cell.cs-1,true);resize(td,'r',cell.r+cell.rs-1,true)}
         frame.append(top,left);const resizeObserver=new ResizeObserver(()=>{if(!left.isConnected){resizeObserver.disconnect();return}[...left.children].forEach((b,i)=>{b.style.height=table.rows[i]?.getBoundingClientRect().height+'px'});left.style.top=table.offsetTop+'px'});resizeObserver.observe(table);left.style.top=table.offsetTop+'px';
-        const size=el('div','tableWidthControl');const range=el('input');range.type='range';range.min=10;range.max=100;range.value=m.width;range.title='表格总宽度';range.setAttribute('aria-label','表格总宽度');range.addEventListener('input',()=>{if(editable()){table.style.width=range.value+'%';top.style.width=range.value+'%'}});range.addEventListener('change',()=>change(()=>{m.width=Number(range.value)}));size.append(el('span','small','表宽'),range,el('span','small',m.width+'%'));frame.append(size)
+        const size=el('div','tableWidthControl');const range=el('input');range.type='range';range.min=10;range.max=100;range.value=m.width;range.title='表格总宽度';range.setAttribute('aria-label','表格总宽度');range.addEventListener('input',()=>{if(editable()){academicTableFrame(frame,Number(range.value))}});range.addEventListener('change',()=>change(()=>{m.width=Number(range.value)}));size.append(el('span','small','表宽'),range,el('span','small',m.width+'%'));tools.querySelector('.tableWidthControl')?.remove();tools.append(size)
     }
     function draw(){
-        style.value=m.style;align.value=valign.value=border.value='';frame.replaceChildren();
+        style.value=m.style;align.value=valign.value=border.value='';academicTableFrame(frame,m.width);frame.replaceChildren();
         table=tableLayout(m,(td,cell)=>{const area=visualRich(cell.text,edit=>{cell.text=richMarkdown(area);commit(edit)},false,internal);bindRich(area,p);td.append(area);
             area.addEventListener('keydown',e=>{if(!editable()||e.target.closest('math-field'))return;if(e.key==='Tab'){e.preventDefault();e.stopPropagation();nextCell(cell,e.shiftKey?-1:1)}else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();select(cell);frame.focus({preventScroll:true})}},true);
         });frame.append(table);axisControls();paint();
     }
-    frame.addEventListener('pointerdown',e=>{if(!editable()||e.button!==0||e.target.closest('button,input,select,math-field,.visualRef'))return;const cell=cellAt(e.target);if(!cell)return;if(document.activeElement?.closest('[data-cell]')?.dataset.cell===cell.id&&!e.shiftKey)return;e.preventDefault();e.stopPropagation();getSelection()?.removeAllRanges();select(cell,e.shiftKey);frame.focus({preventScroll:true});drag={id:e.pointerId};e.target.closest('[data-cell]').setPointerCapture(e.pointerId)});
-    frame.addEventListener('pointermove',e=>{if(drag?.id!==e.pointerId)return;const cell=cellAt(document.elementFromPoint(e.clientX,e.clientY));if(cell&&table.contains(document.elementFromPoint(e.clientX,e.clientY)))select(cell,true)});
-    for(const event of ['pointerup','pointercancel'])frame.addEventListener(event,e=>{if(drag?.id===e.pointerId)drag=null});
+    // MathLive normally focuses on pointerdown, before a touch pan is known.
+    // Let the scroll container own the gesture; focus the formula only on a tap.
+    frame.addEventListener('pointerdown',e=>{
+        const field=e.target.closest('math-field');
+        if(e.pointerType!=='touch'||!editable()||!field||!e.isPrimary)return;
+        e.preventDefault();e.stopPropagation();tap={id:e.pointerId,x:e.clientX,y:e.clientY,cell:cellAt(field),field}
+    },true);
+    frame.addEventListener('pointerdown',e=>{if(!editable()||e.button!==0||e.target.closest('button,input,select,math-field,.visualRef'))return;const cell=cellAt(e.target);if(!cell)return;if(document.activeElement?.closest('[data-cell]')?.dataset.cell===cell.id&&!e.shiftKey)return;if(e.pointerType==='touch'){e.preventDefault();tap={id:e.pointerId,x:e.clientX,y:e.clientY,cell};return}e.preventDefault();e.stopPropagation();getSelection()?.removeAllRanges();select(cell,e.shiftKey);frame.focus({preventScroll:true});drag={id:e.pointerId};e.target.closest('[data-cell]').setPointerCapture(e.pointerId)});
+    frame.addEventListener('pointermove',e=>{if(tap?.id===e.pointerId&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>10)tap=null;if(drag?.id!==e.pointerId)return;const cell=cellAt(document.elementFromPoint(e.clientX,e.clientY));if(cell&&table.contains(document.elementFromPoint(e.clientX,e.clientY)))select(cell,true)});
+    for(const event of ['pointerup','pointercancel'])frame.addEventListener(event,e=>{
+        if(drag?.id===e.pointerId)drag=null;
+        if(tap?.id!==e.pointerId)return;
+        const t=tap;tap=null;
+        if(event==='pointerup'&&Math.hypot(e.clientX-t.x,e.clientY-t.y)<=10){
+            e.preventDefault();getSelection()?.removeAllRanges();select(t.cell);
+            if(t.field){e.stopPropagation();t.field.focus({preventScroll:true});const offset=t.field.getOffsetFromPoint(e.clientX,e.clientY);if(offset>=0)t.field.position=offset}
+            else frame.focus({preventScroll:true})
+        }
+    },true);
     frame.addEventListener('dblclick',e=>{const cell=cellAt(e.target);if(cell){e.preventDefault();startEdit(cell)}});
-    frame.addEventListener('keydown',e=>{if(!editable()||e.target!==frame)return;const x=selected(),g=tableGrid(m),cell=g[x.r][x.c];if(e.key==='Enter'||e.key==='F2'){e.preventDefault();e.stopPropagation();startEdit(cell);return}if(e.key==='Escape'){selection=anchor=null;paint();card._selectWhole();e.stopPropagation();return}if(e.key==='Delete'||e.key==='Backspace'){e.preventDefault();e.stopPropagation();change(()=>chosen().forEach(c=>c.text=''));return}if(e.key==='Tab'){e.preventDefault();e.stopPropagation();nextCell(cell,e.shiftKey?-1:1);return}const dir={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-1],ArrowRight:[0,1]}[e.key];if(dir){e.preventDefault();e.stopPropagation();select(g[Math.max(0,Math.min(m.rows.length-1,(dir[0]>0?x.endR:x.r)+dir[0]))][Math.max(0,Math.min(m.cols.length-1,(dir[1]>0?x.endC:x.c)+dir[1]))],e.shiftKey);return}if(e.key.length===1&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();e.stopPropagation();cell.text=e.key;commit();draw();startEdit(byId(cell.id))}});
+    frame.addEventListener('keydown',e=>{if(!editable()||e.target!==frame)return;const x=selected(),g=tableGrid(m),cell=g[x.r][x.c];if(e.key==='Enter'||e.key==='F2'){e.preventDefault();e.stopPropagation();startEdit(cell);return}if(e.key==='Escape'){selection=anchor=null;paint();card._selectWhole();e.stopPropagation();return}if(e.key==='Delete'||e.key==='Backspace'){e.preventDefault();e.stopPropagation();change(()=>chosen().forEach(c=>c.text=''));return}if(e.key==='Tab'){e.preventDefault();e.stopPropagation();nextCell(cell,e.shiftKey?-1:1);return}const dir={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-1],ArrowRight:[0,1]}[e.key];if(dir){e.preventDefault();e.stopPropagation();const next=g[Math.max(0,Math.min(m.rows.length-1,(dir[0]>0?x.endR:x.r)+dir[0]))][Math.max(0,Math.min(m.cols.length-1,(dir[1]>0?x.endC:x.c)+dir[1]))];select(next,e.shiftKey);revealCell(next);return}if(e.key.length===1&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();e.stopPropagation();cell.text=e.key;commit();draw();startEdit(byId(cell.id))}});
     for(const event of ['copy','cut'])frame.addEventListener(event,e=>{if(e.target!==frame||!selection)return;const g=tableGrid(m),x=selection,rows=[];for(let r=x.r;r<=x.endR;r++){const row=[];for(let c=x.c;c<=x.endC;c++){const cell=g[r][c];row.push(cell.r===r&&cell.c===c?cell.text.replace(/\t/g,' ').replace(/\r?\n/g,' '):'')}rows.push(row.join('\t'))}e.clipboardData.setData('text/plain',rows.join('\n'));e.preventDefault();e.stopPropagation();if(event==='cut')change(()=>chosen().forEach(c=>c.text=''))});
     frame.addEventListener('paste',e=>{if(!editable())return;const raw=e.clipboardData.getData('text/plain');if(e.target!==frame&&!raw.includes('\t'))return;e.preventDefault();e.stopPropagation();const x=selected(),rows=raw.replace(/\r\n/g,'\n').replace(/\n$/,'').split('\n').map(r=>r.split('\t')),nr=x.r+rows.length,nc=x.c+Math.max(...rows.map(r=>r.length));if(nr>500||nc>100||nr*nc>10000){showToast('粘贴范围过大');return}change(()=>{while(m.rows.length<nr)addAxis('r',m.rows.length);while(m.cols.length<nc)addAxis('c',m.cols.length);const g=tableGrid(m);for(let r=0;r<rows.length;r++)for(let c=0;c<rows[r].length;c++){const cell=g[x.r+r][x.c+c];if(cell.rs!==1||cell.cs!==1){showToast('请先拆分粘贴范围内的合并单元格');return false}}for(let r=0;r<rows.length;r++)for(let c=0;c<rows[r].length;c++)g[x.r+r][x.c+c].text=rows[r][c];selectRange(x.r,x.c,nr-1,nc-1)})},true);
     draw();return [['表格操作',e=>{if(editable())menuAt(e,menu())}]];

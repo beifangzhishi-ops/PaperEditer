@@ -1261,6 +1261,62 @@ async function run(){
                 assert.deepEqual(errors,[]);console.log('PASS: numbered object search, direct jump, text search and live renumbering');
             }finally{await context.close()}return;
         }
+        if(process.argv.includes('--academic-table-scroll-only')){
+            const widths=[];
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    await p.evaluate(()=>{
+                        const m=newTableData(5,6);m.cells.forEach((c,i)=>c.text=i<6?['Condition','Flow rate $m^3/h$','Mean velocity $m/s$','500.569','42.237','0.018/0.027'][i]:'1188.229');
+                        find('demo-start').body=':::table wide-table\n'+tableSource('A caption',m)+'\n:::\n\n'+Array.from({length:30},(_,i)=>'Body paragraph '+i).join('\n\n');
+                        reindex();select('demo-start');if(editingEnabled)toggleEditMode()
+                    });
+                    const card=p.locator('[data-object="wide-table"]'),wrap=card.locator('.academicTableWrap'),table=wrap.locator('table'),hint=card.locator('.academicTableScrollHint');
+                    await table.waitFor();const measure=()=>wrap.evaluate(e=>({visible:e.clientWidth,total:e.scrollWidth,width:e.querySelector('table').getBoundingClientRect().width,height:e.querySelector('table').getBoundingClientRect().height,pane:e.closest('.pane').clientWidth,paneScroll:e.closest('.pane').scrollWidth}));
+                    const geometry=await measure();widths.push(geometry.width);assert.equal(geometry.width,800);
+                    assert(geometry.paneScroll<=geometry.pane+1);
+                    if(mobile){
+                        assert(geometry.total>geometry.visible);await hint.waitFor();
+                        const caption=await card.locator('.tableCaption').boundingBox(),cdp=await context.newCDPSession(p);
+                        const swipe=async(dx,dy)=>{
+                            const r=await wrap.boundingBox(),x=r.x+r.width*.75,y=r.y+40;
+                            await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
+                            for(let i=1;i<=8;i++){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x+dx*i/8,y:y+dy*i/8}]});await p.waitForTimeout(30)}
+                            await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+                        };
+                        await swipe(-150,0);await p.waitForFunction(()=>document.querySelector('.academicTableWrap').scrollLeft>40);
+                        assert.equal((await card.locator('.tableCaption').boundingBox()).x,caption.x);assert.equal(await card.locator('.academicTableTools').isVisible(),false);assert.equal(await card.evaluate(e=>e.classList.contains('selectedObject')),false);
+                        await p.evaluate(()=>toggleEditMode());await p.locator('.editableTitle').first().tap();await wrap.evaluate(e=>e.scrollLeft=0);assert.equal(await card.locator('.academicTableTools').isVisible(),false);
+                        await swipe(-150,0);await p.waitForFunction(()=>document.querySelector('.academicTableWrap').scrollLeft>40);
+                        assert.equal(await card.locator('.academicTableTools').isVisible(),false);assert.equal(await card.locator('.tableCellSelected').count(),0);
+                        await wrap.evaluate(e=>e.scrollLeft=0);await table.locator('th').first().tap();assert.equal(await card.locator('.academicTableTools').isVisible(),true);
+                        await card.locator('.academicTableFrame').focus();for(let i=0;i<5;i++)await p.keyboard.press('ArrowRight');
+                        assert(await wrap.evaluate(e=>e.scrollLeft>200));
+                        await wrap.evaluate(e=>e.scrollLeft=0);await table.locator('math-field').first().tap();
+                        await p.waitForFunction(()=>document.activeElement?.tagName==='MATH-FIELD');
+                        assert.equal(await card.locator('.academicTableTools').isVisible(),true);
+                        await p.locator('.editableTitle').first().tap();await wrap.evaluate(e=>e.scrollLeft=0);
+                        const pane=card.locator('xpath=ancestor::*[contains(concat(" ",normalize-space(@class)," ")," pane ")][1]');
+                        const before=await pane.evaluate(e=>e.scrollTop);await swipe(0,-100);await p.waitForFunction(y=>document.querySelector('.pane.activepane').scrollTop>y+20,before);
+                        await cdp.detach();
+                    }
+                    if(!mobile){
+                        await p.setViewportSize({width:700,height:900});const narrow=await measure();
+                        assert.equal(narrow.width,800);assert(narrow.total>narrow.visible);await hint.waitFor();
+                        await p.setViewportSize({width:1600,height:900});await p.waitForFunction(()=>{const e=document.querySelector('.academicTableWrap');return e.scrollWidth<=e.clientWidth+1},{},{timeout:3000}).catch(async e=>{console.log('wide geometry',await measure());throw e});await hint.waitFor({state:'hidden'});
+                    }
+                    const read=await p.evaluate(()=>{
+                        const part=visualParts(find('demo-start').body).find(p=>p.id==='wide-table');
+                        const host=historyRenderedPart(part);host.style.width='260px';document.body.append(host);
+                        const w=host.querySelector('.academicTableRead'),t=w.querySelector('table'),result={width:t.getBoundingClientRect().width,total:w.scrollWidth,visible:w.clientWidth};host.remove();
+                        const short=el('div');short.style.width='260px';document.body.append(short);const m=tableData(part.body);m.width=25;renderAcademicTable(tableSource('Short',m),short,historyMarkdown);const sw=short.querySelector('.academicTableRead');result.shortWidth=sw.querySelector('table').getBoundingClientRect().width;result.shortOverflow=sw.scrollWidth>sw.clientWidth;short.remove();return result
+                    });
+                    assert.equal(read.width,800);assert(read.total>read.visible);assert.equal(read.shortWidth,200);assert.equal(read.shortOverflow,false);
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            assert.equal(widths[0],widths[1]);console.log('PASS: fixed academic table layout, isolated horizontal touch scrolling in view/edit, vertical scroll, history rendering');return;
+        }
         if(process.argv.includes('--academic-table-only')){
             const {p,context,errors}=await fixture(browser,false);
             try{

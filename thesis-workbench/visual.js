@@ -953,7 +953,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     root.addEventListener('pointerdown',e=>{
         if(e.target.closest('.rangeHandle'))return;
         const tableCard=e.target.closest('.visualCard');
-        if(!isActionSurface(e.target))activateAcademicTable(canEditControl(root)?tableCard:null);
+        if(!isActionSurface(e.target)&&!(e.pointerType==='touch'&&canEditControl(root)&&e.target.closest('.academicTableFrame')&&!e.target.closest('button,input,.tableResize,.visualRef')))activateAcademicTable(canEditControl(root)?tableCard:null);
         if(canEditControl(root)&&e.target.closest('.academicTableFrame,.academicTableTools,.newTablePicker')){clearMixed();clearObject();selectedPart=tableCard?._part||selectedPart;return}
         suppressDragClick=false;
         const touchProse=proseTouchTarget(e.target);
@@ -1725,7 +1725,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     function* drawCards(){
         let paragraphIndex=0;
             for(const p of parts){
-            const card=el('section','visualCard');card._part=p;if(p.kind==='text'&&/^(?:\s*\[\[endembed:[^\]\n]+\]\]\s*)+$/.test(p.raw))card.hidden=true;card.addEventListener('pointerdown',e=>{selectedPart=p;if(e.button===0&&!e.target.closest('.richText,math-field,button,input,textarea,select,.resizeHandle,.visualRef,.figureEmptyRow')){selectObject(p,card);if(p.kind!=='text'&&!e.target.closest('summary'))root.focus({preventScroll:true})}else if(e.button===0&&!e.target.closest('.resizeHandle'))clearObject()});
+            const card=el('section','visualCard');card._part=p;if(p.kind==='text'&&/^(?:\s*\[\[endembed:[^\]\n]+\]\]\s*)+$/.test(p.raw))card.hidden=true;card.addEventListener('pointerdown',e=>{if(e.pointerType==='touch'&&e.target.closest('.academicTableFrame'))return;selectedPart=p;if(e.button===0&&!e.target.closest('.richText,math-field,button,input,textarea,select,.resizeHandle,.visualRef,.figureEmptyRow')){selectObject(p,card);if(p.kind!=='text'&&!e.target.closest('summary'))root.focus({preventScroll:true})}else if(e.button===0&&!e.target.closest('.resizeHandle'))clearObject()});
             card._selectImage=wrap=>{clearInlineObject();selectedPart=selectedObject=p;for(const c of body.children)c.classList.remove('selectedObject');document.querySelectorAll('.selectedImage').forEach(x=>{if(x!==wrap)x.classList.remove('selectedImage')});getSelection()?.removeAllRanges();root.focus({preventScroll:true});wrap.classList.add('selectedImage')};
             card._selectWhole=()=>{selectedPart=p;selectObject(p,card);root.focus({preventScroll:true})};
             if(p.kind==='figure')card.addEventListener('contextmenu',e=>{if(!e.target.closest('.resizeImage,.richText,.visualRef,button'))card._selectWhole()},true);
