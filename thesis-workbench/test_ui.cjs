@@ -1469,9 +1469,12 @@ async function run(){
                     assert.match(await p.evaluate(()=>[...(CSS.highlights.get('paper-review-added')||[])].map(r=>r.toString()).join('')),/New/);
                     assert(await p.evaluate(()=>currentReviewUnits(0).every(u=>u.side!=='old'&&(u.kind!=='note'||u.now))));
                     const noteMarker=left.locator('.inlineAnnotation[data-note-diff="modified"]').first();
+                    await noteMarker.evaluate(chip=>{window.notePointerGeometry=[];for(const type of ['pointerdown','pointerup'])document.addEventListener(type,()=>{const r=chip.getBoundingClientRect(),bar=chip.closest('.pane').querySelector('.toolbar');notePointerGeometry.push([r.x,r.y,bar.getBoundingClientRect().height])},{capture:true,once:true})});
                     await noteMarker.click();
                     const noteDoc=p.locator('#dialogBody .visualDocument');
                     await noteDoc.waitFor();
+                    const geometry=await p.evaluate(()=>notePointerGeometry);assert.equal(geometry.length,2);assert(geometry[0].every((v,i)=>Math.abs(v-geometry[1][i])<1),JSON.stringify(geometry));
+                    if(mobile){await p.evaluate(()=>closeWorkbenchDialog());await noteMarker.tap();await noteDoc.waitFor()}
                     assert.equal(await noteDoc.locator('.reviewGhost,.historyRemoved').count(),0);
                     assert.equal(await p.locator('#dialogBody .reviewNoteTabs').count(),0);
                     assert.match(await p.evaluate(()=>[...(CSS.highlights.get('paper-review-added')||[])].filter(r=>dialog.contains(r.startContainer)).map(r=>r.toString()).join('')),/New/);

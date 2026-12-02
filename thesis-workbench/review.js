@@ -446,6 +446,17 @@ function reviewLocation(u,pi=active){
     const i=old.findIndex(n=>n.id===u.owner);
     return old.slice(i+1).find(n=>find(n.id))?.id||old.slice(0,Math.max(0,i)).reverse().find(n=>find(n.id))?.id||db.thesis[0]?.id||null
 }
+// Selection changes on pointerdown, before the browser delivers the click.
+// Reserve the widest position counter so wrapping cannot move the hit target.
+function updateReviewCount(count,total,index,review=false){
+    const suffix=review?' 处待审阅':' 处差异';
+    const value=review&&!total?'审阅完成':(index>=0?(index+1)+' / ':'')+total+suffix;
+    const reserve=review&&!total?value:total+' / '+total+suffix;
+    let visible=count.querySelector('.reviewCountValue'),space=count.querySelector('.reviewCountReserve');
+    if(!visible){visible=el('span','reviewCountValue');space=el('span','reviewCountReserve');space.setAttribute('aria-hidden','true');count.replaceChildren(visible,space)}
+    if(visible.textContent!==value)visible.textContent=value;
+    if(space.textContent!==reserve)space.textContent=reserve;
+}
 function reviewControls(pane){
     let bar=pane.querySelector(':scope > .toolbar');
     if(!bar){bar=el('div','toolbar');pane.prepend(bar)}
@@ -478,7 +489,7 @@ function updateReviewToolbar(){
         toggle.setAttribute('aria-label',toggle.title);toggle.disabled=reviewBusy;
         const exit=c.querySelector('[data-review-action="exit"]');exit.hidden=mode==='normal';exit.disabled=reviewBusy;
         const nav=c.querySelector('.reviewNavigation');nav.hidden=mode==='normal';
-        c.querySelector('.reviewCount').textContent=mode==='review'&&!units.length?'审阅完成':(index>=0?(index+1)+' / ':'')+units.length+(mode==='review'?' 处待审阅':' 处差异');
+        updateReviewCount(c.querySelector('.reviewCount'),units.length,index,mode==='review');
         for(const b of nav.querySelectorAll('button')){
             const action=b.dataset.reviewAction;b.hidden=['accept','reject'].includes(action)&&mode!=='review';
             b.disabled=reviewBusy||!units.length||(['accept','reject'].includes(action)&&index<0)||(action==='reject'&&!editingEnabled)
@@ -1240,7 +1251,7 @@ function updateHistoryReviewToolbar(pane,h){
     for(const e of pane.querySelectorAll('.reviewSelected'))e.classList.remove('reviewSelected');
     if(index>=0)historyReviewTarget(pane,units[index])?.classList.add('reviewSelected');
     for(const b of pane.querySelectorAll('[data-history-review-action]'))if(b.dataset.historyReviewAction!=='exit')b.disabled=!units.length;
-    const count=pane.querySelector('.historyReviewCount');if(count)count.textContent=(index>=0?(index+1)+' / ':'')+units.length+' 处差异'
+    const count=pane.querySelector('.historyReviewCount');if(count)updateReviewCount(count,units.length,index)
 }
 function reviewRememberCaret(node,selection=null){
     const target=reviewElement(node),pane=target?.closest('.pane'),pi=[...paneBox.children].indexOf(pane);
