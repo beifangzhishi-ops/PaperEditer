@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import threading
+import contextvars
 import uuid
 from datetime import datetime, timezone
 
@@ -15,6 +16,7 @@ from document import path_key
 from bundles import write_bundle, stamp as bundle_stamp
 from export_process import ProcessTree
 import latex_provider
+import collaboration
 
 LOCK=threading.RLock()
 JOBS={}
@@ -122,14 +124,23 @@ def start(workspace,document,snapshot,kind,owner=None,template=None,mapping=None
         settings=export_settings(document)
         template=template or settings['template']
         mapping=settings['mappings'].get(template,{}) if mapping is None else mapping
+        # A public edit must not later be compiled with unrestricted local
+        # privileges. Keep the restriction after the listener is disabled.
+        shared_content=collaboration.ACTOR.get() is not None
+        if owner is not None:
+            with owner.transaction() as saved:
+                shared_content=shared_content or bool(saved.get('remoteEdited'))
+        if kind=='pdf' and shared_content:
+            raise ValueError('PDF compilation of shared content requires an isolated TeX runtime; export a LaTeX package instead')
         latex_provider.validate_mapping(template,mapping,snapshot['thesis'])
+        # Do not let a public export replace the trusted local template settings.
         snapshot={**snapshot,'latexTemplate':template,'latexMapping':mapping}
         command=builtin_command()
     if kind=='bundle' and owner is None:raise ValueError('Bundle requires a document')
     with LOCK:
         if sum(j['state'] in ('running','cancelling') for j in JOBS.values())>=MAX_RUNNING:
             raise ValueError('An export is already running')
-        if kind!='bundle':save_settings(document,template,mapping)
+        if kind!='bundle' and collaboration.ACTOR.get() is None:save_settings(document,template,mapping)
         ident=uuid.uuid4().hex
         directory=user_dir()/'exports'/ident
         directory.mkdir(parents=True,exist_ok=False)
@@ -146,12 +157,23 @@ def start(workspace,document,snapshot,kind,owner=None,template=None,mapping=None
         if kind=='bundle':
             timestamp=bundle_stamp()
             job['filename']=Path(document).stem+'_'+timestamp.replace(' ','_').replace(':','-')+'.zip'
-            thread=threading.Thread(target=run_bundle,args=(job,owner,snap,snapshot['commit'],timestamp),daemon=True)
+            ctx=contextvars.copy_context()
+            thread=threading.Thread(target=ctx.run,args=(run_bundle,job,owner,snap,snapshot['commit'],timestamp),daemon=True)
         else:
             thread=threading.Thread(target=run,args=(job,command,snap),daemon=True)
         JOBS[ident]=job
         thread.start()
         return public(job)
+
+def start_document(doc,expected,kind,template=None,mapping=None):
+    with doc.transaction() as saved:
+        current=doc.state()
+        if expected!=current['revision']:raise ValueError('Document revision changed; synchronize before exporting')
+        snapshot={k:saved[k] for k in ('thesis','assets','sources')}
+        snapshot['assetHashes']=saved.get('assetHashes',{})
+        snapshot['revision']=current['revision']
+        if kind=='bundle':snapshot={'revision':current['revision'],'document':saved,'commit':doc.history.head()}
+        return start(doc.id,str(doc.filename),snapshot,kind,doc,template=template,mapping=mapping)
 
 def run_bundle(job,owner,snap,oid,timestamp):
     final={'state':'complete','progress':100,'stage':'complete'}

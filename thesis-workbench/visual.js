@@ -2202,7 +2202,7 @@ function openAnnotationNote(n,chip,e,objectBinding=null,freePlacement=null){
         if(value!==initial){checkpoint(null,n.id);n.body=value;change(false);renderNav()}
         reviewReturnFromNote(pane,chip)
     };
-    d.append(doc.root);attachReviewNoteDiff(doc,diffContext);setupNoteResize(d,n.floatSize,size=>{n.floatSize=size;change(false)});
+    const attribution=annotationAttribution(n.id);if(attribution)d.append(el('p','annotationAttribution',attribution));d.append(doc.root);attachReviewNoteDiff(doc,diffContext);setupNoteResize(d,n.floatSize,size=>{n.floatSize=size;change(false)});
     const handle=d.querySelector('h2');handle.classList.add('noteWindowHandle');handle.setAttribute('aria-label','选中批注浮窗');
     setupNoteLabel(handle,n.id,()=>{doc.root.querySelector('.richText,math-field')?.focus({preventScroll:true})},chip._detachNote?()=>{closeWorkbenchDialog();if(chip.isConnected)chip._detachNote()}:null,true);
     selectNoteLabel(handle);

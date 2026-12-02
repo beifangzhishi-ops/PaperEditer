@@ -95,3 +95,6 @@
 !/thesis-workbench/test_process_runtime.py
 !/thesis-workbench/bundles.py
 !/thesis-workbench/test_bundles.py
+!/thesis-workbench/collaboration.py
+!/thesis-workbench/mcp_api.py
+!/thesis-workbench/test_collaboration.py

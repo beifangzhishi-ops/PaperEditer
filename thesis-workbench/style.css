@@ -53,3 +53,6 @@
 .historyPreview :is(.historicalObject,.historicalMath,.historicalFigureImage){cursor:pointer}
 .historyPreview span.historicalMath{display:inline-block;vertical-align:middle;max-width:100%}
 .historyPreview .selectedHistoricalObject{outline:2px solid var(--pe-accent,#3977b5);outline-offset:1px;border-radius:4px}
+
+.workspacePathForm[hidden],.workspaceFileActions[hidden]{display:none!important}
+.collaborationSettings{display:grid;gap:9px;max-width:100%;overflow-wrap:anywhere}.collaborationSettings h3{margin:10px 0 0}.accountField{display:grid;gap:4px}.accountField input{width:100%;min-width:0;box-sizing:border-box;font-size:16px}.accountEnable{display:flex;align-items:center;gap:8px}.collaborationAccountRow{display:grid;gap:7px;border:1px solid var(--border,#8885);padding:10px;border-radius:6px}.collaborationSettings .edittools{display:flex;gap:6px;flex-wrap:wrap}.collaborationSettings button{min-height:36px}.annotationAttribution{font-size:12px;opacity:.8}

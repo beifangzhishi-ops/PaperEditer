@@ -1,0 +1,140 @@
+import contextlib
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+import urllib.error
+from unittest.mock import patch
+
+import collaboration
+import server
+
+
+class CollaborationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(prefix='collaboration-test-',dir=Path(__file__).resolve().parent)
+        self.addCleanup(self.tmp.cleanup)
+        root=Path(self.tmp.name)
+        stack=contextlib.ExitStack();self.addCleanup(stack.close)
+        stack.enter_context(patch.dict(os.environ,{'PAPEREDITER_USER_DIR':str(root/'profile'),'PAPEREDITER_HISTORY_DIR':str(root/'history')}))
+        for name,value in {'CONFIG':root/'settings.json','PACKAGE':None,'WORKSPACE_ERROR':None,'STOPPING':False,'PUBLIC_DOCS':{},'PUBLIC_HTTP':None,'DATA':root/'data'}.items():
+            stack.enter_context(patch.object(server,name,value))
+        self.first=server.new_workspace(str(root/'first.json'))
+        self.second=server.new_workspace(str(root/'second.json'))
+        self.local=self.start(server.Handler)
+        self.public=self.start(server.PublicHandler)
+        collaboration.save_config({'enabled':True,'port':int(self.public.rsplit(':',1)[1]),'publicUrl':'https://papers.example.test','adminName':'Owner'})
+        self.accounts=collaboration.Accounts()
+        self.alice=self.accounts.create('Alice','Alice-password-123')
+        self.bob=self.accounts.create('Bob','Bob-password-123')
+
+    def start(self,handler):
+        http=server.WorkbenchServer(('127.0.0.1',0),handler)
+        thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+        self.addCleanup(lambda:(http.shutdown(),http.server_close(),thread.join(3)))
+        return 'http://127.0.0.1:'+str(http.server_port)
+
+    def req(self,path,payload=None,*,cookie=None,key=None,local=False,headers=None):
+        headers=dict(headers or {})
+        if cookie:headers['Cookie']=cookie
+        if key:headers['Authorization']='Bearer '+key
+        data=None if payload is None else json.dumps(payload).encode('utf-8')
+        if data is not None:headers['Content-Type']='application/json'
+        req=urllib.request.Request((self.local if local else self.public)+path,data=data,headers=headers)
+        try:r=urllib.request.urlopen(req,timeout=15)
+        except urllib.error.HTTPError as exc:r=exc
+        with r:
+            raw=r.read();result=json.loads(raw) if raw and r.headers.get('Content-Type','').startswith('application/json') else raw
+            return r.status,result,r.headers
+
+    def login(self,name):
+        code,_,headers=self.req('/api/auth/login',{'name':name,'password':name+'-password-123'})
+        self.assertEqual(code,200)
+        cookie=headers['Set-Cookie'];self.assertIn('HttpOnly',cookie);self.assertIn('Secure',cookie);self.assertIn('SameSite=Strict',cookie)
+        return cookie.split(';',1)[0]
+
+    def select(self,cookie,doc):
+        code,result,_=self.req('/api/workspaces/open',{'path':doc['id']},cookie=cookie)
+        self.assertEqual(code,200,result);self.assertEqual(result['id'],doc['id'])
+
+    def rpc(self,key,method,params=None,ident=1):
+        payload={'jsonrpc':'2.0','method':method,'params':params or {}}
+        if ident is not None:payload['id']=ident
+        return self.req('/mcp',payload,key=key)
+
+    def tool(self,key,name,arguments):
+        code,result,_=self.rpc(key,'tools/call',{'name':name,'arguments':arguments})
+        self.assertEqual(code,200,result)
+        return result['result']['isError'],json.loads(result['result']['content'][0]['text'])
+
+    def test_public_routes_and_account_management(self):
+        self.assertIn(b'id="login"',self.req('/')[1]);self.assertEqual(self.req('/api/state')[0],401)
+        a=self.login('Alice');self.assertEqual(self.req('/api/collaboration',cookie=a)[0],404)
+        self.assertEqual(self.req('/api/settings/stop',{},cookie=a)[0],404)
+        self.assertEqual(self.req('/api/document',{'path':self.first['path'],'action':'state'},cookie=a)[0],404)
+        self.assertEqual(self.req('/api/workspaces/open',{'path':self.first['path']},cookie=a)[0],400)
+        self.assertEqual(self.req('/api/workspaces/open',{'path':self.first['id'],'newCopy':True},cookie=a)[0],400)
+        self.assertEqual(self.req('/api/workspaces/new',{'path':self.first['path']},cookie=a)[0],404)
+        self.assertEqual(self.req('/api/state',cookie=a,headers={'Origin':'https://evil.example.test'})[0],403)
+        catalog=self.req('/api/workspaces',cookie=a)[1]
+        self.assertEqual({f['path'] for f in catalog['files']},{self.first['id'],self.second['id']})
+        self.assertNotIn(self.first['path'],json.dumps(catalog))
+        self.assertEqual(self.req('/api/collaboration',local=True)[0],200)
+        self.assertEqual(self.req('/api/collaboration',{'action':'update','id':self.alice,'enabled':False},local=True)[0],200)
+        self.assertEqual(self.req('/api/state',cookie=a)[0],401)
+
+    def test_web_and_mcp_identity_isolation_and_revisions(self):
+        a,b=self.login('Alice'),self.login('Bob')
+        self.select(a,self.first);self.select(b,self.second)
+        state=self.req('/api/state',cookie=a)[1]
+        self.assertEqual(state['workspace']['id'],self.first['id']);self.assertEqual(self.req('/api/state',cookie=b)[1]['workspace']['id'],self.second['id'])
+        self.assertEqual(self.req('/api/state',local=True)[1]['workspace']['id'],self.second['id'])
+        reading={'view':'thesis','panes':[{'id':'demo-start','scroll':123}]}
+        self.assertEqual(self.req('/api/reading',reading,cookie=a,headers={'X-PaperEditer-Workspace':self.first['id']})[0],200)
+        self.select(b,self.first)
+        self.assertIsNone(self.req('/api/state',cookie=b)[1]['readingPosition'])
+        self.assertEqual(self.req('/api/state',cookie=a)[1]['readingPosition'],reading)
+        old=state['revision'];state['thesis'][0]['body']+='\nAlice addition.\n';state['blocks'][0]['body']+='\nAlice note.'
+        code,saved,_=self.req('/api/save',state,cookie=a,headers={'X-PaperEditer-Workspace':self.first['id']})
+        self.assertEqual(code,200,saved);self.assertEqual(saved['annotationAuthors'][state['blocks'][0]['id']]['modified']['id'],self.alice)
+        self.assertEqual(self.req('/api/save',state,cookie=b,headers={'X-PaperEditer-Workspace':self.first['id']})[0],409)
+        key=self.req('/api/account',cookie=b)[1]['key']
+        self.assertEqual(self.rpc(key,'initialize',{'protocolVersion':'2025-11-25'})[1]['result']['protocolVersion'],'2025-11-25')
+        self.assertEqual(self.rpc(key,'notifications/initialized',ident=None)[0],202)
+        self.assertIn('edit',[t['name'] for t in self.rpc(key,'tools/list')[1]['result']['tools']])
+        failed,result=self.tool(key,'edit',{'document':self.first['id'],'revision':old,'operations':[{'op':'update','id':state['thesis'][1]['id'],'body':state['thesis'][1]['body']+'\nBob addition.'}]})
+        self.assertFalse(failed,result)
+        latest=self.req('/api/state',cookie=a)[1]
+        self.assertIn('Alice addition',latest['thesis'][0]['body']);self.assertIn('Bob addition',latest['thesis'][1]['body'])
+        failed,history=self.tool(key,'history',{'document':self.first['id']})
+        self.assertFalse(failed);self.assertEqual([r['author'] for r in history['items'][:2]],['Bob','Alice'])
+        self.assertEqual([r['authorId'] for r in history['items'][:2]],[self.bob,self.alice])
+        failed,result=self.tool(key,'edit',{'document':self.first['id'],'revision':latest['revision'],'operations':[{'op':'resource','name':'private.png','path':self.first['path']}]})
+        self.assertTrue(failed,result)
+        failed,result=self.tool(key,'status',{'document':self.first['path']});self.assertTrue(failed)
+        failed,result=self.tool(key,'export_start',{'document':self.first['id'],'format':'pdf','revision':latest['revision']});self.assertTrue(failed);self.assertIn('isolated TeX runtime',result['error'])
+        self.assertEqual(self.req('/api/history/item?id='+history['items'][0]['id']+'&workspace='+self.first['id'],cookie=a)[0],200)
+        newkey=self.req('/api/account/rotate',{},cookie=b)[1]['key'];self.assertNotEqual(newkey,key)
+        self.assertEqual(self.rpc(key,'tools/list')[0],401);self.assertEqual(self.rpc(newkey,'tools/list')[0],200)
+        self.assertEqual(self.req('/api/collaboration',{'action':'update','id':self.bob,'password':'New-password-123'},local=True)[0],200)
+        self.assertEqual(self.req('/api/state',cookie=b)[0],401)
+
+    def test_remote_bundle_export_and_bearer_download(self):
+        a=self.login('Alice');key=self.req('/api/account',cookie=a)[1]['key']
+        failed,state=self.tool(key,'status',{'document':self.first['id']});self.assertFalse(failed,state)
+        failed,job=self.tool(key,'export_start',{'document':self.first['id'],'format':'bundle','revision':state['revision']});self.assertFalse(failed,job)
+        for _ in range(100):
+            failed,current=self.tool(key,'export_status',{'document':self.first['id'],'job':job['id']})
+            if current['state']!='running':break
+            time.sleep(.1)
+        self.assertEqual(current['state'],'complete',current)
+        path='/api/exports/download/'+job['id']+'?workspace='+self.first['id']
+        self.assertEqual(self.req(path)[0],401)
+        code,raw,_=self.req(path,key=key);self.assertEqual(code,200);self.assertTrue(raw.startswith(b'PK'))
+
+
+if __name__=='__main__':unittest.main()
