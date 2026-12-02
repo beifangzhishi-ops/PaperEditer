@@ -163,7 +163,7 @@ const menu=(p,name)=>p.locator('#menu').getByRole('button',{name,exact:true});
 async function contextAt(p,loc){await loc.click({button:'right'});await p.locator('#menu').waitFor({state:'visible'})}
 async function checkSectionMenu(p){
     await p.evaluate(()=>select('demo-start'));
-    const expected=['新建同级目录','新建子目录','删除'];
+    const expected=['复制交叉引用','新建同级目录','新建子目录','删除'];
     const heading=p.locator('.pane .editableHeading').first();
     const child=p.locator('details.child[data-section-id="demo-method"] > summary');
     const check=async()=>assert.deepEqual(await p.locator('#menu button').allTextContents(),expected);
@@ -171,6 +171,15 @@ async function checkSectionMenu(p){
     await contextAt(p,heading.locator('.editableTitle'));await check();
     await child.locator('.sectionMore').click();await check();
     await contextAt(p,child.locator('.editableTitle'));await check();
+    await menu(p,'复制交叉引用').click();
+    await p.waitForFunction(async()=>await navigator.clipboard.readText()==='[[ref:demo-method]]');
+    const area=p.locator('.pane .visualDocument .part-text .richText').first();
+    await area.click();await p.keyboard.press('Home');await p.keyboard.press('Control+v');
+    const ref=area.locator('.visualRef[data-token="[[ref:demo-method]]"]');
+    await ref.waitFor();assert.equal(await ref.textContent(),'1.1');
+    assert(await p.evaluate(()=>find('demo-start').body.includes('[[ref:demo-method]]')));
+    await ref.click();await p.waitForFunction(()=>panes[active].id==='demo-method');
+    await p.evaluate(()=>select('demo-start'));
     await p.evaluate(()=>{document.querySelector('details.child[data-section-id="demo-method"]').open=false});
     await contextAt(p,child.locator('.childCollapsedTitle'));await check();
     await menu(p,'新建同级目录').click();
@@ -188,12 +197,21 @@ async function checkTreeMenuDrag(p){
     await p.evaluate(()=>select('demo-start'));
     const row=p.locator('#nav .navrow').first();
     await row.locator('button').last().click();
-    assert.deepEqual(await p.locator('#menu button').allTextContents(),['新建同级目录','新建子目录','删除']);
+    assert.deepEqual(await p.locator('#menu button').allTextContents(),['复制交叉引用','新建同级目录','新建子目录','删除']);
+    await menu(p,'复制交叉引用').click();
+    await p.waitForFunction(async()=>await navigator.clipboard.readText()==='[[ref:demo-start]]');
+    await p.evaluate(()=>{if(editingEnabled)toggleEditMode()});
+    await contextAt(p,row);
+    assert(await menu(p,'复制交叉引用').isEnabled());
+    assert(await menu(p,'删除').isDisabled());
+    await menu(p,'复制交叉引用').click();
+    await p.evaluate(()=>{if(!editingEnabled)toggleEditMode()});
+    await row.locator('button').last().click();
     await menu(p,'新建同级目录').click();
     const sibling=await p.evaluate(()=>panes[active].id);
     assert(await p.evaluate(id=>find(id).title===''&&find(id).body===''&&find(id).parent===null&&!dialog.open&&children('thesis',null).at(-1).id===id,sibling));
     await contextAt(p,p.locator('#nav .navrow.selected'));
-    assert.deepEqual(await p.locator('#menu button').allTextContents(),['新建同级目录','新建子目录','删除']);
+    assert.deepEqual(await p.locator('#menu button').allTextContents(),['复制交叉引用','新建同级目录','新建子目录','删除']);
     await menu(p,'新建子目录').click();
     const child=await p.evaluate(()=>panes[active].id);
     assert(await p.evaluate(([id,parent])=>find(id).parent===parent&&find(id).title===''&&find(id).body===''&&!dialog.open,[child,sibling]));
