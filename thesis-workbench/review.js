@@ -146,7 +146,7 @@ function reviewRanks(oldDoc,newDoc){
     }
     return ranks
 }
-function reviewTaskMatches(){return !!reviewTask&&reviewTask.entry.id===liveDiff?.entry.id}
+function reviewTaskMatches(pi=active){return !!reviewTask&&reviewTask.entry.id===paneLiveComparison(pi)?.entry.id}
 function reviewNoteValue(n){
     if(!n)return null;
     const {file,order,floatSize,...value}=n;
@@ -166,11 +166,11 @@ function reviewNotePosition(doc,n){
 }
 function reviewNoteStatus(u){return !u.old?'added':!u.now?'removed':'modified'}
 function reviewNoteStatusLabel(u){return !u.old?'\u65b0\u589e':!u.now?'\u5220\u9664':'\u5df2\u4fee\u6539'}
-function reviewNoteDiffPreview(u,body=u.now?.body||''){
+function reviewNoteDiffPreview(u,body=u.now?.body||'',base=paneLiveComparison()?.past){
     const preview=el('div','historyPageDiff historyNotePreview reviewNoteDiffPreview');
     if(u.moved||!u.old||!u.now){
         const position=el('div','small');
-        position.append(el('span','historyRemoved',reviewNotePosition(liveDiff.past,u.old)),document.createTextNode(' → '),el('span','historyAdded',reviewNotePosition(db,u.now)));preview.append(position)
+        position.append(el('span','historyRemoved',reviewNotePosition(base,u.old)),document.createTextNode(' → '),el('span','historyAdded',reviewNotePosition(db,u.now)));preview.append(position)
     }
     historyDiffBody(u.old?.body||'',body,preview);return preview
 }
@@ -290,10 +290,8 @@ async function adoptReview(record,force=false){
     const past=state?await historySnapshot(workspace,state.entry.id):null;
     if(workspace!==currentWorkspace?.id)return;
     reviewVersion=record.version;reviewTask=state?clone(state):null;reviewBase=past;
-    if(liveDiff&&!reviewTaskMatches()){
-        if(liveDiff.mode==='review')liveDiff.mode='diff';
-        for(const p of [...panes,...(homeLayout?.panes||[])])if(p.reviewMode==='review')p.reviewMode='diff'
-    }
+    for(const p of [...panes,...(homeLayout?.panes||[])])if(p.reviewMode==='review'&&!reviewTaskMatchesEntry(p.liveComparison?.entry))p.reviewMode='diff';
+    syncLiveComparison();
     reviewReconcile('remote');refreshReviewUI()
 }
 async function restoreReview(record,saved){
@@ -311,10 +309,18 @@ async function restoreReview(record,saved){
     }
 }
 function reviewTaskMatchesEntry(entry){return reviewTask?.entry.id===entry?.id}
+function paneLiveComparison(pi=active){return panes[pi]?.history?null:panes[pi]?.liveComparison||null}
+function syncLiveComparison(){
+    const list=view==='blocks'&&homeLayout?homeLayout.panes:panes;
+    const preferred=list[view==='blocks'&&homeLayout?homeLayout.active:active];
+    const p=preferred?.liveComparison?preferred:list.find(p=>p.liveComparison);
+    liveDiff=p?.liveComparison||null;
+    if(liveDiff)liveDiff.mode=p.reviewMode||'diff';
+}
 function reviewPaneMode(pi=active){
-    if(!liveDiff)return 'normal';
-    const mode=panes[pi]?.reviewMode||liveDiff.mode;
-    return mode==='review'&&!reviewTaskMatches()?'diff':mode
+    const comparison=paneLiveComparison(pi);if(!comparison)return 'normal';
+    const mode=panes[pi]?.reviewMode||comparison.mode||'diff';
+    return mode==='review'&&!reviewTaskMatches(pi)?'diff':mode
 }
 function reviewIsDiffMode(mode){return mode==='diff'||mode==='additions'}
 function reviewShowsDeletions(node){
@@ -322,7 +328,7 @@ function reviewShowsDeletions(node){
     const pane=note?panes.indexOf(note.pane):[...paneBox.children].indexOf(node.closest('.pane'));
     return pane<0||reviewPaneMode(pane)!=='additions'
 }
-function savedLiveDiff(){return liveDiff?{entry:liveDiff.entry,mode:livePaneIndex()>=0?reviewPaneMode(livePaneIndex()):liveDiff.mode}:null}
+function savedLiveDiff(){return liveDiff?{entry:liveDiff.entry,mode:liveDiff.mode}:null}
 function activateReviewPane(pi){
     if(!panes[pi]||active===pi)return;
     captureReading();
@@ -335,20 +341,20 @@ function resetReviewNavigation(pi=active){
     if(!reviewSelectionPane||reviewSelectionPane===panes[pi]){reviewSelected=null;reviewSelectionPane=null}
 }
 function setPaneReviewMode(pi,mode){
-    for(const [i,p] of panes.entries())if(!p.history&&!p.reviewMode)p.reviewMode=reviewPaneMode(i);
-    if(panes[pi])panes[pi].reviewMode=mode;
-    if(panes.length===1)liveDiff.mode=mode;
+    const p=panes[pi];if(!p||p.history)return;
+    if(mode!=='normal'&&!p.liveComparison){if(!liveDiff)return;p.liveComparison={...liveDiff}}
+    p.reviewMode=mode;syncLiveComparison();
     resetReviewNavigation(pi);
     refreshReviewUI();readingInteracted=true;rememberPosition()
 }
 function startReview(pi=active){
-    if(!liveDiff)return;
-    if(!reviewTaskMatches()){
+    const comparison=paneLiveComparison(pi)||liveDiff;if(!comparison)return;
+    if(!reviewTaskMatchesEntry(comparison.entry)){
         if(reviewTask&&!reviewConfirmLoss())return;
-        reviewTask={taskId:uid(),entry:clone(liveDiff.entry),units:{}};
-        reviewBase=liveDiff.past;
+        reviewTask={taskId:uid(),entry:clone(comparison.entry),units:{}};
+        reviewBase=comparison.past;
         reviewReconcile('remote');queueReviewWrite()
-    }else if(!reviewBase){reviewBase=liveDiff.past;reviewReconcile('remote')}
+    }else if(!reviewBase){reviewBase=comparison.past;reviewReconcile('remote')}
     setPaneReviewMode(pi,'review')
 }
 function setReviewMode(mode,pi=active){
@@ -365,28 +371,22 @@ function openLiveDiff(entry,past,imported=false){
     }
     captureReading();
     if(view==='blocks')switchView('thesis');
-    if(panes[active]?.history){const p=panes[active];panes[active]=p.history.previous||{id:find(p.id)?p.id:defaultHomeLayout().panes[0].id,edit:false};pageLocked=false}
-    const sameBase=liveDiff?.entry.id===entry.id;
-    if(sameBase)for(const [i,p] of panes.entries())if(!p.history&&!p.reviewMode)p.reviewMode=reviewPaneMode(i);
-    liveDiff={entry:clone(entry),past,mode:'diff'};reviewSelected=null;reviewSelectionPane=null;
-    for(const [i,p] of panes.entries()){
-        if(p.history){if(!sameBase&&p.history.previous)p.history.previous.reviewMode='normal';continue}
-        if(i===active)p.reviewMode='diff';
-        else if(!sameBase||imported)p.reviewMode='normal';
-        reviewCaretTargets.delete(p)
-    }
+    if(panes[active]?.history){panes[active]=latestPaneFromHistory(panes[active]);pageLocked=pageLocked&&canLockPages()}
+    resetReviewNavigation(active);
+    panes[active]={...panes[active],liveComparison:{entry:clone(entry),past,mode:'diff'},reviewMode:'diff'};syncLiveComparison();
     if(dialog.open)dialog.close();$('menu').hidden=true;mobileClose();readingInteracted=true;
-    renderNav();renderPanes();rememberPosition();return true
+    renderNav();renderPanes(true);rememberPosition();return true
 }
 function exitLiveDiff(){
     if(reviewBusy)return;liveDiff=null;reviewSelected=null;reviewSelectionPane=null;
-    for(const p of [...panes,...(homeLayout?.panes||[])]){delete p.reviewMode;if(p.history?.previous)delete p.history.previous.reviewMode;reviewCaretTargets.delete(p)}
+    for(const p of [...panes,...(homeLayout?.panes||[])]){p.reviewMode='normal';delete p.liveComparison;reviewCaretTargets.delete(p)}
     refreshReviewUI();readingInteracted=true;rememberPosition()
 }
 function exitPaneDiff(pi){
-    if(!liveDiff||reviewBusy)return;
-    if(panes.some((p,i)=>i!==pi&&(p.history?p.history.previous&&(p.history.previous.reviewMode||liveDiff.mode)!=='normal':reviewPaneMode(i)!=='normal')))setReviewMode('normal',pi);
-    else exitLiveDiff()
+    if(reviewBusy)return;
+    if(panes[pi]?.history){exitHistoricalDiff(pi);return}
+    const p=panes[pi];if(!p)return;
+    activateReviewPane(pi);p.reviewMode='normal';delete p.liveComparison;resetReviewNavigation(pi);syncLiveComparison();refreshReviewUI();readingInteracted=true;rememberPosition()
 }
 function reviewDocumentChanged(origin='local',doc=null){
     reviewReconcile(origin);
@@ -433,14 +433,14 @@ function scheduleReviewAdditions(){
 document.addEventListener('compositionend',scheduleReviewAdditions,true);
 function currentReviewUnits(pi=active){
     const mode=reviewPaneMode(pi);
-    if(!liveDiff||mode==='normal'||!db)return [];
-    const units=reviewUnits(liveDiff.past,db,reviewIsDiffMode(mode));
+    const comparison=paneLiveComparison(pi);if(!comparison||mode==='normal'||!db)return [];
+    const units=reviewUnits(comparison.past,db,reviewIsDiffMode(mode));
     if(mode==='additions')return units.filter(u=>u.side!=='old'&&(u.kind!=='note'||u.now));
     return mode==='review'?units.filter(u=>reviewTask?.units[u.key]?.status!=='accepted'):units
 }
-function reviewLocation(u){
+function reviewLocation(u,pi=active){
     if(find(u.owner)&&spaceOf(u.owner)==='thesis')return u.owner;
-    const old=liveDiff?.past?.thesis||[],map=new Map(old.map(n=>[n.id,n]));
+    const old=paneLiveComparison(pi)?.past?.thesis||[],map=new Map(old.map(n=>[n.id,n]));
     let parent=map.get(u.owner)?.parent;
     while(parent){if(find(parent))return parent;parent=map.get(parent)?.parent}
     const i=old.findIndex(n=>n.id===u.owner);
@@ -483,7 +483,7 @@ function updateReviewToolbar(){
             const action=b.dataset.reviewAction;b.hidden=['accept','reject'].includes(action)&&mode!=='review';
             b.disabled=reviewBusy||!units.length||(['accept','reject'].includes(action)&&index<0)||(action==='reject'&&!editingEnabled)
         }
-        c.title='对照版本：'+(liveDiff.entry.tag?.name||new Date(liveDiff.entry.time).toLocaleString())
+        const comparison=paneLiveComparison(pi)||liveDiff;c.title='对照版本：'+(comparison.entry.tag?.name||new Date(comparison.entry.time).toLocaleString())
     }
 }
 function refreshReviewUI(){updateReviewToolbar();refreshReviewProjection()}
@@ -614,7 +614,7 @@ function clearReviewJumpSelection(pane){
 function jumpReview(unit,pi=active){
     if(!unit||!liveDiff)return;
     pi=livePaneIndex(pi);if(pi<0)return;
-    const owner=reviewLocation(unit);
+    const owner=reviewLocation(unit,pi);
     const pane=paneBox.children[pi];
     if(pane)clearReviewJumpSelection(pane);
     if(owner&&(!pane||!ensureChapterOwner(pane,owner)))select(owner,pi);
@@ -638,7 +638,7 @@ function stepReview(delta,pi=active){
     if(reviewBusy)return;
     finishReviewInputNavigation();
     const units=currentReviewUnits(pi);if(!units.length)return;
-    const next=reviewStepUnit(units,reviewLivePosition(pi,units),delta,liveDiff.past,db);
+    const next=reviewStepUnit(units,reviewLivePosition(pi,units),delta,paneLiveComparison(pi).past,db);
     if(next)jumpReview(next,pi)
 }
 function nextReviewAfter(units,index){
@@ -667,7 +667,7 @@ function reviewPutNode(nodes,n,base){
     nodes.splice(at,0,n)
 }
 function reviewCandidate(unit){
-    const result=editableSnapshot(),nodes=result.thesis,base=liveDiff.past.thesis,old=reviewNodeMap(liveDiff.past);
+    const past=paneLiveComparison().past,result=editableSnapshot(),nodes=result.thesis,base=past.thesis,old=reviewNodeMap(past);
     const node=nodes.find(n=>n.id===unit.owner);
     if(unit.kind==='title')node.title=unit.old.title;
     else if(unit.kind==='move'){
@@ -831,7 +831,8 @@ function projectLocalReviewAdditions(edited){
     for(const doc of docs){
         const context=doc._reviewNoteContext;
         if(context&&!reviewIsDiffMode(reviewPaneMode(panes.indexOf(context.pane))))continue;
-        const old=(context?liveDiff.past.blocks:liveDiff.past.thesis).find(n=>n.id===doc._owner);
+        const pi=context?panes.indexOf(context.pane):[...paneBox.children].indexOf(doc.closest('.pane')),comparison=paneLiveComparison(pi);if(!comparison)continue;
+        const old=(context?comparison.past.blocks:comparison.past.thesis).find(n=>n.id===doc._owner);
         const cards=reviewCardMap(doc);
         if(!context&&!old){for(const card of cards.values())card.classList.add('reviewGreen');continue}
         const current=context?context.getValue():find(doc._owner)?.body;
@@ -861,7 +862,7 @@ function projectReviewNote(additionsOnly){
     if(!context)return;
     const pi=panes.indexOf(context.pane);
     if(pi<0||panes[pi].history||!reviewIsDiffMode(reviewPaneMode(pi)))return;
-    const old=liveDiff.past.blocks.find(n=>n.id===context.id);
+    const old=paneLiveComparison(pi).past.blocks.find(n=>n.id===context.id);
     const before=reviewParts(old?.body||''),after=reviewParts(context.getValue());
     const cards=reviewCardMap(doc),unit={key:reviewKey('note',context.id)};
     for(const pair of historyLayoutPairs(before,after)){
@@ -871,7 +872,7 @@ function projectReviewNote(additionsOnly){
 }
 // Deleted labels are projections of the old binding, not new document content.
 function projectDeletedNote(marker,u,pane,docs,mapFor){
-    const old=liveDiff.past.thesis.find(n=>n.id===u.owner),doc=docs.get(u.owner);
+    const old=paneLiveComparison([...paneBox.children].indexOf(pane)).past.thesis.find(n=>n.id===u.owner),doc=docs.get(u.owner);
     const binding=objectNoteBindings(u.old)[0];
     if(binding){
         const id=binding.targetId;
@@ -930,7 +931,8 @@ function projectChapterBatch(doc,batch){
     const pane=doc.closest('.pane'),pi=[...paneBox.children].indexOf(pane),mode=reviewPaneMode(pi);
     if(pi<0||mode==='normal')return;
     const previous=pane._chapterReviewUnits;
-    if(!previous||previous.version!==version||previous.diff!==liveDiff||previous.mode!==mode||mode==='review')pane._chapterReviewUnits={version,diff:liveDiff,mode,units:currentReviewUnits(pi)};
+    const comparison=paneLiveComparison(pi);
+    if(!previous||previous.version!==version||previous.diff!==comparison||previous.mode!==mode||mode==='review')pane._chapterReviewUnits={version,diff:comparison,mode,units:currentReviewUnits(pi)};
     const cards=reviewCardMap(doc),selected=new Set(batch);
     const project=(u,unit)=>{if(u.owner===doc._owner)projectReviewBody(doc,cards,u,unit,false,selected)};
     for(const u of pane._chapterReviewUnits.units){
@@ -955,6 +957,7 @@ function refreshReviewProjection(additionsOnly=false,loadedDoc=null){
         if(loadedDoc&&!pane.contains(loadedDoc))continue;
         pane.classList.toggle('reviewAdditionsOnly',reviewPaneMode(pi)==='additions');
         if(reviewPaneMode(pi)==='normal')continue;
+        const comparison=paneLiveComparison(pi);
         const units=currentReviewUnits(pi);
         const docs=new Map((loadedDoc?[loadedDoc]:[...pane.querySelectorAll('.visualDocument')]).filter(d=>!d._finishChapterLoading||additionsOnly).map(d=>[d._owner,d]));
         const headings=new Map([...pane.querySelectorAll('.editableHeading')].filter(e=>docs.has(e.dataset.bindObject)).map(e=>[e.dataset.bindObject,e]));
@@ -975,24 +978,24 @@ function refreshReviewProjection(additionsOnly=false,loadedDoc=null){
                 h.querySelector('.editableTitle')?.classList.add('reviewTitleAdded');reviewMark(h,u);continue
             }
             if(u.kind==='move'){
-                const h=heading(u.owner);if(h&&!reviewShowsDeletions(h)){h.querySelector('.editableTitle')?.classList.add('reviewTitleAdded');if(!additionsOnly)reviewMark(h,u);continue}if(additionsOnly)continue;if(h){const ghost=reviewGhost(u,h.parentElement,h);ghost.append(el('span','historyRemoved','原目录位置：'+(liveDiff.past.thesis.find(n=>n.id===u.old.parent)?.title||'根目录')),el('span','historyAdded',' 目录位置已修改'));reviewMark(h,u)}continue
+                const h=heading(u.owner);if(h&&!reviewShowsDeletions(h)){h.querySelector('.editableTitle')?.classList.add('reviewTitleAdded');if(!additionsOnly)reviewMark(h,u);continue}if(additionsOnly)continue;if(h){const ghost=reviewGhost(u,h.parentElement,h);ghost.append(el('span','historyRemoved','原目录位置：'+(comparison.past.thesis.find(n=>n.id===u.old.parent)?.title||'根目录')),el('span','historyAdded',' 目录位置已修改'));reviewMark(h,u)}continue
             }
             if(u.kind==='section'&&u.side==='new'){
                 for(const id of u.ids){const doc=docs.get(id),h=heading(id);if(h){h.querySelector('.editableTitle')?.classList.add('reviewTitleAdded');if(!additionsOnly)reviewMark(h,u)}if(doc)for(const card of doc.querySelectorAll('.visualCard')){card.classList.add('reviewGreen');if(!additionsOnly)reviewMark(card,u)}}continue
             }
             if(additionsOnly)continue;
             if(u.kind==='note'){
-                if(loadedDoc&&reviewLocation(u)!==loadedDoc._owner)continue;
+                if(loadedDoc&&reviewLocation(u,pi)!==loadedDoc._owner)continue;
                 const markers=[...pane.querySelectorAll('.inlineAnnotation,.objectNoteMarker,.freeNoteMarker')].filter(e=>e.dataset.noteId===u.noteId);
                 for(const marker of markers){marker.dataset.noteDiff=reviewNoteStatus(u);marker.setAttribute('aria-description',reviewNoteStatusLabel(u));reviewMark(marker,u)}
                 if(!markers.length){
-                    const doc=docs.get(reviewLocation(u));if(!doc)continue;
+                    const doc=docs.get(reviewLocation(u,pi));if(!doc)continue;
                     const marker=btn('批注'+reviewNoteStatusLabel(u),e=>{
                         reviewSelect(u.key,pi);
                         if(u.now&&find(u.noteId))openAnnotationNote(find(u.noteId),marker,e);
                         else{
                             const d=showDialog('已删除批注',{floating:true,anchorRect:()=>marker.isConnected?marker.getBoundingClientRect():null});
-                            d.append(reviewNoteDiffPreview(u))
+                            d.append(reviewNoteDiffPreview(u,undefined,comparison.past))
                         }
                     });
                     marker.classList.add('reviewNoteFallback');marker.dataset.noteDiff=reviewNoteStatus(u);
@@ -1002,7 +1005,7 @@ function refreshReviewProjection(additionsOnly=false,loadedDoc=null){
                 }
                 continue
             }
-            const location=reviewLocation(u),doc=docs.get(location);
+            const location=reviewLocation(u,pi),doc=docs.get(location);
             if(!doc&&!(u.kind==='section'&&!db.thesis.length))continue;
             const host=doc||pane.querySelector('.page'),ghost=reviewGhost(u,host,doc?.querySelector(':scope > .visualBody')||null);
             if(u.kind==='section'){
@@ -1236,7 +1239,7 @@ function updateHistoryReviewToolbar(pane,h){
     const units=historyReviewUnits(h),index=units.findIndex(u=>u.key===h.reviewSelected);
     for(const e of pane.querySelectorAll('.reviewSelected'))e.classList.remove('reviewSelected');
     if(index>=0)historyReviewTarget(pane,units[index])?.classList.add('reviewSelected');
-    for(const b of pane.querySelectorAll('[data-history-review-action]'))b.disabled=!units.length;
+    for(const b of pane.querySelectorAll('[data-history-review-action]'))if(b.dataset.historyReviewAction!=='exit')b.disabled=!units.length;
     const count=pane.querySelector('.historyReviewCount');if(count)count.textContent=(index>=0?(index+1)+' / ':'')+units.length+' 处差异'
 }
 function reviewRememberCaret(node,selection=null){

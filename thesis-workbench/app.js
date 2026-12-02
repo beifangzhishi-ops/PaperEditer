@@ -150,19 +150,19 @@ function togglePageFolds(pi){
 }
 let readingReady=false,readingRestored=false,readingInteracted=false,readingTimer,readingPending=null,readingFlight=Promise.resolve(),readingLast='';
 let pageLocked=false;
-function paneTargetVersion(p){return p?.history?.entry.id||'live'}
+function paneTargetVersion(p){return p?.history?.comparison?p.history.entry.id:'live'}
 function historyPaneIndex(h){return panes.findIndex(p=>p.history===h)}
 function livePaneIndex(preferred=active){return panes[preferred]&&!panes[preferred].history?preferred:panes.findIndex(p=>!p.history)}
 function historyTargetDoc(h){return h.comparison?h.past:db}
-function versionText(p){if(!p?.history)return '最新版本';const e=p.history.entry;return [e.tag?.name||e.exportTags?.map(t=>t.name).join(' / '),e.id.slice(0,8)].filter(Boolean).join(' · ')}
+function versionText(p){if(paneTargetVersion(p)==='live')return '最新版本';const e=p.history.entry;return [e.tag?.name||e.exportTags?.map(t=>t.name).join(' / '),e.id.slice(0,8)].filter(Boolean).join(' · ')}
 function paneVersionLabel(p){
     const s=el('span','paneVersion');
-    if(!p.history){s.textContent='最新版本';s.title=s.textContent;return s}
+    if(paneTargetVersion(p)==='live'){s.textContent='最新版本';s.title=s.textContent;return s}
     const e=p.history.entry,name=e.tag?.name||e.exportTags?.map(t=>t.name).join(' / ');
     if(name)s.append(el('span','paneVersionName',name+' · '));s.append(el('span','paneVersionId',e.id.slice(0,8)));
     s.title=[name,e.id,e.message].filter(Boolean).join('\n');return s
 }
-function canLockPages(list=panes){return list.length===2&&paneTargetVersion(list[0])===paneTargetVersion(list[1])}
+function canLockPages(list=panes){return list.length===2&&!!list[0].history===!!list[1].history&&paneTargetVersion(list[0])===paneTargetVersion(list[1])}
 function lockedPages(){return view==='thesis'&&pageLocked&&canLockPages()}
 const pageLockButton=btn('翻页锁定',togglePageLock);pageLockButton.id='pageLock';pageLockButton.hidden=true;$('dual').after(pageLockButton);
 function updatePageLock(){
@@ -218,14 +218,14 @@ function alignLockedPeer(pi,anchor){
 function readPosition(){
     try{return JSON.parse(localStorage.getItem(workspaceStorageKey(READING_KEY))||'null')}catch{return null}
 }
-function panePosition(p){return {id:p.id,reading:p.reading||null,...(p.reviewMode?{reviewMode:p.reviewMode}:{})}}
+function panePosition(p){return {id:p.id,reading:p.reading||null,reviewMode:p.reviewMode||'normal',...(p.liveComparison?{liveComparison:{entry:p.liveComparison.entry}}:{})}}
 function positionSnapshot(){
     return {view,active,open:[...open],panes:panes.map(savedPane),pageLocked:lockedPages(),pageFolds:pageFoldStates,liveDiff:savedLiveDiff(),...(homeLayout?{home:{active:homeLayout.active,panes:homeLayout.panes.map(savedPane),pageLocked:homeLayout.pageLocked===true}}:{})}
 }
 function savedPane(p){
     const state=panePosition(p);
     const h=p.history;
-    if(h)state.history={entry:{id:h.entry.id,time:h.entry.time,message:h.entry.message,tag:h.entry.tag,exportTags:h.entry.exportTags},comparison:h.comparison?{entry:h.comparison.entry?{id:h.comparison.entry.id}:null}:null,previous:h.previous?savedPane(h.previous):null,reading:h.reading||null,mode:h.mode||'diff'};
+    if(h)state.history={entry:{id:h.entry.id,time:h.entry.time,message:h.entry.message,tag:h.entry.tag,exportTags:h.entry.exportTags},comparison:h.comparison?{entry:h.comparison.entry?{id:h.comparison.entry.id}:null}:null,reading:h.reading||null,mode:h.mode||'diff'};
     return state;
 }
 function livePane(p){
@@ -235,14 +235,20 @@ async function restoreSavedHistory(p,saved){
     if(!saved?.entry?.id||!currentWorkspace?.history)return false;
     const workspace=currentWorkspace.id;
     const [past,base]=await Promise.all([historySnapshot(workspace,saved.entry.id),saved.comparison?.entry?.id?historySnapshot(workspace,saved.comparison.entry.id):null]);
-    p.history={entry:saved.entry,past,comparison:saved.comparison?{entry:saved.comparison.entry,doc:base||{thesis:[],blocks:[]}}:null,previous:saved.previous?livePane(saved.previous):null,reading:saved.reading||null,mode:saved.mode==='additions'?'additions':'diff'};
+    p.history={entry:saved.entry,past,comparison:saved.comparison?{entry:saved.comparison.entry,doc:base||{thesis:[],blocks:[]}}:null,reading:saved.reading||null,mode:saved.mode==='additions'?'additions':'diff'};
     return true;
 }
 async function restoreLayout(saved){
     const restored=saved.panes.slice(0,2).map(livePane);
     for(let pi=restored.length-1;pi>=0;pi--){const history=saved.panes[pi]?.history;if(!history)continue;
         try{if(!await restoreSavedHistory(restored[pi],history))throw new Error('History unavailable');restored[pi].id=saved.panes[pi].id||null}
-        catch(e){console.warn(e);if(history.previous)restored[pi]=livePane(history.previous);else if(restored.length>1)restored.splice(pi,1);showToast('无法恢复历史查看位置')}
+        catch(e){console.warn(e);restored[pi]=livePane(saved.panes[pi]);restored[pi].reviewMode='normal';showToast('无法恢复历史查看位置')}
+    }
+    for(const [pi,p] of restored.entries())if(!p.history){
+        const s=saved.panes[pi],entry=s.liveComparison?.entry;
+        try{if(entry?.id)p.liveComparison={entry,past:await historySnapshot(currentWorkspace.id,entry.id),mode:p.reviewMode||'diff'};
+            else if(liveDiff&&p.reviewMode!=='normal'&&!s.history){p.liveComparison={...liveDiff};p.reviewMode=p.reviewMode||liveDiff.mode}
+        }catch(e){console.warn(e);p.reviewMode='normal';showToast('无法恢复正文 Diff 基准')}
     }
     return {panes:restored,active:Math.max(0,Math.min(restored.length-1,Number(saved.active)||0)),pageLocked:saved.pageLocked===true&&canLockPages(restored)};
 }
@@ -250,7 +256,7 @@ function defaultHomeLayout(){return {panes:[{id:db.thesis.find(n=>n.id==='chap:i
 function replacePane(pi,id,object=null){
     const previous=panes[pi],old=paneBox.children[pi];
     if(old&&old._readingPane===previous)capturePane(old);
-    panes[pi]={id,edit:false,object,...(previous?.reviewMode?{reviewMode:previous.reviewMode}:{})};
+    panes[pi]={id,edit:false,object,...(previous?.reviewMode?{reviewMode:previous.reviewMode}:{}),...(previous?.liveComparison?{liveComparison:previous.liveComparison}:{})};
 }
 function flushReading(){
     clearTimeout(readingTimer);
@@ -845,28 +851,37 @@ function refreshHistoricalAnnotationRanges(){
     }
     const highlight=new Highlight(...ranges);highlight.priority=-1;CSS.highlights.set('paper-history-annotation',highlight)
 }
-function closeHistoricalVersion(redraw=true,pi=panes[1]?.history?1:0){
-    const h=panes[pi]?.history;if(!h)return;
-    readingInteracted=true;
-    if(h.previous)panes[pi]=h.previous;else if(panes.length>1)panes.splice(pi,1);else panes[pi]=livePane(panes[pi]);
-    active=Math.min(pi,panes.length-1);pageLocked=pageLocked&&canLockPages();
-    if(redraw){renderNav();renderPanes()}
+function latestPaneFromHistory(p){
+    const h=p.history,doc=historyTargetDoc(h),nodes=doc.thesis.some(n=>n.id===p.id)?doc.thesis:(h.comparison?.doc||h.past).thesis,anchor=h.reading?.anchor;
+    let id=p.id;
+    if(!db.thesis.some(n=>n.id===id)){
+        const old=nodes.findIndex(n=>n.id===id);let parent=nodes[old]?.parent;
+        while(parent&&!db.thesis.some(n=>n.id===parent))parent=nodes.find(n=>n.id===parent)?.parent;
+        id=parent||nodes.slice(Math.max(0,old+1)).find(n=>find(n.id))?.id||nodes.slice(0,Math.max(0,old)).reverse().find(n=>find(n.id))?.id||defaultHomeLayout().panes[0].id;
+    }
+    const pane=paneBox.children[panes.indexOf(p)],section=anchor&&[...pane?.querySelectorAll('.historyDiffSection')||[]].find(s=>s._historySectionKey===anchor.sectionKey||s._viewportOwner===anchor.owner);
+    const part=anchor&&section?.querySelectorAll('.viewportDiffPart')[anchor.index];
+    const reading=id===p.id&&h.reading?{top:h.reading.top,anchor:anchor&&find(anchor.owner)?{owner:anchor.owner,index:Math.max(0,part?._viewportIndex??anchor.index),object:part?._viewportPart?.id||null,offset:0}:null}:null;
+    return {id,edit:false,reviewMode:'normal',reading};
 }
-function closeSecondPane(){
+function exitHistoricalDiff(pi=active){
+    const p=panes[pi];if(!p?.history)return;
+    captureReading();readingInteracted=true;panes[pi]=latestPaneFromHistory(p);active=pi;pageLocked=pageLocked&&canLockPages();
+    renderNav();renderPanes(true)
+}
+function closePane(pi){
     if(panes.length<2)return;
-    captureReading();panes.splice(1,1);active=0;
-    renderNav();renderPanes()
+    captureReading();panes.splice(pi,1);active=0;pageLocked=false;readingInteracted=true;
+    renderNav();renderPanes(true)
 }
-function openHistoricalVersion(entry,past,comparison=null,pi=1){
+function openHistoricalVersion(entry,past,comparison=null,pi=active){
     captureReading();
-    pageLocked=false;
     readingInteracted=true;
-    if(pi===0&&panes.length===1&&!panes[0].history)panes.push({...panes[0],reading:panes[0].reading?clone(panes[0].reading):null});
-    const previous=panes[pi]?.history?panes[pi].history.previous:panes[pi]||null;
-    const mode=panes[pi]?.history?.mode||(reviewPaneMode(active)==='additions'?'additions':'diff');
-    const id=panes[pi]?.history?panes[pi].id:panes[active]?.id||panes[0]?.id||null;
+    if(view==='blocks'){switchView('thesis');pi=active}
+    const mode=panes[pi]?.history?.mode||(reviewPaneMode(pi)==='additions'?'additions':'diff');
+    const id=panes[pi]?.id||panes[active]?.id||null;
     const doc=comparison?past:db,validId=[...doc.thesis,...doc.blocks,...(comparison?.doc.thesis||[])].some(n=>n.id===id)?id:doc.thesis[0]?.id||null;
-    panes[pi]={id:validId,edit:false,history:{entry,past,previous,comparison,mode}};
+    panes[pi]={id:validId,edit:false,history:{entry,past,comparison,mode}};pageLocked=pageLocked&&canLockPages();
     if(dialog.open)dialog.close();$('menu').hidden=true;mobileClose();active=pi;renderNav();renderPanes(true);
 }
 function selectHistoricalPage(id,object=null,pi=active){
@@ -1728,7 +1743,8 @@ function renderHistoricalPage(pane,p,pi){
     if(panes.length>1)toolbar.append(btn('切换 '+(pi===0?'右页':'左页'),()=>switchPane(1-pi),'mobileOnly paneSwitch'));
     toolbar.append(el('span','historyReadOnly','历史差异 · 只读'));
     historyReviewControls(toolbar,h);
-    toolbar.append(paneVersionLabel(p),el('div','spacer'),btn('关闭历史',()=>closeHistoricalVersion(true,historyPaneIndex(h))));
+    const exit=btn('退出 Diff',()=>exitHistoricalDiff(historyPaneIndex(h)));exit.dataset.historyReviewAction='exit';toolbar.append(exit,paneVersionLabel(p),el('div','spacer'));
+    if(panes.length>1)toolbar.append(btn('关闭本页',()=>closePane(historyPaneIndex(h)),'closePane'));
     page.append(el('h2','historyPreviewHeading',entry.tag?.name||new Date(entry.time).toLocaleString()),el('p','small',entry.id.slice(0,12)+' · '+(entry.message||'')));
     const host=historyRenderHost(h);page.append(host);renderHistoryDiff(host,h,pane);
     pane.append(toolbar,page);paneBox.insertBefore(pane,paneBox.children[pi]||null);updateHistoryReviewToolbar(pane,h);
@@ -1759,11 +1775,30 @@ async function showHistory(objectId=null){
     function clock(t){return new Date(t).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}
     const auto=entry=>!entry.tag&&!entry.exportTags?.length&&['editor','migration','initial'].includes(entry.source);
     const sameGroup=(newer,older)=>auto(newer)&&auto(older)&&date(newer.time)===date(older.time)&&Math.abs(new Date(newer.time)-new Date(older.time))<=5*60*1000;
-    async function preview(entry,grouped=false,compareLive=false,pi=1){
+    async function preview(entry,grouped=false,compareTarget=false){
         const token=++viewSequence;
         try{
+            const pi=active,target=panes[pi]?.history;
+            if(compareTarget&&target?.comparison){
+                if(entry.id===target.entry.id){showToast('已在查看该版本，请选择其他历史版本');return}
+                const past=await historySnapshot(workspace,entry.id);
+                if(!valid()||token!==viewSequence)return;
+                const currentIndex=entries.findIndex(e=>e.id===target.entry.id),selectedIndex=entries.findIndex(e=>e.id===entry.id);
+                let selectedNewer;
+                if(currentIndex>=0&&selectedIndex>=0)selectedNewer=selectedIndex<currentIndex;
+                else{ // The active commit may not appear in a scoped or paginated history list.
+                    let offset=0;
+                    while(true){const r=await api(historyURL('/api/history',{offset,limit:100}));if(!valid()||token!==viewSequence)return;
+                        const first=r.items.find(e=>e.id===entry.id||e.id===target.entry.id);
+                        if(first){selectedNewer=first.id===entry.id;break}
+                        if(!r.more||!r.items.length)throw new Error('无法确定两个历史版本的先后关系');offset+=r.items.length;
+                    }
+                }
+                const [newer,newDoc,older,oldDoc]=selectedNewer?[entry,past,target.entry,target.past]:[target.entry,target.past,entry,past];
+                openHistoricalVersion(newer,newDoc,{entry:older,doc:oldDoc},pi);return;
+            }
             let base=null;
-            if(!compareLive){
+            if(!compareTarget){
                 let i=entries.findIndex(x=>x.id===entry.id);
                 if(i<0)return;
                 while(true){
@@ -1774,7 +1809,7 @@ async function showHistory(objectId=null){
             }
             const [past,baseDoc]=await Promise.all([historySnapshot(workspace,entry.id),base?historySnapshot(workspace,base.id):null]);
             if(!valid()||token!==viewSequence)return;
-            if(compareLive)openLiveDiff(entry,past);
+            if(compareTarget)openLiveDiff(entry,past);
             else openHistoricalVersion(entry,past,{entry:base,doc:baseDoc||{thesis:[],blocks:[]}},pi);
         }catch(e){if(valid())showToast(e.message)}
     }
@@ -1793,7 +1828,7 @@ async function showHistory(objectId=null){
             input.onkeydown=e=>{e.stopPropagation();if(e.key==='Enter'){e.preventDefault();const value=input.value.trim();if(value)setName(value);else showToast('请输入版本名称')}else if(e.key==='Escape'){e.preventDefault();input.replaceWith(name)}};
             input.onblur=()=>{if(input.isConnected)input.replaceWith(name)};
         }
-        const menu=()=>[['查看差异',()=>preview(entry,false,true)],['在左页查看',()=>preview(entry,false,false,0)],['在右页查看',()=>preview(entry,false,false,1)],['复制版本 ID',()=>copy(entry.id)],['恢复版本',()=>restoreHistory(entry,objectId)],['设置版本名称',rename],...(entry.tag?[['清除版本名称',()=>setName(null,true)]]:[])];
+        const menu=()=>[['查看差异',()=>preview(entry,false,true)],['复制版本 ID',()=>copy(entry.id)],['恢复版本',()=>restoreHistory(entry,objectId)],['设置版本名称',rename],...(entry.tag?[['清除版本名称',()=>setName(null,true)]]:[])];
         context(r,menu,null,true);
         r.append(btn('⋯',e=>menuAt(e,menu()),'historyMore'));if(entry.tag||entry.exportTags?.length)r.classList.add('named');return r;
     }
@@ -1809,7 +1844,7 @@ async function showHistory(objectId=null){
                 if(!group||!last||!sameGroup(last,entry)){
                     group=el('details','historyGroup');group.dataset.group=entry.id;group.open=opened.has(entry.id);
                     const summary=el('summary'),versions=group,groupTitle=btn('',e=>{e.preventDefault();e.stopPropagation();preview(entry,true)},'historyGroupTitle');summary.append(groupTitle);group.append(summary);group._summary=groupTitle;group._count=0;group._first=entry.time;list.append(group);
-                    context(summary,()=>[[versions.open?'折叠版本组':'展开版本组',()=>{versions.open=!versions.open}],['查看差异',()=>preview(entry,true,true)],['在左页查看',()=>preview(entry,true,false,0)],['在右页查看',()=>preview(entry,true,false,1)]],null,true);
+                    context(summary,()=>[[versions.open?'折叠版本组':'展开版本组',()=>{versions.open=!versions.open}],['查看差异',()=>preview(entry,true,true)]],null,true);
                     versions.addEventListener('toggle',()=>{expand.textContent=[...list.querySelectorAll('details.historyGroup')].every(x=>x.open)?'全部折叠':'全部展开'});
                 }
                 group.append(row(entry));group._count++;group._summary.textContent=clock(entry.time)+'–'+clock(group._first)+' · '+group._count+' 个自动版本';
@@ -1881,6 +1916,7 @@ async function load(force=false,renderReady=null){
         const live=panes[livePaneIndex()];
         if(view==='thesis'&&live&&!live.id)live.id=db.thesis.find(n=>n.id==='chap:introduction')?.id||db.thesis[0]?.id||null;
         for(const p of panes){if(!p.history&&p.id&&!find(p.id))p.id=null;p.edit=false}
+        syncLiveComparison();
         if(firstReadingLoad&&!hadNavState){for(const n of all())if(children(spaceOf(n.id),n.id).length)open.add(n.id)}
         $('treeTab').classList.toggle('active',view==='thesis');$('blockTab').classList.toggle('active',view==='blocks');
         detachHistoryRender();historyRenderCache.clear();
@@ -1905,7 +1941,7 @@ function switchView(v){
         for(const p of panes)if(!p.history&&p.id&&!find(p.id)){p.id=null;p.reading=null;p.edit=false}
         const live=panes[livePaneIndex()];if(live&&!live.id)live.id=defaultHomeLayout().panes[0].id;
     }
-    view=v;$('treeTab').classList.toggle('active',v==='thesis');$('blockTab').classList.toggle('active',v==='blocks');search='';$('search').value='';
+    view=v;syncLiveComparison();$('treeTab').classList.toggle('active',v==='thesis');$('blockTab').classList.toggle('active',v==='blocks');search='';$('search').value='';
 }
 function setView(v){
     $('menu').hidden=true;
@@ -2090,7 +2126,7 @@ function toolbarMoreItems(items){
     if(mobileMathQuery.matches&&canEditControl(toolbarContext()?.event.target))result.push([mobileMathKeyboardEnabled?'关闭公式键盘':'开启公式键盘',toggleMobileMathKeyboard]);
     return result
 }
-const readOnlyActions=new Set(['复制','复制交叉引用','复制批注','复制正文（含公式源码）','复制对象源码','复制公式','高级：复制源码','当前页定位','另一页打开','定位批注','查看原图','打开批注','展开内容','折叠内容','展开下级','折叠下级','保存','查看差异','在左页查看','在右页查看','复制版本 ID','恢复版本','展开版本组','折叠版本组','设置版本名称','清除版本名称']);
+const readOnlyActions=new Set(['复制','复制交叉引用','复制批注','复制正文（含公式源码）','复制对象源码','复制公式','高级：复制源码','当前页定位','另一页打开','定位批注','查看原图','打开批注','展开内容','折叠内容','展开下级','折叠下级','保存','查看差异','复制版本 ID','恢复版本','展开版本组','折叠版本组','设置版本名称','清除版本名称']);
 // Annotation editing is independent of the global thesis editing switch.
 function canEditControl(node){return editingEnabled||!!(node?._noteEditor||node?.closest?.('.visualDocument')?._internalObjects)}
 function modeMenuItems(items,target){
@@ -2670,6 +2706,7 @@ function renderHistoricalNav(h){
 }
 function renderNav(){
     if(!db)return;
+    syncLiveComparison();
     const focusedAnnotation=document.activeElement?.matches('.annotationNavRow')?document.activeElement.dataset.nodeId:null;
     clearTreeDrop();
     nav.replaceChildren();
@@ -3366,6 +3403,7 @@ function renderChild(n,host,pi,progressivePane=null){
 function switchPane(pi){if(!panes[pi])return;captureReading();active=pi;renderNav();renderPanes()}
 function renderPanes(preserveHome=false,preserveUnchanged=false){
     if(!db)return;
+    syncLiveComparison();
     const focusedAnnotation=paneBox.contains(document.activeElement)&&document.activeElement.matches('.annotationRow')?document.activeElement.dataset.noteId:null;
     cancelHistoryDiffRefresh();
     const oldPanes=[...paneBox.children];
@@ -3374,7 +3412,7 @@ function renderPanes(preserveHome=false,preserveUnchanged=false){
     detachHistoryRender(retained);
     for(const old of oldPanes)if(!retained.has(old))old.remove();
     panes.forEach((p,pi)=>{
-        if(retained.has(oldPanes[pi])){const pane=oldPanes[pi];pane.classList.toggle('activepane',active===pi);const bar=pane.querySelector(':scope > .toolbar');if(bar){bar.querySelector('.paneSwitch')?.remove();if(panes.length>1)bar.prepend(btn('切换 '+(pi===0?'右页':'左页'),()=>switchPane(1-pi),'mobileOnly paneSwitch'))}return}
+        if(retained.has(oldPanes[pi])){const pane=oldPanes[pi];pane.classList.toggle('activepane',active===pi);const bar=pane.querySelector(':scope > .toolbar');if(bar){bar.querySelector('.paneSwitch')?.remove();bar.querySelector('.closePane')?.remove();if(panes.length>1){bar.prepend(btn('切换 '+(pi===0?'右页':'左页'),()=>switchPane(1-pi),'mobileOnly paneSwitch'));bar.append(btn('关闭本页',()=>closePane(pi),'closePane'))}}return}
         const pane=el('section','pane'+(pi===active?' activepane':''));pane._readingPane=p;pane._readingId=p.id;pane.addEventListener('scroll',()=>schedulePaneReading(pane),{passive:true});pane.addEventListener('pointerdown',()=>{if(active!==pi){captureReading();active=pi;for(let i=0;i<paneBox.children.length;i++)paneBox.children[i].classList.toggle('activepane',i===pi);renderNav()}});
         if(p.history){pane.classList.add('historicalPane');pane._historyReadingKey=historyRenderKey(p.history);renderHistoricalPage(pane,p,pi);return}
         const toolbar=el('div','toolbar');const page=el('article','page');
@@ -3395,7 +3433,7 @@ function renderPanes(preserveHome=false,preserveUnchanged=false){
             return [[view==='blocks'?'新建批注':'新建章节',()=>newNode(view)],['撤销',()=>undo(false)],['重做',()=>undo(true)]]
         });
         toolbar.append(paneVersionLabel(p));
-        if(pi===1)toolbar.append(btn('关闭本页',closeSecondPane,'closeSecondPane'));
+        if(panes.length>1)toolbar.append(btn('关闭本页',()=>closePane(pi),'closePane'));
         if(toolbar.childNodes.length)pane.append(toolbar);pane.append(page);paneBox.insertBefore(pane,paneBox.children[pi]||null);updatePageFoldButton(pi);restorePane(pane,p)
     });
     applySplitWidths();
@@ -3412,7 +3450,7 @@ function renderPanes(preserveHome=false,preserveUnchanged=false){
 $('treeTab').onclick=()=>setView('thesis');$('blockTab').onclick=()=>setView('blocks');
 $('drawer').onclick=()=>{$('sidebar').classList.toggle('open');$('overlay').classList.toggle('show')};$('overlay').onclick=mobileClose;
 $('search').oninput=e=>{search=e.target.value;renderNav();if(view==='blocks')refreshAnnotationLists()};$('newNode').onclick=()=>newNode(view);
-$('dual').onclick=()=>{if(view==='blocks')return;captureReading();if(panes.length===1){if(liveDiff&&!panes[0].history)panes[0].reviewMode=reviewPaneMode(0);panes.push({id:find(panes[0].id)?panes[0].id:defaultHomeLayout().panes[0].id,edit:false,...(liveDiff?{reviewMode:'normal'}:{})});active=1}else{panes=[panes[active]];active=0}pageLocked=false;renderPanes();renderNav()};
+$('dual').onclick=()=>{if(view==='blocks')return;captureReading();readingInteracted=true;if(panes.length===1){panes.push({id:find(panes[0].id)?panes[0].id:defaultHomeLayout().panes[0].id,edit:false,reviewMode:'normal'});active=1}else{panes=[panes[active]];active=0}pageLocked=false;renderPanes();renderNav()};
 $('refresh').onclick=()=>{if(dialog._commitNote)closeWorkbenchDialog();if(conflict){showSyncConflict();return}if(workspaceChanged||!db){load();return}syncNow(true)};$('closeDialog').onclick=()=>closeWorkbenchDialog();
 $('saveVersion').onclick=markVersion;$('historyButton').onclick=()=>showHistory();
 $('shortcutSettings').onclick=shortcutSettings;
@@ -3577,7 +3615,7 @@ function updateShortcutHints(){
     updateReviewShortcutHints()
 }
 function updateReviewShortcutHints(scope=document){
-    for(const b of scope.querySelectorAll('[data-review-action="prev"],[data-review-action="next"],[data-history-review-action]')){
+    for(const b of scope.querySelectorAll('[data-review-action="prev"],[data-review-action="next"],[data-history-review-action="prev"],[data-history-review-action="next"]')){
         const label=(b.dataset.reviewAction||b.dataset.historyReviewAction)==='prev'?'上一处':'下一处',s=toolShortcuts[label];
         b.title=label+(s?' ('+shortcutLabel(s)+')':'');
         if(s)b.setAttribute('aria-keyshortcuts',[s.ctrl?'Control':'',s.alt?'Alt':'',s.shift?'Shift':'',s.key==='pageup'?'PageUp':s.key==='pagedown'?'PageDown':s.key.toUpperCase()].filter(Boolean).join('+'));
@@ -4073,7 +4111,7 @@ async function showBundleImport(){
                     if(!base)return;
                     try{
                         const entry=rows.find(x=>x.id===base),past=await historySnapshot(workspace,base);
-                        if(valid()&&entry)openHistoricalVersion(entry,past);
+                        if(valid()&&entry)openLiveDiff(entry,past);
                     }catch(e){showToast(e.message)}
                 }));
                 await fetchMore();

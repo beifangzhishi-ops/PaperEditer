@@ -150,7 +150,7 @@
 .paneVersion{order:5;max-width:min(100%,220px);display:inline-flex;align-items:center}
 .paneVersionName{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .paneVersionId{flex:none;font-variant-numeric:tabular-nums}
-.toolbar>.spacer,.toolbar>.closeSecondPane,.historyPageToolbar>button:last-child{order:6}
+.toolbar>.spacer,.toolbar>.closePane{order:6}
 .navVersion{flex-basis:100%}
 .historyNavRemoved .navlabel{color:var(--pe-removed-text,#a12c27);text-decoration:line-through}
 .historyPreviewHeading{font-size:20px;margin:0 0 6px}

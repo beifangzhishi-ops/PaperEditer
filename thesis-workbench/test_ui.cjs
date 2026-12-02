@@ -11,6 +11,7 @@ let origin='http://127.0.0.1:18761';
 async function fixture(browser,mobile=false,shared=null,legacy=null){
     const context=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1280,height:900},hasTouch:mobile,isMobile:mobile,permissions:['clipboard-read','clipboard-write']});
     const p=await context.newPage(),errors=[];
+    await context.addInitScript(()=>{window.openTestHistory=(entry,past,comparison=null,pi=1)=>openHistoricalVersion(entry,past,comparison,pi)});
     let ownState=structuredClone(data.state),rev=0;
     const shortcutStore=shared||{};
     if(shared?.headerTest)await context.addInitScript(()=>{
@@ -789,7 +790,7 @@ async function checkIndependentHomeLayout(browser,mobile){
     assert.equal(await p.locator('#panes > .pane').count(),1);
     await p.locator('#treeTab').click();
     assert.deepEqual(await p.evaluate(()=>[active,...panes.map(x=>x.id)]),[1,'demo-start','demo-method']);
-    await p.evaluate(([entry,past])=>openHistoricalVersion(entry,past),[entry,past]);
+    await p.evaluate(([entry,past])=>openTestHistory(entry,past),[entry,past]);
     await p.locator('#blockTab').click();
     assert.equal(await p.locator('#panes > .pane').count(),1);
     assert.equal(await p.locator('.historicalPane').count(),0);
@@ -800,7 +801,7 @@ async function checkIndependentHomeLayout(browser,mobile){
     await p.locator('#treeTab').click();
     assert.equal(await p.locator('.historicalPane').count(),1);
     assert.equal(await p.evaluate(()=>panes[1].history.entry.id),entry.id);
-    await p.evaluate(()=>closeHistoricalVersion());
+    await p.evaluate(()=>exitHistoricalDiff(1));
     assert.deepEqual(await p.evaluate(()=>panes.map(x=>x.id)),['demo-start','demo-method']);
     assert.deepEqual(errors,[]);await context.close();
 }
@@ -1066,15 +1067,14 @@ async function checkHistoryPointDiff(browser,mobile){
     const shared={workspace,state:structuredClone(data.state),reading:{},recent:[],history:entries,versions,historyPageSize:2};
     const {p,context,errors}=await fixture(browser,mobile,shared);
     const open=async()=>{await headerControl(p,'historyButton',mobile?'tap':'click');await p.locator('.historyGroup').first().waitFor()};
-    const close=()=>p.evaluate(()=>closeHistoricalVersion());
-    const diff=(old,now)=>p.waitForFunction(([old,now])=>{const h=panes[1]?.history;return h?.entry.message===now&&h.comparison?.entry?.message===old&&document.querySelector('.historyPageDiff')?.textContent.includes('Version')},[old,now]);
-    await p.evaluate(()=>window.historyTestHome=document.querySelector('#panes > .pane'));
+    const close=()=>p.evaluate(()=>exitHistoricalDiff());
+    const diff=(old,now)=>p.waitForFunction(([old,now])=>{const h=panes[active]?.history;return h?.entry.message===now&&h.comparison?.entry?.message===old&&document.querySelector('.historyPageDiff')?.textContent.includes('Version')},[old,now]);
     await open();await p.locator('.historyRow.named .historyTitle').first().click();await diff('d','e');
-    assert(await p.evaluate(()=>window.historyTestHome===document.querySelector('#panes > .pane')));
+    assert.equal(await p.locator('#panes > .pane').count(),1);
     assert.equal(shared.historyItemRequests.length,2);
     await open();await p.locator('.historyRow.named .historyTitle').first().click();await diff('d','e');
     assert.equal(shared.historyItemRequests.length,2);
-    assert(await p.evaluate(()=>window.historyTestHome===document.querySelector('#panes > .pane')));
+    assert.equal(await p.locator('#panes > .pane').count(),1);
     await close();
     await open();await p.locator('.historyGroupTitle').click();await diff('a','d');
     assert.equal(shared.historyItemRequests.length,3);
@@ -1086,7 +1086,7 @@ async function checkHistoryPointDiff(browser,mobile){
     await open();await p.evaluate(()=>{document.querySelector('.historyGroup').open=true});await p.locator('.historyGroup .historyRow').first().locator('.historyMore').click();await menu(p,'查看差异').click();
     await p.waitForFunction(()=>liveDiff?.entry.message==='d'&&liveDiff.mode==='diff'&&panes.length===1&&!reviewTask);assert.match((await p.locator('.reviewGhost').allTextContents()).join(' '),/Version D/);
     await p.evaluate(()=>exitLiveDiff());await open();await p.getByRole('button',{name:'加载更多',exact:true}).click();await p.getByRole('button',{name:'加载更多',exact:true}).click();await p.locator('.historyRow.named .historyTitle').last().click();
-    await p.waitForFunction(()=>panes[1]?.history?.entry.message==='a'&&panes[1].history.comparison?.entry===null);assert((await p.locator('.historyPageDiff .historyAdded').allTextContents()).join('').includes('Version A'));
+    await p.waitForFunction(()=>panes[0]?.history?.entry.message==='a'&&panes[0].history.comparison?.entry===null);assert((await p.locator('.historyPageDiff .historyAdded').allTextContents()).join('').includes('Version A'));
     assert.deepEqual(errors,[]);await context.close()
 }
 async function checkCloseSecondPane(browser,mobile){
@@ -1095,12 +1095,13 @@ async function checkCloseSecondPane(browser,mobile){
     await headerControl(p,'dual',mobile?'tap':'click');
     await p.evaluate(()=>select('demo-method',1));
     const close=p.locator('#panes > .pane').nth(1).getByRole('button',{name:'关闭本页',exact:true});
-    assert.equal(await p.locator('#panes > .pane').first().locator('.closeSecondPane').count(),0);
+    assert.equal(await p.locator('#panes > .pane').first().locator('.closePane').count(),1);
     await close[mobile?'tap':'click']();
     assert.equal(await p.locator('#panes > .pane').count(),1);
     assert(await p.evaluate(()=>panes.length===1&&active===0&&panes[0].id==='demo-start'));
-    await headerControl(p,'dual',mobile?'tap':'click');await close[mobile?'tap':'click']();
-    assert.equal(await p.locator('#panes > .pane').count(),1);assert.deepEqual(errors,[]);await context.close()
+    await headerControl(p,'dual',mobile?'tap':'click');await p.evaluate(()=>{select('demo-method',1);activateReviewPane(0)});
+    await p.locator('#panes > .pane').first().getByRole('button',{name:'关闭本页',exact:true})[mobile?'tap':'click']();
+    assert.equal(await p.locator('#panes > .pane').count(),1);assert(await p.evaluate(()=>panes[0].id==='demo-method'&&active===0));assert.deepEqual(errors,[]);await context.close()
 }
 async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
@@ -1129,18 +1130,18 @@ async function run(){
                 assert(await p.evaluate(()=>document.activeElement===paneBox.querySelector('.richText')));
                 await p.evaluate(()=>{select('demo-start',0);const doc=ensureChapterOwner(paneBox.firstElementChild,'progress-child-6');if(!doc?.querySelector('.richText'))throw Error('Deferred target missing')});
                 await p.evaluate(()=>{select('demo-start',0,'late-equation');if(!paneBox.querySelector('[data-object="late-equation"]'))throw Error('Deferred object missing')});
-                await p.evaluate(()=>{select('demo-start',0);$('dual').click();window.retainedPane=paneBox.firstElementChild;select('demo-method',1);if(paneBox.firstElementChild!==window.retainedPane)throw Error('Other pane rebuilt');closeSecondPane();select('demo-start',0)});
+                await p.evaluate(()=>{select('demo-start',0);$('dual').click();window.retainedPane=paneBox.firstElementChild;select('demo-method',1);if(paneBox.firstElementChild!==window.retainedPane)throw Error('Other pane rebuilt');closePane(1);select('demo-start',0)});
                 const past=await p.evaluate(()=>{const old=editableSnapshot();for(const n of old.thesis)n.body=n.body.replaceAll('current value','previous value');return old});
                 shared.versions[entry.id]=past;
                 const diff=await p.evaluate(({entry,past})=>{openLiveDiff(entry,past);const doc=paneBox.querySelector('.visualDocument');return {pending:!!doc._finishChapterLoading,ghost:!!doc.querySelector('.reviewInlineGhost'),green:!!CSS.highlights.get('paper-review-added')?.size}}, {entry,past});
                 console.log('Initial Diff:',JSON.stringify(diff));assert(diff.pending&&diff.green);
                 await p.waitForFunction(()=>!paneBox.querySelector('.chapterLoading'),null,{timeout:30000});
                 assert(await p.evaluate(()=>{const last=[...paneBox.querySelectorAll('.visualDocument')].find(d=>d._owner==='progress-child-6');return [...CSS.highlights.get('paper-review-added')].some(r=>last.contains(r.startContainer))}));
-                await p.evaluate(({entry,past})=>openHistoricalVersion(entry,past,{entry:{id:'c'.repeat(40)},doc:past}),{entry,past});
+                await p.evaluate(({entry,past})=>openTestHistory(entry,past,{entry:{id:'c'.repeat(40)},doc:past}),{entry,past});
                 assert(await p.evaluate(()=>!!paneBox.children[1].querySelector('.historyPageDiff')._finishHistoryLoading));
                 await p.waitForFunction(()=>!paneBox.children[1].querySelector('.chapterLoading'),null,{timeout:30000});
                 assert(await p.evaluate(()=>paneBox.children[1].querySelectorAll('.viewportDiffPart').length>=100));
-                await p.evaluate(()=>{closeHistoricalVersion();select('demo-start',0);window.discardedPane=paneBox.firstElementChild;select('demo-method',0)});
+                await p.evaluate(()=>{closePane(1);select('demo-start',0);window.discardedPane=paneBox.firstElementChild;select('demo-method',0)});
                 await p.waitForTimeout(300);
                 assert(await p.evaluate(()=>!window.discardedPane.isConnected&&!window.discardedPane._chapterJobs?.length));
                 assert.deepEqual(errors,[]);console.log('PASS: progressive chapter/cards, editing and save, deferred targets, independent panes, Diff, history and cancellation');
@@ -1769,6 +1770,58 @@ async function run(){
             }
             console.log('PASS: editable annotation diff popup, deleted note and normal mode');return
         }
+        if(process.argv.includes('--unified-version-panes-only')){
+            for(const mobile of [false,true]){
+                const workspace={id:'unified-versions',name:'example.json',history:true},state=structuredClone(data.state);
+                const entries=['c','b','a'].map(x=>({id:x.repeat(40),time:'2026-12-01T12:00:00Z',message:x,source:'agent',tag:{name:'Version '+x}}));
+                const versions=Object.fromEntries(entries.map(e=>{const doc=structuredClone(state);doc.thesis[0].body='Unique version '+e.message;return [e.id,doc]}));
+                versions[entries[1].id].thesis.push({id:'old-only',title:'Old only',body:'Historical chapter',parent:null,order:99,level:1});
+                state.thesis[0].body='Live text';
+                const shared={workspace,state,reading:{},recent:[workspace],history:entries,versions,historyPageSize:2};
+                const {p,context,errors}=await fixture(browser,mobile,shared);
+                const pane=i=>p.locator('#panes > .pane').nth(i);
+                const history=async(x,compare=false)=>{
+                    await headerControl(p,'historyButton',mobile?'tap':'click');
+                    const row=p.locator('.historyRow[data-commit="'+x.repeat(40)+'"]');
+                    await p.locator('.historyRow').first().waitFor();
+                    if(!await row.count())await p.getByRole('button',{name:'加载更多',exact:true}).click();
+                    if(compare){await row.locator('.historyMore').click();await menu(p,'查看差异').click()}else await row.locator('.historyTitle').click();
+                    await p.waitForFunction(()=>!dialog.open);
+                };
+                const exit=i=>pane(i).getByRole('button',{name:'退出 Diff',exact:true}).click();
+                try{
+                    await p.evaluate(()=>select('demo-start',0));
+                    await history('b');assert(await p.evaluate(()=>panes.length===1&&panes[0].history.entry.message==='b'&&panes[0].history.comparison.entry.message==='a'));
+                    assert.equal(await pane(0).locator('.closePane').count(),0);
+                    await history('c',true);assert(await p.evaluate(()=>panes.length===1&&panes[0].history.entry.message==='c'&&panes[0].history.comparison.entry.message==='b'));
+                    await history('a',true);assert(await p.evaluate(()=>panes[0].history.entry.message==='c'&&panes[0].history.comparison.entry.message==='a'));
+                    assert.match(await pane(0).locator('.paneVersion').textContent(),/Version c/);
+                    await exit(0);assert(await p.evaluate(()=>panes.length===1&&!panes[0].history&&reviewPaneMode(0)==='normal'));
+                    await history('a',true);await p.evaluate(()=>$('dual').click());await history('b',true);
+                    assert.deepEqual(await p.evaluate(()=>panes.map(x=>x.liveComparison.entry.message)),['a','b']);
+                    assert.match((await pane(0).locator('.reviewGhost').allTextContents()).join(' '),/a/);
+                    assert.match((await pane(1).locator('.reviewGhost').allTextContents()).join(' '),/b/);
+                    await p.evaluate(async()=>{rememberPosition();await flushReading()});await p.reload();
+                    await p.waitForFunction(()=>readingReady&&panes.length===2&&panes.every(x=>x.liveComparison));
+                    assert.deepEqual(await p.evaluate(()=>panes.map(x=>x.liveComparison.entry.message)),['a','b']);
+                    await history('b');await history('a',true);
+                    assert(await p.evaluate(()=>panes[0].liveComparison.entry.message==='a'&&panes[1].history.entry.message==='b'&&panes[1].history.comparison.entry.message==='a'));
+                    assert.equal(await pane(0).locator('.closePane').count(),1);assert.equal(await pane(1).locator('.closePane').count(),1);
+                    await p.evaluate(()=>selectHistoricalPage('old-only',null,1));await exit(1);
+                    assert(await p.evaluate(()=>panes.length===2&&!panes[1].history&&!panes[1].liveComparison&&find(panes[1].id)&&panes[0].liveComparison.entry.message==='a'));
+                    await history('c');await p.evaluate(()=>activateReviewPane(0));
+                    await pane(0).locator('.closePane').click();
+                    assert(await p.evaluate(()=>panes.length===1&&panes[0].history.entry.message==='c'&&!lockedPages()));
+                    assert.equal(await pane(0).locator('.closePane').count(),0);
+                    await p.evaluate(async()=>{rememberPosition();await flushReading()});
+                    assert(!('previous' in shared.reading[workspace.id].panes[0].history));
+                    await p.reload();await p.waitForFunction(()=>readingReady&&panes.length===1&&panes[0].history?.entry.message==='c');
+                    await exit(0);assert(await p.evaluate(()=>panes.length===1&&!panes[0].history&&!liveDiff));
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: active-pane single and arbitrary history, independent live bases, symmetric close, exit to latest and persistence on desktop/mobile');return
+        }
         if(process.argv.includes('--symmetric-history-only')){
             for(const mobile of [false,true]){
                 const workspace={id:'symmetric-history',name:'example.json',history:true},state=structuredClone(data.state);
@@ -1780,10 +1833,9 @@ async function run(){
                 const shared={workspace,state,reading:{},recent:[workspace],history:[second,first],versions:{[first.id]:older,[second.id]:newer}};
                 const {p,context,errors}=await fixture(browser,mobile,shared);
                 try{
-                    await p.evaluate(()=>select('demo-start',0));
+                    await p.evaluate(()=>{select('demo-start',0);$('dual').click();activateReviewPane(0)});
                     await headerControl(p,'historyButton',mobile?'tap':'click');
-                    await p.locator('.historyRow[data-commit="' + second.id + '"] .historyMore').click();
-                    await menu(p,'在左页查看').click();
+                    await p.locator('.historyRow[data-commit="' + second.id + '"] .historyTitle').click();
                     await p.waitForFunction(()=>panes[0]?.history?.entry.id==='b'.repeat(40)&&panes.length===2&&!panes[1].history);
                     assert.match(await p.locator('#panes > .pane').nth(0).locator('.paneVersion').textContent(),/Named version · bbbbbbbb/);
                     assert.equal(await p.locator('#panes > .pane').nth(1).locator('.paneVersion').textContent(),'最新版本');
@@ -1798,7 +1850,7 @@ async function run(){
                     await p.evaluate(()=>activateReviewPane(1));
                     assert.equal(await p.locator('.treeNavRow[data-node-id="historical-only"]').count(),0);
                     assert.match(await p.locator('.treeNavRow[data-node-id="demo-start"] .navlabel').textContent(),/Example thesis/);
-                    await p.evaluate(({second,newer,first,older})=>openHistoricalVersion(second,newer,{entry:first,doc:older},1),{second,newer,first,older});
+                    await p.evaluate(({second,newer,first,older})=>openTestHistory(second,newer,{entry:first,doc:older},1),{second,newer,first,older});
                     assert(await p.evaluate(()=>panes.every(p=>p.history)&&panes[0].history.mode==='additions'&&panes[1].history.mode==='diff'));
                     assert(await p.locator('#pageLock').isEnabled());
                     await p.evaluate(()=>togglePageLock());
@@ -1809,9 +1861,9 @@ async function run(){
                     await p.waitForTimeout(700);await p.reload();
                     await p.waitForFunction(()=>readingReady&&panes.every(p=>p.history)&&lockedPages());
                     assert(await p.evaluate(()=>panes[0].history.mode==='additions'&&panes[1].history.mode==='diff'));
-                    await p.evaluate(()=>closeHistoricalVersion(true,0));
+                    await p.evaluate(()=>exitHistoricalDiff(0));
                     assert(await p.evaluate(()=>!panes[0].history&&panes[1].history&&!lockedPages()));
-                    await p.evaluate(()=>closeHistoricalVersion(true,1));
+                    await p.evaluate(()=>exitHistoricalDiff(1));
                     assert(await p.evaluate(()=>panes.every(p=>!p.history)));
                     assert.deepEqual(errors,[]);
                 }finally{await context.close()}
@@ -1859,7 +1911,7 @@ async function run(){
                 await p.waitForTimeout(700);
                 assert.equal(shared.reading[workspace.id].pageLocked,true);
                 await p.reload();await p.waitForFunction(()=>readingReady&&lockedPages());
-                await p.evaluate(({entry,past})=>openHistoricalVersion(entry,past,{entry:null,doc:{thesis:[],blocks:[]}}),{entry,past});
+                await p.evaluate(({entry,past})=>openTestHistory(entry,past,{entry:null,doc:{thesis:[],blocks:[]}}),{entry,past});
                 assert(await p.locator('#pageLock').isDisabled());
                 assert(await p.evaluate(()=>!pageLocked));
                 await p.evaluate(()=>select('demo-start',0));
@@ -1873,11 +1925,11 @@ async function run(){
                 assert(await p.evaluate(()=>panes[0].id==='demo-method'&&panes[1].id==='demo-start'));
                 await p.waitForTimeout(700);await p.reload();
                 await p.waitForFunction(()=>readingReady&&panes[1]?.history&&panes[0].id==='demo-method'&&panes[1].id==='demo-start');
-                await p.evaluate(({entry,past})=>{openHistoricalVersion(entry,past);select('demo-method',1);const h=panes[1].history,pane=paneBox.children[1],unit=historyReviewUnits(h).find(u=>u.owner==='demo-method');if(!unit)throw Error('Missing method diff');h.reviewSelected=unit.key;historyReviewTarget(pane,unit).scrollIntoView({block:'center',behavior:'instant'});updateHistoryReviewToolbar(pane,h)},{entry,past});
+                await p.evaluate(({entry,past})=>{openTestHistory(entry,past);select('demo-method',1);const h=panes[1].history,pane=paneBox.children[1],unit=historyReviewUnits(h).find(u=>u.owner==='demo-method');if(!unit)throw Error('Missing method diff');h.reviewSelected=unit.key;historyReviewTarget(pane,unit).scrollIntoView({block:'center',behavior:'instant'});updateHistoryReviewToolbar(pane,h)},{entry,past});
                 await p.locator('.historicalPane [data-history-review-action="prev"]').click();
                 assert(await p.evaluate(()=>panes[0].id==='demo-method'&&panes[1].id==='demo-start'));
-                await p.evaluate(()=>closeHistoricalVersion());assert(await p.evaluate(()=>!pageLocked&&!pageLockButton.disabled));
-                await p.evaluate(()=>togglePageLock());await p.evaluate(()=>closeSecondPane());
+                await p.evaluate(()=>exitHistoricalDiff(1));assert(await p.evaluate(()=>!pageLocked&&!pageLockButton.disabled));
+                await p.evaluate(()=>togglePageLock());await p.evaluate(()=>closePane(1));
                 assert(await p.evaluate(()=>!pageLocked&&panes.length===1));assert.deepEqual(errors,[]);await context.close();
             }
             console.log('PASS: left-first page lock, bidirectional navigation, independent scroll, review display, reading restoration, version mismatch and mobile');return
@@ -2677,18 +2729,18 @@ async function run(){
                         past.thesis.find(x=>x.id===owner).body='Historical text $x^2$.';
                         base.thesis.find(x=>x.id===owner).body='Older text.';
                         const entry=i=>({id:i.toString(16).padStart(40,'0'),time:'2026-11-26T10:00:00Z',message:'Test'});
-                        const compare=(i,previous=null)=>openHistoricalVersion(entry(i),past,previous);
+                        const compare=(i,previous=null)=>openTestHistory(entry(i),past,previous);
                         const diff=()=>document.querySelector('.historyPageDiff');
                         compare(1);const live=diff(),first=live.firstChild,key=historyRenderKey(panes[1].history);
-                        closeHistoricalVersion();
+                        closePane(1);
                         const detached=!live.isConnected&&!live.parentNode;
                         compare(1);const reused=diff()===live&&live.firstChild===first;
                         n.body='Changed current text';renderHistoryDiff(live,panes[1].history);
                         const updated=diff()===live&&live.firstChild!==first&&historyRenderCache.size===1&&live.textContent.includes('Changed');
-                        closeHistoricalVersion();n.body='Changed while closed';compare(1);
+                        closePane(1);n.body='Changed while closed';compare(1);
                         const reopened=diff()===live&&live.textContent.includes('while closed')&&historyRenderCache.size===1;
                         compare(1,{entry:entry(2),doc:base});const historical=diff(),historicalFirst=historical.firstChild;
-                        closeHistoricalVersion();compare(1,{entry:entry(2),doc:base});
+                        closePane(1);compare(1,{entry:entry(2),doc:base});
                         const pairReused=diff()===historical&&historical.firstChild===historicalFirst&&historical!==live;
                         compare(1);
                         for(let i=3;i<=11;i++)compare(i);
@@ -2696,7 +2748,7 @@ async function run(){
                         const countBefore=historyRenderCache.size;
                         compare(1,{entry:entry(2),doc:base});
                         const evicted=diff()!==historical&&historyRenderCache.size===countBefore;
-                        closeHistoricalVersion();
+                        closePane(1);
                         return {detached,reused,updated,reopened,pairReused,lru,evicted};
                     });
                     assert.deepEqual(result,{detached:true,reused:true,updated:true,reopened:true,pairReused:true,lru:true,evicted:true});
@@ -2832,11 +2884,11 @@ async function run(){
                         past.blocks.find(n=>n.id==='move-object').objectBindings[0].targetId='move-a';
                         past.blocks.find(n=>n.id==='move-free').freePlacements[0].y=110;
                         window.movePast=past;window.moveLive=structuredClone(db);
-                        openHistoricalVersion({id:'d'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Move test'},past);
+                        openTestHistory({id:'d'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Move test'},past);
                     });
                     const host=p.locator('.historicalPane .historyPageDiff'),records=host.locator(':scope > .historyDiffSection');
                     for(const historical of [false,true]){
-                        if(historical)await p.evaluate(()=>openHistoricalVersion({id:'e'.repeat(40),time:'2026-11-26T11:00:00Z',message:'New'},window.moveLive,{entry:{id:'d'.repeat(40)},doc:window.movePast}));
+                        if(historical)await p.evaluate(()=>openTestHistory({id:'e'.repeat(40),time:'2026-11-26T11:00:00Z',message:'New'},window.moveLive,{entry:{id:'d'.repeat(40)},doc:window.movePast}));
                         for(const label of ['Range comment','Object comment','Free comment']){
                             const pair=records.filter({hasText:label});assert.equal(await pair.count(),2);
                             assert.equal(await pair.first().evaluate(s=>s.classList.contains('historyRemoved')),true);
@@ -2878,7 +2930,7 @@ async function run(){
                         find(owner).body=next+formula;reindex();select(owner,0);
                         const past=structuredClone(db);past.thesis.find(n=>n.id===owner).body=old+formula;past.blocks.find(n=>n.id==='stable-note').body='Keep old wording here.';
                         past.blocks=past.blocks.filter(n=>n.id!=='standalone-new');past.blocks.push({id:'standalone-old',body:'Deleted historical note',parent:null,level:1,order:past.blocks.length});
-                        openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
+                        openTestHistory({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
                     },{owner,old,next});
                     const section=p.locator('.historyDiffSection').first(),markers=section.locator('.historicalAnnotation');
                     assert.equal(await markers.count(),6);
@@ -2944,7 +2996,7 @@ async function run(){
                     const fig=(version,extra=false)=>':::figure diff-fig\nCaption\n\n'+mark('changed',version)+' '+mark('unchanged','same')+(extra?'\n\n'+mark('inserted','new'):'')+'\n:::';
                     await p.evaluate(({old,now})=>{
                         const n=find('demo-method'),past=structuredClone(db);past.thesis.find(x=>x.id===n.id).body=old;
-                        n.body=now;select(n.id,0);openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Image replacement'},past);
+                        n.body=now;select(n.id,0);openTestHistory({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Image replacement'},past);
                         if(!floatingToolsEnabled)toggleFloatingTools();
                     },{old:fig('old'),now:fig('new',true)});
                     const history=p.locator('.historicalPane .historyPageDiff'),old=history.locator('.historicalFigureImage.historyRemoved[data-subfigure="changed"]'),now=history.locator('.historicalFigureImage.historyAdded[data-subfigure="changed"]');
@@ -2985,7 +3037,7 @@ async function run(){
                     const img=p.locator('.visualCard.part-figure .resizeImage img');await img[click]();assert.equal(await p.locator('.resizeImage.selectedImage').count(),1);await copy(/:::subfigure/);
                     const table=p.locator('.visualCard.part-table .partLabel');await table[click]();assert.equal(await p.locator('.visualCard.part-table.selectedObject').count(),1);await copy(/:::table/);
                     await p.keyboard.press('Delete');assert.equal(await p.evaluate(()=>find('demo-method').body),body);
-                    await p.evaluate(()=>{const past=structuredClone(db);past.thesis.find(n=>n.id==='demo-method').body=past.thesis.find(n=>n.id==='demo-method').body.replace('x^2','x^1');openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Object selection'},past)});
+                    await p.evaluate(()=>{const past=structuredClone(db);past.thesis.find(n=>n.id==='demo-method').body=past.thesis.find(n=>n.id==='demo-method').body.replace('x^2','x^1');openTestHistory({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Object selection'},past)});
                     const history=p.locator('.historicalPane .historyPageDiff');
                     for(const [selector,pattern] of [['.historyRemoved .historicalObject',/x\^1/],['.historyAdded .historicalObject',/x\^2/],['.historicalFigureImage',/:::subfigure/],['.historicalObject:has(table)',/:::table/],['.historicalMarkdown .historicalMath',/a\^2/]]){
                         const object=history.locator(selector).first();await object[click]();assert.equal(await history.locator('.selectedHistoricalObject').count(),1);await copy(pattern);
@@ -3009,7 +3061,7 @@ async function run(){
                         const n=find('demo-method'),past=structuredClone(db);
                         past.thesis.find(x=>x.id===n.id).body='Shared text old wording.';
                         n.body='Shared text new wording.';select(n.id,0);
-                        openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Copy test'},past);
+                        openTestHistory({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Copy test'},past);
                         if(!floatingToolsEnabled)toggleFloatingTools();
                     });
                     const history=p.locator('.historicalPane .historyPageDiff'),added=history.locator('.historyAdded').first();
@@ -3036,7 +3088,7 @@ async function run(){
                     await p.evaluate(()=>{
                         const n=find('demo-method');n.body='Original paragraph.\n\nOther paragraph.';select(n.id,0);
                         const past=structuredClone(db);past.thesis.find(x=>x.id===n.id).body='Original paragraph.\n\nOther paragraph.';
-                        openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
+                        openTestHistory({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
                         active=0;editingEnabled=true;renderPanes();
                     });
                     const area=p.locator('.pane:not(.historicalPane) .richText').first();
@@ -3073,7 +3125,7 @@ async function run(){
                 await p.evaluate(()=>{
                     const n=find('demo-method');n.body='Alpha $x$ omega.\n';select(n.id,0);
                     const past=structuredClone(db);past.thesis.find(x=>x.id===n.id).body='Alpha $x$ old.\n';
-                    openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
+                    openTestHistory({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
                     active=0;editingEnabled=true;renderPanes();undoStack=[];
                     const area=document.querySelector('.pane:not(.historicalPane) .richText');
                     area.focus();getSelection().collapse(area.querySelector('p').lastChild,7);
@@ -3111,7 +3163,7 @@ async function run(){
                     await p.evaluate(()=>{
                         const n=find('demo-method');n.body='Alpha fresh omega.\n\nMath $x$ here.\n\nUnchanged $a+b$ paragraph.\n\nOther changed $y$ paragraph.';
                         const past=structuredClone(db);past.thesis.find(x=>x.id===n.id).body=n.body.replace('fresh','old').replace('$y$','$z$');
-                        select(n.id,0);openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
+                        select(n.id,0);openTestHistory({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
                         active=0;editingEnabled=true;renderPanes();
                         window.diffParts=()=>[...document.querySelectorAll('.historyPageDiff .viewportDiffPart')].filter(g=>g.parentElement._viewportOwner===n.id&&g._viewportIndex>=0);
                         window.originalParts=diffParts();window.originalMath=math;window.mathCalls=0;
@@ -3150,7 +3202,7 @@ async function run(){
                     await p.evaluate(()=>{
                         const n=find('demo-method');n.body='Original paragraph.';select(n.id,0);
                         const past=structuredClone(db);
-                        openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
+                        openTestHistory({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
                         active=0;editingEnabled=true;renderPanes();
                         window.initialDiff=document.querySelector('.historyPageDiff').firstChild;
                         window.initialDiffHost=document.querySelector('.historyPageDiff');window.initialRenderCacheSize=historyRenderCache.size;
@@ -3172,7 +3224,7 @@ async function run(){
                     await p.evaluate(()=>document.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true})));
                     await p.waitForFunction(()=>document.querySelector('.historyPageDiff').textContent.includes('Pending edit'));
                     await area.fill('Original paragraph. Last edit');
-                    await p.evaluate(()=>closeHistoricalVersion());
+                    await p.evaluate(()=>closePane(1));
                     assert(await p.evaluate(()=>historyDiffTimer===null));
                     assert.equal(await p.locator('.historyPageDiff').count(),0);
                     assert.deepEqual(errors,[]);
@@ -3243,7 +3295,7 @@ async function run(){
                     await p.evaluate(()=>{
                         const n=find('demo-method');n.body='Text $y$ here.\n\n:::equation eq-math-diff\ny\n:::\n\nDestination';select(n.id,0);
                         const past=structuredClone(db);past.thesis.find(x=>x.id===n.id).body=n.body.replace('$y$','$x$').replace('\ny\n','\nx\n');
-                        openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
+                        openTestHistory({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
                         active=0;editingEnabled=true;renderPanes();
                     });
                     const live=p.locator('.pane:not(.historicalPane)'),inline=live.locator('.inlineMathAtom'),eq=live.locator('[data-object="eq-math-diff"]');
@@ -3258,7 +3310,7 @@ async function run(){
                     assert.equal(await eq.evaluate(a=>a.classList.contains('historyLiveAdded')),true);
                     await p.waitForFunction(()=>historyDiffTimer===null&&document.querySelector('.historyPageDiff').firstChild!==window.oldDiff);
                     await p.waitForFunction(()=>document.querySelector('.inlineMathAtom.historyLiveAdded')&&document.querySelector('[data-object="eq-math-diff"].historyLiveAdded'));
-                    await p.evaluate(()=>closeHistoricalVersion());
+                    await p.evaluate(()=>closePane(1));
                     const areas=live.locator('.part-text .richText'),dest=areas.last();
                     const raw=await eq.evaluate(c=>c._part.raw);
                     await dest.evaluate((a,raw)=>{
@@ -3288,7 +3340,7 @@ async function run(){
                     await p.evaluate(({owner,old,next})=>{
                         const n=find(owner);n.body=next;n.title='New title';select(owner,0);
                         const past=structuredClone(db),previous=past.thesis.find(n=>n.id===owner);previous.body=old;previous.title='Old title';
-                        openHistoricalVersion({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
+                        openTestHistory({id:'f'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
                     },{owner,old,next});
                     const marks=()=>p.evaluate(()=>[...(CSS.highlights.get('paper-history-added')||[])].map(r=>r.toString()).join('|'));
                     await p.waitForFunction(()=>CSS.highlights.get('paper-history-added')?.size>0);
@@ -3301,13 +3353,13 @@ async function run(){
                     // even when the selected historical version exactly matches it.
                     await p.evaluate(({owner,old})=>{
                         const selected=structuredClone(db),base=structuredClone(db);base.thesis.find(n=>n.id===owner).body=old;
-                        openHistoricalVersion({id:'e'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},selected,{entry:null,doc:base});
+                        openTestHistory({id:'e'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},selected,{entry:null,doc:base});
                     },{owner,old});
                     await p.waitForFunction(()=>!CSS.highlights.has('paper-history-added')&&!document.querySelector('.historyLiveAdded'));
                     assert.match((await p.locator('.historyPageDiff .historyAdded').allTextContents()).join(' '),/fresh/);
                     await p.evaluate(()=>{panes[1].history.past=panes[1].history.comparison.doc;panes[1].history.comparison=null;renderPanes()});
                     await p.waitForFunction(()=>CSS.highlights.has('paper-history-added'));
-                    await p.evaluate(()=>closeHistoricalVersion());
+                    await p.evaluate(()=>closePane(1));
                     await p.waitForFunction(()=>!CSS.highlights.has('paper-history-added')&&!document.querySelector('.historyLiveAdded'));
                     assert.deepEqual(errors,[]);
                 }finally{await context.close()}
@@ -3323,7 +3375,7 @@ async function run(){
                         const old=structuredClone(db),next=structuredClone(db);
                         old.thesis.find(n=>n.id===owner).body=same+'\n\nStable prefix. Old wording. Stable suffix.\n\n:::equation eq-layout\nx\n:::';
                         next.thesis.find(n=>n.id===owner).body=same+'\n\nStable prefix. New $y$ wording. Stable suffix.\n\n:::equation eq-layout\ny\n:::\n\n'+same;
-                        select(owner,0);openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},next,{entry:null,doc:old});
+                        select(owner,0);openTestHistory({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},next,{entry:null,doc:old});
                         updateViewportLines();
                         const page=document.querySelector('.historicalPane .page'),groups=[...page.querySelectorAll('.viewportDiffPart')];
                         const first=groups[0],last=groups.at(-1),mixed=groups[1];
@@ -3354,7 +3406,7 @@ async function run(){
                         db.thesis.push({...child,id:'demo-sibling',title:'Sibling',body:'Sibling paragraph.',order:child.order+1});
                         select(root.id,0);
                         const past=structuredClone(db);past.thesis.find(n=>n.id===root.id).body='Removed paragraph.\n\nFirst paragraph.\n\nSecond paragraph.';
-                        openHistoricalVersion({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
+                        openTestHistory({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past);
                     });
                     const read=()=>p.evaluate(()=>{
                         updateViewportLines();
@@ -3381,10 +3433,10 @@ async function run(){
                         const selected=structuredClone(db),base=structuredClone(db);
                         base.thesis.find(n=>n.id==='demo-start').body='Old paragraph.';
                         find('demo-start').body='Live paragraph.\n\nAnother live paragraph.\n\nThird live paragraph.';
-                        openHistoricalVersion({id:'b'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},selected,{entry:null,doc:base});
+                        openTestHistory({id:'b'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},selected,{entry:null,doc:base});
                     });
                     [,right]=await read();assert.deepEqual(body(right),[1,2,3,4]);
-                    await p.evaluate(()=>{closeHistoricalVersion();select('demo-method',0)});
+                    await p.evaluate(()=>{closePane(1);select('demo-method',0)});
                     [left]=await read();assert.deepEqual(left['demo-method'],[1]);
                     assert.deepEqual(errors,[]);
                 }finally{await context.close()}
@@ -3401,7 +3453,7 @@ async function run(){
                 await p.evaluate(({owner,next,old})=>{
                     find(owner).body=next;select(owner,0);
                     const past=structuredClone(db);past.thesis.find(n=>n.id===owner).body=old;
-                    openHistoricalVersion({id:'d'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past)
+                    openTestHistory({id:'d'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},past)
                 },{owner,next,old});
                 const read=()=>p.evaluate(owner=>[...document.querySelectorAll('#panes > .pane')].map(pane=>[...pane.querySelectorAll(`.viewportLineNumber[data-viewport-owner="${owner}"]`)].map(n=>n.dataset.viewportLine).flatMap(s=>s.split(',')).filter(s=>s!=='–').map(Number)),owner);
                 await p.waitForFunction(owner=>document.querySelectorAll(`.historicalPane .viewportLineNumber[data-viewport-owner="${owner}"]`).length>4,owner);
@@ -3433,7 +3485,7 @@ async function run(){
                     selected.thesis.find(n=>n.id===owner).body='New short paragraph.\n\nLast paragraph.';
                     base.thesis.find(n=>n.id===owner).body='Deleted paragraph.\n\nOld short paragraph.\n\nLast paragraph.';
                     find(owner).body='Long live paragraph '.repeat(180)+'\n\nLast paragraph.';
-                    openHistoricalVersion({id:'e'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},selected,{entry:null,doc:base});
+                    openTestHistory({id:'e'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Example'},selected,{entry:null,doc:base});
                     updateViewportLines();
                     return [...document.querySelectorAll('.historicalPane .viewportLineNumber')].map(n=>n.dataset.viewportLine);
                 },owner);
@@ -3964,7 +4016,7 @@ async function run(){
             const state=structuredClone(past);state.thesis[0].body=body.replace('Paragraph 5','Live paragraph 5');
             const shared={workspace,state,reading:{},recent:[workspace],history:[a,b],versions:{[a.id]:past,[b.id]:base}};
             const desktop=await fixture(browser,false,shared),p=desktop.p;
-            await p.evaluate(()=>{select('demo-start',0)});
+            await p.evaluate(()=>{select('demo-start',0);$('dual').click()});
             await headerControl(p,'historyButton');
             await p.locator('.historyRow[data-commit="'+a.id+'"] .historyTitle').click();
             const right=p.locator('.historicalPane');
@@ -3988,7 +4040,7 @@ async function run(){
                 const rect=part.getBoundingClientRect();
                 return Math.abs((pane.getBoundingClientRect().top-rect.top)/Math.max(1,rect.height)-a.fraction)<.15;
             },anchor);
-            await q.locator('.historicalPane .historyPageToolbar button').last().tap();
+            await q.locator('.historicalPane .closePane').tap();
             await q.waitForTimeout(600);
             assert.equal(shared.reading[workspace.id].panes.length,1);
             assert.deepEqual(mobile.errors,[]);await mobile.context.close();
@@ -4001,6 +4053,7 @@ async function run(){
             await p.reload();await p.waitForFunction(()=>readingReady&&liveDiff?.mode==='diff'&&panes.length===1);
             assert.equal(shared.reading[workspace.id].liveDiff.mode,'diff');
             const left=p.locator('#panes > .pane').first(),liveToggle=left.locator('[data-review-toggle]');
+            await p.evaluate(()=>$('dual').click());
             await headerControl(p,'historyButton');
             await p.locator('.historyRow[data-commit="'+a.id+'"] .historyTitle').click();
             await right.waitFor();
@@ -4021,7 +4074,7 @@ async function run(){
             assert.equal(await historyToggle.innerText(),'增量');
             await historyToggle.click();
             assert(await right.locator('.historyRemoved:visible').count()>0);
-            await right.getByRole('button',{name:'关闭历史',exact:true}).click();
+            await right.getByRole('button',{name:'退出 Diff',exact:true}).click();
             assert.equal(await liveToggle.innerText(),'增量');
             assert.deepEqual(desktop.errors,[]);assert.deepEqual(mobile.errors,[]);
             await desktop.context.close();
@@ -4128,10 +4181,10 @@ async function run(){
                 assert(await mobile.p.locator('.historicalPane.activepane').isVisible());
                 assert.equal(await mobile.p.locator('.historyPreview [contenteditable=true],.historyPreview math-field').count(),0);
             }
-            await mobile.p.locator('.historicalPane').getByRole('button',{name:'切换 首页',exact:true}).tap();
+            await mobile.p.locator('.historicalPane').getByRole('button',{name:'退出 Diff',exact:true}).tap();
             assert(await mobile.p.locator('#panes > .pane').first().isVisible());
-            await headerControl(mobile.p,'dual','tap');
             assert.equal(await mobile.p.locator('#panes > .pane').count(),1);
+            assert(await mobile.p.evaluate(()=>!panes[0].history&&reviewPaneMode(0)==='normal'));
             assert.deepEqual(mobile.errors,[]);await mobile.context.close();
             console.log('PASS: direct save tag, grouping, inline rename, rendered scoped diff, live updates, restore, mobile history');return
         }
