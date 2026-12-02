@@ -1159,11 +1159,12 @@ paneBox.addEventListener('pointerdown',e=>{
     if(pi<0)return;
     activateReviewPane(pi);reviewRememberCaret(e.target)
 },true);
-document.addEventListener('selectionchange',()=>{
-    if(editorComposing||!liveDiff&&!panes[1]?.history)return;
+function syncReviewCaretFromSelection(){
+    if(mouseRangeDragActive||editorComposing||!liveDiff&&!panes[1]?.history)return;
     const selection=getSelection();
     if(selection?.focusNode&&reviewElement(selection.focusNode)?.closest('.pane')===paneBox.children[active])reviewRememberCaret(selection.focusNode,selection)
-});
+}
+document.addEventListener('selectionchange',syncReviewCaretFromSelection);
 paneBox.addEventListener('toggle',e=>{
     if(liveDiff&&e.target.matches?.('details.child')&&e.target.open){clearTimeout(reviewProjectionTimer);reviewProjectionTimer=setTimeout(refreshReviewProjection,0)}
 },true);
