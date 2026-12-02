@@ -2203,6 +2203,38 @@ async function run(){
         }
         if(process.argv.includes('--continuous-touch-range-only')){await checkContinuousTouchRange(browser);console.log('PASS: uninterrupted long-press drag in read/edit mode');return}
         if(process.argv.includes('--mobile-range-keyboard-only')){await checkContinuousTouchRange(browser);await checkMobileRangeKeyboard(browser);console.log('PASS: touch selection keyboard focus and replacement');return}
+        if(process.argv.includes('--empty-formula-object-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    const original='Before $x$ after.\n\n:::equation empty-eq\ny\n:::\n\nTail.';
+                    const reset=async()=>p.evaluate(original=>{find('demo-start').body=original;reindex();select('demo-start',0);if(!editingEnabled)toggleEditMode()},original);
+                    const doc=p.locator('.pane .visualDocument').first(),inline=doc.locator('.inlineMathAtom math-field'),display=doc.locator('[data-object="empty-eq"] math-field');
+                    const raw=()=>p.evaluate(()=>find('demo-start').body.trim());
+                    const backspace=field=>mobile?field.evaluate(f=>{
+                        const sink=f.shadowRoot.querySelector('[part="keyboard-sink"]');
+                        if(sink.dispatchEvent(new InputEvent('beforeinput',{inputType:'deleteContentBackward',bubbles:true,composed:true,cancelable:true})))sink.dispatchEvent(new InputEvent('input',{inputType:'deleteContentBackward',bubbles:true,composed:true}));
+                    }):p.keyboard.press('Backspace');
+                    for(const field of [inline,display]){
+                        await reset();await field.focus();await field.evaluate(f=>f.position=f.lastOffset);
+                        await backspace(field);assert.equal(await field.evaluate(f=>f.value),'');
+                        const before=await raw();assert.equal(await field.count(),1);
+                        await backspace(field);await p.waitForFunction(selector=>!document.querySelector(selector),field===inline?'.pane .inlineMathAtom math-field':'[data-object="empty-eq"] math-field');
+                        assert.equal(await field.count(),0);assert(await p.evaluate(()=>document.activeElement?.matches('.richText')&&getSelection().isCollapsed));
+                        assert.equal(await raw(),field===inline?'Before  after.\n\n:::equation empty-eq\ny\n:::\n\nTail.':'Before $x$ after.\n\nTail.');
+                        await p.keyboard.press('Control+Z');assert.equal(await raw(),before);assert.equal(await field.count(),1);
+                    }
+                    await reset();const area=doc.locator('.part-text .richText').last();
+                    await area.evaluate(a=>{a.focus();const r=document.createRange();r.selectNodeContents(a.querySelector('p'));r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r)});
+                    await p.keyboard.press('Alt+Equal');const placeholder=area.locator('math-field');await placeholder.waitFor();await placeholder.focus();
+                    await backspace(placeholder);assert.equal(await placeholder.count(),0);assert.match(await raw(),/Tail\.$/);
+                    await reset();await display.focus();await display.evaluate(f=>{f.value='';f.dispatchEvent(new Event('input',{bubbles:true}))});
+                    await p.evaluate(()=>toggleEditMode());const before=await raw();await backspace(display);assert.equal(await raw(),before);assert.equal(await display.count(),1);
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: empty inline and standalone formula Backspace, new placeholder, caret, undo and readonly (desktop/mobile)');return;
+        }
         if(process.argv.includes('--mobile-math-delete-only')){
             const {p,context,errors}=await fixture(browser,true);
             try{

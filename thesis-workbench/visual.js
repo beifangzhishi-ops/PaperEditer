@@ -74,6 +74,8 @@ function visualMath(tex,display,onInput,note=false){
     f.setAttribute('aria-label','可编辑数学公式');f.value=tex;f._texOriginal=tex;f._texChanged=false;f.dataset.tex=tex;
     if(note){f._noteEditor=true;f.dataset.noteEditor=""}
     setEditorControlMode(f);
+    function emptyObject(){return f.mode!=='latex'&&(!f.value.trim()||f._newFormulaPlaceholder&&f.value==='\\square')&&!!f.closest('.visualDocument')?._removeEmptyFormula}
+    function removeEmptyObject(){return f.isConnected&&canEditControl(f)&&!f.readOnly&&emptyObject()&&f.closest('.visualDocument')._removeEmptyFormula(f)}
     // System keyboards can emit input without a physical keydown. Route
     // deletion and closing fences through MathLive's keyboard commands, not
     // its literal text insertion path (which inserts a second closing fence).
@@ -91,7 +93,7 @@ function visualMath(tex,display,onInput,note=false){
         if(!command&&!close||e.type==='beforeinput'&&!e.cancelable)return;
         e.preventDefault();e.stopImmediatePropagation();
         if(e.type==='input')e.target.textContent='';
-        if(command)f.executeCommand(command);
+        if(command){if(command!=='deleteBackward'||!removeEmptyObject())f.executeCommand(command)}
         else if(!skipExistingClose(close))f.executeCommand(['typedText',close,{simulateKeystroke:true}])
     }
     function configure(){if(!f.isConnected)return;try{
@@ -117,6 +119,9 @@ function visualMath(tex,display,onInput,note=false){
         f.position+=1;return true
     }
     f.addEventListener('keydown',e=>{
+        if(e.key==='Backspace'&&!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&removeEmptyObject()){
+            e.preventDefault();e.stopImmediatePropagation();return
+        }
         if(!display&&e.key==='Enter'&&f.mode!=='latex'&&!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&canEditControl(f)&&!f.readOnly){
             e.preventDefault();e.stopImmediatePropagation();newlineAfterInlineMath(f);return
         }
@@ -139,6 +144,9 @@ function visualMath(tex,display,onInput,note=false){
             e.preventDefault();queueMicrotask(()=>{if(f.isConnected&&canEditControl(f))f.executeCommand('addRowAfter')});return
         }
         if(e.defaultPrevented||!e.cancelable||!canEditControl(f)||!['deleteContentBackward','deleteContentForward'].includes(e.inputType))return;
+        if(e.inputType==='deleteContentBackward'&&emptyObject()&&!f.readOnly){
+            e.preventDefault();queueMicrotask(removeEmptyObject);return
+        }
         const row=emptyFormulaRow(f);if(!row)return;
         e.preventDefault();
         // The native deletion has already recorded its undo state. Wait until
@@ -153,7 +161,7 @@ function visualMath(tex,display,onInput,note=false){
         // Complete the native command first, outside its notification guard.
         queueMicrotask(()=>{if(f.isConnected&&canEditControl(f))f.insert(template,{format:'latex',insertionMode:'replaceSelection',selectionMode:'placeholder'})});
     });
-    f.addEventListener('input',e=>{e.stopPropagation();if(!canEditControl(f))return;f._texChanged=true;f.dataset.tex=f.value;onInput(f.value)});
+    f.addEventListener('input',e=>{e.stopPropagation();if(!canEditControl(f))return;f._newFormulaPlaceholder=false;f._texChanged=true;f.dataset.tex=f.value;onInput(f.value)});
     // MathLive consumes its own contextmenu event inside the shadow DOM.
     // Route it through the editor menu before the native handler sees it.
     f.addEventListener('contextmenu',e=>{
@@ -1288,6 +1296,23 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
             if(next||prev)placeIn(next||prev,!next);else root.focus({preventScroll:true})
         }
     }
+    root._removeEmptyFormula=field=>{
+        if(!canEditControl(root)||!root.contains(field))return false;
+        const atom=field.closest('.inlineMathAtom'),area=field.closest('.richText'),card=field.closest('.visualCard'),p=card?._part;
+        if(!(atom&&area)&&(!p||p.kind!=='equation'||area))return false;
+        endTypingUndo();hideMathPalette();clearMixed();clearObject();
+        if(atom&&area){
+            const r=document.createRange();r.setStartBefore(atom);r.collapse(true);atom.remove();
+            area.focus({preventScroll:true});const s=getSelection();s.removeAllRanges();s.addRange(r);
+            area.dispatchEvent(new Event('input',{bubbles:true}));remember();return true
+        }
+        const i=parts.indexOf(p),prev=card.previousElementSibling,next=card.nextElementSibling;
+        if(prev?._part.kind==='text'||next?._part.kind==='text'||parts.length===1){removePart(p);remember();return true}
+        // Preserve an editable caret at the former formula position even
+        // when surrounded by other non-text objects.
+        parts.splice(i,1,{kind:'text',raw:'<br>'});selectedPart=parts[i];draw();flush();
+        placeIn(cards().find(c=>c._part===selectedPart)?.querySelector('.richText'));remember();return true
+    };
     function atomicAt(area,caret,forward){
         const atoms=[...area.querySelectorAll('math-field,[data-token]:not(.annotationEnd),img')].map(n=>n.closest('.inlineMathAtom')||n);
         if(!forward)atoms.reverse();
@@ -1470,11 +1495,13 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         if(!standalone&&area?.isConnected&&root.contains(area)){
             focused=area;selectedPart=area.closest('.visualCard')?._part;selection=caret;
             const field=visualMath('\\square',false,()=>area.dispatchEvent(new Event('input',{bubbles:true})),internal);
+            field._newFormulaPlaceholder=true;
             insertInline(inlineMathAtom(field));field.focus();field.executeCommand?.('selectAll');return
         }
         const id='eq-'+uid(),tex='\\square';
         add({kind:'equation',id,flags:'',body:tex,raw:':::equation '+id+'\n'+tex+'\n:::'},anchor);
-        cards().find(c=>c._part.id===id)?.querySelector('math-field')?.executeCommand?.('selectAll')
+        const field=cards().find(c=>c._part.id===id)?.querySelector('math-field');
+        if(field){field._newFormulaPlaceholder=true;field.executeCommand?.('selectAll')}
     }
     function convertFormulaSelection(area,r){
         if(!area?.isConnected||!area.contains(r.commonAncestorContainer))return;
