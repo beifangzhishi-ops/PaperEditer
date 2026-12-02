@@ -402,7 +402,7 @@ function visualRich(raw,changed,compact=false,note=false){
     const tokens=[];
     function token(kind,value){const i=tokens.push({kind,value})-1;return '<span data-wb-token="'+i+'"></span>'}
     const src=raw.replace(inlineTokenPattern(),(m,dm,im,bd,bi,k,id)=>dm!=null?token('math',dm):im!=null?token('math',im):bd!=null?token('math',bd):bi!=null?token('math',bi):token(k,id));
-    host.innerHTML=DOMPurify.sanitize(proseMarkdown.parse(src,{gfm:true,breaks:false}),{ADD_ATTR:['data-wb-token']});
+    setMarkdownHTML(host,DOMPurify.sanitize(proseMarkdown.parse(src,{gfm:true,breaks:false}),{ADD_ATTR:['data-wb-token']}));
     for(const p of host.querySelectorAll('[data-wb-token]')){
         const t=tokens[Number(p.dataset.wbToken)];if(!t){p.remove();continue}
         if(t.kind==='math'){
@@ -451,7 +451,7 @@ function richMarkdown(host,fragment=false){
             }
             return inner+'\n\n'
         }
-        if(n.tagName==='IMG'&&n.getAttribute('src')?.startsWith('/assets/'))return '!['+(n.alt||'图片')+']('+n.getAttribute('src')+')';
+        if(n.tagName==='IMG'&&assetSource(n).startsWith('/assets/'))return '!['+(n.alt||'图片')+']('+assetSource(n)+')';
         return inner;
     }
     const text=[...host.childNodes].map(walk).join('');return fragment?text.replace(/^\n+|\n+$/g,''):text.trim()
@@ -579,7 +579,7 @@ document.addEventListener('input',()=>{verticalCaretX=null},true);
 function visualImageUpload(file,done){
     if(!file)return Promise.resolve();
     return (async()=>{try{
-        const r=await fetch('/api/upload',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-PaperEditer-Workspace':currentWorkspace?.id||''},body:file});
+        const r=await fetch(appURL('/api/upload'),{method:'POST',headers:{'Content-Type':'application/octet-stream','X-PaperEditer-Workspace':currentWorkspace?.id||''},body:file});
         const result=await r.json();if(!r.ok)throw new Error(result.error||'HTTP '+r.status);
         done?.(result.url,file.name||'图片');return {url:result.url,name:file.name||'图片'}
     }catch(e){showToast(e.message)}})()

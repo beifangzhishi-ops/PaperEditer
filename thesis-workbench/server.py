@@ -548,7 +548,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.do_GET()
         self.send_response(405);self.send_header('Content-Length','0');self.end_headers()
     def session_script(self,public,actor):
-        data=json.dumps({'public':public,'user':actor},ensure_ascii=True).replace('<','\\u003c')
+        data=json.dumps({'public':public,'user':actor,'basePath':urlparse(collaboration.config()['publicUrl']).path if public else ''},ensure_ascii=True).replace('<','\\u003c')
         return self.respond(200,('window.papereditSession='+data+';').encode('utf-8'),'text/javascript; charset=utf-8')
     def upload_image(self,data,staged=False):
         if len(data)>20*1024*1024:raise ValueError('Image too large')
@@ -936,7 +936,15 @@ class PublicHandler(Handler):
         expected=urlparse(cfg['publicUrl']).netloc.lower()
         local={f'127.0.0.1:{self.server.server_port}',f'localhost:{self.server.server_port}'}
         if host not in local|{expected}:return False
-        return not origin or origin==cfg['publicUrl'] or (host in local and origin=='http://'+host)
+        return not origin or origin=='https://'+expected or (host in local and origin=='http://'+host)
+
+    def base_path(self):
+        return urlparse(collaboration.config()['publicUrl']).path
+
+    def mounted_html(self,data):
+        prefix=self.base_path().encode('ascii')
+        data=data.replace(b'</head>',b'<link rel="icon" href="/app-icon-192.png"></head>')
+        return data.replace(b'href="/',b'href="'+prefix+b'/').replace(b'src="/',b'src="'+prefix+b'/')
 
     def session_token(self):
         try:
@@ -950,7 +958,7 @@ class PublicHandler(Handler):
         return collaboration.Accounts().session(self.session_token())
 
     def set_session(self,token):
-        self.session_cookie=f'{collaboration.SESSION_COOKIE}={token or ""}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={collaboration.SESSION_SECONDS if token else 0}'
+        self.session_cookie=f'{collaboration.SESSION_COOKIE}={token or ""}; Path={self.base_path()}/; HttpOnly; Secure; SameSite=Strict; Max-Age={collaboration.SESSION_SECONDS if token else 0}'
 
     def json_body(self,limit=32*1024*1024):
         if self.headers.get('Content-Type','').split(';')[0]!='application/json':raise ValueError('JSON required')
@@ -963,6 +971,14 @@ class PublicHandler(Handler):
             self.respond(503,{'error':'Public service is stopped'});return False
         if not self.valid_origin():
             self.respond(403,{'error':'Invalid origin'});return False
+        prefix=self.base_path()
+        if prefix:
+            path=urlparse(self.path).path
+            if path==prefix and self.command=='GET':
+                self.send_response(308);self.send_header('Location',prefix+'/');self.send_header('Content-Length','0');self.end_headers();return False
+            if not path.startswith(prefix+'/'):
+                self.respond(404,{'error':'Not found'});return False
+            self.path=self.path[len(prefix):]
         return True
 
     @contextlib.contextmanager
@@ -978,16 +994,24 @@ class PublicHandler(Handler):
             if not self.ready():return
             path=unquote(urlparse(self.path).path)
             if path=='/login.css':return self.respond(200,LOGIN_CSS,'text/css; charset=utf-8')
-            if path=='/login.js':return self.respond(200,LOGIN_JS,'text/javascript; charset=utf-8')
+            if path in ('/app-icon-192.png','/app-icon-512.png'):return self.file(ROOT/path[1:],ROOT)
+            if path=='/login.js':return self.respond(200,LOGIN_JS.replace(b"fetch('/api/",b"fetch('"+self.base_path().encode('ascii')+b"/api/").replace(b"location.replace('/')",b"location.replace('"+self.base_path().encode('ascii')+b"/')"),'text/javascript; charset=utf-8')
             if path=='/mcp':return self.respond(405,{'error':'Use MCP Streamable HTTP POST'})
             actor=self.web_account()
             if not actor:
-                if path in ('/','/index.html'):return self.respond(200,LOGIN_HTML,'text/html; charset=utf-8')
+                if path in ('/','/index.html'):return self.respond(200,self.mounted_html(LOGIN_HTML),'text/html; charset=utf-8')
                 return self.respond(401,{'error':'请登录'})
             if path=='/session.js':return self.session_script(True,actor)
             if path=='/api/session':return self.respond(200,{'public':True,'user':actor})
             if path=='/api/account':
                 return self.respond(200,{'user':actor,'url':collaboration.config()['publicUrl']+'/mcp','key':collaboration.Accounts().key(actor['id'])})
+            if path in ('/','/index.html'):return self.respond(200,self.mounted_html((ROOT/'index.html').read_bytes()),'text/html; charset=utf-8')
+            if path=='/manifest.webmanifest':
+                manifest=json.loads((ROOT/'manifest.webmanifest').read_text(encoding='utf-8'))
+                prefix=self.base_path()
+                for key in ('id','start_url','scope'):manifest[key]=prefix+manifest[key]
+                for icon in manifest['icons']:icon['src']=prefix+icon['src']
+                return self.respond(200,json.dumps(manifest,ensure_ascii=False).encode('utf-8'),'application/manifest+json')
             if path in self.STATIC or path.startswith('/vendor/'):return Handler.do_GET(self)
             if path not in self.GET_ROUTES and path!='/api/workspaces' and not re.fullmatch(r'/assets/[\w.-]+',path):
                 return self.respond(404,{'error':'Not found'})

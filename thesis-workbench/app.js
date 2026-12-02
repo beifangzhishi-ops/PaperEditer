@@ -6,6 +6,19 @@ const clone=x=>JSON.parse(JSON.stringify(x));
 const uid=()=>crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2);
 const collaborationSession=window.papereditSession||{public:false,user:{id:'admin',name:'Administrator'}};
 const publicEditor=collaborationSession.public;
+const appBasePath=collaborationSession.basePath||'';
+const appURL=path=>appBasePath&&path.startsWith('/')&&!path.startsWith('//')&&path!==appBasePath&&!path.startsWith(appBasePath+'/')?appBasePath+path:path;
+function assetSource(img){const src=img.getAttribute('src')||'';return appBasePath&&src.startsWith(appBasePath+'/assets/')?src.slice(appBasePath.length):src}
+function setMarkdownHTML(host,html){
+    if(!appBasePath){host.innerHTML=html;return}
+    const template=document.createElement('template');template.innerHTML=html;
+    for(const img of template.content.querySelectorAll('img')){
+        const src=assetSource(img);
+        if(src.startsWith('/assets/'))img.setAttribute('src',appURL(src));
+        img.removeAttribute('srcset');
+    }
+    host.replaceChildren(template.content);
+}
 function annotationAttribution(id,doc=db){const a=doc?.annotationAuthors?.[id];return a?'\u521b\u5efa\uff1a'+a.created.name+' \u00b7 \u4fee\u6539\uff1a'+a.modified.name:''}
 const accountStoragePrefix=publicEditor?'user:'+collaborationSession.user.id+':':'';
 const objectPattern=()=>/^:::(equation|figure|table)\s+([^\s]+)(?:[ \t]+([^\n]*))?\r?\n([\s\S]*?)^:::[ \t]*$/gm;
@@ -267,7 +280,7 @@ function flushReading(){
     const pending=readingPending;readingPending=null;
     if(!pending)return readingFlight;
     readingFlight=readingFlight.catch(()=>{}).then(async()=>{
-        const r=await fetch('/api/reading',{method:'POST',headers:{'Content-Type':'application/json','X-PaperEditer-Workspace':pending.id},body:pending.body,keepalive:pending.body.length<16000});
+        const r=await fetch(appURL('/api/reading'),{method:'POST',headers:{'Content-Type':'application/json','X-PaperEditer-Workspace':pending.id},body:pending.body,keepalive:pending.body.length<16000});
         if(!r.ok)throw new Error('Reading position: HTTP '+r.status);
     }).catch(e=>{console.warn(e);if(currentWorkspace?.id===pending.id&&readingLast===pending.body)readingLast=''});
     return readingFlight;
@@ -421,7 +434,7 @@ const texTarget=t=>!!t&&spaceOf(t.owner)==='thesis'&&!!(t.number||db.originalLab
 function showToast(t){$('toast').textContent=t;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,3000)}
 function status(t){const node=$('status');if(node.textContent!==t)node.textContent=t}
 async function api(url,body){
-    let r;try{r=await fetch(url,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-PaperEditer-Workspace':currentWorkspace?.id||''},body:JSON.stringify(body)})}catch(e){throw Object.assign(e,{temporary:true})}
+    let r;try{r=await fetch(appURL(url),body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-PaperEditer-Workspace':currentWorkspace?.id||''},body:JSON.stringify(body)})}catch(e){throw Object.assign(e,{temporary:true})}
     let v;try{v=await r.json()}catch(e){throw Object.assign(new Error('HTTP '+r.status),{status:r.status,temporary:r.ok||[502,503,504].includes(r.status)})}
     if(!r.ok)throw Object.assign(new Error(v.error||'HTTP '+r.status),{status:r.status,temporary:[502,503,504].includes(r.status)});return v
 }
@@ -821,7 +834,7 @@ function historyMarkdown(raw,host){
     const hold=(kind,value)=>'<span data-history-token="'+(tokens.push({kind,value})-1)+'"></span>';
     const src=raw.replace(/(?<!\\)\$\$([\s\S]+?)\$\$|(?<!\\)\$([^\n$]+?)\$|(?<!\\)\\\[([\s\S]+?)\\\]|(?<!\\)\\\(([^\n]+?)\\\)|\[\[(ref|eqref|embed|endembed|cite):([^\]\n]+)\]\]/g,(m,dm,im,bd,bi,k,id)=>dm!=null?hold('display',dm):im!=null?hold('math',im):bd!=null?hold('display',bd):bi!=null?hold('math',bi):hold(k,id));
     const fragment=el('div','historicalMarkdown');
-    fragment.innerHTML=DOMPurify.sanitize(proseMarkdown.parse(src,{gfm:true}),{ADD_ATTR:['data-history-token'],FORBID_TAGS:['input','textarea','button','select','form'],FORBID_ATTR:['contenteditable','autofocus','tabindex']});
+    setMarkdownHTML(fragment,DOMPurify.sanitize(proseMarkdown.parse(src,{gfm:true}),{ADD_ATTR:['data-history-token'],FORBID_TAGS:['input','textarea','button','select','form'],FORBID_ATTR:['contenteditable','autofocus','tabindex']}));
     for(const marker of fragment.querySelectorAll('[data-history-token]')){
         const t=tokens[Number(marker.dataset.historyToken)];
         if(!t){marker.remove();continue}
@@ -1050,7 +1063,7 @@ function historyRenderedPart(p){
                     for(const mark of marks){
                         const m=[...mark.matchAll(figureImagePattern())][0],wrap=el('div','historicalFigureImage'),img=el('img');
                         wrap.dataset.subfigure=figureImageId(m[3],p.id,index);wrap.style.width=figureRowWidthStyle(widths[row.children.length]);
-                        prepareLazyImage(img,m[2]);img.src=m[2];img.alt=m[1];wrap.append(img);
+                        prepareLazyImage(img,m[2]);img.src=appURL(m[2]);img.alt=m[1];wrap.append(img);
                         const value=subfigureCaption(m[3]);if(count>1||value!==null)wrap.append(subfigureCaptionLine(index,value));
                         index++;row.append(wrap)
                     }
@@ -3053,6 +3066,7 @@ function refSpan(kind,id){
     context(s,()=>refMenu(t),()=>resolve(t.id)||t);return s
 }
 function showImagePreview(src,alt){
+    src=appURL(src);
     const name=decodeURIComponent(new URL(src,location.href).pathname.split('/').pop());
     const d=showDialog(alt||name||'图片'),f=el('img','imagefull'),actions=el('div','imagePreviewActions'),status=el('div','imagePreviewStatus');
     f.src=src;f.alt=alt||name;f.draggable=false;
@@ -3108,7 +3122,7 @@ function markdown(raw,host,trail=[],onImageResize=null){
     const hold=(kind,value)=>{const i=tokens.push({kind,value})-1;return '<span data-wb-token="'+i+'"></span>'};
     // Protect math and references before Markdown interprets underscores or pipes.
     let s=raw.replace(/(?<!\\)\$\$([\s\S]+?)\$\$|(?<!\\)\$([^\n$]+?)\$|(?<!\\)\\\[([\s\S]+?)\\\]|(?<!\\)\\\(([\s\S]+?)\\\)|\[\[(ref|eqref|embed|endembed|cite):([^\]\n]+)\]\]/g,(m,dm,im,bd,bi,k,id)=>dm!=null?hold('display',dm):im!=null?hold('math',im):bd!=null?hold('display',bd):bi!=null?hold('math',bi):hold(k,id));
-    const fragment=el('div');fragment.innerHTML=DOMPurify.sanitize(proseMarkdown.parse(s,{gfm:true,breaks:false}),{ADD_ATTR:['data-wb-token']});
+    const fragment=el('div');setMarkdownHTML(fragment,DOMPurify.sanitize(proseMarkdown.parse(s,{gfm:true,breaks:false}),{ADD_ATTR:['data-wb-token']}));
     for(const p of fragment.querySelectorAll('[data-wb-token]')){
         const t=tokens[Number(p.dataset.wbToken)];if(!t){p.remove();continue}
         if(t.kind==='math'||t.kind==='display'){const a=el(t.kind==='math'?'span':'div',t.kind==='display'?'mathscroll':'');math(a,t.value,t.kind==='display');p.replaceWith(a)}
@@ -3123,8 +3137,8 @@ function markdown(raw,host,trail=[],onImageResize=null){
     for(const t of fragment.querySelectorAll('table')){const wrap=el('div','tablescroll');t.replaceWith(wrap);wrap.append(t)}
     let imageIndex=-1;
     for(const img of fragment.querySelectorAll('img')){
-        if(!img.getAttribute('src')?.startsWith('/assets/')){img.replaceWith(el('span','badref','图片来源不在本地资源目录'));continue}
-        const index=++imageIndex,src=img.getAttribute('src'),key='wb-image-width:'+src;
+        if(!assetSource(img).startsWith('/assets/')){img.replaceWith(el('span','badref','图片来源不在本地资源目录'));continue}
+        const index=++imageIndex,src=assetSource(img),key='wb-image-width:'+src;
         const wrap=el('div','imgwrap resizeImage');let w=figureWidth(img.title,onImageResize?100:localStorage.getItem(key)||100);wrap.style.width=w+'%';img.removeAttribute('title');
         wrap._setImageWidth=value=>{w=value;wrap.style.width=wrap.parentElement?.matches('.figureImageRow')?figureRowWidthStyle(w):w+'%'};
         wrap._getImageWidth=()=>w;
@@ -3674,7 +3688,8 @@ async function collaborationDialog(){
         content.replaceChildren();const cfg=result.config;
         const admin=accountField('管理员名称','text',cfg.adminName),port=accountField('公网协作端口','number',String(cfg.port)),url=accountField('公网 HTTPS 网址','url',cfg.publicUrl);
         const enable=el('input');enable.type='checkbox';enable.checked=cfg.enabled;const line=el('label','accountEnable');line.append(enable,el('span','','启用公网协作及 MCP'));
-        content.append(el('h3','','网络与管理员'),admin.wrap,line,port.wrap,url.wrap,el('p','small',(result.running?'服务运行中':'服务未启用')+' · Funnel 转发目标 http://127.0.0.1:'+cfg.port),btn('复制转发目标',()=>copy('http://127.0.0.1:'+port.input.value)),btn('保存并应用',()=>run(async()=>{
+        const funnelTarget=(p,u)=>{let path='';try{path=new URL(u).pathname.replace(/\/+$/,'')}catch{}return 'http://127.0.0.1:'+p+path};
+        content.append(el('h3','','网络与管理员'),admin.wrap,line,port.wrap,url.wrap,el('p','small',(result.running?'服务运行中':'服务未启用')+' · Funnel 转发目标 '+funnelTarget(cfg.port,cfg.publicUrl)),btn('复制转发目标',()=>copy(funnelTarget(port.input.value,url.input.value))),btn('保存并应用',()=>run(async()=>{
             result=await api('/api/collaboration',{action:'config',config:{enabled:enable.checked,port:Number(port.input.value),publicUrl:url.input.value.trim(),adminName:admin.input.value.trim()}});render();showToast('已保存并应用')
         })),el('p','small',result.configPath));
         content.append(el('h3','','公网账号'));
@@ -4445,7 +4460,7 @@ document.addEventListener('pointerdown',e=>{if(e.target.closest?.('.visualDocume
 for(const type of ['pointerup','pointercancel'])window.addEventListener(type,()=>{editorPointer=false;if(syncNeeded)scheduleSyncRetry()},true);
 window.addEventListener('blur',()=>{editorPointer=false;editorComposing=false});
 let syncEvents;
-if(typeof EventSource==='function'){syncEvents=new EventSource('/api/events');syncEvents.addEventListener('change',signalSync)}
+if(typeof EventSource==='function'){syncEvents=new EventSource(appURL('/api/events'));syncEvents.addEventListener('change',signalSync)}
 setInterval(()=>syncNow(),1500); // Fallback for buffered proxies, offline edits and reconnects.
 window.addEventListener('online',()=>syncNow());
 window.addEventListener('beforeunload',e=>{captureReading();flushReading();if(dirty){e.preventDefault();e.returnValue=''}});
