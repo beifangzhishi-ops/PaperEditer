@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import threading
+import contextvars
 import uuid
 from datetime import datetime, timezone
 
@@ -15,6 +16,7 @@ from document import path_key
 from bundles import write_bundle, stamp as bundle_stamp
 from export_process import ProcessTree
 import latex_provider
+import collaboration
 
 LOCK=threading.RLock()
 JOBS={}
@@ -116,14 +118,19 @@ def retire_previous_output(job):
             JOBS.pop(ident,None)
 
 def start(workspace,document,snapshot,kind,owner=None,template=None,mapping=None):
+    if collaboration.ACTOR.get() is not None:raise ValueError('Export is available only in the local editor')
     if kind not in ('pdf','latex','bundle'):raise ValueError('Invalid export format')
     command=None
     if kind!='bundle':
         settings=export_settings(document)
         template=template or settings['template']
         mapping=settings['mappings'].get(template,{}) if mapping is None else mapping
+        shared_content=False
+        if owner is not None:
+            with owner.transaction() as saved:
+                shared_content=bool(saved.get('remoteEdited'))
         latex_provider.validate_mapping(template,mapping,snapshot['thesis'])
-        snapshot={**snapshot,'latexTemplate':template,'latexMapping':mapping}
+        snapshot={**snapshot,'latexTemplate':template,'latexMapping':mapping,'sharedContent':shared_content}
         command=builtin_command()
     if kind=='bundle' and owner is None:raise ValueError('Bundle requires a document')
     with LOCK:
@@ -146,7 +153,8 @@ def start(workspace,document,snapshot,kind,owner=None,template=None,mapping=None
         if kind=='bundle':
             timestamp=bundle_stamp()
             job['filename']=Path(document).stem+'_'+timestamp.replace(' ','_').replace(':','-')+'.zip'
-            thread=threading.Thread(target=run_bundle,args=(job,owner,snap,snapshot['commit'],timestamp),daemon=True)
+            ctx=contextvars.copy_context()
+            thread=threading.Thread(target=ctx.run,args=(run_bundle,job,owner,snap,snapshot['commit'],timestamp),daemon=True)
         else:
             thread=threading.Thread(target=run,args=(job,command,snap),daemon=True)
         JOBS[ident]=job

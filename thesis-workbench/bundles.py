@@ -332,6 +332,8 @@ def plan_import(document, path, mode, base=None, choices=None, expected=None, co
             next_doc["sourceHashes"] = {**local.get("sourceHashes", {}), **{k:file_hash(v) for k,v in incoming_sources.items()}}
         if incoming_assets and next_doc["assets"] != local["assets"]:
             next_doc["assetHashes"] = {**local.get("assetHashes", {}), **{k:file_hash(v) for k,v in incoming_assets.items()}}
+        from collaboration import stamp_annotations
+        stamp_annotations(local,next_doc)
         check_document(next_doc, document.validator)
         if next_doc != local:
             document.replace(document.local.raw, next_doc)

@@ -4,6 +4,10 @@ const el=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=
 const btn=(label,fn,cls)=>{const e=el('button',cls,label);e.type='button';e.addEventListener('click',ev=>{ev.stopPropagation();fn(ev)});return e};
 const clone=x=>JSON.parse(JSON.stringify(x));
 const uid=()=>crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2);
+const collaborationSession=window.papereditSession||{public:false,user:{id:'admin',name:'Administrator'}};
+const publicEditor=collaborationSession.public;
+function annotationAttribution(id,doc=db){const a=doc?.annotationAuthors?.[id];return a?'\u521b\u5efa\uff1a'+a.created.name+' \u00b7 \u4fee\u6539\uff1a'+a.modified.name:''}
+const accountStoragePrefix=publicEditor?'user:'+collaborationSession.user.id+':':'';
 const objectPattern=()=>/^:::(equation|figure|table)\s+([^\s]+)(?:[ \t]+([^\n]*))?\r?\n([\s\S]*?)^:::[ \t]*$/gm;
 const refPattern=()=>/\[\[(ref|eqref|embed|endembed|cite):([^\]\n]+)\]\]/g;
 // Repeated backslashes in prose are literal text, not Markdown escapes.
@@ -114,7 +118,7 @@ window.addEventListener('resize',applySplitWidths);splitDesktop.addEventListener
 const READING_KEY='wb:reading-position:v1';
 const PAGE_FOLD_KEY='wb:page-folds:v1';
 let currentWorkspace=null;
-function workspaceStorageKey(key){return currentWorkspace?.id?key+':'+currentWorkspace.id:key}
+function workspaceStorageKey(key){return accountStoragePrefix+(currentWorkspace?.id?key+':'+currentWorkspace.id:key)}
 let pageFoldStates=(()=>{try{return JSON.parse(localStorage.getItem(PAGE_FOLD_KEY)||'{}')||{}}catch{return {}}})();
 function pageFoldKey(pi){return pi+':'+(panes[pi]?.id||'')}
 function pageFoldState(pi){return new Set(pageFoldStates[pageFoldKey(pi)]||[])}
@@ -517,7 +521,7 @@ function mergeSnapshots(base,local,remote,choices={}){
     }
     return {state:result,conflicts};
 }
-function draftKey(){return (currentWorkspace?.id||'directory')+':'+draftTab}
+function draftKey(){return accountStoragePrefix+(currentWorkspace?.id||'directory')+':'+draftTab}
 function openDraftDB(){
     if(!draftDB)draftDB=new Promise((resolve,reject)=>{const r=indexedDB.open('PaperEditer-drafts',1);r.onupgradeneeded=()=>r.result.createObjectStore('drafts');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
     return draftDB;
@@ -537,7 +541,7 @@ function applySynced(remote,merged,preserveEditor=false){
     const caret=redraw&&!preserveEditor?captureSyncCaret():null;
     if(redraw&&preserveEditor){for(const space of ['thesis','blocks'])for(let i=0;i<db[space].length;i++){const n=db[space][i],next=local[space][i];if(!syncEqual(n,next)){for(const k of Object.keys(n))if(!Object.hasOwn(next,k))delete n[k];Object.assign(n,next)}}db.trash=local.trash}
     else if(redraw)Object.assign(db,local);
-    Object.assign(db,{revision:remote.revision,originalLabels:remote.originalLabels,importReport:remote.importReport,paragraphs:remote.paragraphs});
+    Object.assign(db,{revision:remote.revision,originalLabels:remote.originalLabels,importReport:remote.importReport,paragraphs:remote.paragraphs,annotationAuthors:remote.annotationAuthors||{}});
     dirty=!syncEqual(local,syncBase);conflict=false;syncConflict=null;syncNeeded=false;version++;
     if(redraw){undoStack=[];redoStack=[];panes.forEach(p=>{if(!p.history&&p.id&&!find(p.id))p.id=null});reindex();renderNav();if(preserveEditor){refreshObjectLabels();refreshObjectAnnotations();refreshFreeNotes();refreshAnnotationLists()}else{renderPanes();restoreSyncCaret(caret)}}
     if(redraw&&preserveEditor)refreshHistoryDiff();if(redraw)reviewDocumentChanged('remote');persistDraft();syncStatus();if(dirty){clearTimeout(timer);timer=setTimeout(save,100)}
@@ -743,7 +747,7 @@ async function save(){
     status('保存中');
     try{
         const r=await api('/api/save',snapshot);
-        db.revision=r.revision;if(r.paragraphs)db.paragraphs=r.paragraphs;syncBase={thesis:snapshot.thesis,blocks:snapshot.blocks,trash:snapshot.trash};
+        db.revision=r.revision;if(r.paragraphs)db.paragraphs=r.paragraphs;if(r.annotationAuthors){db.annotationAuthors=r.annotationAuthors;refreshAnnotationLists()}syncBase={thesis:snapshot.thesis,blocks:snapshot.blocks,trash:snapshot.trash};
         dirty=v!==version;persistDraft();status(dirty?'待保存':'已保存');
     }catch(e){if(e.temporary){waitForReconnect()}else if(e.status===409){syncNeeded=true;status('等待同步 · 请结束当前输入');persistDraft()}else{status('保存失败 · 草稿保留');showToast(e.message);console.warn(e)}}
     finally{saving=false;if(!dirty&&reviewWritePending)flushReviewWrite();if(reconnecting)return;if(syncNeeded||syncSignalPending)syncNow();else if(dirty&&!conflict&&v!==version){clearTimeout(timer);timer=setTimeout(save,850)}}
@@ -1767,14 +1771,14 @@ async function showHistory(objectId=null){
     for(const [id,label] of ids){const opt=el('option','',label);opt.value=id;scope.append(opt)}
     scope.value=objectId||'';scope.onchange=()=>showHistory(scope.value||null);
     const expand=btn('全部展开',()=>{const groups=[...list.querySelectorAll('details.historyGroup')];const opened=groups.every(x=>x.open);groups.forEach(x=>x.open=!opened);expand.textContent=opened?'全部展开':'全部折叠'});
-    heading.append(scope,expand);d.append(heading);
+    const authorFilter=el('select');authorFilter.setAttribute('aria-label','\u4fee\u6539\u8005');authorFilter.append(el('option','','\u5168\u90e8\u4fee\u6539\u8005'));authorFilter.firstChild.value='';authorFilter.onchange=()=>draw();heading.append(scope,authorFilter,expand);d.append(heading);
     const list=el('div','historyList');d.append(list);
     let entries=[],more=true,loading=null,viewSequence=0;
     const valid=()=>dialog.open&&d.contains(list)&&list.isConnected&&workspace===currentWorkspace?.id;
     function date(t){return new Date(t).toLocaleDateString()}
     function clock(t){return new Date(t).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}
     const auto=entry=>!entry.tag&&!entry.exportTags?.length&&['editor','migration','initial'].includes(entry.source);
-    const sameGroup=(newer,older)=>auto(newer)&&auto(older)&&date(newer.time)===date(older.time)&&Math.abs(new Date(newer.time)-new Date(older.time))<=5*60*1000;
+    const sameGroup=(newer,older)=>auto(newer)&&auto(older)&&newer.authorId===older.authorId&&date(newer.time)===date(older.time)&&Math.abs(new Date(newer.time)-new Date(older.time))<=5*60*1000;
     async function preview(entry,grouped=false,compareTarget=false){
         const token=++viewSequence;
         try{
@@ -1814,7 +1818,7 @@ async function showHistory(objectId=null){
         }catch(e){if(valid())showToast(e.message)}
     }
     function row(entry){
-        const r=el('div','historyRow'),name=el('span','historyName',entry.tag?.name||entry.exportTags?.map(t=>t.name).join(' / ')||entry.message||'自动保存'),meta=el('span','small',clock(entry.time)+' · '+entry.id.slice(0,8));r.dataset.commit=entry.id;
+        const r=el('div','historyRow'),name=el('span','historyName',entry.tag?.name||entry.exportTags?.map(t=>t.name).join(' / ')||entry.message||'自动保存'),meta=el('span','small',[clock(entry.time),entry.author,entry.id.slice(0,8)].filter(Boolean).join(' · '));r.dataset.commit=entry.id;
         const title=el('div','historyTitle');title.append(name,meta);if(entry.tag&&entry.exportTags?.length)title.append(el('span','small',entry.exportTags.map(t=>t.name).join(' / ')));r.append(title);
         title.onclick=()=>preview(entry);
         async function setName(value,clear=false){
@@ -1835,8 +1839,10 @@ async function showHistory(objectId=null){
     function draw(){
         const opened=new Set([...list.querySelectorAll('details[open]')].map(x=>x.dataset.group));
         list.replaceChildren();
+        const selectedAuthor=authorFilter.value;const authors=new Map(entries.filter(x=>x.authorId).map(x=>[x.authorId,x.author]));authorFilter.replaceChildren();const all=el('option','','\u5168\u90e8\u4fee\u6539\u8005');all.value='';authorFilter.append(all);for(const [id,name] of authors){const option=el('option','',name);option.value=id;authorFilter.append(option)}authorFilter.value=selectedAuthor;
         let day='',group=null,last=null;
         for(const entry of entries){
+            if(selectedAuthor&&entry.authorId!==selectedAuthor){group=null;last=null;continue}
             const nextDay=date(entry.time);
             if(day!==nextDay){day=nextDay;group=null;list.append(el('h4','historyDate',day))}
             if(!auto(entry)){group=null;list.append(row(entry))}
@@ -1847,7 +1853,7 @@ async function showHistory(objectId=null){
                     context(summary,()=>[[versions.open?'折叠版本组':'展开版本组',()=>{versions.open=!versions.open}],['查看差异',()=>preview(entry,true,true)]],null,true);
                     versions.addEventListener('toggle',()=>{expand.textContent=[...list.querySelectorAll('details.historyGroup')].every(x=>x.open)?'全部折叠':'全部展开'});
                 }
-                group.append(row(entry));group._count++;group._summary.textContent=clock(entry.time)+'–'+clock(group._first)+' · '+group._count+' 个自动版本';
+                group.append(row(entry));group._count++;group._summary.textContent=clock(entry.time)+'–'+clock(group._first)+' · '+(entry.author?entry.author+' · ':'')+group._count+' 个自动版本';
             }
             last=entry;
         }
@@ -1885,7 +1891,7 @@ async function load(force=false,renderReady=null){
             currentWorkspace=nextWorkspace;readingReady=false;readingRestored=false;panes=[{id:null,edit:false}];active=0;pageLocked=false;homeLayout=null;open=new Set();view='thesis';search='';$('search').value='';
             // Migrate the original single-workspace reading settings once.
             try{
-                if(first&&!localStorage.getItem('wb:workspace-reading-migrated')){
+                if(first&&!publicEditor&&!localStorage.getItem('wb:workspace-reading-migrated')){
                     for(const k of [READING_KEY,PAGE_FOLD_KEY]){const v=localStorage.getItem(k);if(v&&!localStorage.getItem(workspaceStorageKey(k)))localStorage.setItem(workspaceStorageKey(k),v)}
                     localStorage.setItem('wb:workspace-reading-migrated','1')
                 }
@@ -3296,7 +3302,7 @@ function refreshAnnotationLists(){
 }
 function renderAnnotationList(host){
     const index=annotationLocationIndex(),entries=db.blocks.map(n=>[n.id,n.body,blockLabel(n.body,180),annotationLocations(n,index),annotationLocations(n,index).map(p=>find(p.owner)&&label(find(p.owner)))]);
-    const key=JSON.stringify([entries,db.trash.length,search]);if(host.dataset.key===key)return;host.dataset.key=key;
+    const key=JSON.stringify([entries,db.trash.length,search,db.annotationAuthors]);if(host.dataset.key===key)return;host.dataset.key=key;
     const focusedId=host.contains(document.activeElement)&&document.activeElement.matches('.annotationRow')?document.activeElement.dataset.noteId:null;
     const actions=el('div','blockOverviewActions');actions.append(btn('回收站'+(db.trash.length?' ('+db.trash.length+')':''),showTrash,'trashButton'));
     host.replaceChildren(actions);
@@ -3304,7 +3310,7 @@ function renderAnnotationList(host){
     for(const n of db.blocks.filter(n=>n.body.toLowerCase().includes(search.trim().toLowerCase()))){
         const row=el('article','blockcard annotationRow');row.dataset.noteId=n.id;bindAnnotationDelete(row,n.id);
         row.addEventListener('click',e=>{if(!e.target.closest('button'))row.focus({preventScroll:true})});
-        row.append(btn(blockLabel(n.body,180),()=>openAnnotationFromList(n.id),'annotationExcerpt'));
+        row.append(btn(blockLabel(n.body,180),()=>openAnnotationFromList(n.id),'annotationExcerpt'));const attribution=annotationAttribution(n.id);if(attribution)row.append(el('span','annotationAttribution',attribution));
         const loc=el('div','annotationLocationRow');renderAnnotationLocation(loc,n,index);loc.append(btn('删除',()=>deleteNode(n),'annotationDelete'));loc.lastChild.disabled=!editingEnabled;row.append(loc);
         context(row,()=>nodeMenu(n),null,true);list.append(row)
     }
@@ -3454,14 +3460,15 @@ $('dual').onclick=()=>{if(view==='blocks')return;captureReading();readingInterac
 $('refresh').onclick=()=>{if(dialog._commitNote)closeWorkbenchDialog();if(conflict){showSyncConflict();return}if(workspaceChanged||!db){load();return}syncNow(true)};$('closeDialog').onclick=()=>closeWorkbenchDialog();
 $('saveVersion').onclick=markVersion;$('historyButton').onclick=()=>showHistory();
 $('shortcutSettings').onclick=shortcutSettings;
+const accountEntry=btn(publicEditor?collaborationSession.user.name:'\u7ba1\u7406',collaborationDialog);accountEntry.id='collaborationButton';$('shortcutSettings').before(accountEntry);
 async function openWorkspaceDialog(){
     if(dialog._commitNote)closeWorkbenchDialog();
     const d=showDialog('打开文件');
-    d.append(el('p','small','输入服务器上的 .json 文件绝对路径打开或新建文件。新建时可留空，自动在用户数据 workspaces 目录创建包含各类对象示例的文件，不覆盖已有文件。支持本地磁盘和 UNC 网络共享路径。'));
+    d.append(el('p','small',publicEditor?'选择已登记的共享文档。':'输入服务器上的 .json 文件绝对路径打开或新建文件。新建时可留空，自动在用户数据 workspaces 目录创建包含各类对象示例的文件，不覆盖已有文件。支持本地磁盘和 UNC 网络共享路径。'));
     const form=el('form','workspacePathForm'),input=el('input','workspacePath');input.type='text';input.required=true;input.autocomplete='off';input.autocapitalize='off';input.spellcheck=false;input.placeholder='C:\\项目\\文件.json 或 \\\\服务器\\共享\\文件.json';input.setAttribute('aria-label','服务器文件路径');
     const submit=el('button','','打开');submit.type='submit';form.append(input,submit);d.append(form);
     const create=btn('新建文件',()=>openPath(input.value,'new'));
-    const actions=el('div','workspaceFileActions');actions.append(create);d.append(actions);
+    const actions=el('div','workspaceFileActions');actions.append(create);d.append(actions);if(publicEditor){form.hidden=true;actions.hidden=true}
     const message=el('p','small');d.append(message);
     const filter=el('input','workspacePath');filter.type='search';filter.placeholder='\u641c\u7d22\u6587\u4ef6\u540d\u6216\u8def\u5f84';filter.setAttribute('aria-label','\u641c\u7d22\u6587\u4ef6');d.append(filter);
     const list=el('div','workspaceRecentList');d.append(list);
@@ -3491,7 +3498,7 @@ async function openWorkspaceDialog(){
     function renderRecent(catalog){
         catalogData=catalog;list.replaceChildren();
         const q=filter.value.trim().toLocaleLowerCase();
-        const visible=catalog.files.filter(f=>f.path.toLocaleLowerCase().includes(q)||f.name.toLocaleLowerCase().includes(q));
+        const visible=catalog.files.filter(f=>(!publicEditor&&f.path.toLocaleLowerCase().includes(q))||f.name.toLocaleLowerCase().includes(q));
         const favorites=catalog.files.filter(f=>f.favorite);
         function reorder(from,to){
             const paths=favorites.map(f=>f.path),a=paths.indexOf(from),b=paths.indexOf(to);
@@ -3503,7 +3510,7 @@ async function openWorkspaceDialog(){
             if(!group.length)list.append(el('p','small',title==='\u6536\u85cf'?'\u6682\u65e0\u6536\u85cf':'\u6682\u65e0\u6253\u5f00\u8bb0\u5f55\u3002'));
             for(const f of group){
                 const row=el('div','workspaceRecentRow');
-                const b=btn('',()=>openPath(f.path),'workspaceRecent');b.append(el('strong','',f.name+(f.active?'\uff08\u5f53\u524d\uff09':'')),el('span','small',f.path));
+                const b=btn('',()=>openPath(f.path),'workspaceRecent');b.append(el('strong','',f.name+(f.active?'\uff08\u5f53\u524d\uff09':'')));if(!publicEditor)b.append(el('span','small',f.path));
                 if(f.availability&&f.availability!=='present')b.append(el('span','small',f.availability==='missing'?'\u6587\u4ef6\u5df2\u4e22\u5931':'\u6587\u4ef6\u6682\u4e0d\u53ef\u8bbf\u95ee'));
                 const star=btn(f.favorite?'\u2605':'\u2606',()=>changeRecords('favorite',{path:f.path,favorite:!f.favorite}),'workspaceRecordAction');
                 star.title=f.favorite?'\u53d6\u6d88\u6536\u85cf':'\u6dfb\u52a0\u6536\u85cf';star.setAttribute('aria-label',star.title+' '+f.name);
@@ -3519,14 +3526,14 @@ async function openWorkspaceDialog(){
                     row.ondrop=e=>{e.preventDefault();reorder(dragPath,f.path);dragPath=null};
                     row.ondragend=()=>{dragPath=null};
                 }
-                if(f.availability&&f.availability!=='present'){
+                if(!publicEditor&&f.availability&&f.availability!=='present'){
                     const locate=btn('\u91cd\u65b0\u5b9a\u4f4d',()=>{
                         const target=input.value.trim();
                         if(!target){message.textContent='\u8bf7\u5728\u4e0a\u65b9\u8f93\u5165\u65b0\u6587\u4ef6\u7684\u7edd\u5bf9\u8def\u5f84\uff0c\u518d\u70b9\u51fb\u91cd\u65b0\u5b9a\u4f4d\u3002';input.focus();return}
                         if(confirm('\u5c06\u6b64\u6587\u4ef6\u5173\u8054\u5230\u9009\u4e2d\u7684\u5386\u53f2\u4e0e\u6536\u85cf\uff1f'))openPath(target,'open',{attachFrom:f.path})
                     },'workspaceRecordAction');controls.append(locate)
                 }
-                remove.setAttribute('aria-label','\u5220\u9664\u6253\u5f00\u8bb0\u5f55 '+f.name);controls.append(remove);list.append(row)
+                remove.setAttribute('aria-label','\u5220\u9664\u6253\u5f00\u8bb0\u5f55 '+f.name);if(!publicEditor)controls.append(remove);list.append(row)
             }
         }
         if(!visible.length&&q)list.append(el('p','small','\u6ca1\u6709\u5339\u914d\u6587\u4ef6'));
@@ -3633,9 +3640,58 @@ try{
 }catch{}
 function settingsTabs(d,active){
     const row=el('div','edittools');
-    row.append(btn('快捷键',shortcutSettings),btn('服务',serviceSettingsDialog));
-    row.querySelectorAll('button')[active==='service'?1:0].disabled=true;
+    const shortcut=btn('快捷键',shortcutSettings);shortcut.disabled=active==='shortcuts';row.append(shortcut);
+    if(!publicEditor){const service=btn('服务',serviceSettingsDialog);service.disabled=active==='service';row.append(service)}
+    const account=btn(publicEditor?'个人账户':'协作管理',collaborationDialog);account.disabled=active==='collaboration';row.append(account);
     d.append(row);
+}
+function accountField(label,type='text',value=''){
+    const wrap=el('label','accountField'),input=el('input');input.type=type;input.value=value;input.autocomplete='off';wrap.append(el('span','small',label),input);return {wrap,input}
+}
+function randomAccountPassword(){
+    const alphabet='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_';
+    return Array.from(crypto.getRandomValues(new Uint8Array(20)),v=>alphabet[v%alphabet.length]).join('')
+}
+async function collaborationDialog(){
+    const d=showDialog(publicEditor?'个人账户':'协作管理');settingsTabs(d,'collaboration');
+    const content=el('div','collaborationSettings');d.append(content);const generation=dialogPlacementVersion;
+    const valid=()=>dialog.open&&generation===dialogPlacementVersion;
+    const error=el('p','small');
+    async function run(fn){try{error.textContent='';await fn()}catch(e){error.textContent=e.message}}
+    if(publicEditor){
+        await run(async()=>{
+            const a=await api('/api/account');if(!valid())return;
+            content.append(el('h3','',a.user.name));
+            const url=accountField('MCP 地址','text',a.url),key=accountField('MCP 密钥','password',a.key);
+            url.input.readOnly=key.input.readOnly=true;content.append(url.wrap,key.wrap);
+            const buttons=el('div','edittools');buttons.append(btn('显示／隐藏密钥',()=>key.input.type=key.input.type==='password'?'text':'password'),btn('复制密钥',()=>copy(key.input.value)),btn('复制 MCP 配置',()=>copy(JSON.stringify({mcpServers:{PaperEditer:{type:'http',url:a.url,headers:{Authorization:'Bearer '+key.input.value}}}},null,2))),btn('轮换密钥',()=>run(async()=>{if(!confirm('轮换后旧密钥立即失效，继续？'))return;key.input.value=(await api('/api/account/rotate',{})).key;showToast('已轮换密钥')})));content.append(buttons);
+            const old=accountField('当前密码','password'),next=accountField('新密码','password');content.append(el('h3','','修改密码'),old.wrap,next.wrap,btn('修改密码',()=>run(async()=>{if(db&&!await flushDocument())return;await api('/api/account/password',{oldPassword:old.input.value,password:next.input.value});location.reload()})),btn('退出登录',()=>run(async()=>{if(db&&!await flushDocument())return;await api('/api/auth/logout',{});location.reload()})));
+        });content.append(error);return
+    }
+    let result;
+    function render(){
+        if(!valid())return;
+        content.replaceChildren();const cfg=result.config;
+        const admin=accountField('管理员名称','text',cfg.adminName),port=accountField('公网协作端口','number',String(cfg.port)),url=accountField('公网 HTTPS 网址','url',cfg.publicUrl);
+        const enable=el('input');enable.type='checkbox';enable.checked=cfg.enabled;const line=el('label','accountEnable');line.append(enable,el('span','','启用公网协作及 MCP'));
+        content.append(el('h3','','网络与管理员'),admin.wrap,line,port.wrap,url.wrap,el('p','small',(result.running?'服务运行中':'服务未启用')+' · Funnel 转发目标 http://127.0.0.1:'+cfg.port),btn('复制转发目标',()=>copy('http://127.0.0.1:'+port.input.value)),btn('保存并应用',()=>run(async()=>{
+            result=await api('/api/collaboration',{action:'config',config:{enabled:enable.checked,port:Number(port.input.value),publicUrl:url.input.value.trim(),adminName:admin.input.value.trim()}});render();showToast('已保存并应用')
+        })),el('p','small',result.configPath));
+        content.append(el('h3','','公网账号'));
+        for(const user of result.accounts){
+            const row=el('div','collaborationAccountRow');row.append(el('strong','',user.name),el('span','small',user.enabled?'正常':'已停用'));
+            const actions=el('div','edittools');actions.append(btn('改名',()=>run(async()=>{const name=prompt('新用户名',user.name);if(name===null)return;result=await api('/api/collaboration',{action:'update',id:user.id,name});render()})),btn('重置密码',()=>{
+                if(row.querySelector('.accountField'))return;
+                const field=accountField('新密码','text',randomAccountPassword());row.append(field.wrap,btn('复制新密码',()=>copy(field.input.value)),btn('确认重置',()=>run(async()=>{const password=field.input.value;result=await api('/api/collaboration',{action:'update',id:user.id,password});render();showToast('密码已重置，旧会话已失效')})))
+            }),btn(user.enabled?'停用':'启用',()=>run(async()=>{result=await api('/api/collaboration',{action:'update',id:user.id,enabled:!user.enabled});render()})));row.append(actions);content.append(row)
+        }
+        const name=accountField('新用户名'),password=accountField('密码','text',randomAccountPassword());
+        content.append(name.wrap,password.wrap,btn('随机生成密码',()=>password.input.value=randomAccountPassword()),btn('创建账号',()=>run(async()=>{
+            const credentials='PaperEditer\n'+cfg.publicUrl+'\n用户名：'+name.input.value.trim()+'\n密码：'+password.input.value;
+            result=await api('/api/collaboration',{action:'create',name:name.input.value,password:password.input.value});render();const ready=el('div','collaborationAccountRow');ready.append(el('p','small','账号已创建'),btn('复制登录信息',()=>copy(credentials)));content.insertBefore(ready,error);showToast('账号已创建')
+        })),error)
+    }
+    await run(async()=>{result=await api('/api/collaboration');render()});if(!result)content.append(error)
 }
 async function serviceSettingsDialog(){
     const d=showDialog('设置');
@@ -3981,6 +4037,7 @@ function bundleImportPanel(title,modeless){
     return bundleDialog
 }
 async function showBundleImport(){
+    if(publicEditor)return;
     if(bundleImportSession){bundleDialog.focus();showToast('请先完成或取消当前导入');return}
     if(reviewBusy||!reviewConfirmLoss())return;
     if(!await flushDocument())return;
@@ -3989,7 +4046,7 @@ async function showBundleImport(){
     const d=showDialog('导入 PaperEditer 文档包');
     const file=el('input');file.type='file';file.accept='.zip,application/zip';
     const mode=el('select');
-    for(const [value,label] of [['merge','选择历史基准并合并'],['replace','覆盖当前版本'],['new','作为独立文档打开']]){
+    for(const [value,label] of [['merge','选择历史基准并合并'],['replace','覆盖当前版本'],...(!publicEditor?[['new','作为独立文档打开']]:[])]){
         const option=el('option','',label);option.value=value;mode.append(option)
     }
     d.append(file,mode,el('p','small','当前修改会自动保存。覆盖期间禁止编辑；合并期间可继续编辑。'));
@@ -4191,6 +4248,7 @@ function positionExportPanel(){
 }
 function hideExportPanel(){exportPanel.hidden=true;exportButton.setAttribute('aria-expanded','false')}
 function exportRender(){
+    if(publicEditor){exportButton.hidden=importButton.hidden=true;return}
     exportButton.hidden=!exportEnabled&&!bundleEnabled;importButton.hidden=!bundleEnabled;
     if(exportButton.hidden)hideExportPanel();
     exportPdf.hidden=exportLatex.hidden=!exportEnabled;exportBundle.hidden=!bundleEnabled;
@@ -4237,10 +4295,12 @@ function exportRender(){
     }
 }
 function scheduleExportPoll(){
+    if(publicEditor)return;
     clearTimeout(exportTimer);
     if(currentWorkspace?.history)exportTimer=setTimeout(pollExports,exportRows.some(exportActive)?1200:4000);
 }
 function bootstrapExports(workspace,result){
+    if(publicEditor){exportRender();return}
     exportGeneration++;
     if(exportWorkspace!==workspace?.id)hideExportPanel();
     exportWorkspace=workspace?.id||null;
@@ -4249,6 +4309,7 @@ function bootstrapExports(workspace,result){
     exportRender();scheduleExportPoll();
 }
 async function pollExports(){
+    if(publicEditor)return;
     clearTimeout(exportTimer);
     if(exportPolling)return;
     exportPolling=true;
@@ -4277,6 +4338,7 @@ async function pollExports(){
     }
 }
 async function startExport(format){
+    if(publicEditor)return;
     if(exportStarting||!(format==='bundle'?bundleEnabled:exportEnabled)||!db)return;
     const workspace=currentWorkspace?.id;
     exportStarting=true;exportRender();
@@ -4323,7 +4385,7 @@ const headerIdentityItems=['workspaceName','status'].map(id=>{
     control.before(marker);return {control,marker};
 });
 const headerStatusDetail=el('div');headerStatusDetail.id='headerStatusDetail';headerMorePanel.append(headerStatusDetail);
-const headerMoreItems=['openWorkspace','importButton','historyButton','dual','pageLock','refresh','shortcutSettings','themeToggle','installApp'].map(id=>{
+const headerMoreItems=['openWorkspace','importButton','historyButton','dual','pageLock','refresh','collaborationButton','shortcutSettings','themeToggle','installApp'].map(id=>{
     const control=$(id),marker=document.createComment(id);
     control.before(marker);return {control,marker};
 });

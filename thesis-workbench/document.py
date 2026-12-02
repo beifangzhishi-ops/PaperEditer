@@ -19,6 +19,7 @@ from local_runtime import user_dir, ensure_git
 from workspace import Package, json_bytes, replace_bytes, OBJECT
 from merge import merge_content, block_label, strip_annotation_titles
 from paragraphs import paragraph_index_valid, rebuild, paragraph_value
+import collaboration
 
 VERSION = 3
 SPACES = ("thesis", "blocks")
@@ -489,7 +490,7 @@ class History:
             return previous
         blob = self.run("hash-object", "-w", "--stdin", data=json_bytes(doc)).decode().strip()
         tree = self.run("mktree", data=f"100644 blob {blob}\tdocument.json\n".encode()).decode().strip()
-        env = dict(self.env)
+        env = collaboration.git_identity(self.env,local=source in ('external','migration','initial'))
         if date:
             env.update(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
         msg = (str(message or "Save").replace("\x00", "")[:1000] + "\n\nPaperEditer-Source: " + source + "\nPaperEditer-Revision: " + revision(doc) + "\n")
@@ -551,14 +552,14 @@ class History:
         if not name or len(name) > 200 or any(c in name for c in "\r\n\x00"):
             raise ValueError("Version name must be 1–200 characters on one line")
         key = old["id"] if old else "version-" + uuid.uuid4().hex
-        self.run("tag", "-a", "-f", key, oid, "-F", "-", data=name.encode("utf-8"))
+        self.run("tag", "-a", "-f", key, oid, "-F", "-", data=name.encode("utf-8"),env=collaboration.git_identity(self.env))
         return {"id": key, "name": name}
 
     def export_tag(self, oid, timestamp):
         self.item(oid)
         key = "export-" + uuid.uuid4().hex
         label = "\u5bfc\u51fa\u6587\u6863\u5305 \u00b7 " + timestamp
-        self.run("tag", "-a", key, oid, "-F", "-", data=label.encode("utf-8"))
+        self.run("tag", "-a", key, oid, "-F", "-", data=label.encode("utf-8"),env=collaboration.git_identity(self.env))
 
     def export_tags(self):
         result = {}
@@ -572,14 +573,15 @@ class History:
     def list(self, offset=0, limit=100, object_id=None):
         tags = self.tags()
         exports = self.export_tags()
-        raw = self.run("log", "--format=%H%x00%aI%x00%s%x00%(trailers:key=PaperEditer-Source,valueonly,separator=%x20)%x1e", self.ref)
+        raw = self.run("log", "--format=%H%x00%aI%x00%s%x00%an%x00%ae%x00%(trailers:key=PaperEditer-Source,valueonly,separator=%x20)%x1e", self.ref)
         rows = []
         for entry in raw.decode("utf-8").split("\x1e"):
             entry = entry.strip("\r\n")
             if not entry:
                 continue
-            oid, date, message, source = entry.split("\0", 3)
-            rows.append(dict(id=oid, time=date, message=message, source=source.strip(), tag=tags.get(oid), exportTags=exports.get(oid, [])))
+            oid, date, message, author, email, source = entry.split("\0", 5)
+            actor=({'id':email.split('@')[0],'name':author} if email.endswith('@paperediter.local') else collaboration.administrator())
+            rows.append(dict(id=oid, time=date, message=message, source=source.strip(), author=actor['name'],authorId=actor['id'],tag=tags.get(oid), exportTags=exports.get(oid, [])))
         if object_id:
             previous = None
             filtered = []
@@ -1216,6 +1218,7 @@ class Document:
             # to browser clients or conflating asset bytes with text history.
             result["revision"] = revision(doc)
             result["paragraphs"] = copy.deepcopy(doc["paragraphs"])
+            result['annotationAuthors'] = copy.deepcopy(doc.get('annotationAuthors', {}))
             return result
 
     def save(self, payload, message="Automatic save", source="editor"):
@@ -1241,6 +1244,7 @@ class Document:
             strip_legacy_annotation_ranges(next_doc)
             register_example_resource(next_doc)
             self.register_staged_images(next_doc)
+            collaboration.stamp_annotations(doc,next_doc)
             check_document(next_doc, self.validator)
             validate_annotation_locations(next_doc)
             reject_encoding_loss(doc, next_doc)
@@ -1249,7 +1253,7 @@ class Document:
                 # If Git fails, the durable current file remains and the next
                 # transaction records it before accepting any other writes.
                 self.record(next_doc, message, source)
-            result = {"revision": revision(next_doc), "paragraphs": next_doc["paragraphs"]}
+            result = {"revision": revision(next_doc), "paragraphs": next_doc["paragraphs"], 'annotationAuthors':next_doc.get('annotationAuthors',{})}
             if source == "review":
                 result["reviewDocument"] = content(next_doc)
             return 200, result
@@ -1276,6 +1280,7 @@ class Document:
                         next_doc[key] = local[key]
             strip_legacy_annotation_ranges(next_doc)
             register_example_resource(next_doc)
+            collaboration.stamp_annotations(doc,next_doc)
             check_document(next_doc, self.validator)
             validate_annotation_locations(next_doc)
             reject_encoding_loss(doc, next_doc)
@@ -1324,6 +1329,7 @@ class Document:
             strip_legacy_annotation_ranges(next_doc)
             if split or not paragraph_index_valid(next_doc):
                 next_doc["paragraphs"] = rebuild(doc, next_doc)
+            collaboration.stamp_annotations(doc,next_doc)
             check_document(next_doc, self.validator)
             validate_annotation_locations(next_doc)
             if next_doc != doc:

@@ -56,7 +56,7 @@ python local_runtime.py
 
 桌面和手机均可通过顶部「打开文件」输入服务器上的绝对路径（包括 UNC 网络共享路径），打开已有文件或选择「新建文件」创建包含各类对象示例的独立 JSON（不覆盖已有文件）。新建时留空则自动在用户数据目录下的 `workspaces/` 中生成唯一文件名。支持按文件名或路径搜索、收藏置顶与排序，删除记录不删除文件或历史。Agent 可用 `paperedit new ABSOLUTE_PATH --background --blank` 创建并登记交付文档而不切换网页。
 
-详见 [工作台文档](thesis-workbench/README.md) 和 [安全说明](SECURITY.md)。服务默认只监听本机回环地址，不是可直接部署到公网的多用户服务。
+详见 [工作台文档](thesis-workbench/README.md) 和 [安全说明](SECURITY.md)。本地管理入口只供受信任的本机及私有网络使用。独立的公网协作入口默认关闭，支持账号登录、多人编辑和 MCP；导入、导出及服务管理仅限本地入口。
 
 ## 开发与测试
 

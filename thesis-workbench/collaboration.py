@@ -1,0 +1,284 @@
+"""Account identity, credentials and settings for the isolated public listener."""
+import contextlib
+import contextvars
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import sqlite3
+import threading
+import time
+import unicodedata
+import uuid
+from urllib.parse import urlsplit
+
+from local_runtime import user_dir, write_json
+
+ACTOR = contextvars.ContextVar('paperediter_actor', default=None)
+ADMIN_ID = 'admin'
+SESSION_COOKIE = 'paperediter_session'
+SESSION_SECONDS = 365 * 86400
+ITERATIONS = 600000
+DEFAULTS = {'enabled': False, 'port': 8766, 'publicUrl': '', 'adminName': '管理员'}
+LOCK = threading.RLock()
+
+
+def config_path():
+    return user_dir() / 'collaboration.json'
+
+
+def username(value):
+    if not isinstance(value, str):
+        raise ValueError('Invalid username')
+    value = unicodedata.normalize('NFKC', value).strip()
+    if not 1 <= len(value) <= 64 or any(c in '<>\r\n\x00' or unicodedata.category(c).startswith('C') for c in value):
+        raise ValueError('Invalid username')
+    return value
+
+
+def validate_config(value):
+    if not isinstance(value, dict) or set(value) != set(DEFAULTS):
+        raise ValueError('Invalid collaboration settings')
+    if type(value['enabled']) is not bool or type(value['port']) is not int or not 1024 <= value['port'] <= 65535:
+        raise ValueError('Invalid collaboration port')
+    url = value['publicUrl']
+    if not isinstance(url, str) or len(url) > 512:
+        raise ValueError('Invalid public URL')
+    url = url.rstrip('/')
+    if url:
+        parsed = urlsplit(url)
+        if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment or any(c.isspace() for c in url):
+            raise ValueError('Public URL must be an HTTPS origin')
+        _ = parsed.port
+    if value['enabled'] and not url:
+        raise ValueError('Set the public HTTPS URL before enabling collaboration')
+    return {**value, 'publicUrl': url, 'adminName': username(value['adminName'])}
+
+
+def config():
+    path = config_path()
+    return validate_config({**DEFAULTS, **json.loads(path.read_text(encoding='utf-8'))}) if path.is_file() else dict(DEFAULTS)
+
+
+def save_config(value):
+    value = validate_config(value)
+    write_json(config_path(), value)
+    return value
+
+
+def identity():
+    return ACTOR.get() or administrator()
+
+
+def administrator():
+    try:
+        name = config()['adminName']
+    except (OSError, ValueError, TypeError):
+        name = DEFAULTS['adminName']
+    return {'id': ADMIN_ID, 'name': name}
+
+
+def git_identity(base, local=False):
+    actor = administrator() if local else identity()
+    email = actor['id'] + '@paperediter.local'
+    return {**base, 'GIT_AUTHOR_NAME': actor['name'], 'GIT_COMMITTER_NAME': actor['name'],
+            'GIT_AUTHOR_EMAIL': email, 'GIT_COMMITTER_EMAIL': email}
+
+
+def stamp_annotations(old, new):
+    """Server-owned attribution, separate from mergeable editor content."""
+    # Preserve provenance across restores, even after public access is disabled.
+    if old.get('remoteEdited') or (ACTOR.get() is not None and old != new):
+        new['remoteEdited'] = True
+    def notes(doc):
+        return {**{n['id']: ('trash', n) for e in doc.get('trash', []) for n in e['nodes']},
+                **{n['id']: ('active', n) for n in doc['blocks']}}
+    before, after = notes(old), notes(new)
+    authors = dict(old.get('annotationAuthors', {}))
+    historical = new.get('annotationAuthors', {})
+    actor = identity()
+    actor = {'id': actor['id'], 'name': actor['name']}
+    for ident in before.keys() | after.keys():
+        if before.get(ident) == after.get(ident):
+            continue
+        prior = authors.get(ident) or historical.get(ident)
+        created = prior['created'] if prior else administrator() if ident in before else actor
+        authors[ident] = {'created': created, 'modified': actor}
+    if authors:
+        new['annotationAuthors'] = authors
+    else:
+        new.pop('annotationAuthors', None)
+
+
+@contextlib.contextmanager
+def as_actor(account):
+    token = ACTOR.set(account)
+    try:
+        yield
+    finally:
+        ACTOR.reset(token)
+
+
+def password_hash(password, salt):
+    return hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), bytes.fromhex(salt), ITERATIONS).hex()
+
+
+def password_record(password):
+    if not isinstance(password, str) or not 8 <= len(password) <= 256:
+        raise ValueError('Password must contain 8–256 characters')
+    salt = secrets.token_hex(16)
+    return salt, password_hash(password, salt)
+
+
+def token_hash(token):
+    return hashlib.sha256(token.encode('ascii')).hexdigest()
+
+
+class Accounts:
+    def __init__(self, root=None):
+        self.root = root or user_dir()
+        self.path = self.root / 'accounts.sqlite3'
+
+    @contextlib.contextmanager
+    def db(self):
+        self.root.mkdir(parents=True, exist_ok=True)
+        with LOCK:
+            db = sqlite3.connect(self.path, timeout=15)
+            db.row_factory = sqlite3.Row
+            try:
+                db.executescript('''CREATE TABLE IF NOT EXISTS accounts (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, normalized TEXT NOT NULL UNIQUE,
+                    salt TEXT NOT NULL, password TEXT NOT NULL, enabled INTEGER NOT NULL,
+                    key_nonce TEXT NOT NULL, preferences TEXT NOT NULL DEFAULT '{}');
+                    CREATE TABLE IF NOT EXISTS sessions (
+                    token TEXT PRIMARY KEY, account TEXT NOT NULL, expires REAL NOT NULL);
+                    CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS attempts (name TEXT PRIMARY KEY, count INTEGER NOT NULL, until REAL NOT NULL);''')
+                yield db
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
+            finally:
+                db.close()
+
+    @staticmethod
+    def summary(row):
+        return {'id': row['id'], 'name': row['name'], 'enabled': bool(row['enabled'])}
+
+    def listing(self):
+        with self.db() as db:
+            return [self.summary(r) for r in db.execute('SELECT * FROM accounts ORDER BY normalized')]
+
+    def create(self, name, password):
+        name = username(name)
+        if name.casefold() == config()['adminName'].casefold() or name.casefold() == ADMIN_ID:
+            raise ValueError('Reserved administrator name')
+        salt, hashed = password_record(password)
+        ident = uuid.uuid4().hex
+        with self.db() as db:
+            try:
+                db.execute('INSERT INTO accounts(id,name,normalized,salt,password,enabled,key_nonce) VALUES(?,?,?,?,?,1,?)',
+                           (ident, name, name.casefold(), salt, hashed, secrets.token_hex(32)))
+            except sqlite3.IntegrityError as exc:
+                raise ValueError('Username already exists') from exc
+        return ident
+
+    def update(self, ident, *, name=None, password=None, enabled=None):
+        with self.db() as db:
+            row = db.execute('SELECT * FROM accounts WHERE id=?', (ident,)).fetchone()
+            if not row:
+                raise ValueError('Unknown account')
+            if name is not None:
+                name = username(name)
+                if name.casefold() in (config()['adminName'].casefold(), ADMIN_ID):
+                    raise ValueError('Reserved administrator name')
+                try:
+                    db.execute('UPDATE accounts SET name=?,normalized=? WHERE id=?', (name, name.casefold(), ident))
+                except sqlite3.IntegrityError as exc:
+                    raise ValueError('Username already exists') from exc
+            if password is not None:
+                salt, hashed = password_record(password)
+                db.execute('UPDATE accounts SET salt=?,password=? WHERE id=?', (salt, hashed, ident))
+                db.execute('DELETE FROM sessions WHERE account=?', (ident,))
+            if enabled is not None:
+                if type(enabled) is not bool:
+                    raise ValueError('Invalid account status')
+                db.execute('UPDATE accounts SET enabled=? WHERE id=?', (int(enabled), ident))
+                if not enabled:
+                    db.execute('DELETE FROM sessions WHERE account=?', (ident,))
+                    db.execute('UPDATE accounts SET key_nonce=? WHERE id=?', (secrets.token_hex(32), ident))
+
+    def login(self, name, password):
+        if not isinstance(password, str) or len(password) > 256:
+            return None
+        try:
+            name = username(name).casefold()
+        except ValueError:
+            return None
+        now = time.time()
+        with self.db() as db:
+            db.execute('DELETE FROM attempts WHERE until<=?', (now,))
+            # Per-account and global throttles; a reverse proxy can share one IP.
+            for key, limit in ((name, 8), ('*all*', 80)):
+                attempt = db.execute('SELECT * FROM attempts WHERE name=?', (key,)).fetchone()
+                if attempt and attempt['count'] >= limit:
+                    return None
+            row = db.execute('SELECT * FROM accounts WHERE normalized=?', (name,)).fetchone()
+            hashed = password_hash(password, row['salt'] if row else '00' * 16)
+            if not row or not hmac.compare_digest(hashed, row['password']) or not row['enabled']:
+                for key in (name, '*all*'):
+                    db.execute('INSERT INTO attempts VALUES(?,1,?) ON CONFLICT(name) DO UPDATE SET count=count+1', (key, now + 60))
+                return None
+            db.execute('DELETE FROM attempts WHERE name=?', (name,))
+            db.execute('DELETE FROM sessions WHERE expires<=?', (now,))
+            token = secrets.token_urlsafe(32)
+            db.execute('INSERT INTO sessions VALUES(?,?,?)', (token_hash(token), row['id'], now + SESSION_SECONDS))
+            return token
+
+    def session(self, token):
+        if not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
+            return None
+        with self.db() as db:
+            row = db.execute('SELECT a.* FROM accounts a JOIN sessions s ON a.id=s.account WHERE s.token=? AND s.expires>? AND a.enabled=1', (token_hash(token), time.time())).fetchone()
+            return self.summary(row) if row else None
+
+    def logout(self, token):
+        if isinstance(token, str) and re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
+            with self.db() as db:
+                db.execute('DELETE FROM sessions WHERE token=?', (token_hash(token),))
+
+    @staticmethod
+    def _key(db, row):
+        db.execute("INSERT OR IGNORE INTO secrets VALUES('mcp',?)", (secrets.token_hex(32),))
+        secret = db.execute("SELECT value FROM secrets WHERE name='mcp'").fetchone()[0]
+        signature = hmac.new(bytes.fromhex(secret), (row['id'] + row['key_nonce']).encode('ascii'), hashlib.sha256).hexdigest()
+        return 'pe_' + row['id'] + '_' + signature
+
+    def key(self, ident, rotate=False):
+        with self.db() as db:
+            if rotate:
+                db.execute('UPDATE accounts SET key_nonce=? WHERE id=? AND enabled=1', (secrets.token_hex(32), ident))
+            row = db.execute('SELECT * FROM accounts WHERE id=? AND enabled=1', (ident,)).fetchone()
+            if not row:
+                raise ValueError('Account is disabled')
+            return self._key(db, row)
+
+    def bearer(self, key):
+        if not isinstance(key, str) or not re.fullmatch(r'pe_[a-f0-9]{32}_[a-f0-9]{64}', key):
+            return None
+        with self.db() as db:
+            row = db.execute('SELECT * FROM accounts WHERE id=? AND enabled=1', (key.split('_')[1],)).fetchone()
+            if row and hmac.compare_digest(self._key(db, row), key):
+                return self.summary(row)
+            return None
+
+    def preferences(self, ident):
+        with self.db() as db:
+            row = db.execute('SELECT preferences FROM accounts WHERE id=?', (ident,)).fetchone()
+            return json.loads(row[0]) if row else {}
+
+    def save_preferences(self, ident, values):
+        with self.db() as db:
+            db.execute('UPDATE accounts SET preferences=? WHERE id=?', (json.dumps(values, ensure_ascii=False), ident))
