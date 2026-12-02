@@ -347,6 +347,32 @@ def content(doc):
     return strip_annotation_titles({key: copy.deepcopy(doc[key]) for key in (*SPACES, "trash")})
 
 
+def validate_guest_save(old, new, actor):
+    # Guest access is annotation-only. Compare the actual locked current
+    # document, not an untrusted browser's claimed base or revision.
+    before={n['id']:n for n in old['blocks']};after={n['id']:n for n in new['blocks']}
+    authors=old.get('annotationAuthors',{})
+    if not before.keys()<=after.keys():raise ValueError('Visitors cannot delete annotations')
+    owned={i for i in before if authors.get(i,{}).get('created',{}).get('id')==actor['id']}| (after.keys()-before.keys())
+    marker=re.compile(r'\[\[(?:embed|endembed):([^\]\n]+)\]\]')
+    def without_owned(body):return marker.sub(lambda m:'' if m[1] in owned else m[0],body)
+    def protected(node):return {**node,'body':without_owned(node['body'])}
+    if [protected(n) for n in old['thesis']]!=[protected(n) for n in new['thesis']]:
+        raise ValueError('Visitors may annotate but cannot change the thesis')
+    if [n['id'] for n in new['blocks'] if n['id'] in before]!=[n['id'] for n in old['blocks']]:raise ValueError('Visitors cannot reorder annotations')
+    for ident,node in before.items():
+        changed=after[ident]
+        if ident not in owned:
+            if protected(node)!=protected(changed):raise ValueError('Visitors cannot edit other authors\' annotations')
+        else:
+            def foreign_markers(value):return [m[0] for m in marker.finditer(value) if m[1] not in owned]
+            if foreign_markers(node['body'])!=foreign_markers(changed['body']):raise ValueError('Visitors cannot move other authors\' annotation anchors')
+    for ident in after.keys()-before.keys():
+        n=after[ident]
+        if not ident.startswith('block-') or n.get('file')!='blocks/'+ident+'.md' or n.get('source','') or any(m[1] not in owned for m in marker.finditer(n['body'])):
+            raise ValueError('Invalid visitor annotation')
+
+
 def reject_encoding_loss(old, new):
     """Catch likely lossy text transport, not ordinary question marks."""
     before = {n["id"]: n for space in SPACES for n in old[space]}
@@ -1226,6 +1252,11 @@ class Document:
             if payload.get("revision") != revision(doc):
                 return 409, {"error": "Document revision changed"}
             next_doc = {**doc, **{k: copy.deepcopy(payload.get(k, doc[k])) for k in (*SPACES, "trash")}}
+            actor=collaboration.ACTOR.get()
+            if actor and actor.get('guest'):
+                if source!='editor' or payload.get('trash'):raise ValueError('Visitors cannot restore or delete content')
+                validate_guest_save(doc,next_doc,actor)
+                next_doc['trash']=copy.deepcopy(doc['trash'])
             if source == "review":
                 # Rejecting prose is not rejecting its annotations. Re-map
                 # existing anchors; never resurrect historical annotations.

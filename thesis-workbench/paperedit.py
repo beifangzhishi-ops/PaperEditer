@@ -4,6 +4,7 @@ import difflib
 import json
 import os
 import shutil
+import secrets
 import sys
 import time
 import uuid
@@ -180,12 +181,106 @@ def emit(value):
     sys.stdout.buffer.write((json.dumps(value, ensure_ascii=escaped, indent=2) + "\n").encode("utf-8"))
 
 
+def add_management_commands(sub):
+    service=sub.add_parser('service',help='Manage the local management and collaboration listeners')
+    commands=service.add_subparsers(dest='action',required=True)
+    for action in ('status','start','stop','restart'):commands.add_parser(action)
+    cfg=commands.add_parser('config',help='Read or update service settings')
+    cfg.add_argument('--admin-port',type=int)
+    cfg.add_argument('--port-mode',choices=['auto','fixed'])
+    cfg.add_argument('--lan-enabled',choices=['true','false'])
+    cfg.add_argument('--collab-port',type=int)
+    cfg.add_argument('--collab-enabled',choices=['true','false'])
+    cfg.add_argument('--public-url',help='HTTPS invitation URL; auto or empty selects automatic discovery')
+    cfg.add_argument('--guest-document',help='Registered document ID or off to disable anonymous access')
+    cfg.add_argument('--restart',action='store_true',help='Restart after saving management listener settings')
+    account=sub.add_parser('account',help='Manage collaboration identities locally')
+    commands=account.add_subparsers(dest='action',required=True)
+    commands.add_parser('list')
+    for action in ('create','rename','reset-password','enable','disable'):
+        p=commands.add_parser(action)
+        if action=='create':p.add_argument('name')
+        else:p.add_argument('id',help='Account ID from account list')
+        if action=='rename':p.add_argument('name')
+        if action in ('create','reset-password'):p.add_argument('--password-stdin',action='store_true',help='Read UTF-8 password from stdin; otherwise generate one')
+    p=commands.add_parser('admin-name');p.add_argument('name')
+
+
+def management_command(args):
+    check_profile()
+    if args.offline or args.url:raise ValueError('Service and account management uses the discovered local service, not --url or --offline')
+    action=args.action
+    if args.command=='service' and action in ('start','stop','restart'):
+        if action in ('stop','restart'):stopped=stop()
+        if action=='stop':emit({'stopped':stopped});return
+        emit({'url':launch(True)});return
+    record=discover()
+    if not record:
+        if args.command=='service' and action=='status':
+            emit({'running':False,'management':server.service_settings(server.settings_load()),'collaboration':server.collaboration.config(),'observedUrl':server.collaboration.observed_url()});return
+        raise ValueError('Start the local service first with paperedit service start')
+    def request(endpoint,payload=None):
+        headers={'X-PaperEditer-Admin':record['token'],'Accept':'application/json'}
+        if payload is not None:headers['Content-Type']='application/json'
+        req=urllib.request.Request(record['url']+endpoint,data=json.dumps(payload,ensure_ascii=False).encode('utf-8') if payload is not None else None,headers=headers)
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=60) as response:return json.load(response)
+        except urllib.error.HTTPError as exc:
+            try:message=json.load(exc).get('error',str(exc))
+            except ValueError:message=str(exc)
+            raise APIError(exc.code,message) from exc
+    endpoint='/api/collaboration'
+    if args.command=='service':
+        local=request('/api/settings/service');remote=request(endpoint)
+        if action=='config':
+            local_changes={}
+            if args.admin_port is not None:local_changes.update(preferredPort=args.admin_port,portMode=args.port_mode or 'fixed')
+            elif args.port_mode is not None:local_changes['portMode']=args.port_mode
+            if args.lan_enabled is not None:local_changes['lanEnabled']=args.lan_enabled=='true'
+            changes={}
+            if args.collab_port is not None:changes['port']=args.collab_port
+            if args.collab_enabled is not None:changes['enabled']=args.collab_enabled=='true'
+            if args.public_url is not None:changes['publicUrl']='' if args.public_url=='auto' else args.public_url
+            if args.guest_document is not None:changes['guestDocument']='' if args.guest_document=='off' else args.guest_document
+            values={k:local['service'][k] for k in ('portMode','preferredPort','lanEnabled')};values.update(local_changes)
+            server.validate_port_settings(values)
+            candidate=server.collaboration.validate_config({**remote['config'],**changes})
+            if candidate['enabled'] and values['portMode']=='fixed' and candidate['port']==values['preferredPort']:raise ValueError('Management and collaboration ports must differ')
+            if changes:remote=request(endpoint,{'action':'config','config':changes})
+            if local_changes:local=request('/api/settings/service',values)
+            if args.restart:
+                stop();launch(True);record=discover();local=request('/api/settings/service');remote=request(endpoint)
+        emit({'running':True,'management':local,'collaboration':remote['config'],'collaborationRunning':remote['running'],'observedUrl':remote['observedUrl'],'shareUrl':remote['shareUrl'],'documents':remote['documents'],'restartRequired':local['service']['lanEnabled']!=local['lanActive'] or (local['service']['portMode']=='fixed' and local['service']['preferredPort']!=local['port'])});return
+    state=request(endpoint)
+    if action=='list':emit({'administrator':state['config']['adminName'],'accounts':state['accounts'],'shareUrl':state['shareUrl']});return
+    if action=='admin-name':emit(request(endpoint,{'action':'config','config':{'adminName':args.name}}));return
+    password=None
+    if action in ('create','reset-password'):
+        password=sys.stdin.buffer.read().decode('utf-8').rstrip('\r\n') if args.password_stdin else secrets.token_urlsafe(24)
+    if action=='create':payload={'action':'create','name':args.name,'password':password}
+    else:
+        old=next((a for a in state['accounts'] if a['id']==args.id),None)
+        if not old:raise ValueError('Unknown account ID')
+        payload={'action':'update','id':args.id}
+        if action=='rename':payload['name']=args.name
+        elif action=='reset-password':payload['password']=password
+        else:payload['enabled']=action=='enable'
+    result=request(endpoint,payload)
+    name=server.collaboration.username(args.name) if action in ('create','rename') else old['name']
+    user=next(a for a in result['accounts'] if a['name']==name) if action=='create' else next(a for a in result['accounts'] if a['id']==args.id)
+    output={'account':user}
+    if password is not None:
+        output['login']={'url':result['shareUrl'] or None,'username':user['name'],'password':password}
+    emit(output)
+
+
 def main():
     parser = argparse.ArgumentParser(prog="paperedit", description=__doc__)
     parser.add_argument("--workspace", help="Absolute server-side path; does not change web selection")
     parser.add_argument("--url", default=os.environ.get("PAPEREDITER_URL"))
     parser.add_argument("--offline", action="store_true", help="Use the shared locked document core directly")
     sub = parser.add_subparsers(dest="command", required=True)
+    add_management_commands(sub)
     p = sub.add_parser("launch", help="Start or reuse the local service and open the browser")
     p.add_argument("--background", action="store_true", help="Start without opening a browser")
     sub.add_parser("stop", help="Stop the local service after saving open documents")
@@ -257,6 +352,8 @@ def main():
         parser.print_help()
         return
     args = parser.parse_args()
+    if args.command in ('service','account'):
+        management_command(args);return
     if args.command == "launch":
         emit({"url": launch(args.background)})
         return

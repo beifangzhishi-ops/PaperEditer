@@ -2192,17 +2192,18 @@ function openAnnotationNote(n,chip,e,objectBinding=null,freePlacement=null){
         if(!a){const matches=[...paneBox.querySelectorAll('.inlineAnnotation')].filter(x=>x.dataset.token==='[[embed:'+n.id+']]');a=matches.find(x=>x.closest('.pane')===pane)||matches.find(x=>x.closest('.visualDocument')?._owner===owner)||matches[0]}
         return a?.getBoundingClientRect()||null
     };
-    const d=showDialog('',{floating:true,x:e.clientX,y:e.clientY,anchorRect,relativeOffset:freePlacement?.floatOffset||objectBinding?.floatOffset||n.annotation?.floatOffset,onPositionChange:offset=>{if(freePlacement){freePlacement.floatOffset=offset;change(false)}else if(objectBinding){objectBinding.floatOffset=offset;change(false)}else if(n.annotation){n.annotation.floatOffset=offset;change(false)}}});
+    const writable=guestOwnsNote(n.id);
+    const d=showDialog('',{floating:true,x:e.clientX,y:e.clientY,anchorRect,relativeOffset:freePlacement?.floatOffset||objectBinding?.floatOffset||n.annotation?.floatOffset,onPositionChange:offset=>{if(!writable)return;if(freePlacement){freePlacement.floatOffset=offset;change(false)}else if(objectBinding){objectBinding.floatOffset=offset;change(false)}else if(n.annotation){n.annotation.floatOffset=offset;change(false)}}});
     dialog.classList.add('blankNoteDialog');
     dialog._noteId=n.id;
     const doc=visualDocument(n.body,reviewNoteDraftChanged,n.id),initial=doc.getValue();
     dialog._noteValue=()=>doc.getValue();
     dialog._commitNote=()=>{
         const value=doc.getValue();dialog.close();
-        if(value!==initial){checkpoint(null,n.id);n.body=value;change(false);renderNav()}
+        if(writable&&value!==initial){checkpoint(null,n.id);n.body=value;change(false);renderNav()}
         reviewReturnFromNote(pane,chip)
     };
-    const attribution=annotationAttribution(n.id);if(attribution)d.append(el('p','annotationAttribution',attribution));d.append(doc.root);attachReviewNoteDiff(doc,diffContext);setupNoteResize(d,n.floatSize,size=>{n.floatSize=size;change(false)});
+    const attribution=annotationAttribution(n.id);if(attribution)d.append(el('p','annotationAttribution',attribution));d.append(doc.root);attachReviewNoteDiff(doc,diffContext);setupNoteResize(d,n.floatSize,size=>{if(writable){n.floatSize=size;change(false)}});if(!writable)for(const node of doc.root.querySelectorAll('.richText,.editableTitle,.subfigureCaptionInput,math-field'))setEditorControlMode(node);
     const handle=d.querySelector('h2');handle.classList.add('noteWindowHandle');handle.setAttribute('aria-label','选中批注浮窗');
     setupNoteLabel(handle,n.id,()=>{doc.root.querySelector('.richText,math-field')?.focus({preventScroll:true})},chip._detachNote?()=>{closeWorkbenchDialog();if(chip.isConnected)chip._detachNote()}:null,true);
     selectNoteLabel(handle);

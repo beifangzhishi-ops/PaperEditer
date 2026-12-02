@@ -6,6 +6,8 @@ const clone=x=>JSON.parse(JSON.stringify(x));
 const uid=()=>crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2);
 const collaborationSession=window.papereditSession||{public:false,user:{id:'admin',name:'Administrator'}};
 const publicEditor=collaborationSession.public;
+const guestEditor=!!collaborationSession.user.guest;
+function guestOwnsNote(id){return !guestEditor||!id||db?.annotationAuthors?.[id]?.created?.id===collaborationSession.user.id||!db?.annotationAuthors?.[id]&&!syncBase?.blocks?.some(n=>n.id===id)}
 const appBasePath=collaborationSession.basePath||'';
 const appURL=path=>appBasePath&&path.startsWith('/')&&!path.startsWith('//')&&path!==appBasePath&&!path.startsWith(appBasePath+'/')?appBasePath+path:path;
 function assetSource(img){const src=img.getAttribute('src')||'';return appBasePath&&src.startsWith(appBasePath+'/assets/')?src.slice(appBasePath.length):src}
@@ -767,7 +769,7 @@ async function save(){
 }
 let markingVersion=false;
 function updateHistoryControls(){
-    const enabled=!!currentWorkspace?.history&&!!db;
+    const enabled=!guestEditor&&!!currentWorkspace?.history&&!!db;
     $('saveVersion').hidden=!enabled;$('historyButton').hidden=!enabled;
     document.body.classList.toggle('historyEnabled',enabled);
 }
@@ -2121,7 +2123,7 @@ function editorClipboardMenu(e){
 const FLOATING_TOOLS_KEY='wb:floating-tools:v2';
 let floatingToolsEnabled=(()=>{try{const stored=localStorage.getItem(FLOATING_TOOLS_KEY);if(stored!==null)return stored==='1'}catch{}return matchMedia('(pointer:coarse)').matches||innerWidth<=760})();
 // A fresh mobile page opens for reading. Editing always requires an explicit switch.
-let editingEnabled=!(matchMedia('(pointer:coarse)').matches||innerWidth<=760);
+let editingEnabled=!guestEditor&&!(matchMedia('(pointer:coarse)').matches||innerWidth<=760);
 const MODE_TOOL='切换查看/编辑模式';
 const MORE_TOOL='更多操作';
 const MORE_ACTIONS=new Set(['添加公式','添加独立公式','插入交叉引用','插入空行','删除空行','添加子图题','编辑子图题','仅显示子图编号','删除子图题']);
@@ -2147,7 +2149,7 @@ function toolbarMoreItems(items){
 }
 const readOnlyActions=new Set(['复制','复制交叉引用','复制批注','复制正文（含公式源码）','复制对象源码','复制公式','高级：复制源码','当前页定位','另一页打开','定位批注','查看原图','打开批注','展开内容','折叠内容','展开下级','折叠下级','保存','查看差异','复制版本 ID','恢复版本','展开版本组','折叠版本组','设置版本名称','清除版本名称']);
 // Annotation editing is independent of the global thesis editing switch.
-function canEditControl(node){return editingEnabled||!!(node?._noteEditor||node?.closest?.('.visualDocument')?._internalObjects)}
+function canEditControl(node){const root=node?.closest?.('.visualDocument');if(guestEditor)return !!(node?._noteEditor||root?._internalObjects)&&guestOwnsNote(root?._owner??dialog?._noteId);return editingEnabled||!!(node?._noteEditor||root?._internalObjects)}
 function modeMenuItems(items,target){
     if(editingEnabled)return items;
     const note=canEditControl(target);
@@ -2196,6 +2198,7 @@ function syncEditMode(){
     if(db)updateReviewToolbar();scheduleToolbarUpdate()
 }
 function toggleEditMode(){
+    if(guestEditor){guestLoginDialog();return}
     let editFocus=null,mixedFocus=null;
     if(!editingEnabled&&!dialog.open&&!panes[active]?.history){
         const mobile=matchMedia('(pointer:coarse), (max-width:760px)').matches;
@@ -3474,7 +3477,6 @@ $('dual').onclick=()=>{if(view==='blocks')return;captureReading();readingInterac
 $('refresh').onclick=()=>{if(dialog._commitNote)closeWorkbenchDialog();if(conflict){showSyncConflict();return}if(workspaceChanged||!db){load();return}syncNow(true)};$('closeDialog').onclick=()=>closeWorkbenchDialog();
 $('saveVersion').onclick=markVersion;$('historyButton').onclick=()=>showHistory();
 $('shortcutSettings').onclick=shortcutSettings;
-const accountEntry=btn(publicEditor?collaborationSession.user.name:'\u7ba1\u7406',collaborationDialog);accountEntry.id='collaborationButton';$('shortcutSettings').before(accountEntry);
 async function openWorkspaceDialog(){
     if(dialog._commitNote)closeWorkbenchDialog();
     const d=showDialog('打开文件');
@@ -3653,10 +3655,10 @@ try{
     localAdminToken=sessionStorage.getItem('wb:local-admin')||'';
 }catch{}
 function settingsTabs(d,active){
-    const row=el('div','edittools');
+    const row=el('div','edittools settingsTabs');
+    if(!publicEditor){const service=btn('网络服务',serviceSettingsDialog);service.disabled=active==='service';row.append(service)}
+    const account=btn(guestEditor?'登录':publicEditor?'个人账号':'账号管理',guestEditor?guestLoginDialog:collaborationDialog);account.disabled=active==='collaboration';row.append(account);
     const shortcut=btn('快捷键',shortcutSettings);shortcut.disabled=active==='shortcuts';row.append(shortcut);
-    if(!publicEditor){const service=btn('服务',serviceSettingsDialog);service.disabled=active==='service';row.append(service)}
-    const account=btn(publicEditor?'个人账户':'协作管理',collaborationDialog);account.disabled=active==='collaboration';row.append(account);
     d.append(row);
 }
 function accountField(label,type='text',value=''){
@@ -3666,8 +3668,20 @@ function randomAccountPassword(){
     const alphabet='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_';
     return Array.from(crypto.getRandomValues(new Uint8Array(20)),v=>alphabet[v%alphabet.length]).join('')
 }
+function loginCredentials(url,name,password){return ['PaperEditer',...(url?['网址：'+url+'/']:[]),'用户名：'+name,'密码：'+password].join('\n')}
+function guestLoginDialog(){
+    const d=showDialog('PaperEditer 登录');dialog.classList.add('guestLogin');
+    dialog.addEventListener('close',()=>dialog.classList.remove('guestLogin'),{once:true});
+    const name=accountField('用户名'),password=accountField('密码','password'),error=el('p','small');
+    name.input.autocomplete='username';password.input.autocomplete='current-password';
+    const form=el('form','guestLoginForm'),submit=el('button','','登录');submit.type='submit';
+    form.append(name.wrap,password.wrap,submit,btn('匿名查看并批注',()=>closeWorkbenchDialog()),error);
+    form.addEventListener('submit',async e=>{e.preventDefault();submit.disabled=true;try{if(db&&!await flushDocument())return;await api('/api/auth/login',{name:name.input.value,password:password.input.value});location.reload()}catch(e){error.textContent=e.message}finally{submit.disabled=false}});
+    d.append(form,el('p','small','匿名访客可查看文档和新增、编辑自己的批注。登录后可以编辑正文。'));
+}
 async function collaborationDialog(){
-    const d=showDialog(publicEditor?'个人账户':'协作管理');settingsTabs(d,'collaboration');
+    if(guestEditor){guestLoginDialog();return}
+    const d=showDialog('设置');settingsTabs(d,'collaboration');
     const content=el('div','collaborationSettings');d.append(content);const generation=dialogPlacementVersion;
     const valid=()=>dialog.open&&generation===dialogPlacementVersion;
     const error=el('p','small');
@@ -3676,7 +3690,7 @@ async function collaborationDialog(){
         await run(async()=>{
             const a=await api('/api/account');if(!valid())return;
             content.append(el('h3','',a.user.name));
-            const url=accountField('MCP 地址','text',a.url),key=accountField('MCP 密钥','password',a.key);
+            a.url=location.origin+appBasePath+'/mcp';const url=accountField('MCP 地址','text',a.url),key=accountField('MCP 密钥','password',a.key);
             url.input.readOnly=key.input.readOnly=true;content.append(url.wrap,key.wrap);
             const buttons=el('div','edittools');buttons.append(btn('显示／隐藏密钥',()=>key.input.type=key.input.type==='password'?'text':'password'),btn('复制密钥',()=>copy(key.input.value)),btn('复制 MCP 配置',()=>copy(JSON.stringify({mcpServers:{PaperEditer:{type:'http',url:a.url,headers:{Authorization:'Bearer '+key.input.value}}}},null,2))),btn('轮换密钥',()=>run(async()=>{if(!confirm('轮换后旧密钥立即失效，继续？'))return;key.input.value=(await api('/api/account/rotate',{})).key;showToast('已轮换密钥')})));content.append(buttons);
             const old=accountField('当前密码','password'),next=accountField('新密码','password');content.append(el('h3','','修改密码'),old.wrap,next.wrap,btn('修改密码',()=>run(async()=>{if(db&&!await flushDocument())return;await api('/api/account/password',{oldPassword:old.input.value,password:next.input.value});location.reload()})),btn('退出登录',()=>run(async()=>{if(db&&!await flushDocument())return;await api('/api/auth/logout',{});location.reload()})));
@@ -3686,24 +3700,22 @@ async function collaborationDialog(){
     function render(){
         if(!valid())return;
         content.replaceChildren();const cfg=result.config;
-        const admin=accountField('管理员名称','text',cfg.adminName),port=accountField('公网协作端口','number',String(cfg.port)),url=accountField('公网 HTTPS 网址','url',cfg.publicUrl);
-        const enable=el('input');enable.type='checkbox';enable.checked=cfg.enabled;const line=el('label','accountEnable');line.append(enable,el('span','','启用公网协作及 MCP'));
-        const funnelTarget=(p,u)=>{let path='';try{path=new URL(u).pathname.replace(/\/+$/,'')}catch{}return 'http://127.0.0.1:'+p+path};
-        content.append(el('h3','','网络与管理员'),admin.wrap,line,port.wrap,url.wrap,el('p','small',(result.running?'服务运行中':'服务未启用')+' · Funnel 转发目标 '+funnelTarget(cfg.port,cfg.publicUrl)),btn('复制转发目标',()=>copy(funnelTarget(port.input.value,url.input.value))),btn('保存并应用',()=>run(async()=>{
-            result=await api('/api/collaboration',{action:'config',config:{enabled:enable.checked,port:Number(port.input.value),publicUrl:url.input.value.trim(),adminName:admin.input.value.trim()}});render();showToast('已保存并应用')
-        })),el('p','small',result.configPath));
-        content.append(el('h3','','公网账号'));
+        const admin=accountField('管理员显示名称','text',cfg.adminName);
+        content.append(el('h3','','管理员账号'),el('p','small','本机和受信任内网共用此身份，无需登录。'),admin.wrap,btn('保存名称',()=>run(async()=>{
+            result=await api('/api/collaboration',{action:'config',config:{adminName:admin.input.value.trim()}});render();showToast('已保存名称')
+        })));
+        content.append(el('h3','','协作账号'));
         for(const user of result.accounts){
             const row=el('div','collaborationAccountRow');row.append(el('strong','',user.name),el('span','small',user.enabled?'正常':'已停用'));
             const actions=el('div','edittools');actions.append(btn('改名',()=>run(async()=>{const name=prompt('新用户名',user.name);if(name===null)return;result=await api('/api/collaboration',{action:'update',id:user.id,name});render()})),btn('重置密码',()=>{
                 if(row.querySelector('.accountField'))return;
-                const field=accountField('新密码','text',randomAccountPassword());row.append(field.wrap,btn('复制新密码',()=>copy(field.input.value)),btn('确认重置',()=>run(async()=>{const password=field.input.value;result=await api('/api/collaboration',{action:'update',id:user.id,password});render();showToast('密码已重置，旧会话已失效')})))
+                const field=accountField('新密码','text',randomAccountPassword());row.append(field.wrap,btn('确认重置',()=>run(async()=>{const password=field.input.value;result=await api('/api/collaboration',{action:'update',id:user.id,password});render();const ready=el('div','collaborationAccountRow');ready.append(el('p','small','密码已重置'),btn(result.shareUrl?'复制登录信息':'复制账号和密码',()=>copy(loginCredentials(result.shareUrl,user.name,password))));content.insertBefore(ready,error);showToast('密码已重置，旧会话已失效')})))
             }),btn(user.enabled?'停用':'启用',()=>run(async()=>{result=await api('/api/collaboration',{action:'update',id:user.id,enabled:!user.enabled});render()})));row.append(actions);content.append(row)
         }
         const name=accountField('新用户名'),password=accountField('密码','text',randomAccountPassword());
         content.append(name.wrap,password.wrap,btn('随机生成密码',()=>password.input.value=randomAccountPassword()),btn('创建账号',()=>run(async()=>{
-            const credentials='PaperEditer\n'+cfg.publicUrl+'\n用户名：'+name.input.value.trim()+'\n密码：'+password.input.value;
-            result=await api('/api/collaboration',{action:'create',name:name.input.value,password:password.input.value});render();const ready=el('div','collaborationAccountRow');ready.append(el('p','small','账号已创建'),btn('复制登录信息',()=>copy(credentials)));content.insertBefore(ready,error);showToast('账号已创建')
+            const username=name.input.value.trim(),secret=password.input.value;
+            result=await api('/api/collaboration',{action:'create',name:username,password:secret});render();const ready=el('div','collaborationAccountRow');ready.append(el('p','small','账号已创建'),btn(result.shareUrl?'复制登录信息':'复制账号和密码',()=>copy(loginCredentials(result.shareUrl,username,secret))));content.insertBefore(ready,error);showToast('账号已创建')
         })),error)
     }
     await run(async()=>{result=await api('/api/collaboration');render()});if(!result)content.append(error)
@@ -3712,8 +3724,9 @@ async function serviceSettingsDialog(){
     const d=showDialog('设置');
     settingsTabs(d,'service');
     const generation=dialogPlacementVersion;
-    const message=el('p','small','正在读取服务设置...');
-    d.append(message);
+    const panel=el('div','collaborationSettings');d.append(panel);
+    const message=el('p','small','正在读取服务设置...');panel.append(message);
+    const valid=()=>d.isConnected&&dialog.open&&generation===dialogPlacementVersion;
     async function request(body,endpoint='/api/settings/service'){
         const options={headers:{'X-PaperEditer-Admin':localAdminToken}};
         if(body){options.method='POST';options.headers['Content-Type']='application/json';options.body=JSON.stringify(body)}
@@ -3724,18 +3737,21 @@ async function serviceSettingsDialog(){
     try{
         const data=await request();
         if(!d.isConnected||!dialog.open||generation!==dialogPlacementVersion)return;
-        message.textContent=(data.buildType==='release'?'发行版':'开发版')+' | '+ '当前端口: '+data.port+' | '+data.dataDir;
+        message.textContent=(data.buildType==='release'?'发行版':'开发版')+' · 本机地址 http://127.0.0.1:'+data.port+'/';
+        const local=el('section','networkSettingsSection');local.append(el('h3','','管理服务'));
         const mode=el('select'),port=el('input');
         mode.append(new Option('自动选择端口','auto'),new Option('固定端口','fixed'));
         mode.value=data.service.portMode;mode.setAttribute('aria-label','端口模式');
         port.type='number';port.min=1024;port.max=65535;port.value=data.service.preferredPort;port.setAttribute('aria-label','端口');
-        const msg=el('p','small','仅监听 localhost，修改后下次启动服务时生效。');
-        const save=btn('保存',async()=>{
+        const lan=el('input');lan.type='checkbox';lan.checked=data.service.lanEnabled;const lanLabel=el('label','accountEnable');lanLabel.append(lan,el('span','','允许内网访问（免登录）'));
+        const msg=el('p','small','当前内网访问：'+(data.lanActive?'已开启':'已关闭')+(data.service.lanEnabled!==data.lanActive?' · 等待重启':'')+'。修改后下次启动生效。');
+        const save=btn('保存本机与内网设置',async()=>{
+            if(lan.checked&&!data.lanActive&&!confirm('内网设备将拥有完整管理员访问权限，无需登录。仅在受信任的内网开启，且不得转发此端口到公网。继续？'))return;
             save.disabled=true;
-            try{await request({portMode:mode.value,preferredPort:Number(port.value)});msg.textContent='已保存，下次启动生效。'}
+            try{await request({portMode:mode.value,preferredPort:Number(port.value),lanEnabled:lan.checked});msg.textContent='已保存，下次启动生效。'}
             catch(e){msg.textContent=e.message}finally{save.disabled=false}
         });
-        const controls=el('div','edittools');controls.append(mode,port,save);
+        const controls=el('div','edittools');controls.append(mode,port);
         const exit=btn('退出程序',async()=>{
             if(!confirm('请确认其他窗口和设备已保存。退出后将停止后台服务，所有设备断开连接。'))return;
             exit.disabled=true;
@@ -3744,11 +3760,27 @@ async function serviceSettingsDialog(){
                 await request({},'/api/settings/stop');
                 syncEvents?.close();
                 msg.textContent='服务已停止。可关闭网页，再次点击 PaperEditer 启动。';
-                save.disabled=true;mode.disabled=true;port.disabled=true;
+                save.disabled=true;mode.disabled=true;port.disabled=true;lan.disabled=true;
             }catch(e){msg.textContent=e.message;exit.disabled=false}
         });
-        d.append(controls,msg,exit);
-    }catch(e){message.textContent='请从本机 PaperEditer 启动器打开浏览器后配置服务。'}
+        local.append(controls,lanLabel,el('p','small','管理服务免登录，仅用于受信任的本机与私有网络。'));
+        for(const address of data.lanUrls||[]){const row=el('div','edittools');row.append(el('span','small',address),btn('复制',()=>copy(address)));local.append(row)}
+        if(!data.canConfigure){save.disabled=mode.disabled=port.disabled=lan.disabled=exit.disabled=true;local.append(el('p','small','通过本机 PaperEditer 启动器打开网页，即可修改本机端口、内网开关或停止服务。'))}
+        local.append(save,msg,el('p','small','配置文件：'+data.configPath));panel.append(local);
+        const remote=await api('/api/collaboration');if(!valid())return;
+        const cfg=remote.config,section=el('section','networkSettingsSection');section.append(el('h3','','协作服务'));
+        const enable=el('input');enable.type='checkbox';enable.checked=cfg.enabled;const line=el('label','accountEnable');line.append(enable,el('span','','启用协作服务（登录及 MCP）'));
+        const publicPort=accountField('监听端口','number',String(cfg.port)),url=accountField('外部访问地址（选填）','url',cfg.publicUrl);url.input.placeholder='留空自动识别';
+        const target=el('p','small'),result=el('p','small',remote.running?'协作服务运行中':'协作服务未启动'),observed=el('p','small','自动识别地址：'+(remote.observedUrl||'尚未识别'));
+        const guest=el('select');guest.setAttribute('aria-label','匿名访问文档');guest.append(new Option('不允许匿名访问',''));for(const item of remote.documents||[])guest.append(new Option(item.name,item.id));guest.value=cfg.guestDocument||'';
+        const guestLabel=el('label','accountField');guestLabel.append(el('span','small','允许匿名查看并批注的文档'),guest);
+        function targetURL(){return 'http://127.0.0.1:'+publicPort.input.value}
+        function updateTarget(){target.textContent='反向代理目标：'+targetURL()}
+        publicPort.input.addEventListener('input',updateTarget);updateTarget();
+        const apply=btn('保存并应用',async()=>{if(guest.value&&guest.value!==cfg.guestDocument&&!confirm('所选文档的当前正文及批注将无需账号即可访问，允许访客新增批注。继续？'))return;apply.disabled=true;try{const r=await api('/api/collaboration',{action:'config',config:{enabled:enable.checked,port:Number(publicPort.input.value),publicUrl:url.input.value.trim(),guestDocument:guest.value}});result.textContent=r.running?'协作服务运行中，设置已应用':'协作服务已关闭，设置已保存';url.input.value=r.config.publicUrl;observed.textContent='自动识别地址：'+(r.observedUrl||'尚未识别');Object.assign(cfg,r.config);updateTarget();if(r.running&&!r.config.publicUrl&&!r.observedUrl)alert('配置好反向代理后，建议手动访问一次外部登录页以自动识别网址，或手动输入外部访问地址。')}catch(e){result.textContent=e.message}finally{apply.disabled=false}});
+        section.append(line,publicPort.wrap,url.wrap,observed,guestLabel,apply,result,target,btn('复制转发目标',()=>copy(targetURL())),el('p','small','配置文件：'+remote.configPath));panel.append(section);
+        const process=el('section','networkSettingsSection');process.append(el('h3','','程序'),el('p','small','数据目录：'+data.dataDir),exit);panel.append(process);
+    }catch(e){message.textContent=e.message||'无法读取服务设置。'}
 }
 function shortcutSettings(){
     const d=showDialog('设置');settingsTabs(d,'shortcuts');let values=clone(toolShortcuts);const revision=shortcutRevision;
@@ -4400,7 +4432,7 @@ const headerIdentityItems=['workspaceName','status'].map(id=>{
     control.before(marker);return {control,marker};
 });
 const headerStatusDetail=el('div');headerStatusDetail.id='headerStatusDetail';headerMorePanel.append(headerStatusDetail);
-const headerMoreItems=['openWorkspace','importButton','historyButton','dual','pageLock','refresh','collaborationButton','shortcutSettings','themeToggle','installApp'].map(id=>{
+const headerMoreItems=['openWorkspace','importButton','historyButton','dual','pageLock','refresh','shortcutSettings','themeToggle','installApp'].map(id=>{
     const control=$(id),marker=document.createComment(id);
     control.before(marker);return {control,marker};
 });
@@ -4479,5 +4511,7 @@ document.addEventListener('DOMContentLoaded',async()=>{
     // Fetch document capabilities and shortcut settings concurrently. Only
     // rendering formulas needs the bounded MathLive readiness wait.
     syncShortcuts();
-    load(false,renderReady);
+    if(publicEditor&&location.protocol==='https:')api('/api/access/observe',{url:location.origin+appBasePath}).catch(()=>{});
+    await load(false,renderReady);
+    if(guestEditor){$('openWorkspace').hidden=true;const login=btn('登录',guestLoginDialog);$('shortcutSettings').before(login);if(!sessionStorage.getItem('pe:guest-view:'+appBasePath)){sessionStorage.setItem('pe:guest-view:'+appBasePath,'1');guestLoginDialog()}}
 });

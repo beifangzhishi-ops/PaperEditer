@@ -5,8 +5,8 @@ import json, hashlib, mimetypes, uuid, os, threading, re, datetime, base64, trac
 from workspace import Package, OBJECT
 from document import Document, content, object_value, create_document, EXAMPLE_IMAGE, REF, validate_annotation_locations, path_status, path_key, registered_history_paths
 from merge import merge_content, strip_annotation_titles
-from local_runtime import user_dir, service_settings, validate_port_settings, bind_server, write_json, runtime_path, ensure_git, check_profile, FROZEN
-import secrets, hmac
+from local_runtime import user_dir, service_settings, validate_port_settings, bind_server, write_json, runtime_path, ensure_git, check_profile, FROZEN, local_or_lan_address, lan_addresses
+import secrets, hmac, socket
 from document import file_lock
 import export_jobs
 import bundles
@@ -91,7 +91,7 @@ def workspace_path(filename):
     return p.resolve()
 def workspace_info():
     if current_package() is None:return {'id':'directory','name':'示例工作区'}
-    return {'id':current_package().id if isinstance(current_package(),Document) else sha(str(current_package().filename))[:24],'name':current_package().filename.name,'path':current_package().id if collaboration.ACTOR.get() is not None else str(current_package().filename),'history':isinstance(current_package(),Document)}
+    return {'id':current_package().id if isinstance(current_package(),Document) else sha(str(current_package().filename))[:24],'name':current_package().filename.name,'path':current_package().id if collaboration.ACTOR.get() is not None else str(current_package().filename),'history':isinstance(current_package(),Document) and not (collaboration.ACTOR.get() or {}).get('guest')}
 def reconcile_file_records(settings):
     # Direct offline CLI relocation may update the history registry before
     # the server sees the new path. Favorites follow the internal record.
@@ -371,6 +371,13 @@ def save_legacy(payload):
         return 200,{'revision':state()['revision']}
 class Handler(BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
+    def parse_request(self):
+        if not super().parse_request():return False
+        if self.server.server_address[0]=='0.0.0.0':
+            host=self.headers.get('Host','').split(':',1)[0].lower()
+            if not local_or_lan_address(self.client_address[0]) or not (host=='localhost' or local_or_lan_address(host)):
+                self.respond(403,{'error':'Local and private IPv4 network access only'});return False
+        return True
     def log_message(self,fmt,*args):print(now(),fmt%args,flush=True)
     def respond(self,code,data,ct='application/json; charset=utf-8',etag=None):
         if not isinstance(data,bytes):data=json.dumps(data,ensure_ascii=False).encode('utf-8')
@@ -459,8 +466,7 @@ class Handler(BaseHTTPRequestHandler):
             if STOPPING and p.startswith('/api/'):
                 return self.respond(503,{'error':'Service is stopping'})
             if p=='/api/settings/service':
-                if not self.is_admin():return self.respond(403,{'error':'Open local launcher for service settings'})
-                with LOCK:return self.respond(200,{'service':service_settings(settings_load()),'port':RUNTIME['port'],'dataDir':str(user_dir()),'buildType':RUNTIME.get('buildType','source')})
+                with LOCK:return self.respond(200,service_status(self))
             if p=='/api/collaboration':
                 with LOCK:return self.respond(200,collaboration_status())
             if p=='/api/session':return self.respond(200,{'public':False,'user':collaboration.identity()})
@@ -486,6 +492,10 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK,workspace_tx():
                     if current_error():return self.respond(409,{'error':current_error()})
                     s=state();q=parse_qs(u.query)
+                    if (collaboration.ACTOR.get() or {}).get('guest'):
+                        s['trash']=[]
+                        active={n['id'] for n in s['blocks']}
+                        s['annotationAuthors']={i:a for i,a in s.get('annotationAuthors',{}).items() if i in active}
                     if q.get('since')==[s['revision']] and q.get('workspace')==[workspace_info()['id']]:
                         return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':workspace_info(),'reviewState':review_state()})
                     if isinstance(current_package(),Document):
@@ -548,7 +558,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.do_GET()
         self.send_response(405);self.send_header('Content-Length','0');self.end_headers()
     def session_script(self,public,actor):
-        data=json.dumps({'public':public,'user':actor,'basePath':urlparse(collaboration.config()['publicUrl']).path if public else ''},ensure_ascii=True).replace('<','\\u003c')
+        data=json.dumps({'public':public,'user':actor,'basePath':self.base_path() if public else ''},ensure_ascii=True).replace('<','\\u003c')
         return self.respond(200,('window.papereditSession='+data+';').encode('utf-8'),'text/javascript; charset=utf-8')
     def upload_image(self,data,staged=False):
         if len(data)>20*1024*1024:raise ValueError('Image too large')
@@ -712,10 +722,16 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:
                     values=validate_port_settings(payload);settings=settings_load()
                     previous=service_settings(settings)
+                    remote=collaboration.config()
+                    if values['portMode']=='fixed' and remote['enabled'] and values['preferredPort']==remote['port']:
+                        raise ValueError('Management and collaboration ports must differ')
+                    if values['portMode']=='fixed' and values['preferredPort']!=self.server.server_port:
+                        with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as probe:
+                            probe.bind(('0.0.0.0' if values.get('lanEnabled',previous['lanEnabled']) else '127.0.0.1',values['preferredPort']))
                     settings['service']={**previous,**values}
                     if previous['preferredPort']!=values['preferredPort'] or previous['portMode']!=values['portMode']:settings['service']['lastPort']=None
                     settings_save(settings)
-                    return self.respond(200,{'service':settings['service'],'port':RUNTIME['port'],'dataDir':str(user_dir()),'buildType':RUNTIME.get('buildType','source')})
+                    return self.respond(200,service_status(self))
             if self.path=='/api/shortcuts':
                 code,result=save_shortcuts(payload);return self.respond(code,result)
             if self.path=='/api/workspaces/open':
@@ -872,13 +888,18 @@ def public_document(ident):
 def public_catalog(actor):
     prefs=collaboration.Accounts().preferences(actor['id'])
     favorites=prefs.get('favorites',[])
-    catalog=registered_documents();order=[i for i in favorites if i in catalog]+[i for i in catalog if i not in favorites]
+    catalog=registered_documents()
+    if actor.get('guest'):catalog={i:p for i,p in catalog.items() if i==collaboration.config()['guestDocument']}
+    order=[i for i in favorites if i in catalog]+[i for i in catalog if i not in favorites]
     return {'files':[{'path':ident,'name':Path(path).name,'active':bool(current_package() and current_package().id==ident),
                       'favorite':ident in favorites,'availability':path_status(path)} for ident in order for path in [catalog[ident]]],
             'current':workspace_info(),'error':current_error()}
 
 
 def selected_public_document(actor):
+    if actor.get('guest'):
+        try:return public_document(collaboration.config()['guestDocument'])
+        except (OSError,ValueError,RuntimeError):return None
     accounts=collaboration.Accounts();prefs=accounts.preferences(actor['id'])
     registered=registered_documents()
     ident=prefs.get('workspace')
@@ -900,7 +921,18 @@ def validate_public_operations(operations):
 
 def collaboration_status():
     return {'config':collaboration.config(),'accounts':collaboration.Accounts().listing(),
-            'running':PUBLIC_HTTP is not None,'configPath':str(collaboration.config_path())}
+            'running':PUBLIC_HTTP is not None,'configPath':str(collaboration.config_path()),
+            'observedUrl':collaboration.observed_url(),'shareUrl':collaboration.share_url(),
+            'documents':[{'id':i,'name':Path(p).name} for i,p in registered_documents().items()]}
+
+
+def service_status(handler):
+    runtime=RUNTIME or {}
+    port=runtime.get('port',handler.server.server_port)
+    active=runtime.get('host',handler.server.server_address[0])=='0.0.0.0'
+    return {'service':service_settings(settings_load()),'port':port,'lanActive':active,
+            'lanUrls':[f'http://{ip}:{port}/' for ip in lan_addresses()] if active else [],
+            'canConfigure':handler.is_admin(),'configPath':str(CONFIG),'buildType':runtime.get('buildType','source'),'dataDir':str(user_dir())}
 
 
 def manage_collaboration(payload):
@@ -909,8 +941,13 @@ def manage_collaboration(payload):
     if action=='create':accounts.create(payload['name'],payload['password'])
     elif action=='update':accounts.update(payload['id'],**{k:payload[k] for k in ('name','password','enabled') if k in payload})
     elif action=='config':
-        value=collaboration.validate_config(payload['config'])
+        changes=payload['config']
+        if not isinstance(changes,dict) or not changes or set(changes)-set(collaboration.DEFAULTS):raise ValueError('Invalid collaboration settings')
+        value=collaboration.validate_config({**collaboration.config(),**changes})
+        local=service_settings(settings_load())
+        if value['enabled'] and local['portMode']=='fixed' and value['port']==local['preferredPort']:raise ValueError('Management and collaboration ports must differ')
         if any(x['name'].casefold()==value['adminName'].casefold() for x in accounts.listing()):raise ValueError('Administrator name is already in use')
+        if value['guestDocument'] and value['guestDocument'] not in registered_documents():raise ValueError('Choose a registered document for anonymous access')
         apply_public_settings(value,save=True)
     else:raise ValueError('Unknown account management action')
     notify_change()
@@ -930,16 +967,17 @@ class PublicHandler(Handler):
     STATIC={'/','/index.html','/workbench.js','/app.js','/visual.js','/style.css','/visual.css','/manifest.webmanifest','/app-icon-192.png','/app-icon-512.png'}
 
     def valid_origin(self):
-        cfg=collaboration.config()
         origin=self.headers.get('Origin')
         host=self.headers.get('Host','').lower()
-        expected=urlparse(cfg['publicUrl']).netloc.lower()
         local={f'127.0.0.1:{self.server.server_port}',f'localhost:{self.server.server_port}'}
-        if host not in local|{expected}:return False
-        return not origin or origin=='https://'+expected or (host in local and origin=='http://'+host)
+        if not re.fullmatch(r'[a-z0-9.-]+(?::[0-9]{1,5})?',host):return False
+        return not origin or origin=='https://'+host or (host in local and origin=='http://'+host)
 
     def base_path(self):
-        return urlparse(collaboration.config()['publicUrl']).path
+        return getattr(self,'_mount','')
+
+    def external_url(self):
+        return 'https://'+self.headers['Host'].lower()+self.base_path()
 
     def mounted_html(self,data):
         prefix=self.base_path().encode('ascii')
@@ -954,8 +992,13 @@ class PublicHandler(Handler):
         except (ValueError,TypeError):return None
 
     def web_account(self):
-        if not collaboration.config()['enabled']:return None
-        return collaboration.Accounts().session(self.session_token())
+        cfg=collaboration.config()
+        if not cfg['enabled']:return None
+        accounts=collaboration.Accounts();token=self.session_token()
+        actor=accounts.session(token)
+        if actor:return actor
+        if cfg['guestDocument'] and token and token.startswith('g_'):return accounts.guest(token)[0]
+        return None
 
     def set_session(self,token):
         self.session_cookie=f'{collaboration.SESSION_COOKIE}={token or ""}; Path={self.base_path()}/; HttpOnly; Secure; SameSite=Strict; Max-Age={collaboration.SESSION_SECONDS if token else 0}'
@@ -971,14 +1014,21 @@ class PublicHandler(Handler):
             self.respond(503,{'error':'Public service is stopped'});return False
         if not self.valid_origin():
             self.respond(403,{'error':'Invalid origin'});return False
-        prefix=self.base_path()
-        if prefix:
-            path=urlparse(self.path).path
-            if path==prefix and self.command=='GET':
-                self.send_response(308);self.send_header('Location',prefix+'/');self.send_header('Content-Length','0');self.end_headers();return False
-            if not path.startswith(prefix+'/'):
+        # Discover a path-preserving reverse proxy mount from the request,
+        # independently of the address used to share invitations.
+        path=urlparse(self.path).path
+        reserved={'api','assets','vendor','mcp','index.html','workbench.js','app.js','visual.js','style.css','visual.css','session.js','manifest.webmanifest','app-icon-192.png','app-icon-512.png','login.css','login.js'}
+        parts=path.split('/')[1:];boundary=next((i for i,p in enumerate(parts) if p in reserved),None)
+        if boundary is None:
+            prefix=path.rstrip('/')
+            if not re.fullmatch(r'(?:/[A-Za-z0-9_-]+)*',prefix) or self.command!='GET':
                 self.respond(404,{'error':'Not found'});return False
-            self.path=self.path[len(prefix):]
+            if prefix and not path.endswith('/'):
+                self.send_response(308);self.send_header('Location',prefix+'/');self.send_header('Content-Length','0');self.end_headers();return False
+        else:prefix='/'+'/'.join(parts[:boundary]) if boundary else ''
+        if not re.fullmatch(r'(?:/[A-Za-z0-9_-]+)*',prefix):self.respond(404,{'error':'Not found'});return False
+        self._mount=prefix
+        self.path=self.path[len(prefix):]
         return True
 
     @contextlib.contextmanager
@@ -995,16 +1045,24 @@ class PublicHandler(Handler):
             path=unquote(urlparse(self.path).path)
             if path=='/login.css':return self.respond(200,LOGIN_CSS,'text/css; charset=utf-8')
             if path in ('/app-icon-192.png','/app-icon-512.png'):return self.file(ROOT/path[1:],ROOT)
-            if path=='/login.js':return self.respond(200,LOGIN_JS.replace(b"fetch('/api/",b"fetch('"+self.base_path().encode('ascii')+b"/api/").replace(b"location.replace('/')",b"location.replace('"+self.base_path().encode('ascii')+b"/')"),'text/javascript; charset=utf-8')
+            if path=='/login.js':
+                observe=b"if(location.protocol==='https:')fetch('/api/access/observe',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:location.origin+location.pathname.replace(/\\/index\\.html$|\\/$/,'')})}).catch(()=>{});"
+                script=(observe+LOGIN_JS).replace(b"fetch('/api/",b"fetch('"+self.base_path().encode('ascii')+b"/api/").replace(b"location.replace('/')",b"location.replace('"+self.base_path().encode('ascii')+b"/')")
+                return self.respond(200,script,'text/javascript; charset=utf-8')
             if path=='/mcp':return self.respond(405,{'error':'Use MCP Streamable HTTP POST'})
             actor=self.web_account()
             if not actor:
-                if path in ('/','/index.html'):return self.respond(200,self.mounted_html(LOGIN_HTML),'text/html; charset=utf-8')
-                return self.respond(401,{'error':'请登录'})
+                if path in ('/','/index.html'):
+                    if collaboration.config()['guestDocument']:
+                        actor,token=collaboration.Accounts().guest(create=True);self.set_session(token)
+                    else:return self.respond(200,self.mounted_html(LOGIN_HTML),'text/html; charset=utf-8')
+                else:return self.respond(401,{'error':'请登录'})
+            guest=actor.get('guest',False)
             if path=='/session.js':return self.session_script(True,actor)
             if path=='/api/session':return self.respond(200,{'public':True,'user':actor})
             if path=='/api/account':
-                return self.respond(200,{'user':actor,'url':collaboration.config()['publicUrl']+'/mcp','key':collaboration.Accounts().key(actor['id'])})
+                if guest:return self.respond(403,{'error':'Login required'})
+                return self.respond(200,{'user':actor,'url':self.external_url()+'/mcp','key':collaboration.Accounts().key(actor['id'])})
             if path in ('/','/index.html'):return self.respond(200,self.mounted_html((ROOT/'index.html').read_bytes()),'text/html; charset=utf-8')
             if path=='/manifest.webmanifest':
                 manifest=json.loads((ROOT/'manifest.webmanifest').read_text(encoding='utf-8'))
@@ -1013,6 +1071,7 @@ class PublicHandler(Handler):
                 for icon in manifest['icons']:icon['src']=prefix+icon['src']
                 return self.respond(200,json.dumps(manifest,ensure_ascii=False).encode('utf-8'),'application/manifest+json')
             if path in self.STATIC or path.startswith('/vendor/'):return Handler.do_GET(self)
+            if guest and path in ('/api/history','/api/history/item'):return self.respond(403,{'error':'Login required for history'})
             if path not in self.GET_ROUTES and path!='/api/workspaces' and not re.fullmatch(r'/assets/[\w.-]+',path):
                 return self.respond(404,{'error':'Not found'})
             with self.scope(actor):
@@ -1029,6 +1088,11 @@ class PublicHandler(Handler):
             if not self.ready():return
             path=self.path
             accounts=collaboration.Accounts()
+            if path=='/api/access/observe':
+                payload=self.json_body(4096);url=payload.get('url')
+                if self.headers.get('Origin')=='https://'+self.headers['Host'].lower() and self.headers.get('Sec-Fetch-Site')=='same-origin' and url==self.external_url() and self.headers['Host'].split(':')[0].lower() not in ('localhost','127.0.0.1'):
+                    collaboration.observe_url(url)
+                return self.respond(200,{'ok':True})
             if path=='/api/auth/login':
                 payload=self.json_body(8192)
                 token=accounts.login(payload.get('name'),payload.get('password'))
@@ -1041,6 +1105,8 @@ class PublicHandler(Handler):
                 with collaboration.as_actor(actor):return self.mcp(self.json_body())
             actor=self.web_account()
             if not actor:return self.respond(401,{'error':'请登录'})
+            if actor.get('guest') and path not in ('/api/save','/api/merge','/api/reading','/api/shortcuts','/api/auth/logout'):
+                return self.respond(403,{'error':'Login required'})
             if path=='/api/auth/logout':
                 accounts.logout(self.session_token());self.set_session(None);return self.respond(200,{'ok':True})
             if path=='/api/account/rotate':
@@ -1136,7 +1202,7 @@ def run_service():
         http=bind_server(lambda address:WorkbenchServer(address,Handler),settings,os.environ.get('PAPEREDITER_PORT'))
         try:
             port=http.server_address[1]
-            RUNTIME={'pid':os.getpid(),'port':port,'host':'127.0.0.1','instance':secrets.token_hex(16),'token':secrets.token_hex(32),'buildType':'release' if FROZEN else 'source'}
+            RUNTIME={'pid':os.getpid(),'port':port,'host':http.server_address[0],'instance':secrets.token_hex(16),'token':secrets.token_hex(32),'buildType':'release' if FROZEN else 'source'}
             settings['service']={**service_settings(settings),'lastPort':port}
             settings_save(settings)
             settings=settings_load()
