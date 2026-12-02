@@ -26,7 +26,7 @@ class CLITests(unittest.TestCase):
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
         self.root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".test-cli-", dir=Path(__file__).resolve().parent)))
-        stack.enter_context(patch.dict(os.environ, {"PAPEREDITER_HISTORY_DIR": str(self.root / "history")}))
+        stack.enter_context(patch.dict(os.environ, {"PAPEREDITER_HISTORY_DIR": str(self.root / "history"), "PAPEREDITER_USER_DIR": str(self.root / "profile")}))
         self.cwd = self.root / "caller dir"
         self.cwd.mkdir()
         for name, value in (("DATA", self.root / "data"), ("CONFIG", self.root / "config.json"), ("DEFAULT_WORKSPACE_DIR", self.root / "workspaces"), ("PACKAGE", None), ("WORKSPACE_ERROR", None)):
@@ -266,6 +266,63 @@ class CLITests(unittest.TestCase):
         self.run_cli("open",str(self.root / "missing.json"),success=False,explicit=False)
         self.assertEqual(Path(self.run_cli("status",explicit=False)["workspace"]["path"]),self.file)
         self.assertEqual(self.file.read_bytes(),before)
+
+    def test_snapshot_reads_without_profile_or_history(self):
+        original = self.run_cli('status')
+        self.batch(original['revision'], [{'op':'create','space':'blocks','id':'snapshot-note','body':'Synthetic annotation'}])
+        expected = self.run_cli('list','--space','blocks')
+        isolated = self.root / 'snapshot-only'
+        isolated.mkdir()
+        target = isolated / 'snapshot.json'
+        target.write_bytes(self.file.read_bytes())
+        before = target.read_bytes(), target.stat().st_mode, target.stat().st_mtime_ns
+        # A regular file in place of a profile makes profile discovery and
+        # initialization unusable. Current reads need only the specified JSON.
+        bad_profile = self.root / 'not-a-directory'
+        bad_profile.write_text('fixture', encoding='utf-8')
+        no_history = self.root / 'missing-history'
+        env = dict(self.env, PAPEREDITER_USER_DIR=str(bad_profile), PAPEREDITER_HISTORY_DIR=str(no_history))
+        env.pop('PAPEREDITER_URL', None)
+        def run(*args, success=True):
+            p = subprocess.run(['paperedit','--workspace',str(target),*args], cwd=self.cwd, env=env, capture_output=True, timeout=30)
+            if not success:
+                self.assertNotEqual(p.returncode, 0)
+                return
+            self.assertEqual(p.returncode, 0, p.stderr.decode('utf-8','replace'))
+            return json.loads(p.stdout)
+        self.assertEqual(run('list','--space','blocks'), expected)
+        self.assertEqual(run('read','snapshot-note')['value']['node']['body'], 'Synthetic annotation')
+        self.assertTrue(run('search','Synthetic','--space','blocks')['items'])
+        para = next(x['id'] for x in expected['items'] if x['kind']=='paragraph' and x['owner']=='snapshot-note')
+        self.assertEqual(run('read',para)['value']['raw'], 'Synthetic annotation')
+        run('history',success=False)
+        self.assertEqual((target.read_bytes(), target.stat().st_mode, target.stat().st_mtime_ns), before)
+        self.assertEqual(list(isolated.iterdir()), [target])
+        self.assertFalse(no_history.exists())
+        self.assertEqual(bad_profile.read_text(encoding='utf-8'), 'fixture')
+
+    def test_snapshot_history_does_not_initialize_or_write(self):
+        before = self.run_cli('status')
+        first = before['head']['id']
+        self.batch(before['revision'], [{'op':'create','space':'blocks','id':'history-note','body':'Synthetic history'}])
+        expected = self.run_cli('status')
+        root = self.root / 'history'
+        def tree():
+            return {str(p.relative_to(root)):(p.read_bytes(),p.stat().st_mtime_ns) for p in root.rglob('*') if p.is_file()}
+        history_before = tree()
+        raw_before = self.file.read_bytes()
+        env = dict(self.env)
+        env.pop('PAPEREDITER_URL', None)
+        def run(*args):
+            p = subprocess.run(['paperedit','--workspace',str(self.file),*args], cwd=self.cwd, env=env, capture_output=True, timeout=30)
+            self.assertEqual(p.returncode, 0, p.stderr.decode('utf-8','replace'))
+            return json.loads(p.stdout)
+        self.assertEqual(run('status'), {**expected,'mode':'snapshot'})
+        self.assertEqual(run('history','history-note'), self.run_cli('history','history-note'))
+        self.assertEqual(run('read','history-note','--version',expected['head']['id']), self.run_cli('read','history-note','--version',expected['head']['id']))
+        self.assertIn('Synthetic history',run('diff',first,'--object','history-note')['diff'])
+        self.assertEqual(tree(), history_before)
+        self.assertEqual(self.file.read_bytes(), raw_before)
 
     def test_encoding_loss_rejected_atomically(self):
         initial = self.run_cli("status")

@@ -1,6 +1,7 @@
 import json
 import os
 import socket
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -13,6 +14,47 @@ import server
 
 
 class RuntimeTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'nt', 'Windows ACL')
+    def test_private_profile_acl(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            old = root / 'existing'
+            old.mkdir()
+            new = root / 'new'
+            powershell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+            env = dict(os.environ, ACL_TEST_OLD=str(old), ACL_TEST_NEW=str(new))
+            def run(script):
+                result = subprocess.run([str(powershell), '-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference='Stop'; " + script], env=env, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', 'replace'))
+            run(r'''
+$acl = [Security.AccessControl.DirectorySecurity]::new()
+$acl.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)', [Security.AccessControl.AccessControlSections]::Access)
+[IO.Directory]::SetAccessControl($env:ACL_TEST_OLD,$acl)
+''')
+            (old / 'settings.json').write_bytes(b'{"synthetic":true}')
+            rt.prepare_profile(old)
+            rt.prepare_profile(new)
+            (new / 'settings.json').write_bytes(b'{"synthetic":true}')
+            rt.prepare_profile(old)
+            rt.prepare_profile(new)
+            run(r'''
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$expected = @($sid,'S-1-5-18','S-1-5-32-544') | Sort-Object
+foreach ($directory in @($env:ACL_TEST_OLD,$env:ACL_TEST_NEW)) {
+    foreach ($path in @($directory,(Join-Path $directory 'settings.json'))) {
+        $acl = Get-Acl -LiteralPath $path
+        $rules = @($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
+        $actual = @($rules | ForEach-Object {$_.IdentityReference.Value} | Sort-Object)
+        if (Compare-Object $expected $actual) { throw 'Unexpected ACL principal' }
+        if (@($rules | Where-Object {$_.AccessControlType -ne 'Allow' -or $_.FileSystemRights -ne 'FullControl'}).Count) { throw 'Unexpected access rule' }
+        if ($path -eq $directory -and -not $acl.AreAccessRulesProtected) { throw 'Profile must be private' }
+        if ($path -ne $directory -and @($rules | Where-Object {-not $_.IsInherited}).Count) { throw 'Child must inherit profile permissions' }
+    }
+}
+''')
+            self.assertEqual((old / 'settings.json').read_bytes(), b'{"synthetic":true}')
+            self.assertEqual((new / 'settings.json').read_bytes(), b'{"synthetic":true}')
+
     def test_ports(self):
         with socket.socket() as occupied:
             occupied.bind(("127.0.0.1", 0))

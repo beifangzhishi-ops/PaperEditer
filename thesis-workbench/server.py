@@ -5,7 +5,7 @@ import json, hashlib, mimetypes, uuid, os, threading, re, datetime, base64, trac
 from workspace import Package, OBJECT
 from document import Document, content, object_value, create_document, EXAMPLE_IMAGE, REF, validate_annotation_locations, path_status, path_key, registered_history_paths
 from merge import merge_content, strip_annotation_titles
-from local_runtime import user_dir, service_settings, validate_port_settings, bind_server, write_json, runtime_path, ensure_git, check_profile, FROZEN
+from local_runtime import user_dir, service_settings, validate_port_settings, bind_server, write_json, runtime_path, ensure_git, check_profile, prepare_profile, FROZEN
 import secrets, hmac, socket
 from document import file_lock
 import export_jobs
@@ -1184,9 +1184,8 @@ def run_service():
     global PACKAGE,WORKSPACE_ERROR,RUNTIME,STOPPING,PUBLIC_HTTP
     STOPPING=False
     check_profile()
+    directory=prepare_profile(user_dir())
     ensure_git()
-    directory=user_dir()
-    directory.mkdir(parents=True,exist_ok=True,mode=0o700)
     with file_lock(directory/'service.lock',timeout=.1):
         settings=settings_load()
         http=bind_server(lambda address:WorkbenchServer(address,Handler),settings,os.environ.get('PAPEREDITER_PORT'))

@@ -126,7 +126,11 @@ Diff／增量中的原生正文输入与批注草稿输入按显示帧合并局�
 
 ### CLI
 
-首次安装在本目录执行 `python install_cli.py`。Windows 默认在当前 Python 的 Scripts 目录安装原生 `paperedit.exe`（需要 pip 自带的 distlib 或独立 distlib），Linux/macOS 默认为 `~/.local/bin`；如未在 PATH 中，按提示添加即可。安装后在任意目录执行 `paperedit`（无参显示帮助），命令自动使用原代码仓库的最新版本；相对批量文件路径仍相对于调用者当前目录。Python 可直接用 `subprocess.run(["paperedit", "status"], capture_output=True, check=True)`，无需 shell。默认操作当前文档；指定绝对路径 `--workspace` 通过本机服务操作独立文档，不切换网页，也不依赖当前打开的文件。服务关闭可用 `--offline`。仅本机连接被拒绝时允许自动回退到本地核心；远程 API 失败、超时、服务器内部错误不会静默回退。所有日常命令输出 JSON，Windows 管道输出使用兼容旧 PowerShell 的 ASCII 转义（JSON 解码后仍为原始 Unicode）。`edit --file -` 支持 UTF-8 JSON 字节输入；文件输入支持 UTF-8 和 UTF-8 BOM。
+Windows 用户配置目录仅授权当前 Windows 用户 SID、SYSTEM 和 Administrators；PaperEditer 启动时将既有私有目录的 OWNER RIGHTS 授权迁移到当前用户 SID，子文件继承相同权限。这与 Windows Restricted Token 的只读访问兼容，不改变调用者的沙箱写入限制。
+
+首次安装在本目录执行 `python install_cli.py`。Windows 默认在当前 Python 的 Scripts 目录安装原生 `paperedit.exe`（需要 pip 自带的 distlib 或独立 distlib），Linux/macOS 默认为 `~/.local/bin`；如未在 PATH 中，按提示添加即可。安装后在任意目录执行 `paperedit`（无参显示帮助），命令自动使用原代码仓库的最新版本；相对批量文件路径仍相对于调用者当前目录。Python 可直接用 `subprocess.run(["paperedit", "status"], capture_output=True, check=True)`，无需 shell。默认操作当前文档；指定绝对路径 `--workspace` 可操作独立文档，不切换网页，也不依赖当前打开的文件。服务关闭可用 `--offline`。仅本机连接被拒绝时允许自动回退到本地核心；远程 API 失败、超时、服务器内部错误不会静默回退。所有日常命令输出 JSON，Windows 管道输出使用兼容旧 PowerShell 的 ASCII 转义（JSON 解码后仍为原始 Unicode）。`edit --file -` 支持 UTF-8 JSON 字节输入；文件输入支持 UTF-8 和 UTF-8 BOM。
+
+只读命令 `list`、`search`、`read`、`status`、`history`、`diff` 与写入、管理命令分别初始化。未指定 `--url` 时，显式 `--workspace` 的只读命令直接读取已保存的 v3 JSON；当前正文和批注查询只需文档文件读取权限，不读取用户配置、不创建锁、不写入文档或历史。`status`、`history`、`diff` 和 `read --version` 另外读取既有历史库；`status` 的 `mode` 为 `snapshot`。未指定文档路径时，从现有本机服务或用户配置确定当前文档。指定 `--url` 使用相应 API；`export-status` 查询运行中的服务。写入、导出和管理操作仍通过原有服务及事务核心。
 
 ~~~sh
 paperedit new [ABSOLUTE_PATH]
@@ -135,6 +139,7 @@ paperedit register ABSOLUTE_PATH
 paperedit forget ABSOLUTE_PATH
 paperedit status
 paperedit list --space thesis
+paperedit --workspace ABSOLUTE_PATH list --space blocks
 paperedit search "关键词"
 paperedit read OBJECT_ID
 paperedit edit --file changes.json -m "修改说明"

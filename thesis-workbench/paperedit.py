@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import secrets
+import stat
 import sys
 import time
 import uuid
@@ -14,8 +15,12 @@ import urllib.request
 from pathlib import Path
 
 import server
-from local_runtime import discover, launch, stop, check_profile
-from document import Document, objects, object_value, revision, recover_document
+from local_runtime import discover, launch, stop, check_profile, prepare_profile, user_dir
+from document import Document, SnapshotDocument, objects, object_value, revision, recover_document
+
+
+READ_COMMANDS = frozenset(('status', 'list', 'search', 'read', 'history', 'diff', 'export-status'))
+SNAPSHOT_COMMANDS = READ_COMMANDS - {'export-status'}
 
 
 class APIError(RuntimeError):
@@ -25,7 +30,7 @@ class APIError(RuntimeError):
 
 
 class Client:
-    def __init__(self, filename, url, offline=False):
+    def __init__(self, filename, url, offline=False, read_only=False):
         self.url = url.rstrip("/")
         self.info = None
         self.doc = None
@@ -52,10 +57,19 @@ class Client:
                 if not local_url or not isinstance(exc.reason, ConnectionRefusedError):
                     raise
         if self.info is None:
-            filename = filename or server.settings_load().get("workspace")
+            if filename is None:
+                try:
+                    filename = server.settings_load().get("workspace")
+                except PermissionError as exc:
+                    if read_only:
+                        raise PermissionError('Cannot discover the current document; specify --workspace with its absolute JSON path') from exc
+                    raise
             if not filename:
                 raise ValueError("Specify --workspace with an absolute JSON path")
-            self.doc = Document(server.workspace_path(str(filename)), server.validate_document_state)
+            if not read_only and not user_dir().exists():
+                prepare_profile(user_dir())
+            cls = SnapshotDocument if read_only else Document
+            self.doc = cls(server.workspace_path(str(filename)), server.validate_document_state)
             self.info = dict(id=self.doc.id, path=str(self.doc.filename), name=self.doc.filename.name, history=True)
 
     def request(self, endpoint, payload=None):
@@ -94,7 +108,9 @@ class Client:
     def history(self, offset=0, limit=100, object_id=None):
         if self.scoped:return self.scoped_request("history", offset=offset, limit=limit, object=object_id)
         if self.doc:
-            return self.doc.history_list(offset, limit, object_id)
+            result = self.doc.history_list(offset, limit, object_id)
+            self.info['id'] = self.doc.id
+            return result
         return self.query("/api/history", offset=offset, limit=limit, object=object_id)
 
     def item(self, oid):
@@ -363,8 +379,14 @@ def main():
     if args.command == "stop":
         emit({"stopped": stop()})
         return
+    read_only = args.command in READ_COMMANDS
+    # Explicit local read commands use the saved document directly, without
+    # opening the user profile or discovering a service. History is lazy.
+    if args.url is None and args.workspace and args.command in SNAPSHOT_COMMANDS:
+        args.offline = True
     if args.url is None:
-        check_profile()
+        if not read_only:
+            check_profile()
         record = None if args.offline else discover()
         if record:
             args.url = record["url"]
@@ -376,6 +398,8 @@ def main():
         if args.offline:
             if args.command != "new":
                 raise ValueError("Opening a web workspace requires the service")
+            if not user_dir().exists():
+                prepare_profile(user_dir())
             doc = server.create_workspace(args.path, args.blank)
             emit(dict(id=doc.id, path=str(doc.filename), name=doc.filename.name, history=True))
             return
@@ -395,10 +419,12 @@ def main():
     if cmd=="import" and args.mode=="new" and args.offline:
         import bundles
         if not args.target or not args.apply:raise ValueError("Independent import requires --target and --apply")
+        if not user_dir().exists():
+            prepare_profile(user_dir())
         doc=bundles.open_bundle(args.file,server.workspace_path(args.target),server.validate_document_state)
         emit({"path":str(doc.filename),"revision":doc.state()["revision"]})
         return
-    c = Client(args.workspace, args.url, args.offline)
+    c = Client(args.workspace, args.url, args.offline, read_only=read_only)
     if cmd == "import":
         import bundles
         choices=json.loads(Path(args.choices).read_bytes()) if args.choices else {}
@@ -441,7 +467,8 @@ def main():
     elif cmd == "status":
         state = c.state()
         history = c.history(limit=1)
-        emit(dict(workspace=c.info, revision=state["revision"], head=history["items"][0] if history["items"] else None, mode="local-core" if c.doc else "api", protected=True))
+        snapshot = isinstance(c.doc, SnapshotDocument)
+        emit(dict(workspace=c.info, revision=state["revision"], head=history["items"][0] if history["items"] else None, mode="snapshot" if snapshot else "local-core" if c.doc else "api", protected=not bool(c.doc.filename.stat().st_mode & stat.S_IWUSR) if snapshot else True))
     elif cmd in ("list", "search"):
         state = c.state()
         rows = []

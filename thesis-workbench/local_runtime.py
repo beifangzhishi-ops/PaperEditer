@@ -33,6 +33,57 @@ def user_dir():
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "PaperEditer"
 
 
+def prepare_profile(directory):
+    """Initialize the private profile and normalize Windows owner grants."""
+    directory = Path(directory).absolute()
+    try:
+        directory.mkdir(parents=True, mode=0o700)
+        created = True
+    except FileExistsError:
+        if not directory.is_dir():
+            raise
+        created = False
+    if os.name != 'nt':
+        return directory
+    # Python 3.13's Windows mode 0700 uses OWNER RIGHTS. The explicit
+    # user SID grants the same owner access with restricted Windows tokens.
+    script = r'''
+$ErrorActionPreference = 'Stop'
+$path = $env:PAPEREDITER_ACL_TARGET
+$item = Get-Item -LiteralPath $path -Force
+if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Profile must not be a reparse point' }
+$acl = Get-Acl -LiteralPath $path
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$owner = $acl.GetOwner([Security.Principal.SecurityIdentifier])
+$rules = @($acl.GetAccessRules($true,$false,[Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -eq 'S-1-3-4' })
+function Save-Access($sddl) {
+    $access = [Security.AccessControl.DirectorySecurity]::new()
+    $access.SetSecurityDescriptorSddlForm($sddl, [Security.AccessControl.AccessControlSections]::Access)
+    [IO.Directory]::SetAccessControl($path, $access)
+}
+if ($env:PAPEREDITER_ACL_NEW -eq '1') {
+    if ($owner -ne $sid) { throw 'New profile is not owned by the current user' }
+    Save-Access ('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;'+$sid.Value+')')
+} elseif ($rules.Count -gt 0) {
+    if ($owner -ne $sid -or -not $acl.AreAccessRulesProtected) { throw 'Cannot normalize a profile owned by another user or using inherited permissions' }
+    foreach ($rule in $rules) {
+        if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { throw 'Unexpected OWNER RIGHTS deny rule' }
+        $replacement = [Security.AccessControl.FileSystemAccessRule]::new($sid,$rule.FileSystemRights,$rule.InheritanceFlags,$rule.PropagationFlags,$rule.AccessControlType)
+        $acl.AddAccessRule($replacement)
+        $acl.RemoveAccessRuleSpecific($rule)
+    }
+    Save-Access ($acl.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access))
+}
+'''
+    env = dict(os.environ, PAPEREDITER_ACL_TARGET=str(directory), PAPEREDITER_ACL_NEW='1' if created else '0')
+    powershell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    result = subprocess.run([str(powershell), '-NoProfile', '-NonInteractive', '-Command', script], env=env,
+                            capture_output=True, creationflags=NO_WINDOW, timeout=120)
+    if result.returncode:
+        raise RuntimeError('Cannot initialize private PaperEditer profile ACL: ' + result.stderr.decode('utf-8', 'replace').strip())
+    return directory
+
+
 def read_json(path):
     return json.loads(path.read_bytes()) if path.is_file() else {}
 
@@ -108,10 +159,15 @@ def discover():
 
 def git_executable():
     configured = os.environ.get("PAPEREDITER_GIT")
+    if configured:
+        return _find_git((configured,))
+    try:
+        return _find_git((shutil.which("git"),))
+    except RuntimeError:
+        pass
     managed = user_dir() / "runtime/git"
     portable = str(managed / "cmd/git.exe") if (managed / ".paperediter-ready").is_file() else None
-    candidates = [configured] if configured else [shutil.which("git"), portable]
-    return _find_git(tuple(candidates))
+    return _find_git((portable,))
 
 
 @lru_cache(maxsize=8)
@@ -200,7 +256,7 @@ def migrate_legacy(source, destination):
     source, destination = Path(source).resolve(), Path(destination).resolve()
     if destination.exists():
         raise FileExistsError("User data already exists; refusing to merge")
-    destination.mkdir(parents=True, mode=0o700)
+    prepare_profile(destination)
     marker = destination / ".migration-in-progress"
     marker.touch()
     if (source / "history").exists():
@@ -276,7 +332,7 @@ def run_logged_service():
         if not handle:
             raise ctypes.WinError(ctypes.get_last_error())
     check_profile()
-    logs = user_dir() / "logs"
+    logs = prepare_profile(user_dir()) / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     with (logs / "server.log").open("a", encoding="utf-8", buffering=1) as log, (logs / "server.err.log").open("a", encoding="utf-8", buffering=1) as err:
         sys.stdout, sys.stderr = log, err
@@ -292,8 +348,7 @@ def run_logged_service():
 def launch(background=False):
     from document import file_lock
     check_profile()
-    directory = user_dir()
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory = prepare_profile(user_dir())
     with file_lock(directory / "launch.lock", timeout=120):
         record = discover()
         if not record:

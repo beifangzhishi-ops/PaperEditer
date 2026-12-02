@@ -15,7 +15,7 @@ import time
 import uuid
 from pathlib import Path
 
-from local_runtime import user_dir, ensure_git
+from local_runtime import user_dir, ensure_git, git_executable
 from workspace import Package, json_bytes, replace_bytes, OBJECT
 from merge import merge_content, block_label, strip_annotation_titles
 from paragraphs import paragraph_index_valid, rebuild, paragraph_value
@@ -440,8 +440,9 @@ class History:
     """Private bare Git repository. Only the canonical document is committed."""
     ref = "refs/heads/main"
 
-    def __init__(self, path):
+    def __init__(self, path, *, read_only=False):
         self.path = path
+        self.read_only = read_only
         self._log_head = None
         self._log_rows = []
         self._object_histories = {}
@@ -454,7 +455,11 @@ class History:
                         GIT_AUTHOR_NAME="PaperEditer", GIT_AUTHOR_EMAIL="paperediter@localhost",
                         GIT_COMMITTER_NAME="PaperEditer", GIT_COMMITTER_EMAIL="paperediter@localhost",
                         GIT_TERMINAL_PROMPT="0")
-        if not path.exists():
+        if read_only:
+            self.env['GIT_OPTIONAL_LOCKS'] = '0'
+            if not path.is_dir():
+                raise FileNotFoundError('Document history repository is missing')
+        elif not path.exists():
             self.run("init", "--bare", "--initial-branch=main", str(path), bare=False)
         if self.run("rev-parse", "--is-bare-repository").strip() != b"true":
             raise ValueError("History is not a bare Git repository")
@@ -462,7 +467,9 @@ class History:
             raise ValueError("PaperEditer history must not have remote repositories")
 
     def run(self, *args, data=None, bare=True, allowed=(0,), env=None):
-        cmd = [ensure_git(), "-c", "core.hooksPath=" + os.devnull, "-c", "gc.auto=0",
+        if self.read_only and args[0] not in ('rev-parse', 'remote', 'rev-list', 'show', 'cat-file', 'for-each-ref', 'log'):
+            raise ValueError('Read-only history operation')
+        cmd = [git_executable() if self.read_only else ensure_git(), "-c", "core.hooksPath=" + os.devnull, "-c", "gc.auto=0",
                "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"]
         if bare:
             cmd += ["--git-dir=" + str(self.path)]
@@ -1091,6 +1098,48 @@ def cleanup_legacy(filename, history):
                 time.sleep(min(.25 * (attempt + 1), 2))
 
 
+class SnapshotDocument:
+    """Read saved v3 bytes and existing history without locks or initialization."""
+    def __init__(self, filename, validator):
+        self.filename = Path(filename).resolve()
+        self.validator = validator
+        self._history = None
+        self.id = None
+
+    def state(self):
+        doc = check_document(json.loads(self.filename.read_bytes()), self.validator)
+        if not paragraph_index_valid(doc):
+            raise ValueError('Invalid paragraph index; open the document in PaperEditer to repair it')
+        return document_state(doc)
+
+    def existing_history(self):
+        if self._history is None:
+            root = history_root()
+            index = json.loads((root / 'index.json').read_bytes())
+            matches = [rid for rid, row in index.items() if path_key(row['path']) == path_key(self.filename)]
+            if len(matches) != 1 or not TAG.fullmatch(matches[0]):
+                raise ValueError('No registered history for this document; open it in PaperEditer first')
+            self.id = matches[0]
+            self._history = History(root / (self.id + '.git'), read_only=True)
+        return self._history
+
+    def history_list(self, offset=0, limit=100, object_id=None):
+        doc = self.state()
+        node_scope = bool(object_id and any(n['id'] == object_id for space in SPACES for n in doc[space]))
+        return self.existing_history().list(offset, limit, object_id, node_scope)
+
+    def history_item(self, oid):
+        return strip_annotation_titles(self.existing_history().item(oid))
+
+
+def document_state(doc):
+    result = content(doc)
+    result['revision'] = revision(doc)
+    result['paragraphs'] = copy.deepcopy(doc['paragraphs'])
+    result['annotationAuthors'] = copy.deepcopy(doc.get('annotationAuthors', {}))
+    return result
+
+
 class Document:
     def __init__(self, filename, validator, attach_from=None, new_copy=False):
         self.filename = Path(filename).resolve()
@@ -1300,13 +1349,7 @@ class Document:
 
     def state(self):
         with self.transaction() as doc:
-            result = content(doc)
-            # Include resource changes in the revision, without returning paths
-            # to browser clients or conflating asset bytes with text history.
-            result["revision"] = revision(doc)
-            result["paragraphs"] = copy.deepcopy(doc["paragraphs"])
-            result['annotationAuthors'] = copy.deepcopy(doc.get('annotationAuthors', {}))
-            return result
+            return document_state(doc)
 
     def save(self, payload, message="Automatic save", source="editor"):
         with self.transaction(True) as doc:

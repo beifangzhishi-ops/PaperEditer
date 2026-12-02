@@ -2,13 +2,14 @@
 
 正式文档为单个 UTF-8 JSON（格式 v3）。正文、目录、批注、回收站和稳定对象 ID 在文件内；图片、TeX、PPT 等外部资源使用服务端绝对路径（支持 UNC）。正文 Markdown 不是独立工作文件。旧 v2 格式在打开时迁移，保留原索引备份及原数据目录；不要编辑旧副本。
 
-文档默认只读。Agent 可以读取文档，但修改必须通过 PaperEditer CLI 或 API，禁止直接解除只读后覆盖。CLI 与网页共享校验、并发合并和历史记录。默认目标是服务当前工作区；`--workspace ABSOLUTE_PATH` 可通过本机服务操作其他文档而不切换网页。Agent 应显式指定目标路径；交付时使用 `paperedit new ABSOLUTE_PATH --background --blank` 新建空白文档，或 `paperedit register ABSOLUTE_PATH` 登记已有文档。命令可在任意目录运行；若未安装，先在编辑器目录执行 `python install_cli.py`：
+文档默认只读。Agent 可以读取文档，但修改必须通过 PaperEditer CLI 或 API，禁止直接解除只读后覆盖。CLI 与网页共享校验、并发合并和历史记录。默认目标是服务当前工作区；`--workspace ABSOLUTE_PATH` 可操作其他文档而不切换网页。Agent 应显式指定目标路径；未指定 `--url` 时，显式路径的 `list`、`search`、`read`、`status`、`history`、`diff` 直接查询已保存的文档快照及所需历史，当前正文和批注查询不依赖用户配置。只读快照不得触发初始化、迁移、锁文件、历史写入或 Git 安装。交付时使用 `paperedit new ABSOLUTE_PATH --background --blank` 新建空白文档，或 `paperedit register ABSOLUTE_PATH` 登记已有文档。命令可在任意目录运行；若未安装，先在编辑器目录执行 `python install_cli.py`：
 
 ~~~sh
 paperedit status
-paperedit list --space thesis
-paperedit search "关键词"
-paperedit read OBJECT_ID
+paperedit --workspace ABSOLUTE_PATH list --space thesis
+paperedit --workspace ABSOLUTE_PATH list --space blocks
+paperedit --workspace ABSOLUTE_PATH search "关键词"
+paperedit --workspace ABSOLUTE_PATH read OBJECT_ID
 paperedit edit --file changes.json -m "修改说明"
 paperedit history OBJECT_ID
 paperedit diff COMMIT --object OBJECT_ID
