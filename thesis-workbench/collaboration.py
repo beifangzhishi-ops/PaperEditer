@@ -4,6 +4,7 @@ import contextvars
 import hashlib
 import hmac
 import json
+import os
 import re
 import secrets
 import sqlite3
@@ -12,6 +13,9 @@ import time
 import unicodedata
 import uuid
 from urllib.parse import urlsplit
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from local_runtime import user_dir, write_json
 
@@ -163,6 +167,32 @@ class Accounts:
         self.root = root or user_dir()
         self.path = self.root / 'accounts.sqlite3'
 
+    def credential_key(self, create=False):
+        path=self.root/'credentials.key'
+        try:key=path.read_bytes()
+        except FileNotFoundError:
+            if not create:return None
+            try:
+                with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'wb') as stream:
+                    key=AESGCM.generate_key(bit_length=256)
+                    stream.write(key);stream.flush();os.fsync(stream.fileno())
+            except FileExistsError:key=path.read_bytes()
+        if len(key)!=32:raise ValueError('Invalid local credential key')
+        return key
+
+    def remember_password(self, db, ident, password):
+        nonce=secrets.token_bytes(12)
+        encrypted=nonce+AESGCM(self.credential_key(create=True)).encrypt(nonce,password.encode('utf-8'),ident.encode('ascii'))
+        db.execute('INSERT INTO credentials(account,ciphertext) VALUES(?,?) ON CONFLICT(account) DO UPDATE SET ciphertext=excluded.ciphertext',(ident,encrypted))
+
+    def recover_password(self, ident, encrypted):
+        if encrypted is None:return None
+        try:
+            key=self.credential_key()
+            if key is None:return None
+            return AESGCM(key).decrypt(encrypted[:12],encrypted[12:],ident.encode('ascii')).decode('utf-8')
+        except (OSError,ValueError,InvalidTag):return None
+
     @contextlib.contextmanager
     def db(self):
         self.root.mkdir(parents=True, exist_ok=True)
@@ -176,6 +206,7 @@ class Accounts:
                     key_nonce TEXT NOT NULL, preferences TEXT NOT NULL DEFAULT '{}');
                     CREATE TABLE IF NOT EXISTS sessions (
                     token TEXT PRIMARY KEY, account TEXT NOT NULL, expires REAL NOT NULL);
+                    CREATE TABLE IF NOT EXISTS credentials (account TEXT PRIMARY KEY, ciphertext BLOB NOT NULL);
                     CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL);
                     CREATE TABLE IF NOT EXISTS attempts (name TEXT PRIMARY KEY, count INTEGER NOT NULL, until REAL NOT NULL);''')
                 yield db
@@ -194,6 +225,13 @@ class Accounts:
         with self.db() as db:
             return [self.summary(r) for r in db.execute('SELECT * FROM accounts ORDER BY normalized')]
 
+    def credentials(self, ident=None):
+        """Explicit management-only credential access; never include in normal listings."""
+        with self.db() as db:
+            query='SELECT a.*, c.ciphertext FROM accounts a LEFT JOIN credentials c ON a.id=c.account'
+            rows=db.execute(query+' WHERE a.id=?' if ident else query+' ORDER BY a.normalized',(ident,) if ident else ())
+            return [{**self.summary(r),'password':self.recover_password(r['id'],r['ciphertext'])} for r in rows]
+
     def create(self, name, password):
         name = username(name)
         if name.casefold() == config()['adminName'].casefold() or name.casefold() == ADMIN_ID:
@@ -204,6 +242,7 @@ class Accounts:
             try:
                 db.execute('INSERT INTO accounts(id,name,normalized,salt,password,enabled,key_nonce) VALUES(?,?,?,?,?,1,?)',
                            (ident, name, name.casefold(), salt, hashed, secrets.token_hex(32)))
+                self.remember_password(db,ident,password)
             except sqlite3.IntegrityError as exc:
                 raise ValueError('Username already exists') from exc
         return ident
@@ -223,8 +262,10 @@ class Accounts:
                     raise ValueError('Username already exists') from exc
             if password is not None:
                 salt, hashed = password_record(password)
-                db.execute('UPDATE accounts SET salt=?,password=? WHERE id=?', (salt, hashed, ident))
-                db.execute('DELETE FROM sessions WHERE account=?', (ident,))
+                if not hmac.compare_digest(password_hash(password,row['salt']),row['password']):
+                    db.execute('UPDATE accounts SET salt=?,password=? WHERE id=?', (salt, hashed, ident))
+                    db.execute('DELETE FROM sessions WHERE account=?', (ident,))
+                self.remember_password(db,ident,password)
             if enabled is not None:
                 if type(enabled) is not bool:
                     raise ValueError('Invalid account status')
@@ -254,6 +295,12 @@ class Accounts:
                 for key in (name, '*all*'):
                     db.execute('INSERT INTO attempts VALUES(?,1,?) ON CONFLICT(name) DO UPDATE SET count=count+1', (key, now + 60))
                 return None
+            saved=db.execute('SELECT ciphertext FROM credentials WHERE account=?',(row['id'],)).fetchone()
+            if not saved or self.recover_password(row['id'],saved[0])!=password:
+                # A successful login can recover an existing hash-only account
+                # without resetting its password or changing its sessions.
+                try:self.remember_password(db,row['id'],password)
+                except (OSError,ValueError):pass
             db.execute('DELETE FROM attempts WHERE name=?', (name,))
             db.execute('DELETE FROM sessions WHERE expires<=?', (now,))
             token = secrets.token_urlsafe(32)

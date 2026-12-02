@@ -197,6 +197,7 @@ def add_management_commands(sub):
     account=sub.add_parser('account',help='Manage collaboration identities locally')
     commands=account.add_subparsers(dest='action',required=True)
     commands.add_parser('list')
+    p=commands.add_parser('credentials',help='Explicitly retrieve saved login information for one account');p.add_argument('id')
     for action in ('create','rename','reset-password','enable','disable'):
         p=commands.add_parser(action)
         if action=='create':p.add_argument('name')
@@ -253,6 +254,10 @@ def management_command(args):
         emit({'running':True,'management':local,'collaboration':remote['config'],'collaborationRunning':remote['running'],'observedUrl':remote['observedUrl'],'shareUrl':remote['shareUrl'],'documents':remote['documents'],'restartRequired':local['service']['lanEnabled']!=local['lanActive'] or (local['service']['portMode']=='fixed' and local['service']['preferredPort']!=local['port'])});return
     state=request(endpoint)
     if action=='list':emit({'administrator':state['config']['adminName'],'accounts':state['accounts'],'shareUrl':state['shareUrl']});return
+    if action=='credentials':
+        result=request(endpoint+'/credentials?'+urllib.parse.urlencode({'id':args.id}));accounts=result['accounts']
+        if not accounts:raise ValueError('Unknown account ID')
+        user=accounts[0];emit({'account':{k:v for k,v in user.items() if k!='password'},'login':{'url':result['shareUrl'] or None,'username':user['name'],'password':user['password']}});return
     if action=='admin-name':emit(request(endpoint,{'action':'config','config':{'adminName':args.name}}));return
     password=None
     if action in ('create','reset-password'):

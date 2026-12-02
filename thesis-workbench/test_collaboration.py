@@ -85,6 +85,7 @@ class CollaborationTests(unittest.TestCase):
         with urllib.request.urlopen(self.public_root+'/another-mount/',timeout=10) as response:
             self.assertIn(b'/another-mount/login.js',response.read())
         a=self.login('Alice');self.assertEqual(self.req('/api/collaboration',cookie=a)[0],404)
+        self.assertEqual(self.req('/api/collaboration/credentials',cookie=a)[0],404)
         self.assertEqual(self.req('/api/account',cookie=a,headers={'Host':'papers.example.test'})[1]['url'],'https://papers.example.test/paperediter/mcp')
         self.assertEqual(self.req('/api/state',cookie=a,headers={'Host':'papers.example.test','Origin':'https://papers.example.test'})[0],200)
         self.assertIn(b'/paperediter/workbench.js',self.req('/',cookie=a)[1])
@@ -171,11 +172,33 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(cli('service','status')['shareUrl'],url)
         result=cli('account','create','Charlie', '--password-stdin',raw=b'Test-Charlie-123\n');ident=result['account']['id']
         self.assertEqual(result['login']['url'],url);self.assertEqual(result['login']['password'],'Test-Charlie-123')
+        self.assertEqual(cli('account','credentials',ident)['login'],result['login'])
+        self.assertTrue(all('password' not in a for a in cli('account','list')['accounts']))
         self.assertFalse(cli('account','disable',ident)['account']['enabled'])
         self.assertTrue(cli('account','enable',ident)['account']['enabled'])
         self.assertEqual(cli('account','rename',ident,'Charles')['account']['name'],'Charles')
         self.assertTrue(cli('account','reset-password',ident)['login']['password'])
         self.assertEqual(cli('service','config','--public-url','https://other.example.test/pe')['shareUrl'],'https://other.example.test/pe')
+
+    def test_recoverable_credentials(self):
+        def credential(ident):
+            return self.req('/api/collaboration/credentials?id='+ident,local=True)[1]['accounts'][0]
+        self.assertEqual(credential(self.alice)['password'],'Alice-password-123')
+        with self.accounts.db() as db:
+            encrypted=db.execute('SELECT ciphertext FROM credentials WHERE account=?',(self.alice,)).fetchone()[0]
+            self.assertNotIn(b'Alice-password-123',encrypted)
+            db.execute('DELETE FROM credentials WHERE account=?',(self.alice,))
+        self.assertIsNone(credential(self.alice)['password'])
+        self.assertIsNone(self.accounts.login('Alice','incorrect-password'))
+        self.assertIsNone(credential(self.alice)['password'])
+        cookie=self.login('Alice');self.assertEqual(credential(self.alice)['password'],'Alice-password-123')
+        self.assertEqual(self.req('/api/collaboration/credentials',cookie=cookie)[0],404)
+        result=self.req('/api/collaboration',{'action':'update','id':self.alice,'name':'Alice renamed','password':'Replacement-password-456'},local=True)[1]
+        self.assertTrue(all('password' not in a for a in result['accounts']))
+        self.assertEqual(credential(self.alice)['password'],'Replacement-password-456')
+        self.assertEqual(self.req('/api/session',cookie=cookie)[0],401)
+        self.assertIsNotNone(self.accounts.login('Alice renamed','Replacement-password-456'))
+        self.assertEqual(collaboration.Accounts().credentials(self.alice)[0]['password'],'Replacement-password-456')
 
     def test_guest_annotation_permission(self):
         collaboration.save_config({**collaboration.config(),'guestDocument':self.first['id']})

@@ -3668,7 +3668,15 @@ function randomAccountPassword(){
     const alphabet='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_';
     return Array.from(crypto.getRandomValues(new Uint8Array(20)),v=>alphabet[v%alphabet.length]).join('')
 }
-function loginCredentials(url,name,password){return ['PaperEditer',...(url?['网址：'+url+'/']:[]),'用户名：'+name,'密码：'+password].join('\n')}
+function loginCredentials(url,name,password){return ['PaperEditer',...(url?['网址：'+url+'/']:[]),'用户名：'+name,...(password!==null?['密码：'+password]:[])].join('\n')}
+function accountPasswordField(value=''){
+    const field=accountField('密码','password',value);field.input.autocomplete='new-password';
+    const inputRow=el('div','accountPasswordInput');field.input.replaceWith(inputRow);
+    const visibility=btn('显示',()=>{field.input.type=field.input.type==='password'?'text':'password';visibility.textContent=field.input.type==='password'?'显示':'隐藏'});
+    const generate=btn('随机生成',()=>{field.input.value=randomAccountPassword();field.input.type='text';visibility.textContent='隐藏';field.input.dispatchEvent(new Event('input'))});
+    field.mask=()=>{field.input.type='password';visibility.textContent='显示'};
+    inputRow.append(field.input,visibility,generate);return field
+}
 function guestLoginDialog(){
     const d=showDialog('PaperEditer 登录');dialog.classList.add('guestLogin');
     dialog.addEventListener('close',()=>dialog.classList.remove('guestLogin'),{once:true});
@@ -3701,24 +3709,65 @@ async function collaborationDialog(){
         if(!valid())return;
         content.replaceChildren();const cfg=result.config;
         const admin=accountField('管理员显示名称','text',cfg.adminName);
-        content.append(el('h3','','管理员账号'),el('p','small','本机和受信任内网共用此身份，无需登录。'),admin.wrap,btn('保存名称',()=>run(async()=>{
-            result=await api('/api/collaboration',{action:'config',config:{adminName:admin.input.value.trim()}});render();showToast('已保存名称')
-        })));
+        let savedAdmin=cfg.adminName;
+        const adminSave=btn('保存名称',()=>run(async()=>{
+            adminSave.disabled=true;try{const r=await api('/api/collaboration',{action:'config',config:{adminName:admin.input.value.trim()}});savedAdmin=r.config.adminName;admin.input.value=savedAdmin;showToast('已保存名称')}finally{syncAdmin()}
+        }));
+        function syncAdmin(){const dirty=admin.input.value.trim()!==savedAdmin;adminSave.disabled=!dirty||!admin.input.value.trim();adminSave.classList.toggle('active',!adminSave.disabled)}
+        admin.input.addEventListener('input',syncAdmin);syncAdmin();
+        content.append(el('h3','','管理员账号'),el('p','small','本机和受信任内网共用此身份，无需登录。'),admin.wrap,adminSave);
         content.append(el('h3','','协作账号'));
-        for(const user of result.accounts){
-            const row=el('div','collaborationAccountRow');row.append(el('strong','',user.name),el('span','small',user.enabled?'正常':'已停用'));
-            const actions=el('div','edittools');actions.append(btn('改名',()=>run(async()=>{const name=prompt('新用户名',user.name);if(name===null)return;result=await api('/api/collaboration',{action:'update',id:user.id,name});render()})),btn('重置密码',()=>{
-                if(row.querySelector('.accountField'))return;
-                const field=accountField('新密码','text',randomAccountPassword());row.append(field.wrap,btn('确认重置',()=>run(async()=>{const password=field.input.value;result=await api('/api/collaboration',{action:'update',id:user.id,password});render();const ready=el('div','collaborationAccountRow');ready.append(el('p','small','密码已重置'),btn(result.shareUrl?'复制登录信息':'复制账号和密码',()=>copy(loginCredentials(result.shareUrl,user.name,password))));content.insertBefore(ready,error);showToast('密码已重置，旧会话已失效')})))
-            }),btn(user.enabled?'停用':'启用',()=>run(async()=>{result=await api('/api/collaboration',{action:'update',id:user.id,enabled:!user.enabled});render()})));row.append(actions);content.append(row)
+        const accounts=el('div','accountCards');content.append(accounts);
+        function accountCard(user){
+            const row=el('div','collaborationAccountRow');row.dataset.accountId=user.id;
+            const name=accountField('用户名','text',user.name),password=accountPasswordField(user.password||'');
+            const state=el('p','small'),hint=el('p','small');let busy=false;
+            const savedName=()=>name.input.value.trim().normalize('NFKC');
+            const passwordChanged=()=>password.input.value!==(user.password||'');
+            const changed=()=>savedName()!==user.name||passwordChanged();
+            async function update(values){
+                busy=true;sync();try{
+                    const r=await api('/api/collaboration',{action:'update',id:user.id,...values});
+                    const updated=r.accounts.find(a=>a.id===user.id);Object.assign(user,updated);result.shareUrl=r.shareUrl;
+                    if('name' in values)name.input.value=user.name;
+                    if('password' in values){user.password=values.password;password.input.value=user.password;password.mask()}
+                    showToast('已保存账号')
+                }finally{busy=false;sync()}
+            }
+            const save=btn('保存',()=>run(async()=>{
+                const values={};if(savedName()!==user.name)values.name=savedName();if(passwordChanged())values.password=password.input.value;
+                if(Object.keys(values).length)await update(values)
+            }));
+            const share=btn('复制登录信息',()=>run(async()=>{
+                const latest=await api('/api/collaboration/credentials?id='+encodeURIComponent(user.id));const a=latest.accounts[0];if(!a)throw new Error('账号不存在');
+                await copy(loginCredentials(latest.shareUrl,a.name,a.password))
+            }));
+            const enable=btn(user.enabled?'停用':'启用',()=>run(()=>update({enabled:!user.enabled})));
+            function sync(){
+                const dirty=changed(),canSave=dirty&&!!savedName()&&(!passwordChanged()||password.input.value.length>=8&&password.input.value.length<=256);
+                save.disabled=busy||!canSave;save.classList.toggle('active',!save.disabled);
+                name.input.disabled=password.input.disabled=busy;for(const b of password.wrap.querySelectorAll('button'))b.disabled=busy;
+                share.disabled=enable.disabled=busy;enable.textContent=user.enabled?'停用':'启用';
+                share.textContent=user.password===null?'复制网址和账号':result.shareUrl?'复制登录信息':'复制账号和密码';
+                state.textContent=user.enabled?'正常':'已停用';
+                password.input.placeholder=user.password===null?'旧密码尚未记录，可输入或随机生成':'';
+                hint.textContent=dirty?'有未保存修改，复制的是已保存的登录信息。':user.password===null?'旧密码不可逆，用户下次登录后自动记录；也可输入密码或随机生成后保存。':'';
+                hint.hidden=!hint.textContent;
+            }
+            name.input.addEventListener('input',sync);password.input.addEventListener('input',sync);
+            const actions=el('div','edittools');actions.append(save,share,enable);row.append(state,name.wrap,password.wrap,actions,hint);sync();return row
         }
-        const name=accountField('新用户名'),password=accountField('密码','text',randomAccountPassword());
-        content.append(name.wrap,password.wrap,btn('随机生成密码',()=>password.input.value=randomAccountPassword()),btn('创建账号',()=>run(async()=>{
-            const username=name.input.value.trim(),secret=password.input.value;
-            result=await api('/api/collaboration',{action:'create',name:username,password:secret});render();const ready=el('div','collaborationAccountRow');ready.append(el('p','small','账号已创建'),btn(result.shareUrl?'复制登录信息':'复制账号和密码',()=>copy(loginCredentials(result.shareUrl,username,secret))));content.insertBefore(ready,error);showToast('账号已创建')
-        })),error)
+        for(const user of result.accounts)accounts.append(accountCard(user));
+        const name=accountField('新用户名'),password=accountPasswordField(randomAccountPassword());
+        const create=btn('创建账号',()=>run(async()=>{
+            const username=name.input.value.trim().normalize('NFKC'),secret=password.input.value;create.disabled=true;
+            try{const r=await api('/api/collaboration',{action:'create',name:username,password:secret});result.shareUrl=r.shareUrl;const user=r.accounts.find(a=>a.name===username);accounts.append(accountCard({...user,password:secret}));name.input.value='';password.input.value=randomAccountPassword();password.mask();showToast('账号已创建')}finally{syncCreate()}
+        }));
+        function syncCreate(){create.disabled=!name.input.value.trim()||password.input.value.length<8||password.input.value.length>256;create.classList.toggle('active',!create.disabled)}
+        name.input.addEventListener('input',syncCreate);password.input.addEventListener('input',syncCreate);syncCreate();
+        const form=el('div','collaborationAccountRow');form.append(name.wrap,password.wrap,create);content.append(el('h3','','创建账号'),form,error)
     }
-    await run(async()=>{result=await api('/api/collaboration');render()});if(!result)content.append(error)
+    await run(async()=>{const status=await api('/api/collaboration'),credentials=await api('/api/collaboration/credentials');result={...status,...credentials};render()});if(!result)content.append(error)
 }
 async function serviceSettingsDialog(){
     const d=showDialog('设置');

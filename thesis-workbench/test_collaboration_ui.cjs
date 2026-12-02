@@ -15,8 +15,26 @@ async function main(){
         async function ready(p){await p.waitForFunction(()=>typeof db!=='undefined'&&db&&document.querySelector('header')&&!document.querySelector('header').hasAttribute('inert'))}
         await owner.goto(local);await ready(owner);
         await owner.locator('#shortcutSettings').click();await owner.getByRole('button',{name:'账号管理',exact:true}).click();
-        await owner.locator('.collaborationSettings').getByText('Alice',{exact:true}).waitFor();
+        const cards=owner.locator('.accountCards .collaborationAccountRow');await cards.first().waitFor();
         assert(await owner.locator('.collaborationSettings').getByText('协作账号',{exact:true}).isVisible());
+        const firstCard=cards.first(),user=firstCard.locator('input').nth(0),password=firstCard.locator('input').nth(1),save=firstCard.getByRole('button',{name:'保存',exact:true});
+        assert.equal(await user.inputValue(),'Alice');assert.equal(await password.inputValue(),'Alice-password-123');assert(await save.isDisabled());
+        await owner.evaluate(()=>{copy=async value=>{window.__copiedCredentials=value}});
+        await owner.setViewportSize({width:390,height:844});
+        await firstCard.getByRole('button',{name:'随机生成',exact:true}).click();assert.notEqual(await password.inputValue(),'Alice-password-123');assert(await save.isEnabled());
+        await firstCard.getByRole('button',{name:'复制登录信息',exact:true}).click();await owner.waitForFunction(()=>window.__copiedCredentials?.includes('Alice-password-123'));
+        await password.fill('Alice-password-123');assert(await save.isDisabled());
+        await user.fill('Alice temporary');assert(await save.isEnabled());await user.fill('Alice');assert(await save.isDisabled());
+        assert(await firstCard.evaluate(row=>row.scrollWidth<=row.clientWidth+1),'Account card fits mobile viewport');
+        const create=owner.locator('.collaborationSettings > .collaborationAccountRow');await create.locator('input').nth(0).fill('Charlie');await create.getByRole('button',{name:'创建账号',exact:true}).click();
+        await owner.waitForFunction(()=>document.querySelectorAll('.accountCards .collaborationAccountRow').length===3);
+        const third=cards.last();await third.locator('input').nth(0).fill('Charlie renamed');await third.locator('input').nth(1).fill('New-Charlie-password-123');await third.getByRole('button',{name:'保存',exact:true}).click();
+        await owner.waitForFunction(()=>!document.querySelector('.accountCards .collaborationAccountRow:last-child input').disabled&&document.querySelector('.accountCards .collaborationAccountRow:last-child button.active')===null);
+        await owner.evaluate(()=>dialog.close());
+        await owner.setViewportSize({width:1440,height:900});
+        await owner.locator('#shortcutSettings').click();await owner.getByRole('button',{name:'账号管理',exact:true}).click();await cards.last().waitFor();
+        assert.equal(await cards.last().locator('input').nth(0).inputValue(),'Charlie renamed');assert.equal(await cards.last().locator('input').nth(1).inputValue(),'New-Charlie-password-123');
+        await cards.last().getByRole('button',{name:'复制登录信息',exact:true}).click();await owner.waitForFunction(()=>window.__copiedCredentials?.includes('New-Charlie-password-123'));
         await owner.evaluate(()=>dialog.close());
         assert(await owner.locator('#exportButton').isVisible());
         async function login(p,name){await p.goto(remote+'/');await p.locator('#login #name').fill(name);await p.locator('#password').fill(name+'-password-123');await p.locator('#login button').click();await ready(p);assert(await p.evaluate(()=>publicEditor));assert.equal(await p.evaluate(()=>appBasePath),'/paperediter');}
