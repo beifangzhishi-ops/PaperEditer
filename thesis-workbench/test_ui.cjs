@@ -127,6 +127,8 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
         }
         if(shared?.history&&name==='/api/history'){
             (shared.historyRequests??=[]).push(u.searchParams.get('object'));
+            if(shared.historyFailures>0){shared.historyFailures--;return r.fulfill({status:503,json:{error:'Test history unavailable'}})}
+            if(shared.historyGate){const gate=shared.historyGate;shared.historyGate=null;await gate}
             const offset=Number(u.searchParams.get('offset')||0),limit=shared.historyPageSize||Number(u.searchParams.get('limit')||100);
             return r.fulfill({json:{items:shared.history.slice(offset,offset+limit),more:offset+limit<shared.history.length,total:shared.history.length}})
         }
@@ -1108,6 +1110,40 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--history-loading-only')){
+            for(const mobile of [false,true]){
+                const entry={id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',source:'agent',message:'History',tag:{name:'Named'}};
+                const shared={workspace:{...data.state.workspace,history:true},state:structuredClone(data.state),reading:{},recent:[],history:[entry,{...entry,id:'b'.repeat(40)}],historyPageSize:1,historyFailures:1};
+                const {p,context,errors}=await fixture(browser,mobile,shared);
+                const list=p.locator('.historyList'),retry=list.getByRole('button',{name:'重试',exact:true});
+                await headerControl(p,'historyButton',mobile?'tap':'click');
+                await retry.waitFor();
+                assert.match(await list.textContent(),/Test history unavailable/);
+                assert(!((await list.textContent()).includes('加载历史…')));
+                await retry.click();await list.locator('.historyRow').first().waitFor();
+                shared.historyFailures=1;
+                await list.getByRole('button',{name:'加载更多'}).click();await retry.waitFor();
+                assert.equal(await list.locator('.historyRow').count(),1);
+                await retry.click();await p.waitForFunction(()=>document.querySelectorAll('.historyList .historyRow').length===2);
+                await p.evaluate(()=>dialog.close());
+                await p.evaluate(()=>{const original=window.setTimeout;window.setTimeout=(fn,ms,...args)=>{if(ms===45000){window.setTimeout=original;return original(fn,100,...args)}return original(fn,ms,...args)}});
+                let finishTimeout;shared.historyGate=new Promise(r=>finishTimeout=r);
+                await headerControl(p,'historyButton',mobile?'tap':'click');
+                await retry.waitFor();
+                assert.match(await list.textContent(),/请求超时/);
+                finishTimeout();
+                await retry.click();await list.locator('.historyRow').first().waitFor();
+                await p.evaluate(()=>dialog.close());
+                let release;shared.historyGate=new Promise(r=>release=r);
+                await headerControl(p,'historyButton',mobile?'tap':'click');
+                await p.waitForFunction(()=>document.querySelector('.historyList').textContent.includes('加载历史…'));
+                await p.getByRole('combobox',{name:'历史范围'}).selectOption('');
+                await list.locator('.historyRow').first().waitFor();release();
+                assert.equal(await p.getByRole('combobox',{name:'历史范围'}).inputValue(),'');
+                assert.deepEqual(errors,[]);await context.close();
+            }
+            console.log('PASS: desktop/mobile history initial failure, pagination retry, timeout and stale scope response');return;
+        }
         if(process.argv.includes('--progressive-chapter-only')){
             const state=structuredClone(data.state),entry={id:'b'.repeat(40),time:'2026-12-02T00:00:00Z',message:'Large chapter',source:'editor'};
             state.thesis[0].body=Array.from({length:100},(_,i)=>`Paragraph ${i}: current value, inline $x_${i}$ and stable words.`).join('\n\n')+'\n\n:::equation late-equation\nx=42\n:::\n\nFinal unmounted paragraph.';

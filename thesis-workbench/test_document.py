@@ -4,7 +4,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -244,6 +246,41 @@ class DocumentTests(unittest.TestCase):
             self.doc.tag(new['items'][0]['id'], clear=True)
             self.assertIsNone(self.doc.history_list(object_id='eq-test')['items'][0]['tag'])
         self.assertNotIn("External edit", self.doc.state()["thesis"][0]["body"])
+
+    def test_chapter_history_shared_index_and_unlocked_scan(self):
+        history = self.doc.history
+        state = self.doc.state()
+        self.assertEqual(self.doc.edit([{"op":"create","space":"thesis","id":"second-test","title":"Second","body":"Second chapter."}], state["revision"])[0], 200)
+        state = self.doc.state()
+        first, second = (n["id"] for n in state["thesis"][:2])
+        head = history.head()
+        rows = history.log_rows(head)
+        expected = {key: [r[0] for r in history.object_history(rows, head, key)] for key in (first, second)}
+        started, release = threading.Event(), threading.Event()
+        original = history.versions
+        def slow_versions(ids):
+            started.set()
+            if not release.wait(10):
+                raise RuntimeError("Test scan not released")
+            yield from original(ids)
+        with patch.object(history, "versions", side_effect=slow_versions) as versions, ThreadPoolExecutor(max_workers=2) as pool:
+            query = pool.submit(self.doc.history_list, object_id=first)
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertEqual(pool.submit(self.doc.state).result(timeout=5)["revision"], state["revision"])
+            finally:
+                release.set()
+            self.assertEqual([e["id"] for e in query.result(timeout=10)["items"]], expected[first])
+            versions.reset_mock()
+            self.assertEqual([e["id"] for e in self.doc.history_list(object_id=second)["items"]], expected[second])
+            versions.assert_not_called()
+            self.assertEqual(self.doc.edit([{"op":"update","id":first,"body":"New chapter text."}], state["revision"])[0], 200)
+            latest = self.doc.history_list(object_id=first)["items"]
+            self.assertEqual([e["id"] for e in latest[1:]], expected[first])
+            self.assertEqual(versions.call_args.args[0], [latest[0]["id"]])
+            versions.reset_mock()
+            self.assertEqual([e["id"] for e in self.doc.history_list(object_id=second)["items"]], expected[second])
+            versions.assert_not_called()
 
     def test_shared_merge_paragraph_identity_and_stale_agent(self):
         initial = self.doc.state()

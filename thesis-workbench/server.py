@@ -509,11 +509,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200,s)
             if p=='/api/history':
                 with LOCK:
-                    if isinstance(current_package(),Document):
+                    package=current_package()
+                    if isinstance(package,Document):
                         q=parse_qs(u.query)
                         if q.get('workspace')!=[workspace_info()['id']]:return self.respond(409,{'error':'工作区已切换'})
-                        return self.respond(200,current_package().history_list(max(0,int(q.get('offset',['0'])[0])),min(200,max(1,int(q.get('limit',['100'])[0]))),q.get('object',[None])[0]))
-                    return self.respond(200,[f.stem for f in sorted(glob_data(DATA/'history','*.json'),reverse=True)][:150])
+                    else:return self.respond(200,[f.stem for f in sorted(glob_data(DATA/'history','*.json'),reverse=True)][:150])
+                return self.respond(200,package.history_list(max(0,int(q.get('offset',['0'])[0])),min(200,max(1,int(q.get('limit',['100'])[0]))),q.get('object',[None])[0]))
             if p=='/api/history/item':
                 key=parse_qs(u.query).get('id',[''])[0]
                 if not re.fullmatch(r'[\w.+-]+',key):raise ValueError('Invalid history ID')

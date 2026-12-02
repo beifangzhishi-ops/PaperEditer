@@ -460,8 +460,8 @@ function referenceLabel(kind,id){
 const texTarget=t=>!!t&&spaceOf(t.owner)==='thesis'&&!!(t.number||db.originalLabels?.[t.id]||db.thesis.some(n=>[...n.body.matchAll(refPattern())].some(m=>['ref','eqref'].includes(m[1])&&m[2]===t.id)));
 function showToast(t){$('toast').textContent=t;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,3000)}
 function status(t){const node=$('status');if(node.textContent!==t)node.textContent=t}
-async function api(url,body){
-    let r;try{r=await fetch(appURL(url),body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-PaperEditer-Workspace':currentWorkspace?.id||''},body:JSON.stringify(body)})}catch(e){throw Object.assign(e,{temporary:true})}
+async function api(url,body,signal){
+    let r;try{r=await fetch(appURL(url),body===undefined?{signal}:{method:'POST',headers:{'Content-Type':'application/json','X-PaperEditer-Workspace':currentWorkspace?.id||''},body:JSON.stringify(body),signal})}catch(e){throw Object.assign(e,{temporary:true})}
     let v;try{v=await r.json()}catch(e){throw Object.assign(new Error('HTTP '+r.status),{status:r.status,temporary:r.ok||[502,503,504].includes(r.status)})}
     if(!r.ok)throw Object.assign(new Error(v.error||'HTTP '+r.status),{status:r.status,temporary:[502,503,504].includes(r.status)});return v
 }
@@ -1827,7 +1827,7 @@ async function showHistory(objectId=panes[active]?.id||null){
     const expand=btn('全部展开',()=>{const groups=[...list.querySelectorAll('details.historyGroup')];const opened=groups.every(x=>x.open);groups.forEach(x=>x.open=!opened);expand.textContent=opened?'全部展开':'全部折叠'});
     const authorFilter=el('select');authorFilter.setAttribute('aria-label','\u4fee\u6539\u8005');authorFilter.append(el('option','','\u5168\u90e8\u4fee\u6539\u8005'));authorFilter.firstChild.value='';authorFilter.onchange=()=>draw();heading.append(scope,authorFilter,expand);d.append(heading);
     const list=el('div','historyList');d.append(list);
-    let entries=[],more=true,loading=null,viewSequence=0;
+    let entries=[],more=true,loading=null,loadError='',viewSequence=0;
     const valid=()=>dialog.open&&d.contains(list)&&list.isConnected&&workspace===currentWorkspace?.id;
     function date(t){return new Date(t).toLocaleDateString()}
     function clock(t){return new Date(t).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}
@@ -1914,18 +1914,25 @@ async function showHistory(objectId=panes[active]?.id||null){
             }
             last=entry;
         }
-        if(!entries.length)list.append(el('p','muted','没有相关历史'));
-        if(more)list.append(btn('加载更多',fetchMore));
+        if(loading)list.append(el('p','small','加载历史…'));
+        else if(loadError){list.append(el('p','small','历史加载失败：'+loadError),btn('重试',fetchMore))}
+        else{
+            if(!entries.length)list.append(el('p','muted','没有相关历史'));
+            if(more)list.append(btn('加载更多',fetchMore));
+        }
     }
     async function fetchMore(){
         if(!valid())return false;if(loading)return loading;
+        loadError='';
+        const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),45000);
         loading=(async()=>{
-            try{const result=await api(historyURL('/api/history',{offset:entries.length,limit:100,...(objectId?{object:objectId}:{})}));if(!valid())return false;entries.push(...result.items);more=!!result.more&&result.items.length>0;draw();return true}
-            catch(e){if(valid())showToast(e.message);return false}
+            try{const result=await api(historyURL('/api/history',{offset:entries.length,limit:100,...(objectId?{object:objectId}:{})}),undefined,controller.signal);if(!valid())return false;entries.push(...result.items);more=!!result.more&&result.items.length>0;return true}
+            catch(e){if(valid())loadError=controller.signal.aborted?'请求超时，请重试':e.message||'网络连接失败';return false}
         })();
-        try{return await loading}finally{loading=null}
+        draw();
+        try{return await loading}finally{clearTimeout(timeout);loading=null;if(valid())draw()}
     }
-    list.append(el('p','small','加载历史…'));await fetchMore();
+    await fetchMore();
 }
 function revealInitialHeader(){
     const header=document.querySelector('header');

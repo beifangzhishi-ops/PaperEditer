@@ -445,6 +445,10 @@ class History:
         self._log_head = None
         self._log_rows = []
         self._object_histories = {}
+        self._list_lock = threading.Lock()
+        self._node_history_head = None
+        self._node_history_values = {}
+        self._node_history_changes = {}
         self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
         self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                         GIT_AUTHOR_NAME="PaperEditer", GIT_AUTHOR_EMAIL="paperediter@localhost",
@@ -630,11 +634,42 @@ class History:
             del self._object_histories[next(iter(self._object_histories))]
         return [row for row in rows if row[0] in filtered]
 
-    def list(self, offset=0, limit=100, object_id=None):
+    def node_history(self, rows, head, object_id):
+        # One pass indexes all chapters and annotations, rather than
+        # rereading every snapshot when the reader changes chapter.
+        if self._node_history_head == head:
+            filtered = self._node_history_changes.get(object_id, set())
+            return [row for row in rows if row[0] in filtered]
+        boundary = next((i for i, row in enumerate(rows) if row[0] == self._node_history_head), None)
+        if boundary is None:
+            previous, changes, pending = {}, {}, rows
+        else:
+            previous = self._node_history_values
+            changes = {key: value.copy() for key, value in self._node_history_changes.items()}
+            pending = rows[:boundary]
+        chronological = list(reversed(pending))
+        for start in range(0, len(chronological), 32):
+            batch = chronological[start:start + 32]
+            for row, doc in zip(batch, self.versions([r[0] for r in batch])):
+                current = {node["id"]: (space, {k: v for k, v in node.items() if space != "blocks" or k != "title"})
+                           for space in SPACES for node in doc[space]}
+                for key in previous.keys() | current.keys():
+                    if previous.get(key) != current.get(key):
+                        changes.setdefault(key, set()).add(row[0])
+                previous = current
+        self._node_history_head, self._node_history_values, self._node_history_changes = head, previous, changes
+        filtered = changes.get(object_id, set())
+        return [row for row in rows if row[0] in filtered]
+
+    def list(self, offset=0, limit=100, object_id=None, node_scope=False):
+        with self._list_lock:
+            return self._list(offset, limit, object_id, node_scope)
+
+    def _list(self, offset, limit, object_id, node_scope):
         head = self.head()
         rows = self.log_rows(head)
         if object_id:
-            rows = self.object_history(rows, head, object_id)
+            rows = self.node_history(rows, head, object_id) if node_scope or object_id in self._node_history_changes else self.object_history(rows, head, object_id)
         tags = self.tags()
         exports = self.export_tags()
         items = []
@@ -1476,8 +1511,11 @@ class Document:
             return Path(path).read_bytes()
 
     def history_list(self, offset=0, limit=100, object_id=None):
-        with self.transaction():
-            return self.history.list(offset, limit, object_id)
+        with self.transaction() as doc:
+            node_scope = bool(object_id and any(n["id"] == object_id for space in SPACES for n in doc[space]))
+        # Git snapshots are immutable; the potentially expensive index scan
+        # must not retain the document write lock.
+        return self.history.list(offset, limit, object_id, node_scope)
 
     def history_item(self, oid):
         with self.transaction():
