@@ -71,7 +71,7 @@ function subfigureCaptionLine(index,value){
     if(value)line.append(el('span','subfigureCaptionText',value));
     return line
 }
-let db, view='thesis', panes=[{id:null,edit:false}], active=0, homeLayout=null, open=new Set(), targets=new Map(), numbers=new Map(), aliases=new Map(), search='', dragging=null, timer, saving=false, dirty=false, conflict=false, version=0, toastTimer, longTimer;
+let db, view='thesis', panes=[makePane({id:null,edit:false})], active=0, homeLayout=null, open=new Set(), targets=new Map(), numbers=new Map(), aliases=new Map(), search='', dragging=null, timer, saving=false, dirty=false, conflict=false, version=0, toastTimer, longTimer;
 let undoStack=[], redoStack=[];
 let trashSupported=false;
 let syncBase=null,syncBusy=false,syncNeeded=false,syncConflict=null,syncLoading=false,workspaceChanged=false,reconnecting=false;
@@ -169,19 +169,43 @@ function togglePageFolds(pi){
 }
 let readingReady=false,readingRestored=false,readingInteracted=false,readingTimer,readingPending=null,readingFlight=Promise.resolve(),readingLast='';
 let pageLocked=false;
-function paneTargetVersion(p){return p?.history?.comparison?p.history.entry.id:'live'}
+// A pane owns one version state; the two renderers receive derived contexts.
+// A snapshot contains its commit metadata and immutable document.
+function paneVersion(target='live',base=null,mode='normal',readonlyLive=false){return {target,base,mode,readonlyLive}}
+function makePane(fields={},state=fields.version||paneVersion()){
+    const p={...fields,version:{...state}};
+    let historical=null,editable=null;
+    Object.defineProperties(p,{
+        history:{get(){return historical}},
+        liveComparison:{get(){return editable}}
+    });
+    Object.defineProperty(p,'setVersion',{value(next){
+        p.version={...next};historical=null;editable=null;
+        const {target,base,readonlyLive}=p.version;
+        if(target!=='live'||readonlyLive){
+            const snapshot=readonlyLive?base:target;
+            historical={entry:snapshot.entry,past:snapshot.doc,comparison:readonlyLive?null:base,
+                get mode(){return p.version.mode},
+                get reading(){return p.reading||null},set reading(value){p.reading=value}};
+        }else if(base){
+            editable={entry:base.entry,past:base.doc,get mode(){return p.version.mode}};
+        }
+    }});
+    p.setVersion(state);return p
+}
+function paneTargetVersion(p){const target=p?.version?.target;return !target||target==='live'?'live':target.entry.id}
 function historyPaneIndex(h){return panes.findIndex(p=>p.history===h)}
 function livePaneIndex(preferred=active){return panes[preferred]&&!panes[preferred].history?preferred:panes.findIndex(p=>!p.history)}
 function historyTargetDoc(h){return h.comparison?h.past:db}
-function versionText(p){if(paneTargetVersion(p)==='live')return '最新版本';const e=p.history.entry;return [e.tag?.name||e.exportTags?.map(t=>t.name).join(' / '),e.id.slice(0,8)].filter(Boolean).join(' · ')}
+function versionText(p){if(paneTargetVersion(p)==='live')return '最新版本';const e=p.version.target.entry;return [e.tag?.name||e.exportTags?.map(t=>t.name).join(' / '),e.id.slice(0,8)].filter(Boolean).join(' · ')}
 function paneVersionLabel(p){
     const s=el('span','paneVersion');
     if(paneTargetVersion(p)==='live'){s.textContent='最新版本';s.title=s.textContent;return s}
-    const e=p.history.entry,name=e.tag?.name||e.exportTags?.map(t=>t.name).join(' / ');
+    const e=p.version.target.entry,name=e.tag?.name||e.exportTags?.map(t=>t.name).join(' / ');
     if(name)s.append(el('span','paneVersionName',name+' · '));s.append(el('span','paneVersionId',e.id.slice(0,8)));
     s.title=[name,e.id,e.message].filter(Boolean).join('\n');return s
 }
-function canLockPages(list=panes){return list.length===2&&!!list[0].history===!!list[1].history&&paneTargetVersion(list[0])===paneTargetVersion(list[1])}
+function canLockPages(list=panes){return list.length===2&&paneTargetVersion(list[0])===paneTargetVersion(list[1])&&!!list[0].version.readonlyLive===!!list[1].version.readonlyLive}
 function lockedPages(){return view==='thesis'&&pageLocked&&canLockPages()}
 const pageLockButton=btn('翻页锁定',togglePageLock);pageLockButton.id='pageLock';pageLockButton.hidden=true;$('dual').after(pageLockButton);
 function updatePageLock(){
@@ -196,8 +220,7 @@ function togglePageLock(){
     captureReading();readingInteracted=true;pageLocked=!pageLocked;
     if(pageLocked){
         const left=panes[0],right=panes[1];
-        panes[1]={...right,id:left.id,object:null,reading:left.reading?clone(left.reading):null};
-        if(right.history){right.history.reading=left.history?.reading?clone(left.history.reading):null;right.history.reviewSelected=null}
+        panes[1]=makePane({...right,id:left.id,object:null,reading:left.reading?clone(left.reading):null});
         if(left.reading?.anchor)unfoldPageAnchor(1,left.reading.anchor);
         renderNav();renderPanes(true);
     }else{updatePageLock();rememberPosition()}
@@ -237,7 +260,7 @@ function alignLockedPeer(pi,anchor){
 function readPosition(){
     try{return JSON.parse(localStorage.getItem(workspaceStorageKey(READING_KEY))||'null')}catch{return null}
 }
-function panePosition(p){return {id:p.id,reading:p.reading||null,reviewMode:p.reviewMode||'normal',...(p.liveComparison?{liveComparison:{entry:p.liveComparison.entry}}:{})}}
+function panePosition(p){return {id:p.id,reading:p.history?null:p.reading||null,reviewMode:p.history?'normal':p.version.mode,...(p.liveComparison?{liveComparison:{entry:p.liveComparison.entry}}:{})}}
 function positionSnapshot(){
     return {view,active,open:[...open],panes:panes.map(savedPane),pageLocked:lockedPages(),pageFolds:pageFoldStates,liveDiff:savedLiveDiff(),...(homeLayout?{home:{active:homeLayout.active,panes:homeLayout.panes.map(savedPane),pageLocked:homeLayout.pageLocked===true}}:{})}
 }
@@ -248,34 +271,36 @@ function savedPane(p){
     return state;
 }
 function livePane(p){
-    return {id:typeof p.id==='string'&&find(p.id)?p.id:null,edit:false,reading:p.reading||null,...(['normal','diff','review','additions'].includes(p.reviewMode)?{reviewMode:p.reviewMode}:{})};
+    return makePane({id:typeof p.id==='string'&&find(p.id)?p.id:null,edit:false,reading:p.reading||null});
 }
 async function restoreSavedHistory(p,saved){
     if(!saved?.entry?.id||!currentWorkspace?.history)return false;
     const workspace=currentWorkspace.id;
     const [past,base]=await Promise.all([historySnapshot(workspace,saved.entry.id),saved.comparison?.entry?.id?historySnapshot(workspace,saved.comparison.entry.id):null]);
-    p.history={entry:saved.entry,past,comparison:saved.comparison?{entry:saved.comparison.entry,doc:base||{thesis:[],blocks:[]}}:null,reading:saved.reading||null,mode:saved.mode==='additions'?'additions':'diff'};
+    const snapshot={entry:saved.entry,doc:past},mode=saved.mode==='additions'?'additions':'diff';
+    p.setVersion(saved.comparison?paneVersion(snapshot,{entry:saved.comparison.entry,doc:base||{thesis:[],blocks:[]}},mode):paneVersion('live',snapshot,mode,true));
+    p.reading=saved.reading||null;
     return true;
 }
 async function restoreLayout(saved){
     const restored=saved.panes.slice(0,2).map(livePane);
     for(let pi=restored.length-1;pi>=0;pi--){const history=saved.panes[pi]?.history;if(!history)continue;
         try{if(!await restoreSavedHistory(restored[pi],history))throw new Error('History unavailable');restored[pi].id=saved.panes[pi].id||null}
-        catch(e){console.warn(e);restored[pi]=livePane(saved.panes[pi]);restored[pi].reviewMode='normal';showToast('无法恢复历史查看位置')}
+        catch(e){console.warn(e);restored[pi]=livePane(saved.panes[pi]);showToast('无法恢复历史查看位置')}
     }
     for(const [pi,p] of restored.entries())if(!p.history){
-        const s=saved.panes[pi],entry=s.liveComparison?.entry;
-        try{if(entry?.id)p.liveComparison={entry,past:await historySnapshot(currentWorkspace.id,entry.id),mode:p.reviewMode||'diff'};
-            else if(liveDiff&&p.reviewMode!=='normal'&&!s.history){p.liveComparison={...liveDiff};p.reviewMode=p.reviewMode||liveDiff.mode}
-        }catch(e){console.warn(e);p.reviewMode='normal';showToast('无法恢复正文 Diff 基准')}
+        const s=saved.panes[pi],entry=s.liveComparison?.entry,mode=['normal','diff','review','additions'].includes(s.reviewMode)?s.reviewMode:'diff';
+        try{if(entry?.id)p.setVersion(paneVersion('live',{entry,doc:await historySnapshot(currentWorkspace.id,entry.id)},mode));
+            else if(liveDiff&&s.reviewMode!=='normal'&&!s.history)p.setVersion(paneVersion('live',{entry:liveDiff.entry,doc:liveDiff.past},s.reviewMode||liveDiff.mode));
+        }catch(e){console.warn(e);p.setVersion(paneVersion());showToast('无法恢复正文 Diff 基准')}
     }
     return {panes:restored,active:Math.max(0,Math.min(restored.length-1,Number(saved.active)||0)),pageLocked:saved.pageLocked===true&&canLockPages(restored)};
 }
-function defaultHomeLayout(){return {panes:[{id:db.thesis.find(n=>n.id==='chap:introduction')?.id||db.thesis[0]?.id||null,edit:false}],active:0}}
+function defaultHomeLayout(){return {panes:[makePane({id:db.thesis.find(n=>n.id==='chap:introduction')?.id||db.thesis[0]?.id||null,edit:false})],active:0}}
 function replacePane(pi,id,object=null){
     const previous=panes[pi],old=paneBox.children[pi];
     if(old&&old._readingPane===previous)capturePane(old);
-    panes[pi]={id,edit:false,object,...(previous?.reviewMode?{reviewMode:previous.reviewMode}:{}),...(previous?.liveComparison?{liveComparison:previous.liveComparison}:{})};
+    panes[pi]=makePane({id,edit:false,object},previous?.version||paneVersion());
 }
 function flushReading(){
     clearTimeout(readingTimer);
@@ -881,7 +906,7 @@ function latestPaneFromHistory(p){
     const pane=paneBox.children[panes.indexOf(p)],section=anchor&&[...pane?.querySelectorAll('.historyDiffSection')||[]].find(s=>s._historySectionKey===anchor.sectionKey||s._viewportOwner===anchor.owner);
     const part=anchor&&section?.querySelectorAll('.viewportDiffPart')[anchor.index];
     const reading=id===p.id&&h.reading?{top:h.reading.top,anchor:anchor&&find(anchor.owner)?{owner:anchor.owner,index:Math.max(0,part?._viewportIndex??anchor.index),object:part?._viewportPart?.id||null,offset:0}:null}:null;
-    return {id,edit:false,reviewMode:'normal',reading};
+    return makePane({id,edit:false,reading});
 }
 function exitHistoricalDiff(pi=active){
     const p=panes[pi];if(!p?.history)return;
@@ -893,20 +918,27 @@ function closePane(pi){
     captureReading();panes.splice(pi,1);active=0;pageLocked=false;readingInteracted=true;
     renderNav();renderPanes(true)
 }
-function openHistoricalVersion(entry,past,comparison=null,pi=active){
+function historyDestination(){
+    if(paneTargetVersion(panes[active])!=='live')return active;
+    const historical=panes.findIndex(p=>paneTargetVersion(p)!=='live');
+    if(historical>=0)return historical;
+    return panes.length===1?1:1-active;
+}
+function openHistoricalVersion(entry,past,comparison=null,pi=active,sectionId=null){
     captureReading();
     readingInteracted=true;
     if(view==='blocks'){switchView('thesis');pi=active}
-    const mode=panes[pi]?.history?.mode||(reviewPaneMode(pi)==='additions'?'additions':'diff');
-    const id=panes[pi]?.id||panes[active]?.id||null;
+    const mode=panes[pi]?.version.mode==='additions'?'additions':'diff';
+    const id=sectionId||panes[pi]?.id||panes[active]?.id||null;
     const doc=comparison?past:db,validId=[...doc.thesis,...doc.blocks,...(comparison?.doc.thesis||[])].some(n=>n.id===id)?id:doc.thesis[0]?.id||null;
-    panes[pi]={id:validId,edit:false,history:{entry,past,comparison,mode}};pageLocked=pageLocked&&canLockPages();
+    const snapshot={entry,doc:past};
+    panes[pi]=makePane({id:validId,edit:false},comparison?paneVersion(snapshot,comparison,mode):paneVersion('live',snapshot,mode,true));pageLocked=pageLocked&&canLockPages();
     if(dialog.open)dialog.close();$('menu').hidden=true;mobileClose();active=pi;renderNav();renderPanes(true);
 }
 function selectHistoricalPage(id,object=null,pi=active){
     const p=panes[pi],h=p?.history;if(!h)return;
     captureReading();readingInteracted=true;
-    const reset=i=>{const old=panes[i];old.history.reading=null;old.history.reviewSelected=null;reviewCaretTargets.delete(old);panes[i]={...old,id}};
+    const reset=i=>{const old=panes[i];reviewCaretTargets.delete(old);panes[i]=makePane({...old,id,reading:null})};
     reset(pi);if(lockedPages())reset(1-pi);
     active=pi;historyAncestors(h,id).forEach(x=>open.add(x));mobileClose();
     renderNav();renderPanes(true);
@@ -1836,7 +1868,10 @@ async function showHistory(objectId=panes[active]?.id||null){
             const [past,baseDoc]=await Promise.all([historySnapshot(workspace,entry.id),base?historySnapshot(workspace,base.id):null]);
             if(!valid()||token!==viewSequence)return;
             if(compareTarget)openLiveDiff(entry,past);
-            else openHistoricalVersion(entry,past,{entry:base,doc:baseDoc||{thesis:[],blocks:[]}},pi);
+            else {
+                if(view==='blocks')switchView('thesis');
+                openHistoricalVersion(entry,past,{entry:base,doc:baseDoc||{thesis:[],blocks:[]}},historyDestination(),panes[active]?.id);
+            }
         }catch(e){if(valid())showToast(e.message)}
     }
     function row(entry){
@@ -1910,7 +1945,7 @@ async function load(force=false,renderReady=null){
         readingReady=false;readingInteracted=false;readingLast='';
         if(nextWorkspace?.id!==currentWorkspace?.id){
             const first=currentWorkspace===null&&!readingRestored;
-            currentWorkspace=nextWorkspace;readingReady=false;readingRestored=false;panes=[{id:null,edit:false}];active=0;pageLocked=false;homeLayout=null;open=new Set();view='thesis';search='';$('search').value='';
+            currentWorkspace=nextWorkspace;readingReady=false;readingRestored=false;panes=[makePane({id:null,edit:false})];active=0;pageLocked=false;homeLayout=null;open=new Set();view='thesis';search='';$('search').value='';
             // Migrate the original single-workspace reading settings once.
             try{
                 if(first&&!publicEditor&&!localStorage.getItem('wb:workspace-reading-migrated')){
@@ -1963,7 +1998,7 @@ function switchView(v){
     if(v===view)return;
     captureReading();
     if(v==='blocks'){
-        homeLayout={panes,active,pageLocked};panes=[{id:null,edit:false}];active=0;pageLocked=false;
+        homeLayout={panes,active,pageLocked};panes=[makePane({id:null,edit:false})];active=0;pageLocked=false;
     }else{
         ({panes,active,pageLocked=false}=homeLayout||defaultHomeLayout());homeLayout=null;
         for(const p of panes)if(!p.history&&p.id&&!find(p.id)){p.id=null;p.reading=null;p.edit=false}
@@ -1991,7 +2026,7 @@ function select(id,pi=null,object=null,keepAnnotationNav=false){
     pi=view==='blocks'?0:(pi??active);
     if(panes[pi]?.history){selectHistoricalPage(id,object,pi);return}
     resetReviewNavigation(pi);
-    if(pi>=panes.length)panes.push({id:null,edit:false});
+    if(pi>=panes.length)panes.push(makePane({id:null,edit:false}));
     replacePane(pi,id,object);active=pi;view=spaceOf(id);
     if(lockedPages()){replacePane(1-pi,id,object);if(object)unfoldPageAnchor(1-pi,{owner:id,object})}
     $('treeTab').classList.toggle('active',view==='thesis');$('blockTab').classList.toggle('active',view==='blocks');
@@ -3480,7 +3515,7 @@ function renderPanes(preserveHome=false,preserveUnchanged=false){
 $('treeTab').onclick=()=>setView('thesis');$('blockTab').onclick=()=>setView('blocks');
 $('drawer').onclick=()=>{$('sidebar').classList.toggle('open');$('overlay').classList.toggle('show')};$('overlay').onclick=mobileClose;
 $('search').oninput=e=>{search=e.target.value;renderNav();if(view==='blocks')refreshAnnotationLists()};$('newNode').onclick=()=>newNode(view);
-$('dual').onclick=()=>{if(view==='blocks')return;captureReading();readingInteracted=true;if(panes.length===1){panes.push({id:find(panes[0].id)?panes[0].id:defaultHomeLayout().panes[0].id,edit:false,reviewMode:'normal'});active=1}else{panes=[panes[active]];active=0}pageLocked=false;renderPanes();renderNav()};
+$('dual').onclick=()=>{if(view==='blocks')return;captureReading();readingInteracted=true;if(panes.length===1){panes.push(makePane({id:find(panes[0].id)?panes[0].id:defaultHomeLayout().panes[0].id,edit:false}));active=1}else{panes=[panes[active]];active=0}pageLocked=false;renderPanes();renderNav()};
 $('refresh').onclick=()=>{if(dialog._commitNote)closeWorkbenchDialog();if(conflict){showSyncConflict();return}if(workspaceChanged||!db){load();return}syncNow(true)};$('closeDialog').onclick=()=>closeWorkbenchDialog();
 $('saveVersion').onclick=markVersion;$('historyButton').onclick=()=>showHistory();
 $('shortcutSettings').onclick=shortcutSettings;

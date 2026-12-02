@@ -290,7 +290,7 @@ async function adoptReview(record,force=false){
     const past=state?await historySnapshot(workspace,state.entry.id):null;
     if(workspace!==currentWorkspace?.id)return;
     reviewVersion=record.version;reviewTask=state?clone(state):null;reviewBase=past;
-    for(const p of [...panes,...(homeLayout?.panes||[])])if(p.reviewMode==='review'&&!reviewTaskMatchesEntry(p.liveComparison?.entry))p.reviewMode='diff';
+    for(const p of [...panes,...(homeLayout?.panes||[])])if(p.version.mode==='review'&&!reviewTaskMatchesEntry(p.liveComparison?.entry))p.version.mode='diff';
     syncLiveComparison();
     reviewReconcile('remote');refreshReviewUI()
 }
@@ -315,11 +315,10 @@ function syncLiveComparison(){
     const preferred=list[view==='blocks'&&homeLayout?homeLayout.active:active];
     const p=preferred?.liveComparison?preferred:list.find(p=>p.liveComparison);
     liveDiff=p?.liveComparison||null;
-    if(liveDiff)liveDiff.mode=p.reviewMode||'diff';
 }
 function reviewPaneMode(pi=active){
     const comparison=paneLiveComparison(pi);if(!comparison)return 'normal';
-    const mode=panes[pi]?.reviewMode||comparison.mode||'diff';
+    const mode=panes[pi].version.mode;
     return mode==='review'&&!reviewTaskMatches(pi)?'diff':mode
 }
 function reviewIsDiffMode(mode){return mode==='diff'||mode==='additions'}
@@ -342,8 +341,9 @@ function resetReviewNavigation(pi=active){
 }
 function setPaneReviewMode(pi,mode){
     const p=panes[pi];if(!p||p.history)return;
-    if(mode!=='normal'&&!p.liveComparison){if(!liveDiff)return;p.liveComparison={...liveDiff}}
-    p.reviewMode=mode;syncLiveComparison();
+    if(mode!=='normal'&&!p.liveComparison){if(!liveDiff)return;p.setVersion(paneVersion('live',{entry:liveDiff.entry,doc:liveDiff.past},mode))}
+    else p.version.mode=mode;
+    syncLiveComparison();
     resetReviewNavigation(pi);
     refreshReviewUI();readingInteracted=true;rememberPosition()
 }
@@ -373,20 +373,20 @@ function openLiveDiff(entry,past,imported=false){
     if(view==='blocks')switchView('thesis');
     if(panes[active]?.history){panes[active]=latestPaneFromHistory(panes[active]);pageLocked=pageLocked&&canLockPages()}
     resetReviewNavigation(active);
-    panes[active]={...panes[active],liveComparison:{entry:clone(entry),past,mode:'diff'},reviewMode:'diff'};syncLiveComparison();
+    panes[active]=makePane(panes[active],paneVersion('live',{entry:clone(entry),doc:past},'diff'));syncLiveComparison();
     if(dialog.open)dialog.close();$('menu').hidden=true;mobileClose();readingInteracted=true;
     renderNav();renderPanes(true);rememberPosition();return true
 }
 function exitLiveDiff(){
     if(reviewBusy)return;liveDiff=null;reviewSelected=null;reviewSelectionPane=null;
-    for(const p of [...panes,...(homeLayout?.panes||[])]){p.reviewMode='normal';delete p.liveComparison;reviewCaretTargets.delete(p)}
+    for(const p of [...panes,...(homeLayout?.panes||[])])if(!p.history){p.setVersion(paneVersion());reviewCaretTargets.delete(p)}
     refreshReviewUI();readingInteracted=true;rememberPosition()
 }
 function exitPaneDiff(pi){
     if(reviewBusy)return;
     if(panes[pi]?.history){exitHistoricalDiff(pi);return}
     const p=panes[pi];if(!p)return;
-    activateReviewPane(pi);p.reviewMode='normal';delete p.liveComparison;resetReviewNavigation(pi);syncLiveComparison();refreshReviewUI();readingInteracted=true;rememberPosition()
+    activateReviewPane(pi);p.setVersion(paneVersion());resetReviewNavigation(pi);syncLiveComparison();refreshReviewUI();readingInteracted=true;rememberPosition()
 }
 function reviewDocumentChanged(origin='local',doc=null){
     reviewReconcile(origin);
@@ -1171,6 +1171,7 @@ function stepHistoryReview(h,delta){
         if(!u)return;
         clearReviewJumpSelection(pane);
         selectHistoricalPage(u.owner,null,pi);
+        h=panes[pi].history;
         h.reviewSelected=u.key;reviewCaretTargets.delete(panes[pi]);
         active=pi;for(const [i,p] of [...paneBox.children].entries())p.classList.toggle('activepane',i===pi);
         const dest=paneBox.children[pi];dest?.querySelector('.historyPageDiff')?._finishHistoryLoading?.();const target=historyReviewTarget(dest,u);
@@ -1183,7 +1184,7 @@ function historyReviewControls(toolbar,h){
     const toggle=btn('Diff',()=>{
         const pi=historyPaneIndex(h),pane=paneBox.children[pi];
         if(!pane)return;
-        activateReviewPane(pi);h.mode=h.mode==='additions'?'diff':'additions';h.reviewSelected=null;reviewCaretTargets.delete(panes[pi]);
+        activateReviewPane(pi);panes[pi].version.mode=h.mode==='additions'?'diff':'additions';h.reviewSelected=null;reviewCaretTargets.delete(panes[pi]);
         pane.querySelector('.historyPageDiff')?.classList.toggle('historyAdditionsOnly',h.mode==='additions');
         refreshHistoricalAnnotationRanges();updateHistoryReviewToolbar(pane,h);scheduleViewportLines();
         readingInteracted=true;capturePane(pane);renderNav();rememberPosition()
