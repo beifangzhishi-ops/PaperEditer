@@ -74,6 +74,7 @@ function reviewUnits(oldDoc,newDoc,notes=false){
         const old=before.get(n.id);if(!old)continue;
         if(moved.has(n.id))add({key:reviewKey('move',n.id),kind:'move',owner:n.id,old,now:n},[old.parent,n.parent,n.order]);
         if(old.title!==n.title)add({key:reviewKey('title',n.id),kind:'title',owner:n.id,old,now:n},[old.title,n.title]);
+        if(old.body===n.body)continue;
         const cached=cache.get(n.id);
         let bodyUnits;
         if(cached?.body===n.body&&cached.old===old.body)bodyUnits=cached.units;
@@ -615,13 +616,13 @@ function jumpReview(unit,pi=active){
     const owner=reviewLocation(unit);
     const pane=paneBox.children[pi];
     if(pane)clearReviewJumpSelection(pane);
-    if(owner&&(!pane||![...pane.querySelectorAll('.visualDocument')].some(d=>d._owner===owner)))select(owner,pi);
+    if(owner&&(!pane||!ensureChapterOwner(pane,owner)))select(owner,pi);
     const dest=paneBox.children[pi]||paneBox.firstElementChild;
     if(!dest)return;
     dest.tabIndex=-1;dest.focus({preventScroll:true});
     reviewCaretTargets.delete(panes[pi]);activateReviewPane(pi);
     // Open folded chapters/objects before resolving the final target.
-    for(const d of dest.querySelectorAll('details.child'))if(d.dataset.sectionId===owner||ancestors(find(owner)||{}).includes(d.dataset.sectionId)){d.open=true;d._populate?.()}
+    ensureChapterOwner(dest,owner);
     reviewSelected=unit.key;reviewSelectionPane=panes[pi];
     refreshReviewProjection();const target=reviewTarget(unit,dest);
     if(target){target.closest('.visualCard')?._setFolded?.(false);dest._restoringReading=false;target.scrollIntoView({block:'center',behavior:'instant'})}
@@ -784,9 +785,10 @@ function reviewOldFragments(group,part,inline=false){
 }
 // Both thesis and note drafts use native live cards, with deletion ghosts
 // outside the stored parts and CSS highlights on the actual editable text.
-function projectReviewBody(doc,cards,u,unit,additionsOnly){
+function projectReviewBody(doc,cards,u,unit,additionsOnly,onlyCards=null){
     for(const p of u.pairs){
         const card=p.b?cards.get(p.b.visualIndex):cards.get(u.visualIndex);
+        if(onlyCards&&!onlyCards.has(card))continue;
         if(additionsOnly&&(!p.b||!card))continue;
         if(p.b&&card)(card._reviewPairKeys||=[]).push(reviewPaintPairKey(p));
         if(card&&tableSameStructure(p.a,p.b)){
@@ -913,18 +915,49 @@ function projectDeletedNote(marker,u,pane,docs,mapFor){
     if(body){body.insertBefore(marker,next?cards.get(next.visualIndex)||null:null);return true}
     return false
 }
-function refreshReviewProjection(additionsOnly=false){
-    if(!additionsOnly){clearTimeout(reviewProjectionTimer);reviewProjectionTimer=null;reviewAdditionDocs.clear();reviewAdditionFull=false;finishReviewInputNavigation()}
-    const anchors=additionsOnly?[]:[...paneBox.children].map(p=>{const card=[...p.querySelectorAll('.visualCard')].find(c=>c.getClientRects().length&&c.getBoundingClientRect().bottom>p.getBoundingClientRect().top+12);return [p,card,card?.getBoundingClientRect().top]});
-    if(additionsOnly)clearReviewAdditions();else clearReviewProjection();
+function projectLoadedChapter(doc){
+    if(!doc.isConnected||!liveDiff||view!=='thesis')return;
+    const pi=[...paneBox.children].indexOf(doc.closest('.pane'));
+    if(pi<0||reviewPaneMode(pi)==='normal')return;
+    if(editorComposing||editorPointer||Date.now()-lastEditorInput<650&&doc.contains(document.activeElement)){queueReviewProjection(doc);return}
+    refreshReviewProjection(false,doc)
+}
+// Paint only the newly mounted cards. Navigation still comes from the full
+// document model, so unloaded differences remain reachable.
+function projectChapterBatch(doc,batch){
+    if(!doc.isConnected||!liveDiff||view!=='thesis'||!batch.length)return;
+    const pane=doc.closest('.pane'),pi=[...paneBox.children].indexOf(pane),mode=reviewPaneMode(pi);
+    if(pi<0||mode==='normal')return;
+    const previous=pane._chapterReviewUnits;
+    if(!previous||previous.version!==version||previous.diff!==liveDiff||previous.mode!==mode||mode==='review')pane._chapterReviewUnits={version,diff:liveDiff,mode,units:currentReviewUnits(pi)};
+    const cards=reviewCardMap(doc),selected=new Set(batch);
+    const project=(u,unit)=>{if(u.owner===doc._owner)projectReviewBody(doc,cards,u,unit,false,selected)};
+    for(const u of pane._chapterReviewUnits.units){
+        if(u.kind==='body')project(u,u);
+        else if(u.kind==='objectMove'){project(u.source,u);project(u.destination,u)}
+        else if(u.kind==='section'&&u.side==='new'&&u.ids.includes(doc._owner))for(const card of batch){card.classList.add('reviewGreen');reviewMark(card,u)}
+    }
+    paintReviewAdditions(true,batch)
+}
+function refreshReviewProjection(additionsOnly=false,loadedDoc=null){
+    if(!additionsOnly&&!loadedDoc){clearTimeout(reviewProjectionTimer);reviewProjectionTimer=null;reviewAdditionDocs.clear();reviewAdditionFull=false;finishReviewInputNavigation()}
+    const anchors=additionsOnly?[]:[...paneBox.children].filter(p=>!loadedDoc||p.contains(loadedDoc)).map(p=>{const card=firstVisibleChapterCard(p,12);return [p,card,card?.getBoundingClientRect().top]});
+    if(!loadedDoc){if(additionsOnly)clearReviewAdditions();else clearReviewProjection()}
+    else{
+        removeReviewGhosts(loadedDoc);
+        for(const card of loadedDoc.querySelectorAll('.visualCard')){delete card._reviewPaint;delete card._reviewTablePaint;delete card._reviewPairKeys;delete card._reviewPaintRaw;card.classList.remove('reviewGreen')}
+        for(const e of loadedDoc.querySelectorAll('.reviewGreen'))e.classList.remove('reviewGreen');
+    }
     if(!liveDiff||view!=='thesis'){for(const [p,c,y] of anchors)if(c?.isConnected)p.scrollTop+=c.getBoundingClientRect().top-y;return}
     for(const [pi,pane] of [...paneBox.children].entries()){
         if(pane.classList.contains('historicalPane'))continue;
+        if(loadedDoc&&!pane.contains(loadedDoc))continue;
         pane.classList.toggle('reviewAdditionsOnly',reviewPaneMode(pi)==='additions');
         if(reviewPaneMode(pi)==='normal')continue;
         const units=currentReviewUnits(pi);
-        const docs=new Map([...pane.querySelectorAll('.visualDocument')].map(d=>[d._owner,d]));
-        const heading=id=>[...pane.querySelectorAll('.editableHeading')].find(e=>e.dataset.bindObject===id);
+        const docs=new Map((loadedDoc?[loadedDoc]:[...pane.querySelectorAll('.visualDocument')]).filter(d=>!d._finishChapterLoading||additionsOnly).map(d=>[d._owner,d]));
+        const headings=new Map([...pane.querySelectorAll('.editableHeading')].filter(e=>docs.has(e.dataset.bindObject)).map(e=>[e.dataset.bindObject,e]));
+        const heading=id=>headings.get(id);
         const maps=new Map();
         const mapFor=d=>{if(!maps.has(d))maps.set(d,reviewCardMap(d));return maps.get(d)};
         function bodyUnit(u,unit){
@@ -948,6 +981,7 @@ function refreshReviewProjection(additionsOnly=false){
             }
             if(additionsOnly)continue;
             if(u.kind==='note'){
+                if(loadedDoc&&reviewLocation(u)!==loadedDoc._owner)continue;
                 const markers=[...pane.querySelectorAll('.inlineAnnotation,.objectNoteMarker,.freeNoteMarker')].filter(e=>e.dataset.noteId===u.noteId);
                 for(const marker of markers){marker.dataset.noteDiff=reviewNoteStatus(u);marker.setAttribute('aria-description',reviewNoteStatusLabel(u));reviewMark(marker,u)}
                 if(!markers.length){
@@ -976,7 +1010,11 @@ function refreshReviewProjection(additionsOnly=false){
             reviewMark(ghost,u)
         }
     }
-    projectReviewNote(additionsOnly);paintReviewAdditions(!additionsOnly);
+    if(loadedDoc)paintReviewAdditions(!additionsOnly,[...loadedDoc.querySelectorAll('.visualCard')]);
+    else{
+        projectReviewNote(additionsOnly);paintReviewAdditions(!additionsOnly);
+        if(!additionsOnly)for(const doc of paneBox.querySelectorAll('.visualDocument'))if(doc._finishChapterLoading)projectChapterBatch(doc,[...doc.querySelectorAll('.visualCard')]);
+    }
     if(additionsOnly)return;
     for(const [p,c,y] of anchors)if(c?.isConnected)p.scrollTop+=c.getBoundingClientRect().top-y;
     paintReviewSelection();scheduleViewportLines()
@@ -1113,6 +1151,7 @@ function paintReviewAdditions(inlineDeletions=true,onlyCards=null){
 function stepHistoryReview(h,delta){
         const pane=paneBox.children[1],units=historyReviewUnits(h);
         if(!pane)return;
+        pane.querySelector('.historyPageDiff')?._finishHistoryLoading?.();
         const u=reviewStepUnit(units,historyReviewPosition(pane,h,units),delta,h.comparison?h.comparison.doc:h.past,h.comparison?h.past:db);
         if(!u)return;
         clearReviewJumpSelection(pane);
@@ -1120,7 +1159,7 @@ function stepHistoryReview(h,delta){
         else{h.pageId=u.owner;renderPanes()}
         h.reviewSelected=u.key;reviewCaretTargets.delete(panes[1]);
         active=1;for(const [i,p] of [...paneBox.children].entries())p.classList.toggle('activepane',i===1);
-        const dest=paneBox.children[1],target=historyReviewTarget(dest,u);
+        const dest=paneBox.children[1];dest?.querySelector('.historyPageDiff')?._finishHistoryLoading?.();const target=historyReviewTarget(dest,u);
         if(dest){dest._restoringReading=false;dest.tabIndex=-1;dest.focus({preventScroll:true})}
         target?.scrollIntoView({block:'center',behavior:'instant'});
         updateHistoryReviewToolbar(dest,h);renderNav()

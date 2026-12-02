@@ -1088,6 +1088,47 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--progressive-chapter-only')){
+            const state=structuredClone(data.state),entry={id:'b'.repeat(40),time:'2026-12-02T00:00:00Z',message:'Large chapter',source:'editor'};
+            state.thesis[0].body=Array.from({length:100},(_,i)=>`Paragraph ${i}: current value, inline $x_${i}$ and stable words.`).join('\n\n')+'\n\n:::equation late-equation\nx=42\n:::\n\nFinal unmounted paragraph.';
+            const shared={workspace:{...data.state.workspace,history:true},state,reading:{},recent:[],history:[entry],versions:{}};
+            const {p,context,errors}=await fixture(browser,false,shared);
+            try{
+                const first=await p.evaluate(()=>{
+                    const root=find('demo-start');
+                    for(let i=0;i<7;i++)db.thesis.push({...clone(root),id:'progress-child-'+i,parent:root.id,level:root.level+1,order:100+i,title:'Child '+i,body:Array.from({length:18},(_,j)=>`Child ${i}, paragraph ${j}: current value and $y^2$.`).join('\n\n')});
+                    reindex();select(root.id,0);const pane=paneBox.firstElementChild,doc=pane.querySelector('.visualDocument');
+                    const before=doc.querySelectorAll('.visualCard').length,expected=visualParts(root.body).length;
+                    if(!editingEnabled)toggleEditMode();const area=doc.querySelector('.richText');area.focus();const r=document.createRange();r.selectNodeContents(area.querySelector('p'));r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r);document.execCommand('insertText',false,' EARLY');
+                    return {before,expected,pending:!!doc._finishChapterLoading,children:pane.querySelectorAll('details.child[data-loaded]').length,tail:root.body.endsWith('Final unmounted paragraph.\n'),text:root.body.includes(' EARLY')}
+                });
+                console.log('Initial progressive render:',JSON.stringify(first));
+                assert(first.pending&&first.before<first.expected&&first.children===0&&first.tail&&first.text);
+                assert(await p.evaluate(async()=>await flushDocument()));
+                assert(shared.state.thesis[0].body.includes('Final unmounted paragraph.'));
+                await p.waitForFunction(()=>!paneBox.querySelector('.chapterLoading'),null,{timeout:30000});
+                assert(await p.evaluate(()=>{const doc=paneBox.querySelector('.visualDocument');return doc.querySelectorAll('.visualCard').length===visualParts(find('demo-start').body).length&&doc.querySelector('[data-object="late-equation"]')&&paneBox.querySelectorAll('details.child[data-loaded]').length>=7}));
+                assert(await p.evaluate(()=>document.activeElement===paneBox.querySelector('.richText')));
+                await p.evaluate(()=>{select('demo-start',0);const doc=ensureChapterOwner(paneBox.firstElementChild,'progress-child-6');if(!doc?.querySelector('.richText'))throw Error('Deferred target missing')});
+                await p.evaluate(()=>{select('demo-start',0,'late-equation');if(!paneBox.querySelector('[data-object="late-equation"]'))throw Error('Deferred object missing')});
+                await p.evaluate(()=>{select('demo-start',0);$('dual').click();window.retainedPane=paneBox.firstElementChild;select('demo-method',1);if(paneBox.firstElementChild!==window.retainedPane)throw Error('Other pane rebuilt');closeSecondPane();select('demo-start',0)});
+                const past=await p.evaluate(()=>{const old=editableSnapshot();for(const n of old.thesis)n.body=n.body.replaceAll('current value','previous value');return old});
+                shared.versions[entry.id]=past;
+                const diff=await p.evaluate(({entry,past})=>{openLiveDiff(entry,past);const doc=paneBox.querySelector('.visualDocument');return {pending:!!doc._finishChapterLoading,ghost:!!doc.querySelector('.reviewInlineGhost'),green:!!CSS.highlights.get('paper-review-added')?.size}}, {entry,past});
+                console.log('Initial Diff:',JSON.stringify(diff));assert(diff.pending&&diff.green);
+                await p.waitForFunction(()=>!paneBox.querySelector('.chapterLoading'),null,{timeout:30000});
+                assert(await p.evaluate(()=>{const last=[...paneBox.querySelectorAll('.visualDocument')].find(d=>d._owner==='progress-child-6');return [...CSS.highlights.get('paper-review-added')].some(r=>last.contains(r.startContainer))}));
+                await p.evaluate(({entry,past})=>openHistoricalVersion(entry,past,{entry:{id:'c'.repeat(40)},doc:past}),{entry,past});
+                assert(await p.evaluate(()=>!!paneBox.children[1].querySelector('.historyPageDiff')._finishHistoryLoading));
+                await p.waitForFunction(()=>!paneBox.children[1].querySelector('.chapterLoading'),null,{timeout:30000});
+                assert(await p.evaluate(()=>paneBox.children[1].querySelectorAll('.viewportDiffPart').length>=100));
+                await p.evaluate(()=>{closeHistoricalVersion();select('demo-start',0);window.discardedPane=paneBox.firstElementChild;select('demo-method',0)});
+                await p.waitForTimeout(300);
+                assert(await p.evaluate(()=>!window.discardedPane.isConnected&&!window.discardedPane._chapterJobs?.length));
+                assert.deepEqual(errors,[]);console.log('PASS: progressive chapter/cards, editing and save, deferred targets, independent panes, Diff, history and cancellation');
+            }finally{await context.close()}
+            return
+        }
         if(process.argv.includes('--formula-selection-only')){
             const {p,context,errors}=await fixture(browser,false);
             try{
@@ -1453,6 +1494,7 @@ async function run(){
                 const {p,context,errors}=await fixture(browser,false,shared);
                 try{
                     await p.evaluate(async ({entry,mode})=>{select('demo-start',0);openLiveDiff(entry,await historySnapshot(currentWorkspace.id,entry.id));setReviewMode(mode);if(!editingEnabled)toggleEditMode()}, {entry,mode});
+                    await p.waitForFunction(()=>!paneBox.querySelector('.chapterLoading'));
                     const result=await p.evaluate(async ()=>{
                         const areas=[...document.querySelectorAll('.pane .visualDocument .part-text .richText')],area=areas[0],other=areas[1];
                         area.focus();const r=document.createRange();r.selectNodeContents(area.querySelector('p'));r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r);

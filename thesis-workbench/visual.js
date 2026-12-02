@@ -593,7 +593,7 @@ function visualPick(onSelect){
     }}q.addEventListener('input',draw);draw();q.focus()
 }
 let mouseRangeDragActive=false;
-function visualDocument(raw,onUpdate,owner=null,pi=null){
+function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     const internal=owner===null||spaceOf(owner)==='blocks',parseParts=internal?noteParts:visualParts;
     let parts=parseParts(raw),focused=null,selection=null;
     if(!parts.length)parts=[{kind:'text',raw:''}];
@@ -851,6 +851,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         rangeInput.style.left=handles[1].style.left;rangeInput.style.top=handles[1].style.top;
     }
     root._syncRange=syncRange;
+    root._syncScrollRange=()=>{if(mixed||readingCaretActive||!caretHandle.hidden||handles.some(h=>!h.hidden))syncRange()};
     root._syncNativeRange=()=>{
         // Logical ranges are painted directly by setRange; removing the native
         // selection must not repeat that entire pass in selectionchange.
@@ -1188,6 +1189,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
             // Preserve local selection inside a formula or a native control.
             if(e.composedPath().some(n=>n.matches?.('math-field,input,textarea,select')))return;
             e.preventDefault();e.stopImmediatePropagation();
+            root._finishChapterLoading?.();
             const list=cards();
             if(list.length)setRange(edge(list[0],false),edge(list.at(-1),true));
             return
@@ -1285,6 +1287,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         const s=getSelection();s.removeAllRanges();s.addRange(r)
     }
     function removePart(p,keepCaret=false){
+        root._finishChapterLoading?.();
         const i=parts.indexOf(p);if(i<0)return;
         const card=[...body.children].find(c=>c._part===p);
         parts.splice(i,1);card?.remove();clearObject();
@@ -1332,6 +1335,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     // Join only adjacent prose cards, keeping the caret at the former break.
     // Rebuild the right inline nodes with callbacks owned by the surviving card.
     function joinProse(left,right){
+        root._finishChapterLoading?.();
         const leftCard=cards().find(c=>c._part===left),rightCard=cards().find(c=>c._part===right);
         const area=leftCard?.querySelector('.richText'),rightArea=rightCard?.querySelector('.richText');
         if(!area||!rightArea)return false;
@@ -1690,10 +1694,37 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
         area.addEventListener('copy',e=>{if(e.target.closest('math-field'))return;const s=window.getSelection();if(!s?.rangeCount||s.isCollapsed||!area.contains(s.getRangeAt(0).commonAncestorContainer))return;const clone=s.getRangeAt(0).cloneContents();if(!clone.querySelector('[data-token],math-field'))return;const holder=el('div');holder.append(clone);e.clipboardData.setData('text/plain',richMarkdown(holder));e.preventDefault()});
     }
     function objectRaw(p,edit=null){p.raw=':::'+p.kind+' '+p.id+(p.flags?' '+p.flags:'')+'\n'+p.body+'\n:::';flush(edit)}
-    function draw(){
+    let chapterJob=null,chapterTail=null;
+    function draw(initial=false){
+        if(chapterJob)chapterJob.cancelled=true;chapterJob=null;
+        chapterTail?.remove();chapterTail=null;delete root._finishChapterLoading;
         clearMixed();clearObject();body.replaceChildren();focused=null;selection=null;
+        const iterator=drawCards();
+        if(!initial||!progressivePane||parts.length<=12){for(const card of iterator){}refreshObjectAnnotations(root);return}
+        let rendered=0;
+        const finish=()=>{
+            if(chapterJob)chapterJob.cancelled=true;chapterJob=null;
+            chapterTail?.remove();chapterTail=null;delete root._finishChapterLoading;
+            refreshObjectAnnotations(root);projectLoadedChapter(root);scheduleViewportLines()
+        };
+        const batch=(all=false)=>{
+            const start=performance.now(),mounted=[];let count=0;
+            do{
+                const next=iterator.next();
+                if(next.done){if(chapterTail)projectChapterBatch(root,mounted);finish();return true}
+                rendered++;count++;mounted.push(next.value);refreshObjectAnnotations(next.value,false);
+            }while(all||count<8&&performance.now()-start<7);
+            if(chapterTail){chapterTail.style.minHeight=Math.max(38,Math.min(12000,(parts.length-rendered)*90))+'px';projectChapterBatch(root,mounted)}
+            return false
+        };
+        if(batch())return;
+        chapterTail=chapterPlaceholder((parts.length-rendered)*90);root.append(chapterTail);
+        root._finishChapterLoading=()=>batch(true);
+        chapterJob=chapterWork(progressivePane,chapterTail,()=>batch())
+    }
+    function* drawCards(){
         let paragraphIndex=0;
-        for(const p of parts){
+            for(const p of parts){
             const card=el('section','visualCard');card._part=p;if(p.kind==='text'&&/^(?:\s*\[\[endembed:[^\]\n]+\]\]\s*)+$/.test(p.raw))card.hidden=true;card.addEventListener('pointerdown',e=>{selectedPart=p;if(e.button===0&&!e.target.closest('.richText,math-field,button,input,textarea,select,.resizeHandle,.visualRef,.figureEmptyRow')){selectObject(p,card);if(p.kind!=='text'&&!e.target.closest('summary'))root.focus({preventScroll:true})}else if(e.button===0&&!e.target.closest('.resizeHandle'))clearObject()});
             card._selectImage=wrap=>{clearInlineObject();selectedPart=selectedObject=p;for(const c of body.children)c.classList.remove('selectedObject');document.querySelectorAll('.selectedImage').forEach(x=>{if(x!==wrap)x.classList.remove('selectedImage')});getSelection()?.removeAllRanges();root.focus({preventScroll:true});wrap.classList.add('selectedImage')};
             card._selectWhole=()=>{selectedPart=p;selectObject(p,card);root.focus({preventScroll:true})};
@@ -1946,9 +1977,8 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
                 function tableDraw(){table.replaceChildren();rows.forEach((row,i)=>{const tr=el('tr');row.forEach((value,j)=>{const td=el(i===0?'th':'td');const cell=visualRich(value,edit=>{rows[i][j]=richMarkdown(cell);commitTable(edit)},true,internal);bindRich(cell,p);td.append(cell);tr.append(td)});table.append(tr)})}
                 bindRich(cap,p);content.append(cap,wrap);extra=[['添加行',()=>{rows.push(rows[0].map(()=>''));tableDraw();commitTable()}],['添加列',()=>{rows.forEach(r=>r.push(''));tableDraw();commitTable()}]];tableDraw()
             }
-            body.append(card)
+            body.append(card);yield card
         }
-        refreshObjectAnnotations(root)
     }
     function shift(p,d){const i=parts.indexOf(p),j=i+d;if(j>=0&&j<parts.length){[parts[i],parts[j]]=[parts[j],parts[i]];draw();flush()}}
     root.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault()});
@@ -2037,14 +2067,15 @@ function visualDocument(raw,onUpdate,owner=null,pi=null){
     root.addEventListener('cut',e=>objectClipboard(e,true));
     root.addEventListener('paste',e=>{if(e.defaultPrevented||!editorEventContext(e)||e.target.closest('math-field,.subfigureCaptionInput'))return;if(pasteImage(e,selectedPart))return;if(!e.target.closest('[contenteditable=true],input,textarea')){const tex=formulaClipboardLatex(e.clipboardData);if(tex){e.preventDefault();pasteFormula(null,tex,selectedPart,e.clipboardData?.getData('text/plain')||'');return}const text=e.clipboardData?.getData('text/plain');if(text){e.preventDefault();if(!pasteSubfigure(text,selectedPart))insertPaste(text,selectedPart)}}});
     root.addEventListener('click',e=>{if(!e.target.closest('.richText,math-field,input,textarea,button,summary,a,img,.resizeHandle,.visualRef,.academicTableFrame')){selectedPart=e.target.closest('.visualCard')?._part||selectedPart;root.focus({preventScroll:true})}});
-    root.tabIndex=0;draw();
+    root.tabIndex=0;draw(true);
     return {root,getValue:value};
 }
 document.addEventListener('pointerdown',e=>{if(isActionSurface(e.target)||e.pointerType==='touch')return;for(const root of document.querySelectorAll('.visualDocument'))if(!root.contains(e.target)){root._clearObject?.();root._clearMixed?.()}},true);
 document.addEventListener('click',e=>{if(e.pointerType!=='touch'||isActionSurface(e.target)||e.target.closest('.rangeHandle')||Date.now()-touchMenuAt<500)return;for(const root of document.querySelectorAll('.visualDocument'))if(!root.contains(e.target)){root._clearObject?.();root._clearMixed?.()}},true);
 document.addEventListener('selectionchange',()=>{for(const root of document.querySelectorAll('.visualDocument'))root._syncNativeRange?.()});
-document.addEventListener('scroll',()=>{for(const root of document.querySelectorAll('.visualDocument'))root._syncRange?.()},true);
-function editor(n,host,pi,summary=null){
+let editorScrollRangeFrame=0;
+document.addEventListener('scroll',()=>{if(!editorScrollRangeFrame)editorScrollRangeFrame=requestAnimationFrame(()=>{editorScrollRangeFrame=0;for(const root of document.querySelectorAll('.visualDocument'))root._syncScrollRange?.()})},true);
+function editor(n,host,pi,summary=null,progressivePane=null){
     const title=el('input','editableTitle');title.value=n.title||'';title.placeholder='标题';title.setAttribute('aria-label','章节标题');
     setEditorControlMode(title);
     const heading=el(summary?'span':'div','editableHeading');heading.dataset.bindObject=n.id;if(numbers.get(n.id))heading.append(el('span','headingNumber',numbers.get(n.id)));
@@ -2052,7 +2083,7 @@ function editor(n,host,pi,summary=null){
     const isBlock=spaceOf(n.id)==='blocks';
     if(!isBlock)heading.append(title);else heading.append(el('div','spacer'));
     heading.append(btn('⋯',e=>menuAt(e,sectionMenu()),'sectionMore'));context(heading,sectionMenu,()=>resolve(n.id),true);
-    const doc=visualDocument(n.body,(s,edit,localText)=>{if(s===n.body)return;checkpoint(edit,n.id);n.body=s;change(false,localText&&!isBlock?doc.root:null);if(isBlock)renderNav()},n.id,pi);
+    const doc=visualDocument(n.body,(s,edit,localText)=>{if(s===n.body)return;checkpoint(edit,n.id);n.body=s;change(false,localText&&!isBlock?doc.root:null);if(isBlock)renderNav()},n.id,pi,progressivePane);
     bindCommittedTextInput(title,edit=>{if(!editingEnabled)return;const t=title.value.trim();if(t===n.title)return;checkpoint(edit,n.id);n.title=t;change(false);renderNav();if(summary)summary.querySelector('.childCollapsedTitle').textContent=label(n)});
     doc.root._sectionMenu=sectionMenu;
     if(summary){summary.append(heading);title.addEventListener('click',e=>e.stopPropagation());refreshObjectAnnotations(heading)}else host.append(heading);
@@ -2105,9 +2136,9 @@ function refreshTextAnnotations(){
         const highlight=new Highlight(...ranges);highlight.priority=-1;CSS.highlights.set('paper-annotation',highlight);syncNoteSelection();
     });
 }
-function refreshObjectAnnotations(scope=document){
+function refreshObjectAnnotations(scope=document,refreshText=true){
     if(!db)return;
-    refreshTextAnnotations();
+    if(refreshText)refreshTextAnnotations();
     const selector='.visualCard[data-object],.resizeImage[data-subfigure],.editableHeading[data-bind-object]';
     const objects=[...(scope.matches?.(selector)?[scope]:[]),...scope.querySelectorAll(selector)];
     for(const object of objects){

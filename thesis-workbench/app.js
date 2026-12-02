@@ -144,7 +144,7 @@ function togglePageFolds(pi){
     const pane=paneBox.children[pi],keys=pageFoldTargets(pi),s=pageFoldState(pi);if(!pane||!keys.length)return;
     const fold=!keys.every(k=>s.has(k));
     writePageFolds(pi,new Set(fold?keys:[]));
-    for(const d of pane.querySelectorAll('details.child')){d.open=!fold;if(!fold)d._populate?.()}
+    for(const d of pane.querySelectorAll('details.child')){d.open=!fold;if(!fold)d._populate?.(false)}
     for(const card of pane.querySelectorAll('.visualCard[data-object]'))card._setFolded?.(fold,false);
     updatePageFoldButton(pi);captureReading()
 }
@@ -183,11 +183,7 @@ function alignLockedPeer(pi,anchor){
     const other=1-pi,p=panes[other],pane=paneBox.children[other];
     if(!pane||pane._readingPane!==p)return;
     unfoldPageAnchor(other,anchor);
-    const chain=new Set([...ancestors(find(anchor.owner)||{}),anchor.owner]);
-    for(const d of pane.querySelectorAll('details.child'))if(chain.has(d.dataset.sectionId)){d.open=true;d._populate?.()}
-    // Nested sections can be populated by opening their parents.
-    for(const id of chain){const d=[...pane.querySelectorAll('details.child')].find(x=>x.dataset.sectionId===id);if(d){d.open=true;d._populate?.()}}
-    const doc=[...pane.querySelectorAll('.visualDocument')].find(d=>d._owner===anchor.owner);
+    const doc=ensureChapterOwner(pane,anchor.owner);
     const cards=doc?[...doc.querySelectorAll('.visualCard')]:[];
     const object=anchor.object&&[...doc?.querySelectorAll('[data-object]')||[]].find(c=>c.dataset.object===anchor.object);
     const card=object?.closest('.visualCard')||(anchor.visualIndex!=null&&doc?reviewCardMap(doc).get(anchor.visualIndex):null)||cards[anchor.index]||cards.at(-1);
@@ -256,6 +252,17 @@ function rememberPosition(){
 }
 function readingInteraction(e){if(e.target.closest?.('#panes,#nav,#sideTools,#treeTab,#blockTab,#dual'))readingInteracted=true}
 for(const type of ['pointerdown','wheel','touchstart','keydown'])document.addEventListener(type,readingInteraction,{capture:true,passive:true});
+function firstVisibleChapterCard(pane,inset=8){
+    const top=pane.getBoundingClientRect().top+inset;
+    for(const doc of pane.querySelectorAll('.visualDocument')){
+        if(doc.closest('details.child:not([open])')||!doc.getClientRects().length||doc.getBoundingClientRect().bottom<=top)continue;
+        const cards=[...doc.querySelector(':scope > .visualBody').children].filter(c=>c.matches('.visualCard:not([hidden])'));
+        let lo=0,hi=cards.length;
+        while(lo<hi){const mid=(lo+hi)>>1;if(cards[mid].getBoundingClientRect().bottom<=top)lo=mid+1;else hi=mid}
+        if(cards[lo])return cards[lo]
+    }
+    return null
+}
 function capturePane(pane){
     const p=pane._readingPane;
     if(!p||!pane.isConnected||pane._readingId!==p.id||pane._restoringReading||!pane.clientHeight)return;
@@ -275,8 +282,7 @@ function capturePane(pane){
         return;
     }
     const top=pane.getBoundingClientRect().top;
-    const cards=[...pane.querySelectorAll('.visualCard')].filter(c=>c.getClientRects().length);
-    const card=cards.find(c=>c.getBoundingClientRect().bottom>top+8);
+    const card=firstVisibleChapterCard(pane);
     let anchor=null;
     if(card){
         const doc=card.closest('.visualDocument'),siblings=[...doc.querySelectorAll('.visualCard')];
@@ -292,6 +298,11 @@ function restorePane(pane,p){
     const r=p.history?p.history.reading:p.reading;
     if(!r||!pane.clientHeight)return;
     const originalTop=Number(r.top)||0;
+    if(r.anchor?.owner&&!p.history){
+        const doc=ensureChapterOwner(pane,r.anchor.owner,false),cards=[...doc?.querySelectorAll('.visualCard')||[]];
+        if(doc?._finishChapterLoading&&!(r.anchor.object?cards.some(c=>c.dataset.object===r.anchor.object):cards[r.anchor.index]))doc._finishChapterLoading()
+    }
+    if(r.anchor?.owner&&p.history)pane.querySelector('.historyPageDiff')?._finishHistoryLoading?.();
     pane._restoringReading=true;
     const apply=()=>{
         if(!pane.isConnected||!pane._restoringReading)return;
@@ -589,7 +600,7 @@ function captureSyncCaret(){
 }
 function restoreSyncCaret(info){
     if(!info)return;
-    const doc=[...(paneBox.children[info.pane]?.querySelectorAll('.visualDocument')||[])].find(d=>d._owner===info.owner);
+    const doc=ensureChapterOwner(paneBox.children[info.pane],info.owner);
     if(!doc)return;
     const cards=[...doc.querySelectorAll('.visualCard')];let card;
     if(info.id)card=cards.find(c=>c.dataset.object===info.id);
@@ -764,6 +775,15 @@ function historicalAnnotation(id){
     const marker=el('span','historicalRef historicalAnnotation','※');
     marker.dataset.noteId=id;marker.title='批注';marker.setAttribute('aria-label','批注');return marker;
 }
+const imageGeometry=new Map();
+function prepareLazyImage(img,src=img.getAttribute('src')){
+    img.loading='lazy';img.decoding='async';
+    // A fallback ratio reserves space before decoding. Once known, keep the
+    // intrinsic ratio for later visits; auto uses the actual loaded image.
+    img.style.aspectRatio='auto '+(imageGeometry.get(src)||'4 / 3');
+    const remember=()=>{if(!img.naturalWidth||!img.naturalHeight)return;imageGeometry.delete(src);imageGeometry.set(src,img.naturalWidth+' / '+img.naturalHeight);if(imageGeometry.size>512)imageGeometry.delete(imageGeometry.keys().next().value)};
+    if(img.complete)remember();img.addEventListener('load',remember,{once:true});
+}
 function historyMarkdown(raw,host){
     if(!raw?.trim())return;
     const tokens=[];
@@ -780,6 +800,7 @@ function historyMarkdown(raw,host){
         else marker.replaceWith(el('span','historicalRef'+(t.kind==='cite'?' citationRef':''),t.kind==='cite'?'['+t.value+']':'〔'+t.value+'〕'));
     }
     for(const a of fragment.querySelectorAll('a'))a.removeAttribute('href');
+    for(const img of fragment.querySelectorAll('img'))prepareLazyImage(img);
     host.append(fragment)
 }
 function refreshHistoricalAnnotationRanges(){
@@ -961,7 +982,7 @@ function historyRenderedPart(p){
                     for(const mark of marks){
                         const m=[...mark.matchAll(figureImagePattern())][0],wrap=el('div','historicalFigureImage'),img=el('img');
                         wrap.dataset.subfigure=figureImageId(m[3],p.id,index);wrap.style.width=figureRowWidthStyle(widths[row.children.length]);
-                        img.src=m[2];img.alt=m[1];wrap.append(img);
+                        prepareLazyImage(img,m[2]);img.src=m[2];img.alt=m[1];wrap.append(img);
                         const value=subfigureCaption(m[3]);if(count>1||value!==null)wrap.append(subfigureCaptionLine(index,value));
                         index++;row.append(wrap)
                     }
@@ -1040,11 +1061,15 @@ function historyPartPairs(before,after,identity=p=>p.kind==='text'?'text:'+p.raw
     return result
 }
 function historyDiffBody(old,now,host,previous=null,moved=new Set()){
+    const iterator=historyDiffBodySteps(old,now,host,previous,moved);
+    let next;do{next=iterator.next()}while(!next.done);return next.value
+}
+function* historyDiffBodySteps(old,now,host,previous=null,moved=new Set()){
     const placementKey=raw=>moved.size?[...new Set([...String(raw||'').matchAll(refPattern())].filter(m=>(m[1]==='embed'||m[1]==='endembed')&&moved.has(m[2])).map(m=>m[2]))].sort():[];
     const signature=JSON.stringify([old||'',now||'',placementKey(old),placementKey(now)]);
     const groups=previous&&previous.className===host.className?[...previous.querySelectorAll(':scope > .viewportDiffPart')]:[];
     host._historyBodySignature=signature;
-    if(groups.length&&previous._historyBodySignature===signature){
+    if(groups.length&&previous._historyBodySignature===signature&&previous._historyBodyChanged!==undefined){
         host.append(...groups);return host._historyBodyChanged=previous._historyBodyChanged;
     }
     // Reuse only identical old/new pairs, including removed parts and duplicate
@@ -1078,10 +1103,10 @@ function historyDiffBody(old,now,host,previous=null,moved=new Set()){
         else{ x.classList.add('historyRemoved');y.classList.add('historyAdded');group.append(x,y)}
     }
     if((old||'')===(now||'')){
-        after.forEach(part=>pair(part,part));return host._historyBodyChanged=changed;
+        for(const part of after){pair(part,part);yield}return host._historyBodyChanged=changed;
     }
     const before=visualParts(old||'');
-    for(const {a,b,layoutOnly} of historyLayoutPairs(before,after))pair(a,b,layoutOnly);
+    for(const {a,b,layoutOnly} of historyLayoutPairs(before,after)){pair(a,b,layoutOnly);yield}
     return host._historyBodyChanged=changed;
 }
 function historyPageNotes(doc,nodes){
@@ -1151,16 +1176,16 @@ function historyRenderKey(h){
 function historyRenderHost(h){
     const key=historyRenderKey(h);
     let host=historyRenderCache.get(key);
-    if(!host)host=el('div','historyPageDiff');
+    if(!host){host=el('div','historyPageDiff');for(const type of ['click','keydown'])host.addEventListener(type,e=>{if(e.target.closest('.historicalAnnotation'))host._finishHistoryLoading?.()},true)}
     historyRenderCache.delete(key);historyRenderCache.set(key,host);
     while(historyRenderCache.size>HISTORY_RENDER_LIMIT)historyRenderCache.delete(historyRenderCache.keys().next().value);
     return host;
 }
 function detachHistoryRender(){
     const page=paneBox.children[1]?.querySelector(':scope > .historyPreview');
-    page?.querySelector(':scope > .historyPageDiff')?.remove();
+    const host=page?.querySelector(':scope > .historyPageDiff');host?._cancelHistoryLoading?.();host?.remove();
 }
-function renderHistoryDiff(host,h){
+function renderHistoryDiff(host,h,pane=host.closest('.pane')){
     host.classList.toggle('historyAdditionsOnly',h.mode==='additions');
     if(h.comparison&&host._diffSignature!==undefined)return;
     const id=h.pageId||panes[0]?.id,oldDoc=h.comparison?h.comparison.doc:h.past,newDoc=h.comparison?h.past:db;
@@ -1168,6 +1193,7 @@ function renderHistoryDiff(host,h){
     const oldNotes=historyPageNotes(oldDoc,oldNodes),newNotes=historyPageNotes(newDoc,newNodes);
     const signature=JSON.stringify([id,oldNodes,newNodes,oldNotes,newNotes]);
     if(host._diffSignature===signature)return;
+    host._cancelHistoryLoading?.();
     const moved=historyMovedAnnotations(oldNotes,newNotes,oldNodes,newNodes);
     const previousSections=new Map([...host.querySelectorAll(':scope > .historyDiffSection')].map(s=>[s._historySectionKey,s]));
     host._diffSignature=signature;host.replaceChildren();
@@ -1176,7 +1202,7 @@ function renderHistoryDiff(host,h){
     host.append(el('p','small','当前首页：'+((newDoc.blocks.some(n=>n.id===id)||oldDoc.blocks.some(n=>n.id===id)?blockLabel((newNodes[0]||oldNodes[0])?.body||''):newNodes[0]?.title||oldNodes[0]?.title)||id)+' · '+basis));
     let changes=false;
     const noteSections=new Map();
-    function sections(oldList,newList,notes=false){
+    function* sections(oldList,newList,notes=false){
         const before=new Map(oldList.map(n=>[n.id,n])),after=new Map(newList.map(n=>[n.id,n]));
         for(const key of new Set([...after.keys(),...before.keys()])){
             const old=before.get(key),now=after.get(key),split=notes&&moved.has(key);
@@ -1186,18 +1212,20 @@ function renderHistoryDiff(host,h){
             const isNote=notes||oldDoc.blocks.some(n=>n.id===key)||newDoc.blocks.some(n=>n.id===key);
             section._viewportOwner=key;section._viewportNote=notes;section._diffTitle=isNote?'':b?.title||'';section._historySectionKey=sectionKey;
             if(!notes){let depth=0,parent=(b||a).parent;const seen=new Set();while(parent&&parent!==id&&!seen.has(parent)){seen.add(parent);parent=(after.get(parent)||before.get(parent))?.parent;depth++}section.style.marginInlineStart=Math.min(3,key===id?0:depth+1)*10+'px'}
-            if(!a||!b){section.classList.add(a?'historyRemoved':'historyAdded');if(!isNote){title.textContent=(b||a).title||'未命名';section.append(title);}historyDiffBody(a?.body||'',b?.body||'',section,previousSections.get(sectionKey),notes?undefined:moved);changes=true}
+            host.append(section);
+            if(!a||!b){section.classList.add(a?'historyRemoved':'historyAdded');if(!isNote){title.textContent=(b||a).title||'未命名';section.append(title);}yield* historyDiffBodySteps(a?.body||'',b?.body||'',section,previousSections.get(sectionKey),notes?undefined:moved);changes=true}
             else{
                 if(!isNote){changes=historyDiffText(a.title||'',b.title||'',title)||changes;section.append(title);}
-                changes=historyDiffBody(a.body,b.body,section,previousSections.get(sectionKey),notes?undefined:moved)||changes;
+                changes=(yield* historyDiffBodySteps(a.body,b.body,section,previousSections.get(sectionKey),notes?undefined:moved))||changes;
             }
-            host.append(section);
             if(notes){if(!noteSections.has(key))noteSections.set(key,[]);noteSections.get(key).push({section,side,a,b})}
+            yield;
             }
         }
     }
-    sections(oldNodes,newNodes);
-    if(oldNotes.length||newNotes.length){host.append(el('h3','historyDiffHeading historyNotesHeading','本页批注'));sections(oldNotes,newNotes,true)}
+    function* renderSections(){
+    yield* sections(oldNodes,newNodes);
+    if(oldNotes.length||newNotes.length){host.append(el('h3','historyDiffHeading historyNotesHeading','本页批注'));yield* sections(oldNotes,newNotes,true)}
     const pageSections=[...host.querySelectorAll(':scope > .historyDiffSection')].filter(s=>!s._viewportNote);
     const sideOf=e=>e.dataset.historySide||(e.closest('.historyRemoved')?'old':e.closest('.historyAdded')?'new':'both');
     const onSide=(items,side)=>items.find(e=>sideOf(e)===side)||items.find(e=>sideOf(e)==='both');
@@ -1252,6 +1280,25 @@ function renderHistoryDiff(host,h){
         marker.onclick=open;marker.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();open()}};
     }
     if(!changes)host.prepend(el('p','muted','当前页面内容一致'));
+    }
+    const iterator=renderSections(),nodes=[...oldNodes,...newNodes,...oldNotes,...newNotes];
+    const estimated=nodes.reduce((sum,n)=>sum+visualParts(n.body).length+1,0);
+    if(!pane||estimated<=100&&nodes.length<=14){for(const ignored of iterator){}return}
+    let job=null,tail=null,rendered=0;
+    const cleanup=()=>{if(job)job.cancelled=true;job=null;tail?.remove();tail=null;delete host._finishHistoryLoading;delete host._cancelHistoryLoading};
+    const batch=(all=false)=>{
+        tail?.remove();const start=performance.now();let count=0;
+        do{
+            if(iterator.next().done){cleanup();if(host.isConnected){refreshHistoricalAnnotationRanges();updateHistoryReviewToolbar(pane,h);scheduleViewportLines()}return true}
+            rendered++;count++;
+        }while(all||count<8&&performance.now()-start<7);
+        if(!tail)tail=chapterPlaceholder(0);
+        tail.style.minHeight=Math.min(12000,Math.max(38,(estimated/2-rendered)*90))+'px';host.append(tail);return false
+    };
+    if(batch())return;
+    host._finishHistoryLoading=()=>batch(true);
+    host._cancelHistoryLoading=()=>{cleanup();host._diffSignature=undefined};
+    job=chapterWork(pane,tail,()=>batch());
 }
 // Live comparisons follow a writing pause, not each keystroke or save.
 const HISTORY_DIFF_IDLE_MS=2200;
@@ -1448,18 +1495,32 @@ function viewportOffsetMap(source,target){
     return offset=>{const s=spans.find(s=>offset>=s.start&&offset<s.end);return Math.min(Math.max(0,target.length-1),s?s.target+(s.removed?0:offset-s.start):b)}
 }
 function viewportObjectY(node){const r=node.getBoundingClientRect();return r.top+Math.min(r.height,26)/2}
+const viewportLayoutCache=new WeakMap(),viewportLayoutVersions=new WeakMap();
 function viewportPartLayout(part,node){
-    if(part.kind==='text')return viewportTextLayout(node);
+    if(part.kind==='text'){
+        const rect=node.getBoundingClientRect(),owner=node.closest('.visualCard,.viewportDiffPart')||node;
+        const key=[part.raw,rect.width,rect.height,viewportFontEpoch,viewportLayoutVersions.get(owner)||0].join('\u0000');
+        let cached=viewportLayoutCache.get(node);
+        if(cached?.key!==key){cached={key,top:rect.top,layout:viewportTextLayout(node)};viewportLayoutCache.set(node,cached)}
+        const delta=rect.top-cached.top;
+        return {...cached.layout,rows:cached.layout.rows.map(r=>({...r,y:r.y+delta}))}
+    }
     return {text:'',rows:[{offset:0,y:viewportObjectY(node)}],yAt:()=>viewportObjectY(node)}
 }
-let viewportFrame=0;
+let viewportFrame=0,viewportLineTimer=0,lastViewportLineAt=-Infinity;
 let viewportFontEpoch=0;
 const viewportObservedPages=new Set();
 const viewportResize=new ResizeObserver(scheduleViewportLines);
 viewportResize.observe(paneBox);
-function scheduleViewportLines(){if(!viewportFrame)viewportFrame=requestAnimationFrame(updateViewportLines)}
+function scheduleViewportLines(){
+    if(viewportFrame||viewportLineTimer)return;
+    const wait=paneBox.querySelector('.chapterLoading')?Math.max(0,100-(performance.now()-lastViewportLineAt)):0;
+    if(wait)viewportLineTimer=setTimeout(()=>{viewportLineTimer=0;scheduleViewportLines()},wait);
+    else viewportFrame=requestAnimationFrame(updateViewportLines);
+}
 function updateViewportLines(){
     viewportFrame=0;
+    lastViewportLineAt=performance.now();
     if(editorComposing)return;
     mirrorHistoryAdditions();
     const pages=[...paneBox.querySelectorAll(':scope > .pane > .page')];
@@ -1592,7 +1653,14 @@ function updateViewportLines(){
 }
 const viewportDecoration=node=>node.nodeType===1&&node.matches('.viewportLineGutter,.viewportLineMeasure');
 new MutationObserver(records=>{
-    if(records.some(r=>!r.target.closest?.('.viewportLineGutter,.viewportLineMeasure')&&(r.type!=='childList'||[...r.addedNodes,...r.removedNodes].some(n=>!viewportDecoration(n)))))scheduleViewportLines()
+    let changed=false;
+    for(const r of records){
+        const node=r.target.nodeType===1?r.target:r.target.parentElement;
+        if(node?.closest('.viewportLineGutter,.viewportLineMeasure')||r.type==='childList'&&[...r.addedNodes,...r.removedNodes].every(viewportDecoration))continue;
+        const owner=node?.closest('.visualCard,.viewportDiffPart');if(owner)viewportLayoutVersions.set(owner,(viewportLayoutVersions.get(owner)||0)+1);
+        changed=true
+    }
+    if(changed)scheduleViewportLines()
 }).observe(paneBox,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['hidden','open']});
 window.addEventListener('resize',scheduleViewportLines);
 paneBox.addEventListener('load',e=>{if(!e.target.closest?.('.viewportLineMeasure'))scheduleViewportLines()},true);
@@ -1605,7 +1673,7 @@ function renderHistoricalPage(pane,p,pi){
     historyReviewControls(toolbar,h);
     toolbar.append(el('div','spacer'),btn('关闭历史',()=>closeHistoricalVersion()));
     page.append(el('h2','historyPreviewHeading',entry.tag?.name||new Date(entry.time).toLocaleString()),el('p','small',entry.id.slice(0,12)+' · '+(entry.message||'')));
-    const host=historyRenderHost(h);page.append(host);renderHistoryDiff(host,h);
+    const host=historyRenderHost(h);page.append(host);renderHistoryDiff(host,h,pane);
     pane.append(toolbar,page);paneBox.append(pane);updateHistoryReviewToolbar(pane,h);
 }
 async function restoreHistory(entry,objectId){
@@ -1810,8 +1878,9 @@ function select(id,pi=null,object=null,keepAnnotationNav=false){
     if(keepAnnotationNav&&view==='blocks'){
         for(const row of nav.querySelectorAll('.annotationNavRow'))row.classList.toggle('selected',row.dataset.nodeId===id);
     }else renderNav();
-    renderPanes();
+    renderPanes(false,true);
     if(object){
+        ensureChapterOwner(paneBox.children[pi],id);
         alignLockedPeer(pi,{owner:id,object});
         const source=panes[pi];setTimeout(()=>{const p=paneBox.children[pi];if(p?._readingPane!==source)return;const t=[...p.querySelectorAll('[data-object]')].find(e=>e.dataset.object===object);if(t){let a=t.parentElement;while(a&&a!==p){if(a.tagName==='DETAILS')a.open=true;a=a.parentElement}t.classList.add('highlight');t.scrollIntoView({block:'center',behavior:'smooth'});setTimeout(()=>t.classList.remove('highlight'),2500)}},80);
     }
@@ -2812,7 +2881,7 @@ function focusUndoLocation(location){
     const contains=spaceOf(owner)===view&&existing&&[...existing.querySelectorAll('.visualDocument')].some(d=>d._owner===owner);
     if(!contains)select(owner,pi);else activateReviewPane(pi);
     const pane=paneBox.children[active];if(!pane)return;
-    const doc=[...pane.querySelectorAll('.visualDocument')].find(d=>d._owner===owner);if(!doc)return;
+    const doc=ensureChapterOwner(pane,owner);if(!doc)return;
     for(let parent=doc.parentElement;parent&&parent!==pane;parent=parent.parentElement)if(parent.tagName==='DETAILS')parent.open=true;
     const cards=[...doc.querySelectorAll(':scope > .visualBody > .visualCard')];
     const card=(location.object&&cards.find(c=>c.dataset.object===location.object))||cards[Math.min(location.index??0,cards.length-1)];
@@ -2947,7 +3016,7 @@ function markdown(raw,host,trail=[],onImageResize=null){
             commit(siblings.length>1?changes:null);
             for(const x of siblings)x._figureSourceWidth=x._getImageWidth()
         }
-        img.loading='lazy';img.draggable=false;img.addEventListener('click',e=>{e.stopPropagation();activate()});img.addEventListener('dblclick',e=>{e.stopPropagation();full()});
+        prepareLazyImage(img);img.draggable=false;img.addEventListener('click',e=>{e.stopPropagation();activate()});img.addEventListener('dblclick',e=>{e.stopPropagation();full()});
         img.replaceWith(wrap);wrap.append(img);context(wrap,()=>[['查看原图',full],['恢复原始显示大小',()=>{if(!canEditControl(wrap))return;const {siblings,max}=resizeContext();wrap._setImageWidth(max);commitResize(siblings)}],...(wrap.closest('.visualCard')?._menu?.()||[])]);
         for(const corner of ['nw','ne','sw','se']){
             const h=el('span','resizeHandle '+corner);h.setAttribute('role','button');h.setAttribute('aria-label','拖动图片'+corner+'角缩放');wrap.append(h);
@@ -3077,6 +3146,7 @@ function jumpAnnotation(center,place){
     const id=place.owner,note=find(center),dest=find(id);if(!dest||!note)return;
     select(id);
     const pane=paneBox.children[active];
+    ensureChapterOwner(pane,id);
     const belongs=el=>el.closest('.visualDocument')?._owner===id;
     const marker=[...pane.querySelectorAll(noteLabelSelector)].find(el=>el.dataset.noteId===center&&(place.kind==='text'?belongs(el):place.kind==='object'?el.dataset.targetId===place.targetId:el.dataset.placementId===place.placementId));
     if(!marker){showToast('原批注位置已不存在');return}
@@ -3119,22 +3189,101 @@ function renderAnnotationList(host){
 function blockOverview(page){
     const list=el('div');list.dataset.annotationList='1';page.append(el('h1','title','批注一览'),list);renderAnnotationList(list)
 }
-function renderChild(n,host,pi){
+// Keep large pages responsive by yielding between bounded rendering jobs.
+// Jobs belong to a single pane, and are never run after it is removed.
+function chapterWork(pane,node,step){
+    const job={node,step,cancelled:false};
+    (pane._chapterJobs||=[]).push(job);scheduleChapterWork(pane);return job
+}
+function scheduleChapterWork(pane){
+    if(pane._chapterFrame||!pane._chapterJobs?.length)return;
+    pane._chapterFrame=requestAnimationFrame(()=>{
+        pane._chapterFrame=0;
+        setTimeout(()=>{
+            if(!pane.isConnected){pane._chapterJobs=[];return}
+            pane._chapterJobs=pane._chapterJobs.filter(j=>!j.cancelled&&j.node.isConnected);
+            const jobs=pane._chapterJobs.filter(j=>!j.node.closest('details.child:not([open])'));
+            if(!jobs.length)return;
+            if(editorComposing||editorPointer||Date.now()-lastEditorInput<120){scheduleChapterWork(pane);return}
+            const viewport=pane.getBoundingClientRect();
+            const distance=j=>{const r=j.node.getBoundingClientRect();return Math.max(0,viewport.top-r.bottom,r.top-viewport.bottom)};
+            let job=jobs[0],best=distance(job);
+            for(const candidate of jobs.slice(1)){const d=distance(candidate);if(d<best){job=candidate;best=d}}
+            if(job.step())job.cancelled=true;
+            pane._chapterJobs=pane._chapterJobs.filter(j=>!j.cancelled);
+            if(pane._chapterJobs.some(j=>!j.node.closest('details.child:not([open])')))scheduleChapterWork(pane);
+            else chapterRenderSettled(pane)
+        },0)
+    })
+}
+function chapterRenderSettled(pane){
+    if(!pane.isConnected)return;
+    refreshTextAnnotations();scheduleViewportLines();
+}
+function largeChapter(n){
+    if(!n||spaceOf(n.id)!=='thesis')return false;
+    const nodes=[n,...descendants('thesis',n.id)];
+    return nodes.length>6||nodes.reduce((sum,x)=>sum+x.body.length,0)>18000||nodes.reduce((sum,x)=>sum+visualParts(x.body).length,0)>65
+}
+function chapterPlaceholder(height){
+    const e=el('div','chapterLoading','\u6b63\u5728\u52a0\u8f7d\u2026');e.setAttribute('aria-busy','true');
+    e.style.minHeight=Math.min(12000,Math.max(38,height))+'px';return e
+}
+function schedulePaneReading(pane){
+    if(pane._restoringReading||pane._readingScrollTimer)return;
+    pane._readingScrollTimer=setTimeout(()=>{pane._readingScrollTimer=null;if(!pane.isConnected||pane._restoringReading)return;capturePane(pane);rememberPosition()},100)
+}
+function chapterEstimate(n,pi){
+    const folds=pageFoldState(pi);
+    function estimate(x){return Math.max(38,Math.ceil(x.body.length/70)*28)+children('thesis',x.id).reduce((sum,c)=>sum+36+(folds.has('section:'+c.id)?0:estimate(c)),0)}
+    return estimate(n)
+}
+// Explicit navigation must not depend on the background queue having reached
+// its destination. Materialize the ancestor path and destination body now.
+function ensureChapterOwner(pane,owner,finish=true){
+    if(!pane||!owner)return null;
+    const n=find(owner);if(!n)return null;
+    for(const id of [...ancestors(n),owner]){
+        const d=[...pane.querySelectorAll('details.child')].find(x=>x.dataset.sectionId===id);
+        if(d){d.open=true;d._populate?.()}
+    }
+    const doc=[...pane.querySelectorAll('.visualDocument')].find(d=>d._owner===owner);
+    if(finish)doc?._finishChapterLoading?.();return doc
+}
+function renderChild(n,host,pi,progressivePane=null){
     const d=el('details','child');d.dataset.sectionId=n.id;const s=el('summary',''),collapsedTitle=el('span','childCollapsedTitle',label(n));s.append(collapsedTitle);d.append(s);
-    function populate(){if(d.open&&!d.dataset.loaded){d.dataset.loaded='1';const b=el('div','childbody');editor(n,b,pi,s);for(const x of children(spaceOf(n.id),n.id))renderChild(x,b,pi);d.append(b)}}
+    let pending=null,placeholder=null;
+    function mount(){
+        if(!d.open||d.dataset.loaded)return true;
+        if(pending)pending.cancelled=true;pending=null;placeholder?.remove();placeholder=null;
+        d.dataset.loaded='1';const b=el('div','childbody');
+        editor(n,b,pi,s,progressivePane);for(const x of children(spaceOf(n.id),n.id))renderChild(x,b,pi,progressivePane);d.append(b);
+        const doc=b.querySelector(':scope > .visualDocument');
+        if(progressivePane&&doc){if(doc._finishChapterLoading)projectChapterBatch(doc,[...doc.querySelectorAll('.visualCard')]);else projectLoadedChapter(doc)}
+        return true
+    }
+    function populate(force=false){
+        if(!d.open||d.dataset.loaded)return;
+        if(force||!progressivePane){mount();return}
+        if(pending&&!pending.cancelled)return;
+        placeholder=chapterPlaceholder(chapterEstimate(n,pi));d.append(placeholder);
+        pending=chapterWork(progressivePane,placeholder,()=>{if(!d.open){placeholder?.remove();placeholder=null;pending=null;return true}return mount()})
+    }
     const foldKey='section:'+n.id,initialPageKey=pageFoldKey(pi);
-    d._populate=populate;
+    d._populate=(force=true)=>populate(force);
     d.open=!pageFoldState(pi).has(foldKey);populate();
-    d.addEventListener('toggle',()=>{if(!d.isConnected||pageFoldKey(pi)!==initialPageKey)return;populate();setPageFold(pi,foldKey,!d.open);captureReading()});
+    d.addEventListener('toggle',()=>{if(!d.isConnected||pageFoldKey(pi)!==initialPageKey)return;populate();if(progressivePane&&d.open)scheduleChapterWork(progressivePane);setPageFold(pi,foldKey,!d.open);captureReading()});
     context(s,()=>nodeMenu(n),()=>resolve(n.id),true);host.append(d)
 }
-function renderPanes(preserveHome=false){
+function renderPanes(preserveHome=false,preserveUnchanged=false){
     if(!db)return;
     const focusedAnnotation=paneBox.contains(document.activeElement)&&document.activeElement.matches('.annotationRow')?document.activeElement.dataset.noteId:null;
     cancelHistoryDiffRefresh();
     const home=paneBox.firstElementChild;
     const keep=preserveHome&&home&&home._readingPane===panes[0]&&home._readingId===panes[0].id&&!panes[0].history;
     const wasSingle=paneBox.children.length===1;
+    const oldPanes=[...paneBox.children];
+    const retained=new Set(preserveUnchanged&&oldPanes.length===panes.length?oldPanes.filter((old,i)=>!panes[i]?.history&&old._readingPane===panes[i]&&old._readingId===panes[i]?.id):[]);
     for(const old of paneBox.children)capturePane(old);
     detachHistoryRender();
     if(keep){
@@ -3145,10 +3294,11 @@ function renderPanes(preserveHome=false){
             if(!toolbar){toolbar=el('div','toolbar');home.prepend(toolbar)}
             toolbar.prepend(btn('切换 右页',()=>{active=1;renderNav();renderPanes()},'mobileOnly'));
         }
-    }else paneBox.replaceChildren();
+    }else for(const old of oldPanes)if(!retained.has(old))old.remove();
     panes.forEach((p,pi)=>{
         if(keep&&pi===0)return;
-        const pane=el('section','pane'+(pi===active?' activepane':''));pane._readingPane=p;pane._readingId=p.id;pane.addEventListener('scroll',()=>{if(pane._restoringReading)return;capturePane(pane);rememberPosition()},{passive:true});pane.addEventListener('pointerdown',()=>{if(active!==pi){captureReading();active=pi;for(let i=0;i<paneBox.children.length;i++)paneBox.children[i].classList.toggle('activepane',i===pi);renderNav()}});
+        if(retained.has(oldPanes[pi])){oldPanes[pi].classList.toggle('activepane',active===pi);return}
+        const pane=el('section','pane'+(pi===active?' activepane':''));pane._readingPane=p;pane._readingId=p.id;pane.addEventListener('scroll',()=>schedulePaneReading(pane),{passive:true});pane.addEventListener('pointerdown',()=>{if(active!==pi){captureReading();active=pi;for(let i=0;i<paneBox.children.length;i++)paneBox.children[i].classList.toggle('activepane',i===pi);renderNav()}});
         if(p.history){pane.classList.add('historicalPane');pane._historyReadingKey=historyRenderKey(p.history);renderHistoricalPage(pane,p,pi);return}
         const toolbar=el('div','toolbar');const page=el('article','page');
         if(panes.length>1)toolbar.append(btn('切换 '+(pi===0?'右页':'左页'),()=>{active=pi===0?1:0;renderNav();renderPanes()},'mobileOnly'));
@@ -3156,7 +3306,8 @@ function renderPanes(preserveHome=false){
         if(n){
             const foldButton=btn('本页全部折叠',()=>togglePageFolds(pi),'foldAllButton pageFoldButton');foldButton.title='仅展开或折叠当前正文页';toolbar.append(foldButton);
             const path=ancestors(n).map(id=>find(id)).filter(Boolean);const bc=el('div','breadcrumb');bc.append(el('span','',spaceOf(n.id)==='thesis'?'文档树':'批注一览'));for(const a of path){bc.append(document.createTextNode(' / '));const link=el('a','ref',label(a));link.href='#';link.addEventListener('click',e=>{e.preventDefault();select(a.id,pi)});bc.append(link)}page.append(bc);
-            editor(n,page,pi);if(spaceOf(n.id)==='thesis'){for(const c of children('thesis',n.id))renderChild(c,page,pi)}
+            const progressivePane=largeChapter(n)?pane:null;
+            editor(n,page,pi,null,progressivePane);if(spaceOf(n.id)==='thesis'){for(const c of children('thesis',n.id))renderChild(c,page,pi,progressivePane)}
             else{const host=el('section','annotationLocationRow');host.dataset.annotationLocation=n.id;page.append(host);renderAnnotationLocation(host,n)}
         }else if(view==='blocks')blockOverview(page);else page.append(el('div','empty','从左侧目录选择章节'));
         context(pane,e=>{
@@ -3167,7 +3318,7 @@ function renderPanes(preserveHome=false){
             return [[view==='blocks'?'新建批注':'新建章节',()=>newNode(view)],['撤销',()=>undo(false)],['重做',()=>undo(true)]]
         });
         if(pi===1)toolbar.append(btn('关闭本页',closeSecondPane,'closeSecondPane'));
-        if(toolbar.childNodes.length)pane.append(toolbar);pane.append(page);paneBox.append(pane);updatePageFoldButton(pi);restorePane(pane,p)
+        if(toolbar.childNodes.length)pane.append(toolbar);pane.append(page);paneBox.insertBefore(pane,paneBox.children[pi]||null);updatePageFoldButton(pi);restorePane(pane,p)
     });
     applySplitWidths();
     if(panes[1]?.history)restorePane(paneBox.children[1],panes[1]);
