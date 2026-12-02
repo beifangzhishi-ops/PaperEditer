@@ -322,7 +322,7 @@ function reviewShowsDeletions(node){
     const pane=note?panes.indexOf(note.pane):[...paneBox.children].indexOf(node.closest('.pane'));
     return pane<0||reviewPaneMode(pane)!=='additions'
 }
-function savedLiveDiff(){return liveDiff?{entry:liveDiff.entry,mode:reviewPaneMode(panes[active]?.history?0:active)}:null}
+function savedLiveDiff(){return liveDiff?{entry:liveDiff.entry,mode:livePaneIndex()>=0?reviewPaneMode(livePaneIndex()):liveDiff.mode}:null}
 function activateReviewPane(pi){
     if(!panes[pi]||active===pi)return;
     captureReading();
@@ -364,12 +364,13 @@ function openLiveDiff(entry,past,imported=false){
         reviewTask=null;reviewBase=null;queueReviewWrite()
     }
     captureReading();
-    if(panes[1]?.history)closeHistoricalVersion(false);
     if(view==='blocks')switchView('thesis');
+    if(panes[active]?.history){const p=panes[active];panes[active]=p.history.previous||{id:find(p.id)?p.id:defaultHomeLayout().panes[0].id,edit:false};pageLocked=false}
     const sameBase=liveDiff?.entry.id===entry.id;
     if(sameBase)for(const [i,p] of panes.entries())if(!p.history&&!p.reviewMode)p.reviewMode=reviewPaneMode(i);
     liveDiff={entry:clone(entry),past,mode:'diff'};reviewSelected=null;reviewSelectionPane=null;
     for(const [i,p] of panes.entries()){
+        if(p.history){if(!sameBase&&p.history.previous)p.history.previous.reviewMode='normal';continue}
         if(i===active)p.reviewMode='diff';
         else if(!sameBase||imported)p.reviewMode='normal';
         reviewCaretTargets.delete(p)
@@ -379,12 +380,12 @@ function openLiveDiff(entry,past,imported=false){
 }
 function exitLiveDiff(){
     if(reviewBusy)return;liveDiff=null;reviewSelected=null;reviewSelectionPane=null;
-    for(const p of [...panes,...(homeLayout?.panes||[])]){delete p.reviewMode;reviewCaretTargets.delete(p)}
+    for(const p of [...panes,...(homeLayout?.panes||[])]){delete p.reviewMode;if(p.history?.previous)delete p.history.previous.reviewMode;reviewCaretTargets.delete(p)}
     refreshReviewUI();readingInteracted=true;rememberPosition()
 }
 function exitPaneDiff(pi){
     if(!liveDiff||reviewBusy)return;
-    if(panes.some((p,i)=>i!==pi&&!p.history&&reviewPaneMode(i)!=='normal'))setReviewMode('normal',pi);
+    if(panes.some((p,i)=>i!==pi&&(p.history?p.history.previous&&(p.history.previous.reviewMode||liveDiff.mode)!=='normal':reviewPaneMode(i)!=='normal')))setReviewMode('normal',pi);
     else exitLiveDiff()
 }
 function reviewDocumentChanged(origin='local',doc=null){
@@ -612,7 +613,7 @@ function clearReviewJumpSelection(pane){
 }
 function jumpReview(unit,pi=active){
     if(!unit||!liveDiff)return;
-    pi=panes[pi]?.history?0:pi;
+    pi=livePaneIndex(pi);if(pi<0)return;
     const owner=reviewLocation(unit);
     const pane=paneBox.children[pi];
     if(pane)clearReviewJumpSelection(pane);
@@ -710,7 +711,7 @@ async function rejectReview(){
         endTypingUndo();pushEditHistory(undoStack,before,null,30);redoStack=[];
         Object.assign(db,r.reviewDocument||candidate,{revision:r.revision,paragraphs:r.paragraphs});
         syncBase=editableSnapshot();dirty=false;version++;persistDraft();reindex();reviewReconcile('local');
-        for(const p of panes)if(p.id&&!find(p.id))p.id=reviewLocation(u);
+        for(const p of panes)if(!p.history&&p.id&&!find(p.id))p.id=reviewLocation(u);
         renderNav();renderPanes();syncStatus();nextReviewAfter(units,i)
     }catch(e){showToast(e.message);if(e.status===409)syncNeeded=true}
     finally{saving=false;paneBox.inert=false;reviewBusy=false;updateReviewToolbar();queueReviewWrite();scheduleToolbarUpdate();if(syncNeeded||syncSignalPending)syncNow()}
@@ -1149,28 +1150,29 @@ function paintReviewAdditions(inlineDeletions=true,onlyCards=null){
     else registry?.delete('paper-review-added')
 }
 function stepHistoryReview(h,delta){
-        const pane=paneBox.children[1],units=historyReviewUnits(h);
+        const pi=historyPaneIndex(h),pane=paneBox.children[pi],units=historyReviewUnits(h);
         if(!pane)return;
         pane.querySelector('.historyPageDiff')?._finishHistoryLoading?.();
         const u=reviewStepUnit(units,historyReviewPosition(pane,h,units),delta,h.comparison?h.comparison.doc:h.past,h.comparison?h.past:db);
         if(!u)return;
         clearReviewJumpSelection(pane);
-        selectHistoricalPage(u.owner);
-        h.reviewSelected=u.key;reviewCaretTargets.delete(panes[1]);
-        active=1;for(const [i,p] of [...paneBox.children].entries())p.classList.toggle('activepane',i===1);
-        const dest=paneBox.children[1];dest?.querySelector('.historyPageDiff')?._finishHistoryLoading?.();const target=historyReviewTarget(dest,u);
+        selectHistoricalPage(u.owner,null,pi);
+        h.reviewSelected=u.key;reviewCaretTargets.delete(panes[pi]);
+        active=pi;for(const [i,p] of [...paneBox.children].entries())p.classList.toggle('activepane',i===pi);
+        const dest=paneBox.children[pi];dest?.querySelector('.historyPageDiff')?._finishHistoryLoading?.();const target=historyReviewTarget(dest,u);
         if(dest){dest._restoringReading=false;dest.tabIndex=-1;dest.focus({preventScroll:true})}
         target?.scrollIntoView({block:'center',behavior:'instant'});
+        if(lockedPages()){const body=u.kind==='objectMove'?u.source:u;alignLockedPeer(pi,{owner:u.owner,object:body.newParts?.[0]?.id||null,visualIndex:body.visualIndex,index:body.visualIndex??0})}
         updateHistoryReviewToolbar(dest,h);renderNav()
 }
 function historyReviewControls(toolbar,h){
     const toggle=btn('Diff',()=>{
-        const pane=paneBox.children[1];
-        if(!pane||panes[1]?.history!==h)return;
-        h.mode=h.mode==='additions'?'diff':'additions';h.reviewSelected=null;reviewCaretTargets.delete(panes[1]);
+        const pi=historyPaneIndex(h),pane=paneBox.children[pi];
+        if(!pane)return;
+        activateReviewPane(pi);h.mode=h.mode==='additions'?'diff':'additions';h.reviewSelected=null;reviewCaretTargets.delete(panes[pi]);
         pane.querySelector('.historyPageDiff')?.classList.toggle('historyAdditionsOnly',h.mode==='additions');
         refreshHistoricalAnnotationRanges();updateHistoryReviewToolbar(pane,h);scheduleViewportLines();
-        readingInteracted=true;capturePane(pane);rememberPosition()
+        readingInteracted=true;capturePane(pane);renderNav();rememberPosition()
     });
     toggle.dataset.historyReviewToggle='';toolbar.append(toggle);
     const prev=btn('上一处',()=>stepHistoryReview(h,-1)),next=btn('下一处',()=>stepHistoryReview(h,1));
@@ -1204,7 +1206,7 @@ function historyReviewTarget(pane,u){
 function historyPositionAt(pane,target,units){
     target=reviewElement(target);
     const section=target?.closest('.historyDiffSection');
-    if(!section||!pane.contains(section))return {owner:panes[1]?.id,index:-3};
+    if(!section||!pane.contains(section))return {owner:pane._readingPane?.id,index:-3};
     const owner=section._viewportOwner,group=target.closest('.viewportDiffPart');
     const unit=units.find(u=>u.kind==='note'&&u.noteId===owner||
         u.kind==='section'&&u.ids.includes(owner)||
@@ -1220,7 +1222,7 @@ function historyPositionAt(pane,target,units){
 function historyReviewPosition(pane,h,units){
     const selected=units.find(u=>u.key===h.reviewSelected);
     if(selected&&reviewInViewport(pane,historyReviewTarget(pane,selected)))return {key:selected.key};
-    const stored=reviewCaretTargets.get(panes[1]);
+    const stored=reviewCaretTargets.get(pane._readingPane);
     if(stored&&reviewInViewport(pane,reviewElement(stored.node)))return historyPositionAt(pane,stored.node,units);
     const top=reviewViewportTop(pane);
     const first=[...pane.querySelectorAll('.historyDiffHeading,.viewportDiffPart')].find(e=>e.getClientRects().length&&e.getBoundingClientRect().bottom>top+1);
@@ -1263,14 +1265,14 @@ function reviewReturnFromNote(pane,chip){
     pane.tabIndex=-1;pane.focus({preventScroll:true})
 }
 paneBox.addEventListener('pointerdown',e=>{
-    if(!liveDiff&&!panes[1]?.history)return;
+    if(!liveDiff&&!panes.some(p=>p.history))return;
     if(!e.target.closest?.('.page'))return;
     const pane=e.target.closest('.pane'),pi=[...paneBox.children].indexOf(pane);
     if(pi<0)return;
     activateReviewPane(pi);reviewRememberCaret(e.target)
 },true);
 function syncReviewCaretFromSelection(){
-    if(mouseRangeDragActive||editorComposing||!liveDiff&&!panes[1]?.history)return;
+    if(mouseRangeDragActive||editorComposing||!liveDiff&&!panes.some(p=>p.history))return;
     const selection=getSelection();
     // Chromium can resolve an element-offset caret to the wrong side of a
     // shadow-DOM deletion ghost on the next native insertion. Express the

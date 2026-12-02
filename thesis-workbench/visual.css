@@ -146,6 +146,13 @@
 .historicalPane{background:var(--pe-sidebar,#f8fafc)}
 .historyPageToolbar{gap:8px;align-items:center;flex-wrap:wrap}
 .historyReadOnly{font-size:12px;font-weight:600;color:var(--pe-note-text,#765c24);background:var(--pe-note-bg,#f9efce);padding:4px 8px;border-radius:4px}
+.paneVersion,.navVersion{font-size:12px;color:var(--pe-muted,#667780);min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:1px solid var(--pe-border,#dce1e5);border-radius:5px;padding:4px 7px;line-height:1.4}
+.paneVersion{order:5;max-width:min(100%,220px);display:inline-flex;align-items:center}
+.paneVersionName{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.paneVersionId{flex:none;font-variant-numeric:tabular-nums}
+.toolbar>.spacer,.toolbar>.closeSecondPane,.historyPageToolbar>button:last-child{order:6}
+.navVersion{flex-basis:100%}
+.historyNavRemoved .navlabel{color:var(--pe-removed-text,#a12c27);text-decoration:line-through}
 .historyPreviewHeading{font-size:20px;margin:0 0 6px}
 .floatingDialog:has(.historyNotePreview){width:min(380px,calc(100vw - 16px))}
 .historyPreview .historicalMarkdown{line-height:1.85;overflow-wrap:anywhere;overflow-x:auto}

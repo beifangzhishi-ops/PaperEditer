@@ -1769,6 +1769,55 @@ async function run(){
             }
             console.log('PASS: editable annotation diff popup, deleted note and normal mode');return
         }
+        if(process.argv.includes('--symmetric-history-only')){
+            for(const mobile of [false,true]){
+                const workspace={id:'symmetric-history',name:'example.json',history:true},state=structuredClone(data.state);
+                const first={id:'a'.repeat(40),time:'2026-11-30T12:00:00Z',message:'Older',source:'agent',tag:{name:'Old version'}},second={id:'b'.repeat(40),time:'2026-12-01T12:00:00Z',message:'Newer',source:'agent',tag:{name:'Named version'}};
+                const older=structuredClone(state),newer=structuredClone(state);
+                older.thesis[0].title='Old title';newer.thesis[0].title='Historical title';
+                newer.thesis.push({id:'historical-only',title:'Historical only chapter',body:'Historical content',parent:null,level:1,order:99});
+                older.thesis.push({id:'deleted-in-target',title:'Deleted chapter',body:'Deleted content',parent:null,level:1,order:98});
+                const shared={workspace,state,reading:{},recent:[workspace],history:[second,first],versions:{[first.id]:older,[second.id]:newer}};
+                const {p,context,errors}=await fixture(browser,mobile,shared);
+                try{
+                    await p.evaluate(()=>select('demo-start',0));
+                    await headerControl(p,'historyButton',mobile?'tap':'click');
+                    await p.locator('.historyRow[data-commit="' + second.id + '"] .historyMore').click();
+                    await menu(p,'在左页查看').click();
+                    await p.waitForFunction(()=>panes[0]?.history?.entry.id==='b'.repeat(40)&&panes.length===2&&!panes[1].history);
+                    assert.match(await p.locator('#panes > .pane').nth(0).locator('.paneVersion').textContent(),/Named version · bbbbbbbb/);
+                    assert.equal(await p.locator('#panes > .pane').nth(1).locator('.paneVersion').textContent(),'最新版本');
+                    assert.equal(await p.locator('.treeNavRow[data-node-id="demo-start"] .navlabel').textContent(),'1 Historical title');
+                    assert.equal(await p.locator('.treeNavRow[data-node-id="deleted-in-target"].historyNavRemoved').count(),1);
+                    if(mobile)await p.locator('#drawer').tap();
+                    await p.locator('.treeNavRow[data-node-id="historical-only"] .navlabel').click();
+                    assert(await p.evaluate(()=>panes[0].id==='historical-only'&&panes[1].id==='demo-start'));
+                    assert.match(await p.locator('#panes > .pane').nth(0).locator('.historyPageDiff').textContent(),/Historical content/);
+                    await p.locator('#panes > .pane').nth(0).locator('[data-history-review-toggle]').click();
+                    assert.equal(await p.locator('.treeNavRow[data-node-id="deleted-in-target"]').count(),0);
+                    await p.evaluate(()=>activateReviewPane(1));
+                    assert.equal(await p.locator('.treeNavRow[data-node-id="historical-only"]').count(),0);
+                    assert.match(await p.locator('.treeNavRow[data-node-id="demo-start"] .navlabel').textContent(),/Example thesis/);
+                    await p.evaluate(({second,newer,first,older})=>openHistoricalVersion(second,newer,{entry:first,doc:older},1),{second,newer,first,older});
+                    assert(await p.evaluate(()=>panes.every(p=>p.history)&&panes[0].history.mode==='additions'&&panes[1].history.mode==='diff'));
+                    assert(await p.locator('#pageLock').isEnabled());
+                    await p.evaluate(()=>togglePageLock());
+                    assert(await p.evaluate(()=>lockedPages()&&panes[0].id===panes[1].id));
+                    assert.equal(await p.locator('.historyPageDiff').count(),2);
+                    await p.evaluate(()=>selectHistoricalPage('demo-start',null,1));
+                    assert(await p.evaluate(()=>panes.every(p=>p.id==='demo-start')));
+                    await p.waitForTimeout(700);await p.reload();
+                    await p.waitForFunction(()=>readingReady&&panes.every(p=>p.history)&&lockedPages());
+                    assert(await p.evaluate(()=>panes[0].history.mode==='additions'&&panes[1].history.mode==='diff'));
+                    await p.evaluate(()=>closeHistoricalVersion(true,0));
+                    assert(await p.evaluate(()=>!panes[0].history&&panes[1].history&&!lockedPages()));
+                    await p.evaluate(()=>closeHistoricalVersion(true,1));
+                    assert(await p.evaluate(()=>panes.every(p=>!p.history)));
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: symmetric history panes, target version labels, historical navigation, independent modes, same-version lock, reload and closing on desktop/mobile');return
+        }
         if(process.argv.includes('--page-lock-only')){
             for(const mobile of [false,true]){
                 const workspace={id:'page-lock',name:'example.json',history:true},state=structuredClone(data.state);
