@@ -219,6 +219,30 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(self.doc.save(latest)[0], 200)
         self.assertEqual(len(self.doc.history_list()["items"]), 6)
         self.assertEqual(self.doc.restore(old_head, latest["revision"])[0], 200)
+
+    def test_history_cache_pagination_new_commit_and_tags(self):
+        history = self.doc.history
+        with patch.object(history, 'versions', wraps=history.versions) as versions, patch.object(history, 'run', wraps=history.run) as run:
+            first = self.doc.history_list(limit=1)
+            self.assertEqual(first['total'], 3)
+            self.assertTrue(first['more'])
+            self.doc.history_list(offset=1, limit=1)
+            self.assertEqual(sum(c.args[0] == 'log' for c in run.call_args_list), 1)
+            scoped = self.doc.history_list(object_id='eq-test')
+            self.assertEqual(scoped['total'], 1)
+            versions.reset_mock()
+            self.assertEqual(self.doc.history_list(object_id='eq-test'), scoped)
+            versions.assert_not_called()
+            current = self.doc.state()
+            self.assertEqual(self.doc.edit([{'op':'update','id':'eq-test','body':'x=2'}], current['revision'])[0], 200)
+            new = self.doc.history_list(object_id='eq-test', limit=1)
+            self.assertEqual(new['total'], 2)
+            self.assertEqual(versions.call_args.args[0], [new['items'][0]['id']])
+            self.assertEqual(self.doc.history_list(object_id='eq-test', offset=1)['items'], scoped['items'])
+            self.doc.tag(new['items'][0]['id'], 'Renamed')
+            self.assertEqual(self.doc.history_list(object_id='eq-test')['items'][0]['tag']['name'], 'Renamed')
+            self.doc.tag(new['items'][0]['id'], clear=True)
+            self.assertIsNone(self.doc.history_list(object_id='eq-test')['items'][0]['tag'])
         self.assertNotIn("External edit", self.doc.state()["thesis"][0]["body"])
 
     def test_shared_merge_paragraph_identity_and_stale_agent(self):

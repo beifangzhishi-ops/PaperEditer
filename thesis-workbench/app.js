@@ -1776,13 +1776,20 @@ async function restoreHistory(entry,objectId){
         dialog.close();await syncNow(true);showToast('已恢复历史版本');
     }catch(e){showToast(e.message)}
 }
-async function showHistory(objectId=null){
+async function showHistory(objectId=panes[active]?.id||null){
     if(!currentWorkspace?.history||!db)return;
     const workspace=currentWorkspace.id,d=showDialog('历史版本');
     const heading=el('div','historyControls'),scope=el('select');scope.setAttribute('aria-label','历史范围');
-    const ids=[['','全部文档']];
+    const ids=[['','全文历史']];
     const current=objectId||panes[active]?.id;
-    if(current)ids.push([current,(resolve(current)?.title||(find(current)&&(spaceOf(current)==='blocks'?blockLabel(find(current).body):find(current).title))||(current.startsWith('para-')?'当前段落':current))]);
+    if(current){
+        const historical=panes[active]?.history;
+        const section=historical&&historyNavNodes(historical).find(n=>n.id===current);
+        const node=find(current),target=resolve(current);
+        const label=section?.title||target?.title||(node&&(spaceOf(current)==='blocks'?blockLabel(node.body):node.title));
+        const kind=section||node&&spaceOf(current)==='thesis'?'当前章节':node?'当前批注':current.startsWith('para-')?'当前段落':'当前对象';
+        ids.push([current,label?kind+'：'+label:kind]);
+    }
     for(const [id,label] of ids){const opt=el('option','',label);opt.value=id;scope.append(opt)}
     scope.value=objectId||'';scope.onchange=()=>showHistory(scope.value||null);
     const expand=btn('全部展开',()=>{const groups=[...list.querySelectorAll('details.historyGroup')];const opened=groups.every(x=>x.open);groups.forEach(x=>x.open=!opened);expand.textContent=opened?'全部展开':'全部折叠'});

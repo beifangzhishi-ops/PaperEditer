@@ -442,6 +442,9 @@ class History:
 
     def __init__(self, path):
         self.path = path
+        self._log_head = None
+        self._log_rows = []
+        self._object_histories = {}
         self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
         self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                         GIT_AUTHOR_NAME="PaperEditer", GIT_AUTHOR_EMAIL="paperediter@localhost",
@@ -596,32 +599,55 @@ class History:
                 result.setdefault(oid, []).append({"id": name, "name": label})
         return result
 
+    def log_rows(self, head):
+        if self._log_head != head:
+            raw = self.run("log", "--format=%H%x00%aI%x00%s%x00%an%x00%ae%x00%(trailers:key=PaperEditer-Source,valueonly,separator=%x20)%x1e", head)
+            rows = [tuple(entry.strip("\r\n").split("\0", 5)) for entry in raw.decode("utf-8").split("\x1e") if entry.strip("\r\n")]
+            self._log_head, self._log_rows = head, rows
+        return self._log_rows
+
+    def object_history(self, rows, head, object_id):
+        # Git commits are immutable. Continue from the last indexed commit
+        # rather than decoding the same document snapshots on every page.
+        cached = self._object_histories.pop(object_id, None)
+        previous, filtered = None, set()
+        pending = rows
+        if cached:
+            old_head, old_value, old_filtered = cached
+            boundary = next((i for i, row in enumerate(rows) if row[0] == old_head), None)
+            if boundary is not None:
+                previous, filtered, pending = old_value, old_filtered.copy(), rows[:boundary]
+        chronological = list(reversed(pending))
+        for start in range(0, len(chronological), 32):
+            batch = chronological[start:start + 32]
+            for row, doc in zip(batch, self.versions([r[0] for r in batch])):
+                value = object_value(doc, object_id)
+                if value != previous:
+                    filtered.add(row[0])
+                previous = value
+        self._object_histories[object_id] = (head, previous, filtered)
+        while len(self._object_histories) > 8:
+            del self._object_histories[next(iter(self._object_histories))]
+        return [row for row in rows if row[0] in filtered]
+
     def list(self, offset=0, limit=100, object_id=None):
+        head = self.head()
+        rows = self.log_rows(head)
+        if object_id:
+            rows = self.object_history(rows, head, object_id)
         tags = self.tags()
         exports = self.export_tags()
-        raw = self.run("log", "--format=%H%x00%aI%x00%s%x00%an%x00%ae%x00%(trailers:key=PaperEditer-Source,valueonly,separator=%x20)%x1e", self.ref)
-        rows = []
-        for entry in raw.decode("utf-8").split("\x1e"):
-            entry = entry.strip("\r\n")
-            if not entry:
-                continue
-            oid, date, message, author, email, source = entry.split("\0", 5)
-            actor=({'id':email.split('@')[0],'name':author} if email.endswith('@paperediter.local') else collaboration.administrator())
-            rows.append(dict(id=oid, time=date, message=message, source=source.strip(), author=actor['name'],authorId=actor['id'],tag=tags.get(oid), exportTags=exports.get(oid, [])))
-        if object_id:
-            previous = None
-            filtered = []
-            # Compare older to newer, including creations and deletions.
-            chronological = list(reversed(rows))
-            for start in range(0, len(chronological), 32):
-                batch = chronological[start:start + 32]
-                for row, doc in zip(batch, self.versions([r["id"] for r in batch])):
-                    value = object_value(doc, object_id)
-                    if value != previous:
-                        filtered.append(row)
-                    previous = value
-            rows = list(reversed(filtered))
-        return {"items": rows[offset:offset + limit], "more": offset + limit < len(rows), "total": len(rows)}
+        items = []
+        admin = None
+        for oid, date, message, author, email, source in rows[offset:offset + limit]:
+            if email.endswith('@paperediter.local'):
+                actor = {'id':email.split('@')[0], 'name':author}
+            else:
+                if admin is None:
+                    admin = collaboration.administrator()
+                actor = admin
+            items.append(dict(id=oid, time=date, message=message, source=source.strip(), author=actor['name'], authorId=actor['id'], tag=tags.get(oid), exportTags=exports.get(oid, [])))
+        return {"items": items, "more": offset + limit < len(rows), "total": len(rows)}
 
 
 def object_value(doc, object_id):

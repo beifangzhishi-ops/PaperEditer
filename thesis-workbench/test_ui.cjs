@@ -126,6 +126,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             return r.fulfill({json:result})
         }
         if(shared?.history&&name==='/api/history'){
+            (shared.historyRequests??=[]).push(u.searchParams.get('object'));
             const offset=Number(u.searchParams.get('offset')||0),limit=shared.historyPageSize||Number(u.searchParams.get('limit')||100);
             return r.fulfill({json:{items:shared.history.slice(offset,offset+limit),more:offset+limit<shared.history.length,total:shared.history.length}})
         }
@@ -4103,6 +4104,14 @@ async function run(){
             assert.equal(shared.tagCalls,1);assert.equal(await p.locator('#dialog').isVisible(),false);
             await headerControl(p,'historyButton','click');
             await p.locator('.historyRow.named').first().waitFor();
+            const scope=p.getByRole('combobox',{name:'历史范围'});
+            assert.equal(await scope.inputValue(),'demo-start');
+            assert.match(await scope.locator('option:checked').textContent(),/^当前章节：/);
+            assert.equal(shared.historyRequests.at(-1),'demo-start');
+            await scope.selectOption('');await p.waitForFunction(()=>document.querySelector('.historyRow.named'));
+            assert.equal(await scope.inputValue(),'');assert.equal(shared.historyRequests.at(-1),null);
+            await scope.selectOption('demo-start');await p.waitForFunction(()=>document.querySelector('.historyRow.named'));
+            assert.equal(shared.historyRequests.at(-1),'demo-start');
             assert.equal(await p.locator('.historyGroup').count(),1);
             assert.equal(await p.locator('.historyGroup').evaluate(x=>x.open),false);
             const group=p.locator('.historyGroup'),summary=group.locator('summary');
