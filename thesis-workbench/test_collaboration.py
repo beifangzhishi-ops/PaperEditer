@@ -91,6 +91,7 @@ class CollaborationTests(unittest.TestCase):
         self.assertIn(b'/paperediter/workbench.js',self.req('/',cookie=a)[1])
         self.assertIn(b'/paperediter/',self.req('/manifest.webmanifest',cookie=a)[1])
         self.assertEqual(self.req('/api/settings/stop',{},cookie=a)[0],404)
+        self.assertEqual(self.req('/api/settings/service',{'portMode':'fixed','preferredPort':8199},cookie=a)[0],404)
         self.assertEqual(self.req('/api/document',{'path':self.first['path'],'action':'state'},cookie=a)[0],404)
         self.assertEqual(self.req('/api/workspaces/open',{'path':self.first['path']},cookie=a)[0],400)
         self.assertEqual(self.req('/api/workspaces/open',{'path':self.first['id'],'newCopy':True},cookie=a)[0],400)
@@ -170,6 +171,9 @@ class CollaborationTests(unittest.TestCase):
         url='https://papers.example.test/paperediter'
         self.assertEqual(self.req('/api/access/observe',{'url':url},headers=headers)[0],200)
         self.assertEqual(cli('service','status')['shareUrl'],url)
+        result=cli('service','config','--anonymous-enabled','true')
+        self.assertEqual(result['collaboration']['guestDocument'],self.second['id'])
+        self.assertEqual(cli('service','config','--anonymous-enabled','false')['collaboration']['guestDocument'],'')
         result=cli('account','create','Charlie', '--password-stdin',raw=b'Test-Charlie-123\n');ident=result['account']['id']
         self.assertEqual(result['login']['url'],url);self.assertEqual(result['login']['password'],'Test-Charlie-123')
         self.assertEqual(cli('account','credentials',ident)['login'],result['login'])

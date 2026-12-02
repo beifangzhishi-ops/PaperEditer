@@ -3645,15 +3645,6 @@ function updateReviewShortcutHints(scope=document){
         else b.removeAttribute('aria-keyshortcuts')
     }
 }
-let localAdminToken='';
-try{
-    const fragment=new URLSearchParams(location.hash.slice(1)),token=fragment.get('admin');
-    if(token&&/^[a-f0-9]{64}$/.test(token)&&location.hostname==='127.0.0.1'){
-        sessionStorage.setItem('wb:local-admin',token);
-        history.replaceState(null,'',location.pathname+location.search);
-    }
-    localAdminToken=sessionStorage.getItem('wb:local-admin')||'';
-}catch{}
 function settingsTabs(d,active){
     const row=el('div','edittools settingsTabs');
     if(!publicEditor){const service=btn('网络服务',serviceSettingsDialog);service.disabled=active==='service';row.append(service)}
@@ -3776,13 +3767,7 @@ async function serviceSettingsDialog(){
     const panel=el('div','collaborationSettings');d.append(panel);
     const message=el('p','small','正在读取服务设置...');panel.append(message);
     const valid=()=>d.isConnected&&dialog.open&&generation===dialogPlacementVersion;
-    async function request(body,endpoint='/api/settings/service'){
-        const options={headers:{'X-PaperEditer-Admin':localAdminToken}};
-        if(body){options.method='POST';options.headers['Content-Type']='application/json';options.body=JSON.stringify(body)}
-        const r=await fetch(endpoint,options);
-        const data=await r.json();if(!r.ok)throw new Error(data.error||'HTTP '+r.status);
-        return data;
-    }
+    const request=(body,endpoint='/api/settings/service')=>api(endpoint,body);
     try{
         const data=await request();
         if(!d.isConnected||!dialog.open||generation!==dialogPlacementVersion)return;
@@ -3792,42 +3777,42 @@ async function serviceSettingsDialog(){
         mode.append(new Option('自动选择端口','auto'),new Option('固定端口','fixed'));
         mode.value=data.service.portMode;mode.setAttribute('aria-label','端口模式');
         port.type='number';port.min=1024;port.max=65535;port.value=data.service.preferredPort;port.setAttribute('aria-label','端口');
-        const lan=el('input');lan.type='checkbox';lan.checked=data.service.lanEnabled;const lanLabel=el('label','accountEnable');lanLabel.append(lan,el('span','','允许内网访问（免登录）'));
-        const msg=el('p','small','当前内网访问：'+(data.lanActive?'已开启':'已关闭')+(data.service.lanEnabled!==data.lanActive?' · 等待重启':'')+'。修改后下次启动生效。');
-        const save=btn('保存本机与内网设置',async()=>{
-            if(lan.checked&&!data.lanActive&&!confirm('内网设备将拥有完整管理员访问权限，无需登录。仅在受信任的内网开启，且不得转发此端口到公网。继续？'))return;
+        const msg=el('p','small','当前监听：127.0.0.1:'+data.port+'。修改端口后下次启动生效。');
+        const save=btn('保存管理服务设置',async()=>{
             save.disabled=true;
-            try{await request({portMode:mode.value,preferredPort:Number(port.value),lanEnabled:lan.checked});msg.textContent='已保存，下次启动生效。'}
+            try{await request({portMode:mode.value,preferredPort:Number(port.value)});msg.textContent='已保存，下次启动生效。'}
             catch(e){msg.textContent=e.message}finally{save.disabled=false}
         });
         const controls=el('div','edittools');controls.append(mode,port);
-        const exit=btn('退出程序',async()=>{
-            if(!confirm('请确认其他窗口和设备已保存。退出后将停止后台服务，所有设备断开连接。'))return;
+        const exit=btn('停止服务',async()=>{
+            if(!confirm('请确认其他窗口和设备已保存。停止后管理服务和协作服务都将关闭，所有设备断开连接。需要在服务器电脑或通过其他管理工具重新启动。继续？'))return;
             exit.disabled=true;
             try{
                 if(db&&!(await flushDocument()))throw new Error('请先完成保存');
                 await request({},'/api/settings/stop');
                 syncEvents?.close();
                 msg.textContent='服务已停止。可关闭网页，再次点击 PaperEditer 启动。';
-                save.disabled=true;mode.disabled=true;port.disabled=true;lan.disabled=true;
+                for(const control of panel.querySelectorAll('button,input,select'))control.disabled=true;
             }catch(e){msg.textContent=e.message;exit.disabled=false}
         });
-        local.append(controls,lanLabel,el('p','small','管理服务免登录，仅用于受信任的本机与私有网络。'));
-        for(const address of data.lanUrls||[]){const row=el('div','edittools');row.append(el('span','small',address),btn('复制',()=>copy(address)));local.append(row)}
-        if(!data.canConfigure){save.disabled=mode.disabled=port.disabled=lan.disabled=exit.disabled=true;local.append(el('p','small','通过本机 PaperEditer 启动器打开网页，即可修改本机端口、内网开关或停止服务。'))}
+        const address='http://127.0.0.1:'+data.port,locationRow=el('div','edittools');locationRow.append(el('span','small',address),btn('复制地址',()=>copy(address)));
+        local.append(el('p','small','完整管理权限，无需登录。仅监听回环地址，外部访问由独立转发工具控制；不要公开此端口。'),controls,locationRow);
         local.append(save,msg,el('p','small','配置文件：'+data.configPath));panel.append(local);
         const remote=await api('/api/collaboration');if(!valid())return;
         const cfg=remote.config,section=el('section','networkSettingsSection');section.append(el('h3','','协作服务'));
         const enable=el('input');enable.type='checkbox';enable.checked=cfg.enabled;const line=el('label','accountEnable');line.append(enable,el('span','','启用协作服务（登录及 MCP）'));
         const publicPort=accountField('监听端口','number',String(cfg.port)),url=accountField('外部访问地址（选填）','url',cfg.publicUrl);url.input.placeholder='留空自动识别';
         const target=el('p','small'),result=el('p','small',remote.running?'协作服务运行中':'协作服务未启动'),observed=el('p','small','自动识别地址：'+(remote.observedUrl||'尚未识别'));
-        const guest=el('select');guest.setAttribute('aria-label','匿名访问文档');guest.append(new Option('不允许匿名访问',''));for(const item of remote.documents||[])guest.append(new Option(item.name,item.id));guest.value=cfg.guestDocument||'';
-        const guestLabel=el('label','accountField');guestLabel.append(el('span','small','允许匿名查看并批注的文档'),guest);
+        const guest=el('input');guest.type='checkbox';guest.checked=!!cfg.guestDocument;const guestLabel=el('label','accountEnable');guestLabel.append(guest,el('span','','允许匿名查看及批注'));
+        const guestInfo=el('p','small');const current=remote.documents.find(item=>item.id===currentWorkspace?.id);
+        function guestTarget(){return cfg.guestDocument||current?.id||''}
+        function updateGuest(){const item=remote.documents.find(item=>item.id===guestTarget());guestInfo.textContent=guest.checked?(item?'共享文档：'+item.name+'（固定，不随管理员切换）':'请先打开要共享的文档。'):'关闭时须登录才能查看文档。'}
+        guest.addEventListener('change',updateGuest);updateGuest();
         function targetURL(){return 'http://127.0.0.1:'+publicPort.input.value}
         function updateTarget(){target.textContent='反向代理目标：'+targetURL()}
         publicPort.input.addEventListener('input',updateTarget);updateTarget();
-        const apply=btn('保存并应用',async()=>{if(guest.value&&guest.value!==cfg.guestDocument&&!confirm('所选文档的当前正文及批注将无需账号即可访问，允许访客新增批注。继续？'))return;apply.disabled=true;try{const r=await api('/api/collaboration',{action:'config',config:{enabled:enable.checked,port:Number(publicPort.input.value),publicUrl:url.input.value.trim(),guestDocument:guest.value}});result.textContent=r.running?'协作服务运行中，设置已应用':'协作服务已关闭，设置已保存';url.input.value=r.config.publicUrl;observed.textContent='自动识别地址：'+(r.observedUrl||'尚未识别');Object.assign(cfg,r.config);updateTarget();if(r.running&&!r.config.publicUrl&&!r.observedUrl)alert('配置好反向代理后，建议手动访问一次外部登录页以自动识别网址，或手动输入外部访问地址。')}catch(e){result.textContent=e.message}finally{apply.disabled=false}});
-        section.append(line,publicPort.wrap,url.wrap,observed,guestLabel,apply,result,target,btn('复制转发目标',()=>copy(targetURL())),el('p','small','配置文件：'+remote.configPath));panel.append(section);
+        const apply=btn('保存并应用',async()=>{const shared=guest.checked?guestTarget():'';if(guest.checked&&!shared){result.textContent='请先打开要共享的文档。';return}if(shared&&shared!==cfg.guestDocument&&!confirm('文档 '+(remote.documents.find(item=>item.id===shared)?.name||'')+' 的当前正文及批注将无需账号即可访问，允许访客新增批注。继续？'))return;apply.disabled=true;try{const r=await api('/api/collaboration',{action:'config',config:{enabled:enable.checked,port:Number(publicPort.input.value),publicUrl:url.input.value.trim(),guestDocument:shared}});result.textContent=r.running?'协作服务运行中，设置已应用':'协作服务已关闭，设置已保存';url.input.value=r.config.publicUrl;observed.textContent='自动识别地址：'+(r.observedUrl||'尚未识别');Object.assign(cfg,r.config);updateTarget();updateGuest();if(r.running&&!r.config.publicUrl&&!r.observedUrl)alert('配置好反向代理后，建议手动访问一次外部登录页以自动识别网址，或手动输入外部访问地址。')}catch(e){result.textContent=e.message}finally{apply.disabled=false}});
+        section.append(line,publicPort.wrap,url.wrap,observed,guestLabel,guestInfo,apply,result,target,btn('复制转发目标',()=>copy(targetURL())),el('p','small','配置文件：'+remote.configPath));panel.append(section);
         const process=el('section','networkSettingsSection');process.append(el('h3','','程序'),el('p','small','数据目录：'+data.dataDir),exit);panel.append(process);
     }catch(e){message.textContent=e.message||'无法读取服务设置。'}
 }

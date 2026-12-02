@@ -31,10 +31,8 @@ class RuntimeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rt.validate_port_settings({"portMode": "auto", "preferredPort": value})
         with rt.bind_server(make, {'service':{'lanEnabled':True}},override=0) as http:
-            self.assertEqual(http.server_address[0],'0.0.0.0')
-        self.assertTrue(rt.private_lan_address('192.168.1.1'))
-        self.assertFalse(rt.private_lan_address('100.64.0.1'))
-        self.assertFalse(rt.private_lan_address('8.8.8.8'))
+            self.assertEqual(http.server_address[0],'127.0.0.1')
+        self.assertNotIn('lanEnabled',rt.service_settings({'service':{'lanEnabled':True}}))
 
     def test_migration_preserves_originals(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -61,18 +59,21 @@ class RuntimeTests(unittest.TestCase):
                         try:
                             url = rt.discover()["url"]
                             with urllib.request.urlopen(url + "/api/settings/service") as response:
-                                self.assertFalse(json.load(response)['canConfigure'])
+                                self.assertEqual(json.load(response)['listenAddress'],'127.0.0.1')
                             with socket.socket() as probe:
                                 probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
-                            payload=json.dumps({'portMode':'fixed','preferredPort':port,'lanEnabled':False}).encode()
+                            payload=json.dumps({'portMode':'fixed','preferredPort':port}).encode()
                             with self.assertRaises(urllib.error.HTTPError) as result:
-                                urllib.request.urlopen(urllib.request.Request(url+'/api/settings/service',headers={'Content-Type':'application/json'},data=payload))
+                                urllib.request.urlopen(urllib.request.Request(url+'/api/settings/service',headers={'Content-Type':'application/json','Origin':'https://unrelated.example.test'},data=payload))
                             self.assertEqual(result.exception.code,403)
-                            req = urllib.request.Request(url + "/api/settings/service", headers={"X-PaperEditer-Admin": record["token"], "Content-Type": "application/json"}, data=payload)
+                            req = urllib.request.Request(url + "/api/settings/service", headers={"Host":"management.example.test:4192","Origin":"https://management.example.test:4192","Content-Type": "application/json"}, data=payload)
                             with urllib.request.urlopen(req) as response:
                                 self.assertEqual(json.load(response)["service"]["preferredPort"], port)
+                            req=urllib.request.Request(url+'/api/settings/stop',headers={'Host':'management.example.test:4192','Origin':'https://management.example.test:4192','Content-Type':'application/json'},data=b'{}')
                             rt.write_json(rt.runtime_path(), dict(record, token="b" * 64))
                             self.assertIsNone(rt.discover())
+                            with patch.object(server,'STOPPING',False):
+                                with urllib.request.urlopen(req) as response:self.assertTrue(json.load(response)['ok'])
                         finally:
                             http.shutdown()
                             thread.join()
