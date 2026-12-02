@@ -32,6 +32,8 @@
 
 ## 界面交互边界
 
+- 目录和正文的章节标题共用章节菜单；可引用章节提供「复制交叉引用」，查看模式也可复制，粘贴使用统一的稳定 ID 引用机制。
+
 - 正文及批注中的「添加公式」快捷键默认 Alt+=；选中同一行普通文字时，以选区文字为 TeX 原位转换为行内公式，独占正文行则转换为独立公式。选区包含已有对象或引用时保持原样；转换后聚焦公式末尾，首次撤销恢复原文字。Diff 只转换当前版本文字。
 - 行内和独立公式清空后再次 Backspace 删除整个公式对象，新插入的空公式占位框同样支持；删除后聚焦原位置附近正文，使用文档撤销恢复对象。公式非空时仍由公式组件删除字符、选区或空行，桌面及手机系统键盘一致。
 - 正文撤销／重做依据实际变更位置定位，恢复对应章节、段落光标或对象选中；不以触发撤销时的当前阅读位置为准。双页翻页锁定时同步定位另一页。
@@ -75,5 +77,7 @@
 - Diff／增量的普通正文及批注输入仅更新受影响章节的差异高亮，复用未变化卡片的渲染与 Range；输入过程中不反复重算全文差异导航，停笔或主动跳转时更新导航，保持实时着色与正常保存。
 
 ## Local application runtime
+
+大章节的正文、Diff／增量及单次历史分帧加载；保留完整正文模型，优先加载视口附近的章节，已挂载的编辑器保持可编辑。定位操作应优先挂载目标；切换页面取消旧任务，输入法组合及选区拖动期间暂停任务。双页单侧导航不重建未变化的正文页。
 
 Use the dev source launcher for the owner's daily running instance. After a verified dev update, stop the current service with paperedit stop and launch the source checkout with python local_runtime.py --background (from thesis-workbench). Do not rebuild or install the distribution unless the user requests a formal release or installation. Both entry points use the same user profile, so a running release must be stopped before starting the new source code. Preserve the user's data and avoid forwarding-tool changes.
