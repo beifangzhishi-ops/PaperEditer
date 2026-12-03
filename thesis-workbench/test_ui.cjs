@@ -1799,8 +1799,8 @@ async function run(){
                 const id='a'.repeat(40),past=structuredClone(data.state),now=structuredClone(data.state);
                 past.thesis[0].body='Old alpha.\n\nUnchanged middle.\n\nOld omega.';
                 now.thesis[0].body='New alpha.\n\nUnchanged middle.\n\nNew omega.';
-                past.thesis[1].body='Old child first.\n\nChild middle.\n\nOld child last.';
-                now.thesis[1].body='New child first.\n\nChild middle.\n\nNew child last.';
+                past.thesis[1].body='Old child first.\n\nChild middle.\n\nOld child last.\n\nUnchanged ending.';
+                now.thesis[1].body='New child first.\n\nChild middle.\n\nNew child last.\n\nUnchanged ending.';
                 const entry={id,time:'2026-12-01T01:00:00Z',message:'Before',source:'editor'};
                 const shared={workspace:{...data.state.workspace,history:true},state:now,reading:{},recent:[],reviewTest:true,history:[entry],versions:{[id]:past}};
                 const {p,context,errors}=await fixture(browser,mobile,shared);
@@ -1817,6 +1817,8 @@ async function run(){
                     await action(0,'next').click();assert.equal(await chosen(),'New alpha.');await assertSingle();
                     await action(0,'next').click();assert.equal(await chosen(),'New omega.');await assertSingle();
                     await action(0,'prev').click();assert.equal(await chosen(),'New alpha.');await assertSingle();
+                    await action(0,'prev').click();assert.equal(await chosen(),'New child last.');await assertSingle();
+                    await action(0,'next').click();assert.equal(await chosen(),'New alpha.');await assertSingle();
                     // A manual chapter jump must discard the previous stop.
                     await p.evaluate(()=>select('demo-method',0));
                     await action(0,'next').click();assert.equal(await chosen(),'New child first.');await assertSingle();
@@ -1835,6 +1837,8 @@ async function run(){
                     }
                     await caret(0,'Unchanged middle.');await action(0,'next').click();assert.equal(await chosen(),'New omega.');
                     await caret(0,'Unchanged middle.');await action(0,'prev').click();assert.equal(await chosen(),'New alpha.');await assertSingle();
+                    await p.evaluate(()=>select('demo-method',0));
+                    await caret(0,'Unchanged ending.');await action(0,'next').click();assert.equal(await chosen(),'New alpha.');await assertSingle();
                     assert.equal(await action(0,'prev').getAttribute('aria-keyshortcuts'),'PageUp');
                     assert.equal(await action(0,'next').getAttribute('aria-keyshortcuts'),'PageDown');
                     await caret(0,'Unchanged middle.');await p.keyboard.press('PageDown');assert.equal(await chosen(),'New omega.');await assertSingle();
@@ -1850,6 +1854,10 @@ async function run(){
                     await toggle(0).click();
                     assert.equal(await toggle(0).textContent(),'增量');
                     assert.equal(await p.evaluate(()=>reviewPaneMode(0)),'additions');
+                    await p.evaluate(()=>select('demo-start',0));
+                    await action(0,'next').click();assert.equal(await chosen(),'New alpha.');
+                    await action(0,'prev').click();assert.equal(await chosen(),'New child last.');
+                    await action(0,'next').click();assert.equal(await chosen(),'New alpha.');
                     await toggle(0).click();
                     assert.equal(await toggle(0).textContent(),'Diff');
                     await action(0,'exit').click();
@@ -1893,6 +1901,20 @@ async function run(){
                     assert.deepEqual(await p.evaluate(()=>panes.map((_,i)=>reviewPaneMode(i))),['review','diff']);
                     assert.equal(await p.evaluate(()=>currentReviewUnits(0).length),3);
                     assert.equal(await p.evaluate(()=>currentReviewUnits(1).length),4);
+                    // The same boundary behavior applies to read-only history comparisons.
+                    await p.evaluate(({entry,past,now})=>{
+                        openTestHistory({...entry,id:'b'.repeat(40)},now,{entry,doc:past},1);
+                        selectHistoricalPage('demo-start',null,1)
+                    },{entry,past,now});
+                    const historyAction=a=>pane(1).locator('[data-history-review-action="'+a+'"]');
+                    const historyChosen=()=>p.evaluate(()=>historyReviewUnits(panes[1].history).find(u=>u.key===panes[1].history.reviewSelected)?.newParts?.[0]?.raw);
+                    for(const mode of ['diff','additions']){
+                        if(mode==='additions')await pane(1).locator('[data-history-review-toggle]').click();
+                        await p.evaluate(()=>selectHistoricalPage('demo-start',null,1));
+                        await historyAction('next').click();assert.equal(await historyChosen(),'New alpha.');
+                        await historyAction('prev').click();assert.equal(await historyChosen(),'New child last.');
+                        await historyAction('next').click();assert.equal(await historyChosen(),'New alpha.');
+                    }
                     assert.deepEqual(errors,[]);
                 }finally{await context.close()}
             }

@@ -629,12 +629,13 @@ function reviewUnitPosition(u){
     return u.kind==='section'||u.kind==='move'?-2:u.kind==='title'?-1:
         u.kind==='body'&&u.side==='old'?(u.visualIndex??Infinity)-.25:u.visualIndex??Infinity
 }
-function reviewStepUnit(units,pos,delta,oldDoc,newDoc){
+function reviewStepUnit(units,pos,delta,oldDoc,newDoc,wrap=true){
     if(!units.length)return null;
+    const boundary=wrap?(delta>0?units[0]:units.at(-1)):null;
     const current=reviewUnitAtPosition(units,pos);
     if(current){
         const i=units.indexOf(current);
-        return units[i+(pos.before?(delta>0?0:-1):delta)]||null
+        return units[i+(pos.before?(delta>0?0:-1):delta)]||boundary
     }
     const ranks=reviewRanks(oldDoc,newDoc),rank=ranks.get(pos?.owner);
     if(rank===undefined)return delta>0?units[0]:units.at(-1);
@@ -644,7 +645,7 @@ function reviewStepUnit(units,pos,delta,oldDoc,newDoc){
         if(r===undefined)return false;
         return delta>0?r>rank||r===rank&&reviewUnitPosition(u)>pos.index:
             r<rank||r===rank&&reviewUnitPosition(u)<pos.index
-    })||null
+    })||boundary
 }
 function clearReviewJumpSelection(pane){
     getSelection()?.removeAllRanges();
@@ -681,7 +682,7 @@ function stepReview(delta,pi=active){
     flushPendingReviewCaret();
     finishReviewInputNavigation();
     const units=currentReviewUnits(pi);if(!units.length)return;
-    const next=reviewStepUnit(units,reviewLivePosition(pi,units),delta,paneLiveComparison(pi).past,db);
+    const next=reviewStepUnit(units,reviewLivePosition(pi,units),delta,paneLiveComparison(pi).past,db,reviewIsDiffMode(reviewPaneMode(pi)));
     if(next){recordNavigation(pi);jumpReview(next,pi)}
 }
 function nextReviewAfter(units,index){
