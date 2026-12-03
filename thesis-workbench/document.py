@@ -31,10 +31,12 @@ UPLOADED_REF = re.compile(r'!\[[^\]\n]*\]\(/assets/([0-9a-f]{24}\.(?:png|jpg|web
 TAG = re.compile(r"[0-9a-f]{32}")
 REF = re.compile(r"\[\[(ref|eqref|embed|endembed|cite):([^\]\n]+)\]\]")
 REFERENCE_GUIDANCE = (
-    "For new figure references, read the enclosing :::figure ID and check the current panel order. "
-    "Reference the whole figure with [[ref:FIGURE_ID]]; append plain-text panel letters for individual panels, "
-    "e.g. [[ref:FIGURE_ID]](a) or [[ref:FIGURE_ID]](a)-(c). "
-    "Do not hard-code the figure number or directly reference a subfigure wb-id unless explicitly requested."
+    "Reference each intended subfigure directly using its own ID: [[ref:SUBFIGURE_ID]]. "
+    "Read the enclosing :::figure object and identify the target image's wb-id; "
+    "for multiple panels use a separate reference for each panel or each range endpoint. "
+    "Use [[ref:FIGURE_ID]] only when referring to the whole figure. "
+    "Never substitute a parent figure reference followed by a manually typed panel letter, "
+    "e.g. [[ref:FIGURE_ID]](a), or hard-code figure numbers."
 )
 
 
