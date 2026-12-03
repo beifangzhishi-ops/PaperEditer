@@ -703,7 +703,12 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         endTypingUndo();
         if(!requireEditMode(root))return;
         const from=redo?draftRedo:draftUndo,to=redo?draftUndo:draftRedo;if(!from.length)return;
-        to.push(value());lastValue=from.pop();parts=parseParts(lastValue);if(!parts.length)parts=[{kind:'text',raw:''}];selectedPart=parts[0];selectedObject=null;draw();onUpdate(lastValue);root.focus({preventScroll:true})
+        const before=value(),top=root.scrollTop,left=root.scrollLeft;
+        to.push(before);lastValue=from.pop();const location=undoBodyLocation(before,lastValue);
+        parts=parseParts(lastValue);if(!parts.length)parts=[{kind:'text',raw:''}];selectedPart=parts[0];selectedObject=null;draw();onUpdate(lastValue);
+        root.scrollTop=top;root.scrollLeft=left;
+        const {card,rect}=focusUndoCard(root,location);
+        revealUndoRect(root,rect?.height?rect:(card||root).getBoundingClientRect(),!!rect?.height)
     }
     root._draftHistory=draftHistory;
     root._canDraftHistory=redo=>!!(redo?draftRedo:draftUndo).length;

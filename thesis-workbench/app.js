@@ -232,7 +232,7 @@ function unfoldPageAnchor(pi,anchor){
     if(anchor.object)folds.delete('object:'+owner.id+':'+anchor.object);
     writePageFolds(pi,folds);
 }
-function alignLockedPeer(pi,anchor){
+function alignLockedPeer(pi,anchor,onlyIfHidden=false){
     if(!lockedPages()||!anchor?.owner)return;
     const other=1-pi,p=panes[other],pane=paneBox.children[other];
     if(!pane||pane._readingPane!==p)return;
@@ -241,7 +241,7 @@ function alignLockedPeer(pi,anchor){
         const section=[...pane.querySelectorAll('.historyDiffSection')].find(s=>s._viewportOwner===anchor.owner);
         const groups=[...section?.querySelectorAll('.viewportDiffPart')||[]];
         const target=(anchor.object&&groups.find(g=>g._viewportPart?.id===anchor.object))||groups.find(g=>g._viewportIndex===(anchor.visualIndex??anchor.index))||section;
-        if(target){pane._restoringReading=false;pane.scrollTop+=target.getBoundingClientRect().top-pane.getBoundingClientRect().top-pane.clientHeight/3;capturePane(pane);rememberPosition()}
+        if(target){pane._restoringReading=false;if(onlyIfHidden&&pane.clientHeight)revealUndoRect(pane,target.getBoundingClientRect());else pane.scrollTop+=target.getBoundingClientRect().top-pane.getBoundingClientRect().top-pane.clientHeight/3;capturePane(pane);rememberPosition()}
         return
     }
     unfoldPageAnchor(other,anchor);
@@ -254,7 +254,7 @@ function alignLockedPeer(pi,anchor){
     if(!target)return;
     const reading={top:0,anchor:{owner:anchor.owner,index:Math.max(0,cards.indexOf(card)),object:card?.dataset.object||null,offset:pane.clientHeight?pane.clientHeight/3:0}};
     p.reading=reading;pane._restoringReading=false;
-    if(pane.clientHeight){pane.scrollTop+=target.getBoundingClientRect().top-pane.getBoundingClientRect().top-reading.anchor.offset;capturePane(pane)}
+    if(pane.clientHeight){if(onlyIfHidden)revealUndoRect(pane,target.getBoundingClientRect());else pane.scrollTop+=target.getBoundingClientRect().top-pane.getBoundingClientRect().top-reading.anchor.offset;capturePane(pane)}
     rememberPosition();
 }
 function readPosition(){
@@ -3240,37 +3240,68 @@ function undoTextCaret(area,offset){
     area.focus({preventScroll:true});const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
     return caretBounds(range)
 }
-function focusUndoLocation(location){
+// The restored caret is authoritative; only reveal it when outside the readable area.
+function revealUndoRect(scroller,rect,caret=false){
+    if(!rect?.height||!scroller?.clientHeight)return;
+    const bounds=scroller.getBoundingClientRect(),v=window.visualViewport;
+    const toolbar=scroller.querySelector(':scope > .toolbar');
+    const top=Math.max(bounds.top,toolbar?.getBoundingClientRect().bottom||bounds.top,v?.offsetTop||0);
+    const bottom=Math.min(bounds.bottom,(v?.offsetTop||0)+(v?.height||innerHeight));
+    if(bottom<=top)return;
+    if(caret?rect.top>=top&&rect.bottom<=bottom:rect.bottom>top&&rect.top<bottom)return;
+    if(rect.top<top)scroller.scrollTop+=rect.top-top-8;
+    else if(rect.bottom>bottom)scroller.scrollTop+=Math.min(rect.bottom-bottom+8,rect.top-top-8);
+}
+function restoreUndoViewport(pane,viewports){
+    if(!pane)return;
+    pane._restoringReading=false;
+    const previous=viewports.get(pane._readingPane);
+    if(previous&&previous.id===pane._readingId){pane.scrollTop=previous.top;pane.scrollLeft=previous.left}
+}
+function focusUndoCard(doc,location){
+    const cards=[...doc.querySelectorAll(':scope > .visualBody > .visualCard')];
+    const card=(location.object&&cards.find(c=>c.dataset.object===location.object))||cards[Math.min(location.index??0,cards.length-1)];
+    card?._setFolded?.(false);
+    const area=card?.matches('.part-text')&&card.querySelector('.richText');
+    let rect;
+    if(area&&canEditControl(area))rect=undoTextCaret(area,location.offset??0);
+    else if(card&&card._part.kind!=='text')card._selectWhole?.();
+    else doc.focus({preventScroll:true});
+    return {card,index:cards.indexOf(card),rect}
+}
+function focusUndoLocation(location,viewports){
     if(!location)return;
     const {owner,overview}=location;
     if(overview){
         if(view!=='blocks'||panes[active]?.id)setView('blocks');
         const row=[...paneBox.querySelectorAll('.annotationRow')].find(r=>r.dataset.noteId===owner);
-        if(row){row.focus({preventScroll:true});row.scrollIntoView({block:'center',behavior:'instant'})}
+        if(row){const pane=row.closest('.pane');restoreUndoViewport(pane,viewports);row.focus({preventScroll:true});revealUndoRect(pane,row.getBoundingClientRect());capturePane(pane);rememberPosition()}
         return
     }
     if(!owner||!find(owner))return;
     const pi=spaceOf(owner)===view&&panes[location.pane]&&!panes[location.pane].history?location.pane:active;
     const existing=paneBox.children[pi];
-    const contains=spaceOf(owner)===view&&existing&&[...existing.querySelectorAll('.visualDocument')].some(d=>d._owner===owner);
+    const contains=spaceOf(owner)===view&&existing&&(panes[pi].id===owner||ancestors(find(owner)).includes(panes[pi].id));
     if(!contains)select(owner,pi);else activateReviewPane(pi);
     const pane=paneBox.children[active];if(!pane)return;
     const doc=ensureChapterOwner(pane,owner);if(!doc)return;
     for(let parent=doc.parentElement;parent&&parent!==pane;parent=parent.parentElement)if(parent.tagName==='DETAILS')parent.open=true;
-    const cards=[...doc.querySelectorAll(':scope > .visualBody > .visualCard')];
-    const card=(location.object&&cards.find(c=>c.dataset.object===location.object))||cards[Math.min(location.index??0,cards.length-1)];
-    card?._setFolded?.(false);
+    restoreUndoViewport(pane,viewports);
     const heading=[...pane.querySelectorAll('.editableHeading')].find(h=>h.dataset.bindObject===owner);
-    const target=location.title?heading||doc:card||doc;
-    const area=card?.matches('.part-text')&&card.querySelector('.richText');
-    let rect;
-    if(location.title){const input=heading?.querySelector('.editableTitle');if(input&&canEditControl(input))input.focus({preventScroll:true})}
-    else if(area&&canEditControl(area))rect=undoTextCaret(area,location.offset??0);
-    else if(card&&card._part.kind!=='text')card._selectWhole?.();
-    pane._restoringReading=false;
-    if(rect?.height)pane.scrollTop+=rect.top-pane.getBoundingClientRect().top-pane.clientHeight/2;
-    else target.scrollIntoView({block:'center',behavior:'instant'});
-    alignLockedPeer(active,{owner,object:card?.dataset.object||null,index:cards.indexOf(card)});
+    let card,index=0,rect,target;
+    if(location.title){
+        const input=heading?.querySelector('.editableTitle');
+        if(input&&canEditControl(input))input.focus({preventScroll:true});
+        target=heading||doc
+    }else{
+        ({card,index,rect}=focusUndoCard(doc,location));target=card||doc
+    }
+    revealUndoRect(pane,rect?.height?rect:target.getBoundingClientRect(),!!rect?.height);
+    if(lockedPages()){
+        const peer=paneBox.children[1-active];
+        if(peer?.clientHeight)restoreUndoViewport(peer,viewports);
+        alignLockedPeer(active,{owner,object:card?.dataset.object||null,index},true)
+    }
     capturePane(pane);rememberPosition();scheduleToolbarUpdate()
 }
 function undo(redo){
@@ -3278,9 +3309,10 @@ function undo(redo){
     const a=redo?redoStack:undoStack,b=redo?undoStack:redoStack;if(!a.length){showToast('无可'+(redo?'重做':'撤销')+'的操作');return}
     const s=a.pop(),current=reviewUndoSnapshot();b.push({...current,undoOrigin:s.undoOrigin});
     const location=only?null:undoLocation(current,s,s.undoOrigin);
+    const viewports=new Map([...paneBox.children].filter(p=>p.clientHeight).map(p=>[p._readingPane,{id:p._readingId,top:p.scrollTop,left:p.scrollLeft}]));
     reviewRestoreUndo(s.review);if(s.review?.taskId===reviewTask?.taskId)reviewSelected=s.reviewSelected||null;
     if(only){refreshReviewUI();const u=currentReviewUnits().find(u=>u.key===reviewSelected);if(u)jumpReview(u);scheduleToolbarUpdate();return}
-    db.thesis=s.thesis;db.blocks=s.blocks;db.trash=s.trash;panes.forEach(p=>{if(!p.history&&!find(p.id))p.id=null});change(true);focusUndoLocation(location)
+    db.thesis=s.thesis;db.blocks=s.blocks;db.trash=s.trash;panes.forEach(p=>{if(!p.history&&!find(p.id))p.id=null});change(true);focusUndoLocation(location,viewports)
 }
 function math(e,tex,display=false){
     try{katex.render(tex,e,{displayMode:display,throwOnError:false,strict:'ignore',trust:false,macros:{'\\textmu':'\\mu'}})}

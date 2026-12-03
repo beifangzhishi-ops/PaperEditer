@@ -1119,6 +1119,48 @@ async function checkUndoLocation(browser,mobile){
         assert.deepEqual(errors,[])
     }finally{await context.close()}
 }
+async function checkUndoViewport(browser,mobile){
+    const {p,context,errors}=await fixture(browser,mobile);
+    try{
+        await p.evaluate(()=>{
+            if(!editingEnabled)toggleEditMode();
+            const n=find('demo-start'),past=structuredClone(db);
+            n.body=Array.from({length:38},(_,i)=>'Paragraph '+i+' text.').join('\n\n');
+            past.thesis.find(x=>x.id===n.id).body=n.body.replace('Paragraph 12 text.','Paragraph 12 old text.');
+            select(n.id,0);openLiveDiff({id:'a'.repeat(40),time:'2026-12-01T00:00:00Z'},past);
+        });
+        const state=()=>p.evaluate(()=>{
+            const pane=document.querySelector('.pane.activepane'),r=caretBounds(getSelection().getRangeAt(0)),bounds=pane.getBoundingClientRect(),top=pane.querySelector('.toolbar').getBoundingClientRect().bottom;
+            return {scroll:pane.scrollTop,visible:!!r&&r.top>=top-1&&r.bottom<=bounds.bottom+1,index:document.activeElement.closest('.visualCard')?.dataset.paragraphIndex}
+        });
+        for(const mode of ['diff','additions','normal']){
+            await p.evaluate(mode=>{setReviewMode(mode);undoStack=[];redoStack=[]},mode);
+            const area=p.locator('.pane.activepane .visualDocument').first().locator('.part-text .richText').nth(12);
+            await area.evaluate(a=>{
+                a.focus({preventScroll:true});const r=document.createRange();r.selectNodeContents(a.querySelector('p'));r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r);
+                const pane=a.closest('.pane');pane._restoringReading=false;pane.scrollTop+=a.getBoundingClientRect().top-pane.querySelector('.toolbar').getBoundingClientRect().bottom-100
+            });
+            await p.keyboard.type('X');
+            const before=await state();
+            assert(before.visible,JSON.stringify({mobile,mode,before}));
+            for(const redo of [false,true]){
+                await p.evaluate(redo=>toolbarUndo(redo),redo);
+                await p.waitForTimeout(450);
+                const after=await state();
+                assert(after.visible&&after.index==='12'&&Math.abs(after.scroll-before.scroll)<=3,JSON.stringify({mobile,mode,redo,before,after}));
+            }
+            // A caret hidden above the sticky toolbar is revealed, as is a caret below the viewport.
+            await p.evaluate(()=>{const pane=document.querySelector('.pane.activepane');pane._restoringReading=false;pane.scrollTop=pane.scrollHeight});
+            await p.evaluate(()=>toolbarUndo(false));
+            assert((await state()).visible,JSON.stringify({mobile,mode,above:await state()}));
+            await p.evaluate(()=>{const pane=document.querySelector('.pane.activepane');pane._restoringReading=false;pane.scrollTop=0});
+            await p.evaluate(()=>toolbarUndo(true));
+            assert((await state()).visible,JSON.stringify({mobile,mode,below:await state()}));
+            await p.evaluate(()=>toolbarUndo(false));
+        }
+        assert.deepEqual(errors,[]);
+    }finally{await context.close()}
+}
 async function checkGroupedUndo(browser,mobile){
     const {p,context,errors}=await fixture(browser,mobile);
     await p.evaluate(()=>{find('demo-start').body='Alpha\n\nBeta\n';select('demo-start',0);if(!editingEnabled)toggleEditMode();undoStack=[];redoStack=[]});
@@ -3084,7 +3126,7 @@ async function run(){
             console.log('PASS: inline math caret entry, exit, adjacent formulas, pointer placement and vertical navigation on desktop/mobile');return
         }
         if(process.argv.includes('--close-second-pane-only')){await checkCloseSecondPane(browser,false);await checkCloseSecondPane(browser,true);console.log('PASS: close only secondary pane on desktop/mobile, retain primary selection');return}
-        if(process.argv.includes('--undo-location-only')){await checkUndoLocation(browser,false);await checkUndoLocation(browser,true);console.log('PASS: undo and redo restore the changed paragraph, caret, scroll and object on desktop/mobile');return}
+        if(process.argv.includes('--undo-location-only')){await checkUndoViewport(browser,false);await checkUndoViewport(browser,true);await checkUndoLocation(browser,false);await checkUndoLocation(browser,true);console.log('PASS: undo and redo restore the changed paragraph, caret, scroll and object on desktop/mobile');return}
         if(process.argv.includes('--grouped-undo-only')){await checkGroupedUndo(browser,false);await checkGroupedUndo(browser,true);console.log('PASS: grouped typing, deletion, pauses, caret movement, paragraph, paste, IME, title, note undo and redo on desktop/mobile');return}
         if(process.argv.includes('--history-render-memory-only')){
             const {p,context}=await fixture(browser);
