@@ -200,6 +200,27 @@ async function checkSectionMenu(p){
 async function checkTreeMenuDrag(p){
     await p.evaluate(()=>select('demo-start'));
     const row=p.locator('#nav .navrow').first();
+    const childRow=p.locator('#nav .treeNavRow[data-node-id="demo-method"]');
+    await p.evaluate(()=>open.add('demo-start'));await p.evaluate(()=>renderNav());
+    await childRow.locator('.navlabel').click();
+    await p.evaluate(()=>navigator.clipboard.writeText('before shortcut'));
+    await p.keyboard.press('Control+Alt+r');
+    assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),'[[ref:demo-method]]');
+    await p.evaluate(()=>renderNav());
+    await p.evaluate(()=>navigator.clipboard.writeText('before redraw shortcut'));
+    await p.keyboard.press('Control+Alt+r');
+    assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),'[[ref:demo-method]]');
+    await p.evaluate(()=>{if(editingEnabled)toggleEditMode()});
+    await row.locator('.navlabel').click();
+    await p.keyboard.press('Control+Alt+r');
+    await p.waitForFunction(async()=>await navigator.clipboard.readText()==='[[ref:demo-start]]');
+    await p.evaluate(()=>{if(!editingEnabled)toggleEditMode()});
+    const body=p.locator('.pane.activepane .part-text .richText').first();
+    await body.click();await p.keyboard.press('Home');await p.keyboard.press('Control+v');
+    await body.locator('.visualRef[data-token="[[ref:demo-start]]"]').waitFor();
+    await p.evaluate(()=>navigator.clipboard.writeText('body clipboard'));
+    await body.click();await p.keyboard.press('Control+Alt+r');
+    assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),'body clipboard');
     await row.locator('button').last().click();
     assert.deepEqual(await p.locator('#menu button').allTextContents(),['复制交叉引用','新建同级目录','新建子目录','删除']);
     await menu(p,'复制交叉引用').click();

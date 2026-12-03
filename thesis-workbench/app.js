@@ -2405,6 +2405,11 @@ function toolbarContext(){
 }
 function currentToolbarItems(preview=false){
     if(nativeUiSelection())return [];
+    const treeRow=!dialog.open&&document.activeElement?.closest('.treeNavRow.selected');
+    if(treeRow&&nav.contains(treeRow)&&!panes[active]?.history){
+        const n=find(treeRow.dataset.nodeId);
+        if(n)return modeMenuItems(treeNodeMenu(n),treeRow);
+    }
     const c=toolbarContext();
     if(c)c.event.preview=preview;
     if(!c)return [];
@@ -2837,6 +2842,7 @@ function renderNav(){
     if(!db)return;
     syncLiveComparison();
     const focusedAnnotation=document.activeElement?.matches('.annotationNavRow')?document.activeElement.dataset.nodeId:null;
+    const focusedTree=document.activeElement?.matches('.treeNavRow.selected')?document.activeElement.dataset.nodeId:null;
     clearTreeDrop();
     nav.replaceChildren();
     const h=view==='thesis'?panes[active]?.history:null;
@@ -2876,13 +2882,13 @@ function renderNav(){
     const query=search.trim().toLowerCase();
     function add(n,depth,hit=false,source=n.body){
         const row=el('div','navrow treeNavRow'+(panes[active].id===n.id?' selected':''));
-        row.style.paddingLeft=Math.min(depth,8)*12+'px';row.dataset.nodeId=n.id;row.draggable=true;
+        row.style.paddingLeft=Math.min(depth,8)*12+'px';row.dataset.nodeId=n.id;row.draggable=true;row.tabIndex=-1;
         const kids=children(view,n.id);
         const toggle=btn(kids.length?(open.has(n.id)?'▾':'▸'):'·',()=>{if(open.has(n.id))open.delete(n.id);else open.add(n.id);renderNav()},'navToggle');
         const rowMenu=()=>view==='blocks'?[...nodeMenu(n),['删除',()=>deleteNode(n)]]:nodeMenu(n);
         const t=el('span','navlabel',label(n));row.append(toggle,t,btn('⋯',e=>menuAt(e,rowMenu())));
         if(hit){const excerpt=source.toLowerCase().indexOf(query);if(excerpt>=0){const sub=el('span','searchhit',source.slice(Math.max(0,excerpt-14),excerpt+40));t.append(sub)}}
-        row.addEventListener('click',()=>hit?openSearchHit(n.id,query):select(n.id));context(row,rowMenu,()=>resolve(n.id),true);
+        row.addEventListener('click',()=>{if(hit)openSearchHit(n.id,query);else select(n.id);nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true})});context(row,rowMenu,()=>resolve(n.id),true);
         row.addEventListener('dragstart',e=>{if(!editingEnabled){e.preventDefault();return}clearTreeDrop();dragging=n.id;e.dataTransfer.setData('text/plain',n.id);row.classList.add('dragging')});
         row.addEventListener('dragend',()=>{clearTreeDrop();dragging=null;row.classList.remove('dragging')});
         row.addEventListener('dragover',e=>{if(updateTreeDrop(row,n,e))e.preventDefault()});
@@ -2911,6 +2917,7 @@ function renderNav(){
     }
     else for(const n of children(view,null))add(n,0);
     if(!list.length)nav.append(el('div','empty','尚无章节，点击 ＋ 新建。'));
+    if(focusedTree===panes[active].id)nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true});
     rememberPosition();
 }
 function normalizeOrder(space){db[space]=flat(space);db[space].forEach((n,i)=>{n.order=i;n.level=ancestors(n).length+1})}
