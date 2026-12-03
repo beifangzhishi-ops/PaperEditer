@@ -2894,10 +2894,16 @@ async function run(){
                     await p.evaluate(source=>{find('demo-start').body=source;reindex();select('demo-start',0);if(!editingEnabled)toggleEditMode()},source);
                     const fig=p.locator('.pane [data-object="cap-fig"]'),a=fig.locator('[data-subfigure="cap-a"]'),b=fig.locator('[data-subfigure="cap-b"]');
                     assert.deepEqual(await fig.locator('.subfigureCaptionNumber').allTextContents(),['(a)','(b)']);
-                    await contextAt(p,a.locator('img'));
-                    await p.locator('#menu').getByText('添加子图题',{exact:true}).click();
                     const input=a.locator('.subfigureCaptionInput'),caption='实验 50% & x_1 (A) "B"';
-                    await input.fill(caption);
+                    const click=loc=>mobile?loc.tap():loc.click();
+                    await a.locator('img').evaluate(img=>img.decode());
+                    await click(a.locator('.subfigureCaptionNumber'));
+                    assert(await input.evaluate(x=>x===document.activeElement));
+                    await input.press('Enter');
+                    assert.equal(await p.evaluate(()=>subfigureCaption([...find('demo-start').body.matchAll(figureImagePattern())][0][3])),null);
+                    await click(input);
+                    assert(await input.evaluate(x=>x===document.activeElement));
+                    await p.keyboard.insertText(caption);
                     await input.press('Enter');
                     const value=()=>p.evaluate(()=>{const m=[...find('demo-start').body.matchAll(figureImagePattern())][0];return {caption:subfigureCaption(m[3]),id:figureImageId(m[3],'cap-fig',0),width:figureWidth(m[3])}});
                     assert.deepEqual(await value(),{caption,id:'cap-a',width:40});
@@ -2921,7 +2927,11 @@ async function run(){
                     await contextAt(p,a.locator('img'));
                     await p.locator('#menu').getByText('删除子图题',{exact:true}).click();
                     assert.equal((await value()).caption,null);
-                    assert.equal(await a.locator('.subfigureCaptionInput').count(),0);
+                    assert.equal(await input.inputValue(),'');
+                    await click(a.locator('.subfigureCaptionNumber'));
+                    await p.keyboard.insertText('Recreated');
+                    await input.press('Enter');
+                    assert.equal((await value()).caption,'Recreated');
                     assert.equal(await b.locator('.subfigureCaptionNumber').innerText(),'(b)');
                     assert.deepEqual(errors,[]);
                 }finally{await context.close()}
