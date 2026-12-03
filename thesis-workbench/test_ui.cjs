@@ -1190,6 +1190,37 @@ async function run(){
             }finally{await context.close()}
             return
         }
+        if(process.argv.includes('--formula-style-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    await p.evaluate(()=>{const n=find('demo-start');n.body='Before $abc$ after.\n\n:::equation style-eq\nxyz\n:::\n';reindex();select(n.id,0);if(!editingEnabled)toggleEditMode()});
+                    for(const [selector,letters] of [['.inlineMathAtom math-field','abc'],['.part-equation math-field','xyz']]){
+                        const field=p.locator('.pane '+selector).first();await field.focus();
+                        await field.evaluate(f=>{f.selection={ranges:[[0,f.lastOffset]],direction:'forward'}});
+                        const button=p.locator('.mathPalette').getByRole('button',{name:'切换正体/斜体',exact:true});
+                        await button[mobile?'tap':'click']();
+                        assert.equal(await field.evaluate(f=>f.queryStyle({variantStyle:'up'})),'all');
+                        assert.match(await field.evaluate(f=>f.value),/\\mathrm\{/);
+                        assert.equal(await field.evaluate(f=>f.dataset.tex),await field.evaluate(f=>f.value));
+                        assert((await p.evaluate(()=>find('demo-start').body)).includes(await field.evaluate(f=>f.value)));
+                        assert.equal(await field.evaluate(f=>f.selectionIsCollapsed),false);
+                        await button[mobile?'tap':'click']();
+                        assert.equal(await field.evaluate(f=>f.queryStyle({variantStyle:'italic'})),'all');
+                        assert.equal(await field.evaluate(f=>f.dataset.tex),await field.evaluate(f=>f.value));
+                        assert((await p.evaluate(()=>find('demo-start').body)).includes(await field.evaluate(f=>f.value)));
+                        assert.equal(await field.evaluate(f=>f.getValue(f.selection,'latex').replace(/\\(?:mathit|mathnormal)\{|\}/g,'')),letters);
+                        await field.evaluate(f=>{f.position=f.lastOffset});
+                        await button[mobile?'tap':'click']();
+                        assert.equal(await field.evaluate(f=>f.queryStyle({variantStyle:'up'})),'all');
+                        await p.keyboard.type('q');
+                        assert.match(await field.evaluate(f=>f.value),/\\mathrm\{q\}/);
+                    }
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: formula style toggle, selection and document persistence (desktop/mobile)');return;
+        }
         if(process.argv.includes('--formula-selection-only')){
             const {p,context,errors}=await fixture(browser,false);
             try{

@@ -260,6 +260,11 @@ function newlineAfterInlineMath(field){
 }
 function mathPanel(field){
     const bar=el('div','mathPalette');
+    const style=btn('正/斜',()=>{
+        if(!canEditControl(field)||!field.isConnected||field.readOnly)return;field.focus();
+        field.applyStyle({variantStyle:field.queryStyle({variantStyle:'up'})==='all'?'italic':'up'},{operation:'set'});
+        if(field.dataset.tex!==field.value)field.dispatchEvent(new Event('input',{bubbles:true}))
+    });style.title='切换正体/斜体';style.setAttribute('aria-label',style.title);style.addEventListener('pointerdown',e=>e.preventDefault());bar.append(style);
     const symbols=[['分数',String.raw`\frac{#@}{#?}`],['上标','^{#?}'],['下标','_{#?}'],['根号',String.raw`\sqrt{#@}`],['积分',String.raw`\int_{#?}^{#?}`],['求和',String.raw`\sum_{#?}^{#?}`],['矩阵',String.raw`\begin{pmatrix}#?&#?\\#?&#?\end{pmatrix}`],['偏导',String.raw`\partial`],['矢量',String.raw`\vec{#@}`],['α',String.raw`\alpha`],['β',String.raw`\beta`],['ρ',String.raw`\rho`],['μ',String.raw`\mu`],['σ',String.raw`\sigma`],['ω',String.raw`\omega`],['π',String.raw`\pi`],['±',String.raw`\pm`],['≤',String.raw`\le`]];
     const glyphs=['a/b','xⁿ','xᵢ','√','∫','∑','▦','∂','x⃗'];
     for(const [i,[name,value]] of symbols.entries()){const b=btn(glyphs[i]||name,()=>{
