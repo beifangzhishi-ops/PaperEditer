@@ -650,7 +650,7 @@ function stepReview(delta,pi=active){
     finishReviewInputNavigation();
     const units=currentReviewUnits(pi);if(!units.length)return;
     const next=reviewStepUnit(units,reviewLivePosition(pi,units),delta,paneLiveComparison(pi).past,db);
-    if(next)jumpReview(next,pi)
+    if(next){recordNavigation(pi);jumpReview(next,pi)}
 }
 function nextReviewAfter(units,index){
     const remaining=currentReviewUnits(),next=units.slice(index+1).find(u=>remaining.some(x=>x.key===u.key));
@@ -1169,7 +1169,7 @@ function stepHistoryReview(h,delta){
         pane.querySelector('.historyPageDiff')?._finishHistoryLoading?.();
         const u=reviewStepUnit(units,historyReviewPosition(pane,h,units),delta,h.comparison?h.comparison.doc:h.past,h.comparison?h.past:db);
         if(!u)return;
-        clearReviewJumpSelection(pane);
+        recordNavigation(pi);clearReviewJumpSelection(pane);
         selectHistoricalPage(u.owner,null,pi);
         h=panes[pi].history;
         h.reviewSelected=u.key;reviewCaretTargets.delete(panes[pi]);

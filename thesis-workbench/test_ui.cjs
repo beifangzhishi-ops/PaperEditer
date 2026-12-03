@@ -1131,6 +1131,63 @@ async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
+        if(process.argv.includes('--navigation-history-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    const back=p.locator('#navBack'),forward=p.locator('#navForward');
+                    assert(await back.isDisabled());assert(await forward.isDisabled());
+                    const state=()=>p.evaluate(()=>({id:panes[active].id,active,ids:panes.map(p=>p.id),versions:panes.map(paneTargetVersion),top:paneBox.children[active].scrollTop}));
+                    await p.evaluate(()=>{
+                        find('demo-start').body=Array.from({length:60},(_,i)=>'Paragraph '+i+' with several words.').join('\n\n')+'\n\n'+find('demo-start').body;
+                        reindex();select('demo-start',0);
+                        paneBox.children[0].scrollTop=700;
+                    });
+                    const initial=await state();
+                    assert(initial.top>500);
+                    assert(await back.isDisabled());
+                    const row=id=>p.locator('#nav [data-node-id="'+id+'"]');
+                    async function nav(id){if(mobile)await p.locator('#drawer').click();await row(id).click()}
+                    await nav('demo-method');assert.equal((await state()).id,'demo-method');assert(await back.isEnabled());assert(await forward.isDisabled());
+                    if(mobile)await back.tap();else await p.keyboard.press('Alt+ArrowLeft');
+                    await p.waitForFunction(t=>panes[active].id==='demo-start'&&Math.abs(paneBox.children[active].scrollTop-t)<10,initial.top);
+                    assert(await forward.isEnabled());assert(await back.isDisabled());
+                    if(mobile)await forward.tap();else await p.keyboard.press('Alt+ArrowRight');
+                    assert.equal((await state()).id,'demo-method');
+                    await back.click();await nav('demo-method');assert(await forward.isDisabled());
+                    // A cross-page jump returns to the originating page without closing the destination.
+                    await p.evaluate(()=>{resetNavigationHistory();select('demo-start',0);jump('demo-method',true)});
+                    assert.deepEqual((await state()).ids,['demo-start','demo-method']);assert.equal((await state()).active,1);
+                    await back.click();assert.equal((await state()).active,0);assert.deepEqual((await state()).ids,['demo-start','demo-method']);
+                    await forward.click();assert.equal((await state()).active,1);
+                    // Locking syncs both pages and the reading state is restored together.
+                    await p.evaluate(()=>{togglePageLock();select('demo-start',0);resetNavigationHistory()});
+                    await nav('demo-method');assert.deepEqual((await state()).ids,['demo-method','demo-method']);
+                    await back.click();assert.deepEqual((await state()).ids,['demo-start','demo-start']);
+                    assert(await p.evaluate(()=>lockedPages()));
+                    await p.evaluate(()=>{togglePageLock();select('demo-method',1);resetNavigationHistory()});
+                    // Historical navigation retains the immutable target version.
+                    await p.evaluate(()=>{const past=structuredClone(db);openTestHistory({id:'a'.repeat(40),time:'2026-12-01T10:00:00Z',message:'History fixture'},past,{entry:null,doc:{thesis:[],blocks:[]}},1);resetNavigationHistory()});
+                    await nav('demo-start');assert.equal((await state()).id,'demo-start');
+                    await back.click();assert.equal((await state()).id,'demo-method');assert.equal((await state()).versions[1],'a'.repeat(40));
+                    // The next historical difference is a navigation entry too.
+                    await p.evaluate(()=>{resetNavigationHistory();const h=panes[1].history;selectHistoricalPage('demo-start',null,1);stepHistoryReview(panes[1].history,1)});
+                    if(await back.isEnabled()){await back.click();assert.equal((await state()).id,'demo-start')}
+                    // Search and annotation location share the same stack.
+                    await p.evaluate(()=>{exitHistoricalDiff(1);resetNavigationHistory();select('demo-start',1);openSearchHit('demo-method','cross-references')});
+                    await back.click();assert.equal((await state()).id,'demo-start');
+                    await p.evaluate(()=>{setView('blocks');resetNavigationHistory();const n=db.blocks.find(n=>annotationLocations(n).length);if(n){select(n.id);jumpAnnotation(n.id,annotationLocations(n)[0])}});
+                    if(await back.isEnabled()){await p.evaluate(()=>{if(dialog.open)closeWorkbenchDialog()});await back.click();assert.equal(await p.evaluate(()=>view),'blocks')}
+                    // An ordinary caret in editable text is restored without rewriting the document.
+                    await p.evaluate(()=>{setView('thesis');if(!editingEnabled)toggleEditMode();select('demo-start',0);resetNavigationHistory();
+                        const area=paneBox.children[0].querySelector('.richText');area.focus();const text=area.querySelector('p').firstChild;getSelection().collapse(text,5)});
+                    await nav('demo-method');await back.click();
+                    await p.waitForFunction(()=>document.activeElement?.closest('.richText')&&getSelection().isCollapsed&&getSelection().anchorOffset===5).catch(async e=>{console.log('caret restore',mobile,await p.evaluate(()=>({focus:document.activeElement?.className,offset:getSelection().anchorOffset,anchor:getSelection().anchorNode?.textContent,history:navigationForward.map(x=>x.caret),current:panes[active].id})));throw e});
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: session navigation history on desktop and mobile, scroll restore, forward branch, dual panes, history and search');return;
+        }
         if(process.argv.includes('--mobile-keyboard-only')){
             const {p,context,errors}=await fixture(browser,true);
             try{
@@ -2425,10 +2482,10 @@ async function run(){
                         const frames=await p.evaluate(()=>window.headerFrames);
                         assert(frames.filter(f=>f.initializing).every(f=>f.ids.length===0),'No partial toolbar while loading');
                         const first=frames.find(f=>!f.initializing).ids;
-                        for(const id of ['saveVersion','headerActions','fullscreenToggle',mobile?'headerMore':'shortcutSettings'])assert(first.includes(id),'First frame missing '+id);
+                        for(const id of ['navBack','navForward','saveVersion','headerActions','fullscreenToggle',mobile?'headerMore':'shortcutSettings'])assert(first.includes(id),'First frame missing '+id);
                         assert.equal(first.includes('exportButton'),enabled);
                         if(!mobile)assert(first.includes('historyButton')&&first.includes('dual'));
-                        else{await p.locator('#headerMore').click();assert(await p.locator('#historyButton').isVisible());await p.locator('#headerMore').click()}
+                        else{assert(await p.evaluate(()=>['navBack','navForward','headerMore'].every(id=>{const r=$(id).getBoundingClientRect();return r.left>=0&&r.right<=innerWidth})), 'Mobile header controls must fit the viewport');await p.locator('#headerMore').click();assert(await p.locator('#historyButton').isVisible());await p.locator('#headerMore').click()}
                         assert.equal(await p.locator('#exportButton').isVisible(),enabled);
                         assert.deepEqual(errors,[]);
                     }

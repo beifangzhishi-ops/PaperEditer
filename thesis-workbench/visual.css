@@ -237,6 +237,9 @@ body.fullscreenHeaderHidden header{display:none}
 ::highlight(paper-annotation-selected){background-color:var(--pe-active,#c8e2fa);color:inherit;text-decoration:underline;text-decoration-color:var(--pe-accent,#3977b5);text-decoration-thickness:2px}
 ::highlight(paper-range-annotation){background-color:var(--pe-active,#c8e2fa);color:inherit;text-decoration:underline;text-decoration-color:var(--pe-accent,#3977b5);text-decoration-thickness:2px}
 
+/* Session-local reading navigation remains directly accessible on phones. */
+header .navHistoryButton{flex:none;min-width:30px;padding-inline:5px;font-size:18px;line-height:1}
+@media(max-width:760px){header .navHistoryButton{min-width:26px;width:26px;padding:0;font-size:17px}}
 /* Compact phone header: the overflow panel overlays rather than displaces the document. */
 #headerIdentity[hidden],#headerMore[hidden],#headerMorePanel[hidden]{display:none!important}
 #exportButton[hidden],#exportPanel[hidden]{display:none!important}
@@ -290,7 +293,7 @@ body.fullscreenHeaderHidden header{display:none}
     #headerMorePanel #refresh:after{content:attr(aria-label)}
     .pane>.toolbar{padding:5px 8px}
 }
-@media(max-width:360px){
+@media(max-width:440px){
     header{gap:2px;padding-inline:3px}
     header #drawer,header #headerActions,header #fullscreenToggle,#headerMore{width:29px;min-width:29px}
     header nav button,header #saveVersion{padding-inline:3px;font-size:11px}
