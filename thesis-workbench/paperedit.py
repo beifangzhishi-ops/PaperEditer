@@ -16,7 +16,7 @@ from pathlib import Path
 
 import server
 from local_runtime import discover, launch, stop, check_profile, prepare_profile, user_dir
-from document import Document, SnapshotDocument, objects, object_value, revision, recover_document
+from document import Document, SnapshotDocument, objects, object_value, revision, recover_document, REFERENCE_GUIDANCE
 
 
 READ_COMMANDS = frozenset(('status', 'list', 'search', 'read', 'history', 'diff', 'export-status'))
@@ -322,7 +322,7 @@ def main():
     p = sub.add_parser("read", help="Read an object by ID, optionally at a history commit")
     p.add_argument("id")
     p.add_argument("--version")
-    p = sub.add_parser("edit", help="Apply an atomic revision-checked JSON batch")
+    p = sub.add_parser("edit", help="Apply an atomic revision-checked JSON batch", epilog=REFERENCE_GUIDANCE)
     p.add_argument("--file", required=True, help="JSON operation batch with revision and operations; - for stdin")
     p.add_argument("--revision")
     p.add_argument("-m", "--message")

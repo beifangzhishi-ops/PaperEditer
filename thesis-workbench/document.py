@@ -30,6 +30,12 @@ UPLOADED_ASSET = re.compile(r"[0-9a-f]{24}\.(?:png|jpg|webp|gif)")
 UPLOADED_REF = re.compile(r'!\[[^\]\n]*\]\(/assets/([0-9a-f]{24}\.(?:png|jpg|webp|gif))(?=[\s)])')
 TAG = re.compile(r"[0-9a-f]{32}")
 REF = re.compile(r"\[\[(ref|eqref|embed|endembed|cite):([^\]\n]+)\]\]")
+REFERENCE_GUIDANCE = (
+    "For new figure references, read the enclosing :::figure ID and check the current panel order. "
+    "Reference the whole figure with [[ref:FIGURE_ID]]; append plain-text panel letters for individual panels, "
+    "e.g. [[ref:FIGURE_ID]](a) or [[ref:FIGURE_ID]](a)-(c). "
+    "Do not hard-code the figure number or directly reference a subfigure wb-id unless explicitly requested."
+)
 
 
 def annotation_locations(doc):
