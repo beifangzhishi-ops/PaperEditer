@@ -2690,37 +2690,18 @@ async function run(){
                         await field.waitFor();await field.focus();
                         const reset=(value,position)=>field.evaluate((f,{value,position})=>{f.value=value;f.position=position},{value,position});
                         const value=()=>field.evaluate(f=>f.value);
-                        for(const [tex,key] of [['(x)',')'],['[x]',']'],['\\lbrace x\\rbrace','}']]){
-                            await reset(tex,2);const original=await value();
-                            await p.keyboard.press(key);
-                            assert.equal(await value(),original);
-                            assert.equal(await field.evaluate(f=>f.position),3);
-                            await p.keyboard.press('+');await p.keyboard.press('y');
-                            assert.equal(await value(),original+'+y');
-                        }
                         for(const [tex,expected] of [['(x)','\\left(x\\right)'],['((x))','\\left(\\left(x\\right)\\right)'],['[x]','\\left\\lbrack x\\right\\rbrack']]){
                             await reset('',0);
                             for(const key of tex)await p.keyboard.press(key);
                             assert.equal(await value(),expected);
                             assert(await field.evaluate(f=>f.position===f.lastOffset));
+                            await p.keyboard.press('+');await p.keyboard.press('y');
+                            assert.equal(await value(),expected+'+y');
                         }
                         await reset('x',1);await p.keyboard.press(')');assert.equal(await value(),'x)');
-                        // IME/system keyboards may send text without a physical keydown.
-                        for(const [open,close,expected] of [['(',')','\\left(x\\right)'],['[',']','\\left\\lbrack x\\right\\rbrack'],['{','}','\\left\\lbrace x\\right\\rbrace']]){
-                            for(const inputOnly of [false,true]){
-                                await reset('',0);await p.keyboard.press(open);await p.keyboard.press('x');
-                                if(inputOnly)await field.evaluate((f,close)=>{const sink=f.shadowRoot.querySelector('[part="keyboard-sink"]');sink.textContent=close;sink.dispatchEvent(new InputEvent('input',{data:close,inputType:'insertText',bubbles:true,composed:true}))},close);
-                                else await p.keyboard.insertText(close);
-                                assert.equal(await value(),expected);
-                                assert(await field.evaluate(f=>f.position===f.lastOffset));
-                                await p.keyboard.press('+');await p.keyboard.press('y');assert.equal(await value(),expected+'+y');
-                            }
-                        }
-                        await reset('x',1);await p.keyboard.insertText(')');assert.equal(await value(),'x)');
-                        await reset('(x)',2);await p.keyboard.insertText(')');assert.equal(await value(),'(x)');assert.equal(await field.evaluate(f=>f.position),3);
-                        await reset('(x)',2);
-                        assert.equal(await field.evaluate(f=>f.dispatchEvent(new InputEvent('beforeinput',{data:')',inputType:'insertText',cancelable:true,bubbles:true}))),false);
-                        assert.equal(await value(),'(x)');assert.equal(await field.evaluate(f=>f.position),3);
+                        // System text input uses the native MathLive path for both delimiters.
+                        await reset('',0);await p.keyboard.insertText('(');await p.keyboard.insertText('x');await p.keyboard.insertText(')');
+                        assert.equal(await value(),'(x)');
                     };
                     await exercise(p.locator('.pane .part-text math-field').first());
                     await exercise(p.locator('[data-object="fence-eq"] math-field'));
@@ -2729,7 +2710,7 @@ async function run(){
                     assert.deepEqual(errors,[]);
                 }finally{await context.close()}
             }
-            console.log('PASS: existing and smart closing fences, nested fences, continued typing and unmatched close in inline, display and annotation math on desktop/mobile');return
+            console.log('PASS: native smart fences, nested fences, continued typing and system text input in inline, display and annotation math on desktop/mobile');return
         }
         if(process.argv.includes('--math-space-only')){
             for(const mobile of [false,true]){

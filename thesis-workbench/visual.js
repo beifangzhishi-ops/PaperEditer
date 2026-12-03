@@ -76,9 +76,8 @@ function visualMath(tex,display,onInput,note=false){
     setEditorControlMode(f);
     function emptyObject(){return f.mode!=='latex'&&(!f.value.trim()||f._newFormulaPlaceholder&&f.value==='\\square')&&!!f.closest('.visualDocument')?._removeEmptyFormula}
     function removeEmptyObject(){return f.isConnected&&canEditControl(f)&&!f.readOnly&&emptyObject()&&f.closest('.visualDocument')._removeEmptyFormula(f)}
-    // System keyboards can emit input without a physical keydown. Route
-    // deletion and closing fences through MathLive's keyboard commands, not
-    // its literal text insertion path (which inserts a second closing fence).
+    // System keyboards can emit deletion and line breaks without a physical
+    // keydown. Route these operations through the editor commands.
     let keyboardRoot=null;
     function nativeMathInput(e){
         if(e.defaultPrevented||e.isComposing||!canEditControl(f)||f.readOnly||!e.target.matches?.('[part="keyboard-sink"]'))return;
@@ -89,12 +88,10 @@ function visualMath(tex,display,onInput,note=false){
             if(display)f.executeCommand('addRowAfter');else newlineAfterInlineMath(f);return
         }
         const command={deleteContentBackward:'deleteBackward',deleteContentForward:'deleteForward'}[e.inputType];
-        const close=e.inputType==='insertText'&&f.mode==='math'&&[')',']','}'].includes(e.data)?e.data:null;
-        if(!command&&!close||e.type==='beforeinput'&&!e.cancelable)return;
+        if(!command||e.type==='beforeinput'&&!e.cancelable)return;
         e.preventDefault();e.stopImmediatePropagation();
         if(e.type==='input')e.target.textContent='';
-        if(command){if(command!=='deleteBackward'||!removeEmptyObject())f.executeCommand(command)}
-        else if(!skipExistingClose(close))f.executeCommand(['typedText',close,{simulateKeystroke:true}])
+        if(command!=='deleteBackward'||!removeEmptyObject())f.executeCommand(command)
     }
     function configure(){if(!f.isConnected)return;try{
         setEditorControlMode(f);
@@ -108,16 +105,6 @@ function visualMath(tex,display,onInput,note=false){
     }catch(err){/* Wait for MathLive to mount its internal editor. */}}
     customElements.whenDefined('math-field').then(()=>requestAnimationFrame(configure));
     f.addEventListener('focusin',()=>{configure();if(canEditControl(f))showMathPalette(f)});
-    // MathLive smartFence closes structured fences itself, but treats an
-    // existing standalone closing delimiter as a new fence. Skip that atom
-    // instead of inserting another one when typing the same delimiter.
-    function skipExistingClose(key){
-        const closing={')':[')','\\rparen'],']':[']','\\rbrack'],'}':['\\}','\\rbrace']}[key];
-        if(!Array.isArray(closing)||f.mode!=='math'||!canEditControl(f)||!f.selectionIsCollapsed||f.position>=f.lastOffset)return false;
-        const next=f.getValue(f.position,f.position+1,'latex');
-        if(!closing.includes(next))return false;
-        f.position+=1;return true
-    }
     f.addEventListener('keydown',e=>{
         if(e.key==='Backspace'&&!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&removeEmptyObject()){
             e.preventDefault();e.stopImmediatePropagation();return
@@ -128,7 +115,6 @@ function visualMath(tex,display,onInput,note=false){
         if(display&&e.key==='Enter'&&f.mode!=='latex'&&!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&canEditControl(f)&&!f.readOnly&&canBreakDisplayMath(f)){
             e.preventDefault();e.stopImmediatePropagation();f.executeCommand('addRowAfter');return
         }
-        if(!e.defaultPrevented&&!e.isComposing&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&skipExistingClose(e.key)){e.preventDefault();e.stopPropagation();return}
         if(e.key==='Escape'&&canEditControl(f)){e.preventDefault();e.stopPropagation();leaveMathField(f,'forward',true)}
     },true);
     f.addEventListener('move-out',e=>{if(canEditControl(f)&&leaveMathField(f,e.detail.direction,false))e.preventDefault()});
@@ -154,7 +140,6 @@ function visualMath(tex,display,onInput,note=false){
         queueMicrotask(()=>{if(f.isConnected&&canEditControl(f)&&emptyFormulaRow(f)===row)f.executeCommand('removeRow')});
     });
     f.addEventListener('beforeinput',e=>{
-        if(!e.defaultPrevented&&e.cancelable&&!e.isComposing&&e.inputType==='insertText'&&skipExistingClose(e.data)){e.preventDefault();return}
         if(e.defaultPrevented||!e.cancelable||f.mode!=='math'||!canEditControl(f)||!/^\\(?:bar|overline|vec|hat|widehat|tilde|widetilde|dot|ddot)$/.test(e.data||''))return;
         e.preventDefault();
         const template=e.data+'{#?}';
