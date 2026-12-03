@@ -1114,29 +1114,51 @@ async function run(){
             const {p,context,errors}=await fixture(browser,true);
             try{
                 await p.evaluate(()=>{if(!editingEnabled)toggleEditMode();const n=find('demo-method');n.body=('A paragraph of ordinary words. '.repeat(15)+'\n\n').repeat(18);select(n.id,0)});
-                const area=p.locator('.pane.activepane .part-text .richText').first();
+                const area=p.locator('.pane.activepane .part-text .richText').nth(3);
                 const initial=await area.evaluate(a=>{
                     const pane=a.closest('.pane'),t=a.querySelector('p').firstChild,r=document.createRange();
                     pane._restoringReading=false;a.focus({preventScroll:true});r.setStart(t,t.length-1);r.collapse(true);
                     getSelection().removeAllRanges();getSelection().addRange(r);
                     pane.scrollTop+=caretBounds(r).bottom-pane.getBoundingClientRect().bottom+35;
-                    return {scroll:pane.scrollTop,height:pane.clientHeight,offset:r.startOffset};
+                    return {scroll:pane.scrollTop,height:pane.clientHeight,viewport:visualViewport.height,offset:r.startOffset};
                 });
                 // Headless Chromium has no OS keyboard. Simulate the visual-only
                 // viewport resize while retaining the original layout viewport.
-                await p.evaluate(()=>{window.testKeyboardHeight=380;Object.defineProperty(visualViewport,'height',{configurable:true,get:()=>window.testKeyboardHeight});visualViewport.dispatchEvent(new Event('resize'))});
-                await p.waitForFunction(()=>{const pane=document.querySelector('.pane.activepane'),r=caretBounds(getSelection().getRangeAt(0));return pane.clientHeight<380&&r.bottom<=pane.getBoundingClientRect().bottom-10});
+                await p.evaluate(()=>{window.testKeyboardHeight=visualViewport.height;Object.defineProperty(visualViewport,'height',{configurable:true,get:()=>window.testKeyboardHeight})});
+                const resize=async height=>{
+                    await p.evaluate(h=>{window.testKeyboardHeight=h;visualViewport.dispatchEvent(new Event('resize'))},height);
+                    await p.waitForFunction(h=>document.querySelector('.pane.activepane').clientHeight===h,initial.height-Math.round(initial.viewport-height));
+                    return area.evaluate(a=>({scroll:a.closest('.pane').scrollTop,offset:getSelection().anchorOffset,active:document.activeElement===a}));
+                };
+                for(const height of [640,500,380]){
+                    const result=await resize(height);
+                    assert(Math.abs(result.scroll-initial.scroll-(initial.viewport-height))<=3,JSON.stringify({height,initial,result}));
+                }
                 const after=await area.evaluate(a=>({scroll:a.closest('.pane').scrollTop,offset:getSelection().anchorOffset,active:document.activeElement===a}));
-                assert(after.scroll>initial.scroll+100,JSON.stringify({initial,after}));assert.equal(after.offset,initial.offset);assert(after.active);
+                assert.equal(after.offset,initial.offset);assert(after.active);
+                await p.waitForFunction(()=>{const pane=document.querySelector('.pane.activepane'),r=caretBounds(getSelection().getRangeAt(0));return r.bottom<=pane.getBoundingClientRect().bottom-10});
                 await p.keyboard.type('a few words ');
                 await p.waitForFunction(()=>{const pane=document.querySelector('.pane.activepane'),r=caretBounds(getSelection().getRangeAt(0));return r.bottom<=pane.getBoundingClientRect().bottom-10});
-                const beforeClose=await area.evaluate(a=>a.closest('.pane').scrollTop);
+                // Closing also reverses intermediate keyboard steps, even after blur.
+                const beforeClose=await area.evaluate(a=>{a.blur();const pane=a.closest('.pane');pane.scrollTop+=90;return pane.scrollTop});
+                for(const height of [520,700,initial.viewport]){
+                    const result=await resize(height);
+                    assert(Math.abs(result.scroll-Math.max(0,beforeClose-(height-380)))<=3,JSON.stringify({height,beforeClose,result}));
+                }
+                // A caret near the top limits movement; reverse only what was applied.
+                const nearTop=await area.evaluate(a=>{
+                    const pane=a.closest('.pane');a.focus({preventScroll:true});
+                    const r=getSelection().getRangeAt(0),top=pane.querySelector('.toolbar').getBoundingClientRect().bottom+45;
+                    pane.scrollTop+=caretBounds(r).top-top;return pane.scrollTop;
+                });
+                const limited=await resize(380);
+                assert(limited.scroll>=nearTop&&limited.scroll-nearTop<100,JSON.stringify({nearTop,limited}));
+                const restored=await resize(initial.viewport);
+                assert(Math.abs(restored.scroll-nearTop)<=3,JSON.stringify({nearTop,restored}));
                 await p.evaluate(()=>{delete visualViewport.height;visualViewport.dispatchEvent(new Event('resize'))});
-                await p.waitForFunction(h=>document.querySelector('.pane.activepane').clientHeight===h,initial.height);
-                assert(Math.abs(await area.evaluate(a=>a.closest('.pane').scrollTop)-beforeClose)<=3);
                 assert.deepEqual(errors,[]);
             }finally{await context.close()}
-            console.log('PASS: mobile keyboard visual viewport resize, caret visibility, typing and restoration');return;
+            console.log('PASS: mobile keyboard proportional opening/closing, caret visibility, typing, blur and boundary restoration');return;
         }
         if(process.argv.includes('--history-loading-only')){
             for(const mobile of [false,true]){

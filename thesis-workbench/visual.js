@@ -496,30 +496,61 @@ for(const type of ['pointerdown','keydown','wheel','touchstart','touchmove'])doc
     for(const [scroller,state] of pasteViewports)releasePasteViewport(scroller,state)
 },{capture:true,passive:true});
 window.visualViewport?.addEventListener('resize',()=>{for(const state of pasteViewports.values())state.restore()});
-// A mobile keyboard normally shrinks the visual viewport, not the layout
-// viewport used by dvh. Resize the actual editor scroller and reveal the caret.
+// The system keyboard shrinks the visual viewport, not the layout viewport
+// used by dvh. Move the document with the keyboard, then reverse that movement
+// on dismissal without undoing intervening typing or manual scrolling.
 const keyboardViewport=window.visualViewport,keyboardTouch=matchMedia('(pointer:coarse), (max-width:760px)');
-let keyboardFrame=0,keyboardHeight=0;
+let keyboardFrame=0,keyboardHeight=0,keyboardInset=0,keyboardPane=null,keyboardShift=0;
+function keyboardCaret(pane){
+    const active=document.activeElement,selection=getSelection();
+    if(!active||active.closest('.pane')!==pane)return null;
+    if(active.matches('math-field,input,textarea'))return active.getBoundingClientRect();
+    if(active.isContentEditable&&selection?.isCollapsed&&selection.rangeCount&&active.contains(selection.anchorNode))return caretBounds(selection.getRangeAt(0));
+    return null
+}
+function keyboardReadableBounds(pane,v){
+    const bounds=pane.getBoundingClientRect(),toolbar=pane.querySelector('.toolbar');
+    return {top:Math.max(bounds.top,toolbar?.getBoundingClientRect().bottom||bounds.top,v.offsetTop)+8,bottom:Math.min(bounds.bottom,v.offsetTop+v.height)-12}
+}
 function updateKeyboardViewport(){
     keyboardFrame=0;
     const v=keyboardViewport;
-    const height=keyboardTouch.matches&&v&&Math.abs(v.scale-1)<0.01&&innerHeight-v.height>80?Math.round(v.height):0;
+    if(!v||Math.abs(v.scale-1)>=0.01)return;
+    const inset=keyboardTouch.matches?Math.max(0,Math.round(innerHeight-v.height)):0;
+    const height=inset?Math.round(v.height):0;
+    const change=inset-keyboardInset;
+    const activePane=document.activeElement?.closest('.pane');
+    if(!keyboardInset){keyboardPane=activePane;keyboardShift=0}
+    const movingPane=keyboardPane?.isConnected&&keyboardPane.clientHeight?keyboardPane:null;
+    const before=movingPane?.scrollTop||0;
     if(height!==keyboardHeight){
         keyboardHeight=height;
         if(height)document.body.style.setProperty('--editor-viewport-height',height+'px');
         else document.body.style.removeProperty('--editor-viewport-height');
     }
+    if(change&&movingPane&&!pasteViewports.has(movingPane)){
+        let movement=change;
+        if(change>0){
+            // The caret must not disappear underneath the sticky toolbar.
+            const rect=keyboardCaret(movingPane),{top}=keyboardReadableBounds(movingPane,v);
+            if(rect?.height)movement=Math.min(movement,Math.max(0,rect.top-top));
+        }else{
+            // Reverse only the displacement actually applied on opening.
+            movement=keyboardShift*change/keyboardInset;
+        }
+        movingPane._restoringReading=false;
+        movingPane.scrollTop=before+movement;
+        keyboardShift=Math.max(0,keyboardShift+movingPane.scrollTop-before);
+    }
+    keyboardInset=inset;
+    if(!inset){keyboardPane=null;keyboardShift=0;return}
+    if(change<0)return;
     if(!height)return;
-    const active=document.activeElement,pane=active?.closest('.pane');
+    const pane=activePane;
     if(!pane||!pane.clientHeight||pasteViewports.has(pane))return;
-    const selection=getSelection();
-    let rect;
-    if(active.matches('math-field,input,textarea'))rect=active.getBoundingClientRect();
-    else if(active.isContentEditable&&selection?.isCollapsed&&selection.rangeCount&&active.contains(selection.anchorNode))rect=caretBounds(selection.getRangeAt(0));
+    const rect=keyboardCaret(pane);
     if(!rect?.height)return;
-    const bounds=pane.getBoundingClientRect(),toolbar=pane.querySelector('.toolbar');
-    const top=Math.max(bounds.top,toolbar?.getBoundingClientRect().bottom||bounds.top,v.offsetTop)+8;
-    const bottom=Math.min(bounds.bottom,v.offsetTop+v.height)-12;
+    const {top,bottom}=keyboardReadableBounds(pane,v);
     if(bottom<=top)return;
     const delta=rect.bottom>bottom?rect.bottom-bottom:rect.top<top?rect.top-top:0;
     if(Math.abs(delta)>1){pane._restoringReading=false;pane.scrollTop+=delta}
