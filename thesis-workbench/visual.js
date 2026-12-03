@@ -1415,6 +1415,15 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     function deleteInRich(area,forward){
         const card=area.closest('.visualCard'),p=card?._part;
         const s=getSelection();if(!s?.rangeCount||!s.isCollapsed||!area.contains(s.anchorNode))return false;
+        // Enter can leave several paragraphs in one host until the next
+        // render. Native Backspace at its first empty paragraph does nothing.
+        const first=area.firstElementChild,nextBlock=first?.nextElementSibling;
+        if(p?.kind==='text'&&nextBlock&&first.matches('p,div')&&
+            !first.textContent.replace(/[\u200b\u00a0]/g,'').trim()&&!first.querySelector('math-field,[data-token],img')&&
+            (first.contains(s.anchorNode)||s.anchorNode===area&&s.anchorOffset<=[...area.childNodes].indexOf(first))){
+            first.remove();const r=document.createRange();r.selectNodeContents(nextBlock);r.collapse(true);
+            s.removeAllRanges();s.addRange(r);area.dispatchEvent(new Event('input',{bubbles:true}));remember();return true
+        }
         // A single empty paragraph is a real editable position. Delete only
         // that paragraph, not all empty blocks in the same editing host.
         if(p?.kind==='text'&&area.children.length<=1&&!area.textContent.replace(/[\u200b\u00a0]/g,'').trim()&&!area.querySelector('math-field,[data-token],img')){

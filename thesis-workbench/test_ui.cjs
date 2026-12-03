@@ -2554,6 +2554,25 @@ async function run(){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
                 try{
+                    const reset=raw=>p.evaluate(raw=>{find('demo-start').body=raw;select('demo-start');renderPanes();if(!editingEnabled)toggleEditMode();undoStack=[];redoStack=[]},raw);
+                    const areas=p.locator('.pane .visualDocument .part-text .richText');
+                    const raw=()=>p.evaluate(()=>find('demo-start').body);
+                    const start=loc=>loc.evaluate(a=>{a.focus();const r=document.createRange();r.setStart(a.firstElementChild||a,0);r.collapse(true);getSelection().removeAllRanges();getSelection().addRange(r)});
+                    const backspace=()=>mobile?p.evaluate(()=>document.activeElement.dispatchEvent(new InputEvent('beforeinput',{inputType:'deleteContentBackward',bubbles:true,cancelable:true}))):p.keyboard.press('Backspace');
+                    await reset('Alpha\n');await start(areas.first());await p.keyboard.press('Enter');
+                    assert.equal(await raw(),'<br>\n\nAlpha\n');
+                    await start(areas.first());await backspace();assert.equal(await raw(),'Alpha\n');
+                    assert.equal(await areas.first().evaluate(a=>a.children.length),1);
+                    await p.evaluate(()=>toolbarUndo(false));assert.equal(await raw(),'<br>\n\nAlpha\n');
+                    await start(areas.first());await backspace();assert.equal(await raw(),'Alpha\n');
+                    await reset('<br>\n');await start(areas.first());await backspace();assert.equal((await raw()).trim(),'');
+                    await p.keyboard.type('New text');assert.equal(await raw(),'New text\n');
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
                     const source='A $x+y$ B\n\n:::equation blank-eq\na+b\n:::\n\n:::figure blank-fig\nCaption\n\n![A](/assets/demo.png "wb-id:blank-a")\n:::';
                     await p.evaluate(source=>{find('demo-start').body=source;reindex();select('demo-start');if(!editingEnabled)toggleEditMode();if(!floatingToolsEnabled)toggleFloatingTools()},source);
                     const inline=p.locator('.pane .inlineMathAtom math-field').first(),display=p.locator('[data-object="blank-eq"] math-field'),fig=p.locator('[data-object="blank-fig"]');

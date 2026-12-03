@@ -176,6 +176,19 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(len(annotation_locations(reopened)['blank-note']), 1)
         self.assertEqual(next(n for n in reopened['blocks'] if n['id'] == 'blank-note')['body'], 'Note\n\n<br>')
 
+    def test_empty_section_roundtrip(self):
+        state = self.doc.state()
+        owner = 'empty-section'
+        self.assertEqual(self.doc.edit([dict(op='create', space='thesis', id=owner, title='Title only', body='<br>\n')], state['revision'])[0], 200)
+        state = self.doc.state()
+        next(n for n in state['thesis'] if n['id'] == owner)['body'] = '\n'
+        self.assertEqual(self.doc.save(state)[0], 200)
+        reopened = Document(self.file, server.validate_document_state).state()
+        section = next(n for n in reopened['thesis'] if n['id'] == owner)
+        self.assertEqual(section['title'], 'Title only')
+        self.assertEqual(section['body'], '\n')
+        self.assertEqual(reopened['paragraphs'][owner], [])
+
     def test_migration_history_and_tag(self):
         doc = json.loads(self.file.read_bytes())
         self.assertEqual(doc["version"], 3)

@@ -99,4 +99,6 @@
 
 历史 Diff 的行内公式保持自然排版与可见溢出，不单独创建滚动容器；长独立公式保留横向滚动。
 
+- 正文及批注首个空段落无论是否已经独立挂载，均支持 Backspace / Delete 删除；章节允许零段正文，空正文的临时输入占位不作为显式空行保存。
+
 Use the dev source launcher for the owner's daily running instance. After a verified dev update, stop the current service with paperedit stop and launch the source checkout with python local_runtime.py --background (from thesis-workbench). Do not rebuild or install the distribution unless the user requests a formal release or installation. Both entry points use the same user profile, so a running release must be stopped before starting the new source code. Preserve the user's data and avoid forwarding-tool changes.
