@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image
 import tables
@@ -159,9 +160,14 @@ class Converter:
         self.output=output
         self.snapshot=snapshot
         self.assets=output/'figures'
-        self.assets.mkdir()
+        self.assets.mkdir(exist_ok=True)
+        self.images={}
 
     def image(self,key):
+        if key not in self.images:self.images[key]=self.convert_image(key)
+        return self.images[key]
+
+    def convert_image(self,key):
         require(key in self.snapshot['assets'],'Unregistered image: '+key)
         source=Path(self.snapshot['assets'][key])
         require(source.suffix.lower() in ('.png','.jpg','.jpeg','.webp','.gif','.bmp','.tif','.tiff'),'Unsupported image format: '+key)
@@ -172,9 +178,22 @@ class Converter:
         from io import BytesIO
         target=self.assets/(digest+'.png')
         if not target.exists():
-            with Image.open(BytesIO(data)) as im:
-                im.convert('RGBA').save(target)
+            with tempfile.NamedTemporaryFile(dir=self.assets,suffix='.png',delete=False) as f:
+                pending=Path(f.name)
+            try:
+                with Image.open(BytesIO(data)) as im:
+                    im.convert('RGBA').save(pending)
+                os.replace(pending,target)
+            finally:pending.unlink(missing_ok=True)
         return 'figures/'+target.name
+
+    def prepare_images(self,nodes):
+        keys=list(dict.fromkeys(mark[1] for node in nodes
+            for obj in OBJECT.finditer(node['body'].replace('\r\n','\n').replace('\r','\n'))
+            if obj[1]=='figure' for mark in IMAGE.finditer(EMBED.sub('',obj[4]).strip().partition('\n')[2])))
+        if keys:
+            with ThreadPoolExecutor(max_workers=min(4,len(keys))) as pool:
+                self.images=dict(zip(keys,pool.map(self.convert_image,keys)))
 
     def figure(self, ident, caption, content):
         from urllib.parse import unquote
@@ -266,18 +285,23 @@ def generate(snapshot, ident, mapping, out):
     try:return generate_document(snapshot,ident,mapping,out)
     finally:SHARED_MATH.reset(token)
 
+def write_changed(path,data):
+    if not path.is_file() or path.read_bytes()!=data:path.write_bytes(data)
+
+
 def generate_document(snapshot, ident, mapping, out):
     nodes=sorted(snapshot['thesis'],key=lambda n:n['order'])
     template,metadata,placements,headings=validate_mapping(ident,mapping,nodes)
-    shutil.copyfile(ROOT/ident/'main.tex',out/'main.tex')
+    generated={'main.tex':(ROOT/ident/'main.tex').read_text(encoding='utf-8')}
     if ident=='article':
         meta='\n'.join('\\'+target+'{'+escape(metadata.get(key,''))+'}' for key,target in template['metadata'].items())
     else:
         meta=r'\sjtusetup{info={'+',\n'.join(target+'={'+escape(metadata[key])+'}' for key,target in template['metadata'].items() if key in metadata)+'}}\n'
-    (out/'metadata.tex').write_text(meta,encoding='utf-8')
+    generated['metadata.tex']=meta
     assigned={member:slot for slot,members in placements.items() for member in members}
     contents={slot:[] for slot in template['slots']}
     c=Converter(out,snapshot)
+    c.prepare_images(nodes)
     for node in nodes:
         slot=assigned.get(node['id'],'body')
         level=node['level']
@@ -306,24 +330,25 @@ def generate_document(snapshot, ident, mapping, out):
                 value=r'\begin{'+slot+'}\n'+value+'\n'+r'\end{'+slot+'}'
             else:
                 value=r'\section*{Acknowledgements}'+'\n'+value
-        (out/(slot+'.tex')).write_text(value,encoding='utf-8')
+        generated[slot+'.tex']=value
     bib=bibliography(snapshot)
-    (out/'refs.bib').write_text(bib,encoding='utf-8')
-    text='\n'.join(p.read_text(encoding='utf-8') for p in out.glob('*.tex'))
+    text='\n'.join(generated.values())
     labels=re.findall(r'\\label\{([^}]+)\}',text)
     require(len(labels)==len(set(labels)),'Duplicate LaTeX labels')
     references=mapping.get('references',{})
     require(all(target in labels for target in references.values()),'Reference mapping targets must exist')
     require(not set(references).intersection(labels),'Reference mapping cannot override a live label')
     if references:
-        for p in out.glob('*.tex'):
-            source=p.read_text(encoding='utf-8')
-            changed=re.sub(r'\\(ref|eqref)\{([^}]+)\}',lambda m:'\\'+m[1]+'{'+references.get(m[2],m[2])+'}',source)
-            if changed!=source:p.write_text(changed,encoding='utf-8')
-        text='\n'.join(p.read_text(encoding='utf-8') for p in out.glob('*.tex'))
+        generated={name:re.sub(r'\\(ref|eqref)\{([^}]+)\}',lambda m:'\\'+m[1]+'{'+references.get(m[2],m[2])+'}',source) for name,source in generated.items()}
+        text='\n'.join(generated.values())
     refs=set(re.findall(r'\\(?:ref|eqref)\{([^}]+)\}',text))
     cites={k.strip() for v in re.findall(r'\\cite\{([^}]+)\}',text) for k in v.split(',')}
     require(not cites-set(BIB_KEY.findall(bib)),'Missing citations: '+', '.join(sorted(cites-set(BIB_KEY.findall(bib)))))
+    for name,source in generated.items():write_changed(out/name,source.encode('utf-8'))
+    write_changed(out/'refs.bib',bib.encode('utf-8'))
+    used=set(c.images.values())
+    for image in c.assets.glob('*.png'):
+        if 'figures/'+image.name not in used:image.unlink()
     return sorted(refs-set(labels))
 
 
@@ -331,24 +356,37 @@ def progress(n,stage,**extra):
     print(json.dumps(dict(progress=n,stage=stage,**extra),ensure_ascii=True),flush=True)
 
 
-def compile_pdf(out,ident,has_bib):
+def compile_pdf(out):
+    latexmk=shutil.which('latexmk')
     xelatex=shutil.which('xelatex')
     biber=shutil.which('biber')
-    require(xelatex and (biber or not has_bib),'Install XeLaTeX and Biber (TeX Live)')
+    require(latexmk and xelatex and biber and shutil.which('xdvipdfmx'),'Install Latexmk, XeLaTeX, Biber and xdvipdfmx (TeX Live)')
     env={**os.environ,'openin_any':'p','openout_any':'p'}
-    def run(command):
-        result=subprocess.run(command,cwd=out,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=300,
-                              creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-        if result.returncode:
-            raise RuntimeError(result.stdout.decode('utf-8',errors='replace')[-1800:])
-    cmd=[xelatex,'-no-shell-escape','-interaction=nonstopmode','-halt-on-error','main.tex']
-    progress(35,'compiling');run(cmd)
-    if has_bib:
-        progress(50,'bibliography');run([biber,'main'])
-    progress(70,'compiling');run(cmd);run(cmd)
+    cmd=[latexmk,'-norc','-xelatex','-latexoption=-no-shell-escape','-interaction=nonstopmode','-halt-on-error','main.tex']
+    progress(35,'compiling')
+    result=subprocess.run(cmd,cwd=out,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=1200,
+                          creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    if result.returncode:
+        raise RuntimeError(result.stdout.decode('utf-8',errors='replace')[-1800:])
     require((out/'main.pdf').is_file(),'Compiler did not create PDF')
     log=(out/'main.log').read_text(encoding='utf-8',errors='replace')
     require('There were undefined citations' not in log,'LaTeX reported unresolved citations')
+
+
+def export_pdf(snapshot,ident,mapping,out,result):
+    # Invalidate before touching a build. Only a fully successful run is reusable.
+    marker=out/'.complete'
+    signature=json.dumps([1,[(name,str(path),Path(path).stat().st_mtime_ns) for name in ('latexmk','xelatex','biber','xdvipdfmx') if (path:=shutil.which(name))]],separators=(',',':'))
+    if out.exists() and (not marker.is_file() or marker.read_text(encoding='utf-8')!=signature):
+        shutil.rmtree(out)
+    out.mkdir(parents=True,exist_ok=True)
+    marker.unlink(missing_ok=True)
+    progress(10,'converting')
+    warnings=generate(snapshot,ident,mapping,out)
+    compile_pdf(out)
+    shutil.copyfile(out/'main.pdf',result)
+    marker.write_text(signature,encoding='utf-8')
+    return warnings
 
 
 def main(argv=None):
@@ -360,17 +398,21 @@ def main(argv=None):
     try:
         snapshot=json.loads(args.snapshot.read_text(encoding='utf-8'))
         ident=snapshot['latexTemplate'];mapping=snapshot['latexMapping']
+        if args.format=='pdf' and snapshot.get('pdfBuildCache'):
+            warnings=export_pdf(snapshot,ident,mapping,Path(snapshot['pdfBuildCache']),args.result)
+            progress(100,'complete',warnings=warnings)
+            return 0
         with tempfile.TemporaryDirectory(prefix='latex-',dir=args.result.parent) as temp:
             out=Path(temp)
             progress(10,'converting')
             warnings=generate(snapshot,ident,mapping,out)
             if args.format=='pdf':
-                compile_pdf(out,ident,bool(BIB_KEY.search((out/'refs.bib').read_text(encoding='utf-8'))))
+                compile_pdf(out)
                 shutil.copyfile(out/'main.pdf',args.result)
             else:
                 progress(75,'compressing')
                 template=load_template(ident)
-                (out/'BUILD.txt').write_text('XeLaTeX main.tex; Biber main (if references); XeLaTeX twice.\nTemplate: '+ident+' v'+str(template['version'])+'\nRequired TeX files: '+', '.join(template['dependencies'])+'\n',encoding='utf-8')
+                (out/'BUILD.txt').write_text('latexmk -norc -xelatex -latexoption=-no-shell-escape -interaction=nonstopmode -halt-on-error main.tex\nTemplate: '+ident+' v'+str(template['version'])+'\nRequired TeX files: '+', '.join(template['dependencies'])+'\n',encoding='utf-8')
                 with zipfile.ZipFile(args.result,'w',zipfile.ZIP_DEFLATED) as z:
                     for path in sorted(out.rglob('*')):
                         if path.is_file():z.write(path,path.relative_to(out).as_posix())

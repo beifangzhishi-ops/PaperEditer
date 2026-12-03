@@ -131,6 +131,8 @@ def start(workspace,document,snapshot,kind,owner=None,template=None,mapping=None
                 shared_content=bool(saved.get('remoteEdited'))
         latex_provider.validate_mapping(template,mapping,snapshot['thesis'])
         snapshot={**snapshot,'latexTemplate':template,'latexMapping':mapping,'sharedContent':shared_content}
+        if kind=='pdf':
+            snapshot['pdfBuildCache']=str(user_dir()/'pdf-build-cache'/settings_path(document).stem/template)
         command=builtin_command()
     if kind=='bundle' and owner is None:raise ValueError('Bundle requires a document')
     with LOCK:

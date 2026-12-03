@@ -11,10 +11,10 @@ Article 是通用学术论文排版，不指定期刊。交大模板依赖 [SJTU
 
 ## 安装
 
-发行版与源码版均内置这两个模板。导出 LaTeX 压缩包不需要安装编译器。导出 PDF 需要 [TeX Live](https://tug.org/texlive/)，确保 xelatex、biber、kpsewhich 在运行 PaperEditer 的进程 PATH 中。推荐安装完整 TeX Live；精简安装可按需安装以下宏包：
+发行版与源码版均内置这两个模板。导出 LaTeX 压缩包不需要安装编译器。导出 PDF 需要 [TeX Live](https://tug.org/texlive/)，确保 latexmk、xelatex、biber、xdvipdfmx、kpsewhich 在运行 PaperEditer 的进程 PATH 中。推荐安装完整 TeX Live；精简安装可按需安装以下宏包：
 
 ```sh
-tlmgr install collection-latexrecommended collection-latexextra collection-langchinese collection-fontsrecommended newtx biblatex biber biblatex-gb7714-2015 sjtutex
+tlmgr install latexmk collection-latexrecommended collection-latexextra collection-langchinese collection-fontsrecommended newtx biblatex biber biblatex-gb7714-2015 sjtutex
 ```
 
 使用 TeX Live 同年度仓库安装；如果管理器要求自更新，执行 tlmgr update --self 后重试。安装后重启 PaperEditer。通过 kpsewhich article.cls、kpsewhich sjtuthesis.cls 检查文档类。
@@ -110,7 +110,7 @@ paperedit export pdf --template sjtu-doctor --mapping mapping.json --wait --outp
 
 图片逐行生成浮动体，后续行使用 continued float；超高图像按版心高度等比例缩放。未解析的对象、无法读取的资源和缺失文献键报错；悬空交叉引用作为导出警告。普通文字按文本处理；公式保留数学 TeX 语法。特殊原生 TeX 环境可以在导出后的 TeX 工程中调整。
 
-LaTeX ZIP 包含完整生成的 TeX、文献与当前图片，以及 BUILD.txt。解压至新目录后执行 xelatex main.tex，存在参考文献时执行 biber main，再执行两次 xelatex main.tex。编译依赖由本机 TeX Live 提供。
+LaTeX ZIP 包含完整生成的 TeX、文献与当前图片，以及 BUILD.txt。解压至新目录后按 BUILD.txt 中的 latexmk 命令编译，编译依赖由本机 TeX Live 提供。PDF 导出使用私有用户目录中的文档及模板独立编译缓存，按内容哈希复用图片，latexmk 按依赖变化决定编译轮次；失败或取消后的未完成缓存在下次导出时重建。
 
 内置 PDF 编译禁用 shell escape，并设置受限 TeX 文件读取和写入选项。只编译可信文档与 BibTeX 资源；TeX 编译不是操作系统级隔离沙箱。网页不能指定可执行命令或外部模板路径。
 

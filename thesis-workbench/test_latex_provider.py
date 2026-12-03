@@ -108,7 +108,32 @@ class LatexProviderTests(unittest.TestCase):
                 with zipfile.ZipFile(export_jobs.download(job['id'],'fiction')[0]) as z:
                     self.assertIn('sjtu-doctor',z.read('BUILD.txt').decode())
 
-    @unittest.skipUnless(shutil.which('xelatex') and shutil.which('biber') and shutil.which('kpsewhich'),'TeX Live not installed')
+    def test_cache_failure_and_asset_validation(self):
+        import hashlib
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            root=Path(tmp);s=self.fixture(root);out=root/'cache';result=root/'result.pdf'
+            s['assetHashes']={'demo.png':hashlib.sha256(Path(s['assets']['demo.png']).read_bytes()).hexdigest()}
+            def fake_compile(directory):
+                (directory/'main.pdf').write_bytes(b'%PDF-test')
+            with patch.object(lp,'compile_pdf',side_effect=fake_compile):
+                lp.export_pdf(s,'article',self.mapping('article'),out,result)
+                self.assertTrue((out/'.complete').is_file())
+                image=next((out/'figures').glob('*.png'));stamp=image.stat().st_mtime_ns
+                lp.export_pdf(s,'article',self.mapping('article'),out,result)
+                self.assertEqual(image.stat().st_mtime_ns,stamp)
+                (out/'stale.aux').write_text('partial')
+                Path(s['assets']['demo.png']).write_bytes(b'changed')
+                with self.assertRaisesRegex(ValueError,'Image changed after save'):
+                    lp.export_pdf(s,'article',self.mapping('article'),out,result)
+                self.assertFalse((out/'.complete').exists())
+                self.assertEqual(result.read_bytes(),b'%PDF-test')
+                Image.new('RGB',(100,60),'black').save(s['assets']['demo.png'])
+                s['assetHashes']={}
+                lp.export_pdf(s,'article',self.mapping('article'),out,result)
+                self.assertFalse((out/'stale.aux').exists())
+                self.assertEqual(len(list((out/'figures').glob('*.png'))),1)
+
+    @unittest.skipUnless(all(shutil.which(x) for x in ('latexmk','xelatex','biber','xdvipdfmx','kpsewhich')),'TeX Live not installed')
     def test_real_pdf(self):
         import subprocess
         if subprocess.run(['kpsewhich','sjtuthesis.cls'],capture_output=True).returncode:
@@ -117,13 +142,41 @@ class LatexProviderTests(unittest.TestCase):
             root=Path(tmp);s=self.fixture(root)
             for ident in lp.IDS:
                 with self.subTest(template=ident):
-                    out=root/ident;out.mkdir()
-                    lp.generate(s,ident,self.mapping(ident),out)
-                    lp.compile_pdf(out,ident,True)
+                    out=root/ident;result=root/(ident+'.pdf');mapping=self.mapping(ident)
+                    started=time.monotonic();lp.export_pdf(s,ident,mapping,out,result)
+                    cold=time.monotonic()-started
                     self.assertTrue((out/'main.pdf').read_bytes().startswith(b'%PDF-'))
                     log=(out/'main.log').read_text(encoding='utf-8',errors='replace')
                     self.assertNotIn('There were undefined references',log)
                     self.assertNotIn('There were undefined citations',log)
+                    pdf=result.read_bytes();bbl=(out/'main.bbl').stat().st_mtime_ns
+                    image=next((out/'figures').glob('*.png'));image_stamp=image.stat().st_mtime_ns
+                    started=time.monotonic();lp.export_pdf(s,ident,mapping,out,result)
+                    repeat=time.monotonic()-started
+                    self.assertEqual(result.read_bytes(),pdf)
+                    s['thesis'][2]['body']+=' Revised.'
+                    started=time.monotonic();lp.export_pdf(s,ident,mapping,out,result)
+                    edited=time.monotonic()-started
+                    self.assertNotEqual(result.read_bytes(),pdf)
+                    self.assertEqual((out/'main.bbl').stat().st_mtime_ns,bbl)
+                    self.assertEqual(image.stat().st_mtime_ns,image_stamp)
+                    print(f'{ident}: cold={cold:.2f}s unchanged={repeat:.2f}s edited={edited:.2f}s',flush=True)
+
+    @unittest.skipUnless(all(shutil.which(x) for x in ('latexmk','xelatex','biber','xdvipdfmx')),'TeX Live not installed')
+    def test_real_pdf_bibliography_changes_and_missing_reference(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            root=Path(tmp);s=self.fixture(root);out=root/'cache';result=root/'result.pdf'
+            mapping=self.mapping('article')
+            lp.export_pdf(s,'article',mapping,out,result)
+            bib=Path(s['sources']['demo.bib'])
+            bib.write_text(bib.read_text(encoding='utf-8').replace('Example Study','Changed Study'),encoding='utf-8')
+            lp.export_pdf(s,'article',mapping,out,result)
+            self.assertIn('Changed Study',(out/'main.bbl').read_text(encoding='utf-8'))
+            s['thesis'][1]['body']=s['thesis'][1]['body'].replace('[[cite:demo]]','[[ref:missing-label]]')
+            s['sources']={}
+            self.assertEqual(lp.export_pdf(s,'article',mapping,out,result),['missing-label'])
+            self.assertNotIn('Changed Study',(out/'main.bbl').read_text(encoding='utf-8'))
+            self.assertTrue(result.read_bytes().startswith(b'%PDF-'))
 
 
 if __name__=='__main__':
