@@ -175,22 +175,39 @@ function editAcademicTable(p,content,card,root,internal,bindRich,save){
             b.addEventListener('dragstart',e=>{e.dataTransfer.setData('application/x-paperedit-table-axis',axis+':'+i);e.dataTransfer.effectAllowed='move'});
             b.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('application/x-paperedit-table-axis'))e.preventDefault()});b.addEventListener('drop',e=>{const [a,n]=e.dataTransfer.getData('application/x-paperedit-table-axis').split(':');if(a===axis){e.preventDefault();e.stopPropagation();change(()=>moveAxis(axis,Number(n),i))}});return b}
         function resize(target,axis,i,inside=false){
-            if(axis==='c'&&i>=m.cols.length-1)return;
             const h=el('span','tableResize '+(axis==='c'?'tableResizeCol':'tableResizeRow')+(inside?' tableCellResize':''));h.title=axis==='c'?'拖动调整列宽':'拖动调整行高';h.dataset.axis=axis;h.dataset.index=i;target.append(h);
             h.addEventListener('pointerdown',e=>{
                 if(!editable()||e.button!==0)return;e.preventDefault();e.stopPropagation();h.setPointerCapture(e.pointerId);card._tableActivate();
-                const col=axis==='c',start=col?e.clientX:e.clientY,initial=col?m.cols[i].width:table.rows[i].getBoundingClientRect().height,neighbor=col?m.cols[i+1].width:0,unit=col?total/table.getBoundingClientRect().width:1;
-                const min=col?Math.min(initial,neighbor,Math.max(.0001,20*unit)):16,cols=table.querySelectorAll('col');let value=initial,moved=false;
-                const move=ev=>{const delta=(col?ev.clientX:ev.clientY)-start;if(!moved&&Math.abs(delta)<2)return;moved=true;value=Math.max(min,Math.min(col?initial+neighbor-min:1000,initial+delta*unit));if(col){cols[i].style.width=100*value/total+'%';cols[i+1].style.width=100*(initial+neighbor-value)/total+'%';top.children[i].style.flex=value;top.children[i+1].style.flex=initial+neighbor-value}else table.rows[i].style.height=value+'px'};
+                const col=axis==='c',start=col?e.clientX:e.clientY,initialWidth=m.width;
+                // Use page-relative widths so changing one column leaves all other physical widths fixed.
+                const widths=m.cols.map(c=>initialWidth*c.width/total),initial=col?widths[i]:table.rows[i].getBoundingClientRect().height;
+                const pxPerPercent=800/100,available=(wrap.clientWidth-parseFloat(getComputedStyle(wrap).paddingLeft)-parseFloat(getComputedStyle(wrap).paddingRight)-44)/pxPerPercent;
+                const edge=w=>w+Math.max(0,available-w)/2;
+                const min=col?Math.max(Math.min(initial,20/pxPerPercent),initial+(10-initialWidth)):16,max=col?initial+(100-initialWidth):1000,cols=table.querySelectorAll('col');let value=initial,nextWidth=initialWidth,moved=false;
+                const move=ev=>{
+                    const delta=(col?ev.clientX:ev.clientY)-start;if(!moved&&Math.abs(delta)<2)return;moved=true;
+                    // A centered table moves its left edge as it grows; keep the dragged divider under the pointer.
+                    const targetEdge=edge(initialWidth)+delta/pxPerPercent;
+                    const changeWidth=(targetEdge<available?2*targetEdge-available:targetEdge)-initialWidth;
+                    value=Math.max(min,Math.min(max,initial+(col?changeWidth:delta)));
+                    if(col){
+                        widths[i]=value;nextWidth=Math.max(10,Math.min(100,initialWidth+value-initial));
+                        widths.forEach((w,j)=>{cols[j].style.width=100*w/nextWidth+'%';top.children[j].style.flex=w});
+                        previewWidth(nextWidth)
+                    }else table.rows[i].style.height=value+'px'
+                };
                 const clean=()=>{h.removeEventListener('pointermove',move);h.removeEventListener('pointerup',end);h.removeEventListener('pointercancel',cancel);h.removeEventListener('lostpointercapture',cancel)};
-                const end=()=>{clean();if(moved)change(()=>{if(col){m.cols[i].width=value;m.cols[i+1].width=initial+neighbor-value}else m.rows[i].height=value})};
+                const end=()=>{clean();if(moved&&value!==initial)change(()=>{if(col){m.cols.forEach((c,j)=>c.width=widths[j]);m.width=nextWidth}else m.rows[i].height=value});else if(moved)draw()};
                 const cancel=()=>{clean();if(moved)draw()};h.addEventListener('pointermove',move);h.addEventListener('pointerup',end);h.addEventListener('pointercancel',cancel);h.addEventListener('lostpointercapture',cancel)
             })
         }
         m.cols.forEach((c,i)=>{const b=handle('c',i);b.style.flex=c.width;resize(b,'c',i);top.append(b)});m.rows.forEach((r,i)=>{const b=handle('r',i);b.style.height=table.rows[i].getBoundingClientRect().height+'px';resize(b,'r',i);left.append(b)});
         for(const td of table.querySelectorAll('[data-cell]')){const cell=byId(td.dataset.cell);resize(td,'c',cell.c+cell.cs-1,true);resize(td,'r',cell.r+cell.rs-1,true)}
         frame.append(top,left);const resizeObserver=new ResizeObserver(()=>{if(!left.isConnected){resizeObserver.disconnect();return}[...left.children].forEach((b,i)=>{b.style.height=table.rows[i]?.getBoundingClientRect().height+'px'});left.style.top=table.offsetTop+'px'});resizeObserver.observe(table);left.style.top=table.offsetTop+'px';
-        const size=el('div','tableWidthControl');const range=el('input');range.type='range';range.min=10;range.max=100;range.value=m.width;range.title='表格总宽度';range.setAttribute('aria-label','表格总宽度');range.addEventListener('input',()=>{if(editable()){academicTableFrame(frame,Number(range.value))}});range.addEventListener('change',()=>change(()=>{m.width=Number(range.value)}));size.append(el('span','small','表宽'),range,el('span','small',m.width+'%'));tools.querySelector('.tableWidthControl')?.remove();tools.append(size)
+        const size=el('div','tableWidthControl'),range=el('input'),widthLabel=el('span','small');
+        function previewWidth(width){academicTableFrame(frame,width);range.value=width;widthLabel.textContent=Number(width.toFixed(1))+'%'}
+        range.type='range';range.min=10;range.max=100;range.step='any';range.title='表格总宽度';range.setAttribute('aria-label','表格总宽度');previewWidth(m.width);
+        range.addEventListener('input',()=>{if(editable())previewWidth(Number(range.value))});range.addEventListener('change',()=>change(()=>{m.width=Number(range.value)}));size.append(el('span','small','表宽'),range,widthLabel);tools.querySelector('.tableWidthControl')?.remove();tools.append(size)
     }
     function draw(){
         style.value=m.style;align.value=valign.value=border.value='';academicTableFrame(frame,m.width);frame.replaceChildren();
