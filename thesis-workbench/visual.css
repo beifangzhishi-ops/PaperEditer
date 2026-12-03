@@ -200,12 +200,12 @@
     .pane>.page{padding-left:32px}
     .pane.viewportMeasurePane{display:block!important;position:absolute;inset:0;width:100%;height:100%;visibility:hidden;pointer-events:none}
 }
-body{--header-height:58px;--safe-top:env(safe-area-inset-top,0px);--safe-bottom:env(safe-area-inset-bottom,0px);height:100dvh;padding:var(--safe-top) env(safe-area-inset-right,0px) var(--safe-bottom) env(safe-area-inset-left,0px);overflow:hidden}
+body{--header-height:58px;--safe-top:env(safe-area-inset-top,0px);--safe-bottom:env(safe-area-inset-bottom,0px);height:var(--editor-viewport-height,100dvh);padding:var(--safe-top) env(safe-area-inset-right,0px) var(--safe-bottom) env(safe-area-inset-left,0px);overflow:hidden}
 header{height:var(--header-height)}
 header[data-initializing]> *{visibility:hidden!important}
 header[data-initializing]::after{content:'PaperEditer · 加载中…';position:absolute;left:12px;top:50%;transform:translateY(-50%);font-size:14px;color:var(--pe-muted,#667780)}
 header[data-initializing]{position:relative}
-#layout{height:calc(100dvh - var(--header-height) - var(--safe-top) - var(--safe-bottom))}
+#layout{height:calc(var(--editor-viewport-height,100dvh) - var(--header-height) - var(--safe-top) - var(--safe-bottom))}
 body.fullscreenHeaderHidden{--header-height:0px}
 body.fullscreenHeaderHidden header{display:none}
 .trashRow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--pe-border,#e6ebef);overflow-wrap:anywhere}.trashRow>div{min-width:0}.trashRow button{flex:none}

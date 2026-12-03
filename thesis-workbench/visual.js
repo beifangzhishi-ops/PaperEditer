@@ -496,6 +496,42 @@ for(const type of ['pointerdown','keydown','wheel','touchstart','touchmove'])doc
     for(const [scroller,state] of pasteViewports)releasePasteViewport(scroller,state)
 },{capture:true,passive:true});
 window.visualViewport?.addEventListener('resize',()=>{for(const state of pasteViewports.values())state.restore()});
+// A mobile keyboard normally shrinks the visual viewport, not the layout
+// viewport used by dvh. Resize the actual editor scroller and reveal the caret.
+const keyboardViewport=window.visualViewport,keyboardTouch=matchMedia('(pointer:coarse), (max-width:760px)');
+let keyboardFrame=0,keyboardHeight=0;
+function updateKeyboardViewport(){
+    keyboardFrame=0;
+    const v=keyboardViewport;
+    const height=keyboardTouch.matches&&v&&Math.abs(v.scale-1)<0.01&&innerHeight-v.height>80?Math.round(v.height):0;
+    if(height!==keyboardHeight){
+        keyboardHeight=height;
+        if(height)document.body.style.setProperty('--editor-viewport-height',height+'px');
+        else document.body.style.removeProperty('--editor-viewport-height');
+    }
+    if(!height)return;
+    const active=document.activeElement,pane=active?.closest('.pane');
+    if(!pane||!pane.clientHeight||pasteViewports.has(pane))return;
+    const selection=getSelection();
+    let rect;
+    if(active.matches('math-field,input,textarea'))rect=active.getBoundingClientRect();
+    else if(active.isContentEditable&&selection?.isCollapsed&&selection.rangeCount&&active.contains(selection.anchorNode))rect=caretBounds(selection.getRangeAt(0));
+    if(!rect?.height)return;
+    const bounds=pane.getBoundingClientRect(),toolbar=pane.querySelector('.toolbar');
+    const top=Math.max(bounds.top,toolbar?.getBoundingClientRect().bottom||bounds.top,v.offsetTop)+8;
+    const bottom=Math.min(bounds.bottom,v.offsetTop+v.height)-12;
+    if(bottom<=top)return;
+    const delta=rect.bottom>bottom?rect.bottom-bottom:rect.top<top?rect.top-top:0;
+    if(Math.abs(delta)>1){pane._restoringReading=false;pane.scrollTop+=delta}
+}
+function scheduleKeyboardViewport(){
+    if(!keyboardFrame)keyboardFrame=requestAnimationFrame(updateKeyboardViewport)
+}
+keyboardViewport?.addEventListener('resize',scheduleKeyboardViewport);
+window.addEventListener('resize',scheduleKeyboardViewport);
+for(const type of ['focusin','input','selectionchange'])document.addEventListener(type,()=>{
+    if(keyboardHeight)scheduleKeyboardViewport()
+},true);
 function proseLineRects(area){
     const rects=[];
     const add=(r)=>{if(r.height>0&&Number.isFinite(r.left))rects.push(r)};
