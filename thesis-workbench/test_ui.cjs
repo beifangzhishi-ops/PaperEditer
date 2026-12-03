@@ -710,6 +710,71 @@ async function checkDragSelectionPerformance(browser){
         assert.deepEqual(errors,[]);
     }finally{await context.close()}
 }
+async function checkReviewGestureCache(browser){
+    const {p,context,errors}=await fixture(browser);
+    try{
+        await p.evaluate(()=>{
+            const n=find('demo-start'),past=structuredClone(db);
+            n.body='Alpha beta gamma delta epsilon zeta. [[embed:demo-note]]';
+            past.thesis.find(x=>x.id===n.id).body='Old text gamma delta epsilon zeta. [[embed:demo-note]]';
+            find('demo-note').body='New note';past.blocks.find(x=>x.id==='demo-note').body='Old note';
+            for(let i=0;i<8;i++){
+                const id='stress-'+i,note='stress-note-'+i,anchor=' [[embed:'+note+']]';
+                db.thesis.push({...n,id,parent:null,title:id,order:i+2,body:'ABCDEF '.repeat(700)+anchor});
+                past.thesis.push({...n,id,parent:null,title:id,order:i+2,body:'UVWXYZ '.repeat(700)+anchor});
+                db.blocks.push({id:note,body:'Same note',parent:null,order:i+5,level:1});
+                past.blocks.push({id:note,body:'Same note',parent:null,order:i+5,level:1});
+            }
+            clearAnnotationPlacement(find('demo-free'));reindex();select(n.id);
+            openLiveDiff({id:'a'.repeat(40),time:'2026-12-01T00:00:00Z'},past);
+            setReviewMode('additions');
+            window.gestureCost={builds:0,alignments:0,projections:0,remember:0,frameMs:0};
+            const build=buildReviewUnits,chars=Diff.diffChars,project=refreshReviewProjection,remember=reviewRememberCaret;
+            buildReviewUnits=(...args)=>{gestureCost.builds++;return build(...args)};
+            Diff.diffChars=(a,b,...args)=>{if(a.length>4000&&b.length>4000)gestureCost.alignments++;return chars(a,b,...args)};
+            refreshReviewProjection=(...args)=>{gestureCost.projections++;return project(...args)};
+            reviewRememberCaret=(...args)=>{gestureCost.remember++;return remember(...args)};
+            document.addEventListener('pointerdown',()=>{const start=performance.now();requestAnimationFrame(()=>gestureCost.frameMs=performance.now()-start)},true);
+        });
+        const area=p.locator('.pane .visualDocument .richText').first();
+        const at=offset=>area.evaluate((a,i)=>{const walker=document.createTreeWalker(a.querySelector('p'),NodeFilter.SHOW_TEXT),r=document.createRange();let t;while(t=walker.nextNode()){if(t.length&&i<=t.length)break;i-=t.length}r.setStart(t,i);r.collapse(true);const b=r.getBoundingClientRect();return {x:b.x,y:b.y+b.height/2}},offset);
+        for(const mode of ['additions','diff']){
+            await p.evaluate(mode=>{setReviewMode(mode);gestureCost.builds=gestureCost.alignments=gestureCost.projections=gestureCost.remember=0},mode);
+            const a=await at(0),b=await at(16);
+            await p.mouse.move(a.x,a.y);await p.mouse.down();await p.mouse.move(b.x,b.y,{steps:8});
+            assert.equal(await p.evaluate(()=>gestureCost.remember),0);
+            assert.equal(await p.evaluate(()=>gestureCost.builds),0);
+            await p.mouse.up();
+            await p.waitForFunction(()=>gestureCost.remember>0);
+            assert.equal(await p.evaluate(()=>getSelection().toString()),'Alpha beta gamma');
+            assert.equal(await p.evaluate(()=>gestureCost.builds),0);
+            console.log(mode,'drag',JSON.stringify(await p.evaluate(()=>gestureCost)));
+            await p.evaluate(()=>{
+                window.savedBodyRanges=[...CSS.highlights.get('paper-review-added')].filter(r=>paneBox.contains(r.startContainer));
+                gestureCost.projections=0;
+            });
+            await p.locator('.pane .inlineAnnotation[data-note-id="demo-note"]').first().click();
+            await p.waitForFunction(()=>dialog.open&&dialog._noteId==='demo-note');
+            assert.equal(await p.evaluate(()=>gestureCost.projections),0);
+            assert(await p.evaluate(()=>savedBodyRanges.every(r=>CSS.highlights.get('paper-review-added').has(r))));
+            assert(await p.evaluate(()=>[...CSS.highlights.get('paper-review-added')].some(r=>dialog.contains(r.startContainer))));
+            await p.evaluate(()=>closeWorkbenchDialog());
+            await p.waitForFunction(()=>!dialog.open&&[...CSS.highlights.get('paper-review-added')].every(r=>!dialog.contains(r.startContainer)));
+            assert(await p.evaluate(()=>savedBodyRanges.every(r=>CSS.highlights.get('paper-review-added').has(r))));
+        }
+        const cache=await p.evaluate(()=>{
+            const base=paneLiveComparison().past,first=reviewUnits(base,db,true);
+            const same=first===reviewUnits(base,db,true);
+            gestureCost.builds=gestureCost.alignments=0;
+            find('demo-start').title+=' edited';reindex();
+            const next=reviewUnits(base,db,true),unrelated=gestureCost.alignments;
+            find('stress-0').body+=' more';reindex();reviewUnits(base,db,true);
+            return {same,invalidated:first!==next,title:next.some(u=>u.kind==='title'&&u.owner==='demo-start'),unrelated,changed:gestureCost.alignments,builds:gestureCost.builds}
+        });
+        assert.deepEqual(cache,{same:true,invalidated:true,title:true,unrelated:0,changed:1,builds:2});
+        assert.deepEqual(errors,[]);
+    }finally{await context.close()}
+}
 async function checkRangeAnnotations(browser){
     const {p,context,errors}=await fixture(browser);
     const raw='Alpha start [[embed:demo-note]]\n\n:::equation drag-eq\nx^2\n:::\n\n:::figure drag-fig\nCaption\n\n![Demo](/assets/demo.png "wb-id:drag-sub")\n:::\n\n:::table drag-tab\nCaption\n\n| A |\n| --- |\n| 1 |\n:::\n\n[[embed:standalone-note]]\n\nOmega end\n';
@@ -1822,8 +1887,8 @@ async function run(){
                         const unaffected=[...CSS.highlights.get('paper-review-added')].find(r=>other.contains(r.startContainer));
                         const ghost=area.querySelector('.reviewInlineGhost');
                         const counts={units:0,pairs:0,lines:0},samples=[];
-                        const units=reviewUnits,pair=reviewPairDOM,lines=updateViewportLines;
-                        reviewUnits=(...a)=>{counts.units++;return units(...a)};
+                        const units=buildReviewUnits,pair=reviewPairDOM,lines=updateViewportLines;
+                        buildReviewUnits=(...a)=>{counts.units++;return units(...a)};
                         reviewPairDOM=(...a)=>{counts.pairs++;return pair(...a)};
                         updateViewportLines=(...a)=>{counts.lines++;return lines(...a)};
                         window.inputPerfState.begin=()=>performance.now();
@@ -1831,7 +1896,7 @@ async function run(){
                         window.inputPerfState.result=()=>{try{
                             const h=CSS.highlights.get('paper-review-added');
                             return {before,projected,settled,counts,samples,retained:h.has(unaffected),ghostRetained:!ghost||ghost.isConnected,green:[...h].filter(r=>area.contains(r.startContainer)).map(r=>r.toString()).join(''),text:richMarkdown(area),other:[...h].filter(r=>other.contains(r.startContainer)).map(r=>r.toString()).join('')}
-                        }finally{reviewUnits=units;reviewPairDOM=pair;updateViewportLines=lines}};
+                        }finally{buildReviewUnits=units;reviewPairDOM=pair;updateViewportLines=lines}};
                     });
                     for(const ch of 'XYZABCDE'){
                         const start=await p.evaluate(()=>inputPerfState.begin());
@@ -4900,6 +4965,7 @@ async function run(){
         if(process.argv.includes('--newline-only')){await checkNewlineDeletion(browser,false);await checkNewlineDeletion(browser,true);console.log('PASS: paragraph joins, caret, undo, inline objects, desktop and mobile beforeinput');return}
         if(process.argv.includes('--local-annotation-range-only')){await checkLocalRangeAnnotations(browser);console.log('PASS: same-paragraph annotation highlight selection, copy, cut, delete and undo');return}
         if(process.argv.includes('--inline-math-range-only')){await checkInlineMathRange(browser);await checkMixedRange(browser,false);await checkMixedRange(browser,true);console.log('PASS: inline math range highlight, reverse and shrink, native MathLive editing, desktop and mobile mixed ranges');return}
+        if(process.argv.includes('--review-gesture-cache-only')){await checkReviewGestureCache(browser);console.log('PASS: cached Diff/additions gestures, local note opening and per-chapter invalidation');return}
         if(process.argv.includes('--drag-performance-only')){await checkDragSelectionPerformance(browser);console.log('PASS: long Diff document drag avoids serialization, review and toolbar rebuilds until release');return}
         if(process.argv.includes('--mouse-range-only')){await checkMouseRange(browser);await checkRangeAnnotations(browser);await checkLocalRangeAnnotations(browser);console.log('PASS: mouse drag across paragraphs, objects and annotations, reverse, copy, cut, delete and undo');return}
         if(process.argv.includes('--select-all-range-only')){await checkSelectAllRange(browser);console.log('PASS: full document range, copy, cut, delete, undo, single paragraph and native controls');return}

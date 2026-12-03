@@ -448,7 +448,8 @@ function documentIndex(doc){
     }
     return {targets,numbers,aliases};
 }
-function reindex(){({targets,numbers,aliases}=documentIndex(db))}
+let reviewModelEpoch=0;
+function reindex(){reviewModelEpoch++;({targets,numbers,aliases}=documentIndex(db))}
 const resolve=id=>targets.get(id)||aliases.get(id);
 function referenceLabel(kind,id){
     if(kind==='cite')return '['+id+']';
@@ -1244,14 +1245,15 @@ function historyAnnotationPlacements(nodes){
     }
     return {texts,anchors};
 }
-function historyMovedAnnotations(oldNotes,newNotes,oldNodes,newNodes){
-    const before=historyAnnotationPlacements(oldNodes),after=historyAnnotationPlacements(newNodes),alignments=new Map();
+function historyMovedAnnotations(oldNotes,newNotes,oldNodes,newNodes,alignments=new Map()){
+    const before=historyAnnotationPlacements(oldNodes),after=historyAnnotationPlacements(newNodes);
     function sameBoundary(a,b){
         if(!a||!b)return a===b;
         if(a.owner!==b.owner)return false;
         const x=before.texts.get(a.owner),y=after.texts.get(b.owner);
         if(x===y)return a.offset===b.offset;
-        if(!alignments.has(a.owner)){
+        let cached=alignments.get(a.owner);
+        if(!cached||cached.before!==x||cached.after!==y){
             const diff=window.Diff?.diffChars(x,y,{timeout:60}),spans=[];
             let i=0,j=0;
             if(diff)for(let k=0;k<diff.length;){
@@ -1260,9 +1262,10 @@ function historyMovedAnnotations(oldNotes,newNotes,oldNodes,newNodes){
                 while(k<diff.length&&(diff[k].added||diff[k].removed)){const d=diff[k++];if(d.added)j+=d.value.length;else i+=d.value.length}
                 spans.push({startI,startJ,i,j,equal:false});
             }
-            alignments.set(a.owner,diff?spans:null);
+            cached={before:x,after:y,spans:diff?spans:null};
+            alignments.set(a.owner,cached);
         }
-        const spans=alignments.get(a.owner);
+        const spans=cached.spans;
         return !spans||spans.some(s=>a.offset>=s.startI&&a.offset<=s.i&&b.offset>=s.startJ&&b.offset<=s.j&&(!s.equal||a.offset-s.startI===b.offset-s.startJ));
     }
     const placement=(note,index)=>{
@@ -3147,6 +3150,7 @@ function showDialog(title,options={}){
     dialog._noteSize=null;
     dialog.style.width='';dialog.style.height='';
     dialog.classList.remove('blankNoteDialog');
+    releaseReviewNoteRanges();
     const d=$('dialogBody'),h=el('h2','',title);d.replaceChildren(h);
     const floating=!!options.floating;
     if(dialog.open&&dialog.classList.contains('floatingDialog')!==floating)dialog.close();
@@ -3788,7 +3792,7 @@ async function openWorkspaceDialog(){
 }
 $('openWorkspace').onclick=openWorkspaceDialog;
 context(dialog,e=>dialog.querySelector('.historyList')?[]:simpleContextMenu(e),null,true);
-dialog.addEventListener('close',()=>{if(!dialog.open){clearNoteLabel();hideFloatingTools();$('menu').hidden=true;dialog._noteId=null}});
+dialog.addEventListener('close',()=>{if(!dialog.open){releaseReviewNoteRanges();clearNoteLabel();hideFloatingTools();$('menu').hidden=true;dialog._noteId=null}});
 $('headerActions').onclick=toggleFloatingTools;
 initFloatingTools();
 dialog.addEventListener('cancel',e=>{if(dialog._commitNote){e.preventDefault();closeWorkbenchDialog()}});

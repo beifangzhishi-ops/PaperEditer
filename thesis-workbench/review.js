@@ -6,6 +6,10 @@ let reviewAdditionFrame=0;
 let reviewAdditionFull=false,reviewInputNavTimer=null;
 const reviewAdditionDocs=new Set();
 const reviewIndexCache=new WeakMap();
+// Historical snapshots are immutable; the current document is updated in
+// place. Pair caches belong to snapshot identities, not to the visible pane.
+const reviewUnitCache=new WeakMap();
+let pendingReviewPointer=null;
 let reviewPrevious=null;
 let reviewSelectionPane=null;
 const reviewCaretTargets=new WeakMap();
@@ -47,6 +51,19 @@ function reviewNoteOwner(doc,n){
 }
 function reviewUnits(oldDoc,newDoc,notes=false){
     if(!oldDoc||!newDoc)return [];
+    let targets=reviewUnitCache.get(oldDoc);
+    if(!targets){targets=new WeakMap();reviewUnitCache.set(oldDoc,targets)}
+    let pair=targets.get(newDoc);
+    if(!pair){pair={alignments:new Map(),results:new Map()};targets.set(newDoc,pair)}
+    const live=oldDoc===db||newDoc===db;
+    const stamp=live?reviewModelEpoch+':'+version:'snapshot';
+    if(pair.stamp!==stamp||pair.paragraphs!==newDoc.paragraphs||pair.oldParagraphs!==oldDoc.paragraphs){
+        pair.stamp=stamp;pair.paragraphs=newDoc.paragraphs;pair.oldParagraphs=oldDoc.paragraphs;pair.results.clear()
+    }
+    if(!pair.results.has(notes))pair.results.set(notes,buildReviewUnits(oldDoc,newDoc,notes,pair.alignments));
+    return pair.results.get(notes)
+}
+function buildReviewUnits(oldDoc,newDoc,notes,alignments){
     const before=reviewNodeMap(oldDoc),after=reviewNodeMap(newDoc),units=[],removed=[],added=[];
     const add=(u,signature)=>{u.signature=reviewSignature(signature);units.push(u);return u};
     const oldNodes=oldDoc.thesis||[],newNodes=newDoc.thesis||[];
@@ -123,7 +140,7 @@ function reviewUnits(oldDoc,newDoc,notes=false){
     }
     if(notes){
         const a=new Map((oldDoc.blocks||[]).map(n=>[n.id,n])),b=new Map((newDoc.blocks||[]).map(n=>[n.id,n]));
-        const movedNotes=historyMovedAnnotations([...a.values()],[...b.values()],[...oldNodes,...a.values()],[...newNodes,...b.values()]);
+        const movedNotes=historyMovedAnnotations([...a.values()],[...b.values()],[...oldNodes,...a.values()],[...newNodes,...b.values()],alignments);
         for(const id of new Set([...b.keys(),...a.keys()])){
             const x=a.get(id),y=b.get(id);
             if(syncEqual(reviewNoteValue(x),reviewNoteValue(y))&&!movedNotes.has(id))continue;
@@ -182,7 +199,19 @@ function reviewNoteDiffFor(chip,id){
 function attachReviewNoteDiff(doc,context){
     if(!context)return;
     doc.root._reviewNoteContext={...context,getValue:doc.getValue};
-    refreshReviewProjection()
+    // Opening a note does not change the body projection. Extend its
+    // highlight registry only with the newly created note cards.
+    projectReviewNote(false);
+    paintReviewAdditions(true,[...doc.root.querySelectorAll('.visualCard')])
+}
+function releaseReviewNoteRanges(){
+    const registry=CSS.highlights,highlight=registry?.get('paper-review-added');
+    if(!highlight)return;
+    for(const card of dialog.querySelectorAll('.visualCard')){
+        for(const range of card._reviewRanges||[])highlight.delete(range);
+        delete card._reviewRanges
+    }
+    if(!highlight.size)registry.delete('paper-review-added')
 }
 function reviewNoteDraftChanged(value,edit,localText){
     const doc=dialog.querySelector('.visualDocument');
@@ -336,6 +365,7 @@ function activateReviewPane(pi){
     renderNav()
 }
 function resetReviewNavigation(pi=active){
+    if(pendingReviewPointer?.model===panes[pi])pendingReviewPointer=null;
     if(panes[pi])reviewCaretTargets.delete(panes[pi]);
     if(!reviewSelectionPane||reviewSelectionPane===panes[pi]){reviewSelected=null;reviewSelectionPane=null}
 }
@@ -402,7 +432,7 @@ function canProjectLocalReview(doc){
 }
 function finishReviewInputNavigation(){
     if(reviewInputNavTimer===null)return;
-    if(editorComposing){clearTimeout(reviewInputNavTimer);reviewInputNavTimer=setTimeout(finishReviewInputNavigation,250);return}
+    if(editorComposing||editorPointer||mouseRangeDragActive||pendingReviewPointer?.down){clearTimeout(reviewInputNavTimer);reviewInputNavTimer=setTimeout(finishReviewInputNavigation,250);return}
     clearTimeout(reviewInputNavTimer);reviewInputNavTimer=null;
     if(!liveDiff)return;
     syncReviewCaretFromSelection();updateReviewToolbar()
@@ -502,6 +532,7 @@ function reviewSelectedFor(pi){
     return !reviewSelectionPane||reviewSelectionPane===panes[pi]?reviewSelected:null
 }
 function reviewSelect(key,pi=active){
+    if(pendingReviewPointer?.model===panes[pi])pendingReviewPointer=null;
     if(key&&!currentReviewUnits(pi).some(u=>u.key===key))key=null;
     if(reviewSelected===key&&reviewSelectionPane===panes[pi])return;
     reviewSelected=key;reviewSelectionPane=panes[pi]||null;
@@ -647,6 +678,7 @@ function jumpReview(unit,pi=active){
 }
 function stepReview(delta,pi=active){
     if(reviewBusy)return;
+    flushPendingReviewCaret();
     finishReviewInputNavigation();
     const units=currentReviewUnits(pi);if(!units.length)return;
     const next=reviewStepUnit(units,reviewLivePosition(pi,units),delta,paneLiveComparison(pi).past,db);
@@ -1164,6 +1196,7 @@ function paintReviewAdditions(inlineDeletions=true,onlyCards=null){
     else registry?.delete('paper-review-added')
 }
 function stepHistoryReview(h,delta){
+        flushPendingReviewCaret();
         const pi=historyPaneIndex(h),pane=paneBox.children[pi],units=historyReviewUnits(h);
         if(!pane)return;
         pane.querySelector('.historyPageDiff')?._finishHistoryLoading?.();
@@ -1279,13 +1312,38 @@ function reviewReturnFromNote(pane,chip){
     else reviewSelect(null,pi);
     pane.tabIndex=-1;pane.focus({preventScroll:true})
 }
+// A text gesture must be painted before resolving its review navigation
+// position. Selection changes during the gesture only update the pending
+// target; explicit difference jumps can consume it synchronously.
+function flushPendingReviewCaret(pending=pendingReviewPointer){
+    if(!pending||pending!==pendingReviewPointer||pending.down)return;
+    pendingReviewPointer=null;
+    const {model,target,pane}=pending;
+    if(panes[active]!==model||paneBox.children[active]!==pane||!target.isConnected||dialog.open)return;
+    const selection=getSelection(),focus=selection?.focusNode;
+    if(pending.selectionChanged&&reviewElement(focus)?.closest('.pane')===pane)reviewRememberCaret(focus,selection);
+    else reviewRememberCaret(target)
+}
 paneBox.addEventListener('pointerdown',e=>{
     if(!liveDiff&&!panes.some(p=>p.history))return;
     if(!e.target.closest?.('.page'))return;
     const pane=e.target.closest('.pane'),pi=[...paneBox.children].indexOf(pane);
     if(pi<0)return;
-    activateReviewPane(pi);reviewRememberCaret(e.target)
+    pendingReviewPointer=null;
+    activateReviewPane(pi);
+    if(e.button===0&&(panes[pi]?.history||reviewPaneMode(pi)!=='normal')&&e.target.closest('.richText,.editableTitle,.viewportDiffPart,.objectNoteMarker,.freeNoteMarker')){
+        pendingReviewPointer={model:panes[pi],pane,target:e.target,id:e.pointerId,down:true,selectionChanged:false};
+    }else reviewRememberCaret(e.target)
 },true);
+window.addEventListener('pointerup',e=>{
+    const pending=pendingReviewPointer;
+    if(!pending||pending.id!==e.pointerId)return;
+    pending.down=false;
+    // The native selection/mixed-range paint gets a frame before navigation.
+    requestAnimationFrame(()=>setTimeout(()=>flushPendingReviewCaret(pending),0))
+},true);
+window.addEventListener('pointercancel',e=>{if(pendingReviewPointer?.id===e.pointerId)pendingReviewPointer=null},true);
+window.addEventListener('blur',()=>{pendingReviewPointer=null});
 function syncReviewCaretFromSelection(){
     if(mouseRangeDragActive||editorComposing||!liveDiff&&!panes.some(p=>p.history))return;
     const selection=getSelection();
@@ -1300,6 +1358,10 @@ function syncReviewCaretFromSelection(){
             if(left?.nodeType===Node.TEXT_NODE&&left.length)selection.collapse(left,left.length);
             else if(right?.nodeType===Node.TEXT_NODE&&right.length)selection.collapse(right,0)
         }
+    }
+    if(pendingReviewPointer){
+        pendingReviewPointer.selectionChanged=true;
+        return
     }
     if(reviewInputNavTimer!==null)return;
     if(selection?.focusNode&&reviewElement(selection.focusNode)?.closest('.pane')===paneBox.children[active])reviewRememberCaret(selection.focusNode,selection)
