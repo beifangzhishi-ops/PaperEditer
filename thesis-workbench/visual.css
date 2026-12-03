@@ -323,7 +323,7 @@ body.fullscreenHeaderHidden header{display:none}
 .subfigureCaptionInput:focus:not([readonly]){border-color:var(--pe-accent,#3977b5);outline:0}
 .subfigureCaptionInput:not(:focus)::placeholder,.subfigureCaptionInput[readonly]::placeholder{color:transparent}
 .subfigureCaption:has(.subfigureCaptionInput:placeholder-shown:not(:focus)){gap:0}
-.subfigureCaptionInput:placeholder-shown:not(:focus){min-width:1ch;width:1ch;border:0}
+.subfigureCaptionInput:placeholder-shown:not(:focus){min-width:1ch;width:1ch;height:1lh;border:0}
 .subfigureCaptionInput[readonly]:placeholder-shown{min-width:0;width:0}
 .subfigureCaption:has(.subfigureCaptionInput:not([readonly])){cursor:text}
 .historicalObject .figureImageRows{gap:12px}

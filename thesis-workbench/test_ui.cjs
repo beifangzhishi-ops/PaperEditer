@@ -2927,10 +2927,17 @@ async function run(){
                     assert.deepEqual(await fig.locator('.subfigureCaptionNumber').allTextContents(),['(a)','(b)']);
                     const input=a.locator('.subfigureCaptionInput'),caption='实验 50% & x_1 (A) "B"';
                     const click=loc=>mobile?loc.tap():loc.click();
+                    const assertCompactCaption=async wrap=>{
+                        const metrics=await wrap.locator('.subfigureCaption').evaluate(line=>({height:line.getBoundingClientRect().height,lineHeight:parseFloat(getComputedStyle(line).lineHeight)}));
+                        assert(metrics.height<=metrics.lineHeight+1,`Empty subfigure caption occupies ${metrics.height}px instead of one ${metrics.lineHeight}px line`);
+                    };
+                    await assertCompactCaption(a);
+                    await assertCompactCaption(b);
                     await a.locator('img').evaluate(img=>img.decode());
                     await click(a.locator('.subfigureCaptionNumber'));
                     assert(await input.evaluate(x=>x===document.activeElement));
                     await input.press('Enter');
+                    await assertCompactCaption(a);
                     assert.equal(await p.evaluate(()=>subfigureCaption([...find('demo-start').body.matchAll(figureImagePattern())][0][3])),null);
                     await click(input);
                     assert(await input.evaluate(x=>x===document.activeElement));
@@ -2951,6 +2958,7 @@ async function run(){
                     await p.waitForFunction(caption=>localClipboard?.startsWith(':::subfigure')&&subfigureCaption([...localClipboard.matchAll(figureImagePattern())][0][3])===caption,caption);
                     await p.evaluate(()=>toggleEditMode());
                     assert(await input.evaluate(x=>x.readOnly));
+                    await assertCompactCaption(b);
                     await p.evaluate(()=>toggleEditMode());
                     await contextAt(p,a.locator('img'));
                     await p.locator('#menu').getByText('仅显示子图编号',{exact:true}).click();
@@ -2959,6 +2967,7 @@ async function run(){
                     await p.locator('#menu').getByText('删除子图题',{exact:true}).click();
                     assert.equal((await value()).caption,null);
                     assert.equal(await input.inputValue(),'');
+                    await assertCompactCaption(a);
                     await click(a.locator('.subfigureCaptionNumber'));
                     await p.keyboard.insertText('Recreated');
                     await input.press('Enter');
