@@ -149,7 +149,7 @@ paperedit tag --name "初稿"
 paperedit restore COMMIT --revision REVISION
 ~~~
 
-Agent 新增子图交叉引用时直接引用目标图片的稳定 `wb-id`，例如 `图[[ref:SUBFIGURE_ID]]`；仅指代整幅图时引用总图 ID，不拼接手写子图序号。CLI 的 `edit --help` 与 MCP 编辑工具说明提供同一约定；图号和子图编号随重排自动更新。
+Agent 读写约定见 [AGENTS.md](AGENTS.md)。CLI 的 `edit --help` 与 MCP 的 `edit` 工具说明提供子图引用规则；MCP 初始化仅说明基本操作流程。
 
 批量编辑文件示例：
 

@@ -105,7 +105,7 @@ def dispatch(payload,catalog,get_doc,lock,notify):
     if not isinstance(params,dict):return response(error={'code':-32602,'message':'Invalid params'})
     if method=='initialize':
         requested=params.get('protocolVersion')
-        return response({'protocolVersion':requested if requested in PROTOCOLS else PROTOCOLS[0],'capabilities':{'tools':{'listChanged':False}},'serverInfo':{'name':'PaperEditer','version':'1.0.0'},'instructions':'Use documents, then list/search/read to obtain document IDs and revisions. Edits are atomic and attributed to your account. '+REFERENCE_GUIDANCE})
+        return response({'protocolVersion':requested if requested in PROTOCOLS else PROTOCOLS[0],'capabilities':{'tools':{'listChanged':False}},'serverInfo':{'name':'PaperEditer','version':'1.0.0'},'instructions':'Use documents, then list/search/read to obtain document IDs and revisions. Edits are atomic and attributed to your account.'})
     if method=='ping':return response({})
     if method=='tools/list':return response({'tools':TOOLS})
     if method=='tools/call':

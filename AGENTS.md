@@ -1,6 +1,6 @@
 # PaperEditer 项目开发规则
 
-本规则适用于仓库内所有开发会话及子目录。数据读写另遵循 `thesis-workbench/AGENTS.md`。
+本规则适用于 PaperEditer 软件开发。仅编辑论文或批注的 Agent 使用 `thesis-workbench/AGENTS.md` 的文档读写约定。
 
 ## 开发方式
 

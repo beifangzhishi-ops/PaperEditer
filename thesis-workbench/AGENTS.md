@@ -25,7 +25,7 @@ Windows 使用原生 `paperedit.exe`，Python 可直接 `subprocess.run(["papere
 
 先搜索、读取必要的对象，再按 ID 编辑。正文段落有持久 ID；公式、图、表采用 `:::equation ID`、`:::figure ID`、`:::table ID`，结束行为独立的 `:::`。正式 TeX 交叉引用使用 `[[ref:ID]]`、`[[eqref:ID]]`，仅引用正式论文对象；`[[embed:ID]]` 是批注位置标记，不是交叉引用。兼容存储字段仍为 `blocks`；批注仅使用 `body` 保存文字，不使用 `title`。每条批注最多一个实际位置（正文内标签、`objectBindings` 或 `freePlacements`），不得重复绑定，复制需创建新 ID。剪切或旧数据可能暂时未放置。旧多位置批注打开时自动拆分，历史保留原版本。显示编号由目录顺序计算，不写死。批注不属于正式论文正文。外部 TeX、PPT、图片保持原权限，只有明确要求才修改源文件。常规外部图片历史记录路径和指纹；文档包导入资源使用内容寻址副本，不覆盖或删除历史所需文件。
 
-Agent 新建图交叉引用时，先读取所属 `:::figure ID` 图对象，根据图片、子图题及当前顺序定位目标子图，直接使用其图片标记中的稳定 `wb-id`：`图[[ref:SUBFIGURE_ID]]`。多个子图分别引用，例如 `图[[ref:SUBFIGURE_A]]、[[ref:SUBFIGURE_C]]`，连续范围的两端也分别引用。只有指代整幅图时才使用总图 ID `[[ref:FIGURE_ID]]`。不得用总图引用拼接手写字母（如 `[[ref:FIGURE_ID]](a)`），也不得写死图号；图号和子图编号由系统自动生成并随重排更新。
+引用子图时直接使用图片标记中的稳定 `wb-id`：`[[ref:SUBFIGURE_ID]]`。多个子图或范围两端分别引用。仅引用整幅图时使用总图 ID。禁止手写图号或拼接子图字母（如 `[[ref:FIGURE_ID]](a)`）。
 
 新表格使用首行表题及独立 `wb-table:` JSON 行。更新单元格须保持表对象 ID、行列 ID、单元格 ID 及未修改属性，跨行列矩形完整覆盖；使用 `tables.parse/validate` 检查模型，CLI 更新仍遵循 revision 和原子保存规则。
 
