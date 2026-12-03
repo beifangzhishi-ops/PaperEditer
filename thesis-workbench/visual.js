@@ -758,6 +758,11 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         parts=parts.filter(p=>p.raw.trim());if(!parts.length)parts=[{kind:'text',raw:''}];
         draw();flush()
     };
+    const isRangeNote=id=>parts.some(p=>p.raw.includes('[[endembed:'+id+']]'));
+    function localRangeHasNoteAnchor(r){
+        const card=cardOf(r.startContainer);
+        return !r.collapsed&&card&&card===cardOf(r.endContainer)&&[...card.querySelectorAll('.inlineAnnotation,.annotationEnd')].some(n=>r.intersectsNode(n))
+    }
     function selectedRangeNotes(r,pieces=selectedPieces(r)){
         if(internal||!pieces.length)return [];
         const selected=new Map(),ids=new Set();
@@ -771,17 +776,10 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                     const host=el('div');host.append(piece.local.cloneContents());raw=richMarkdown(host,true)
                 }else continue;
             }
-            for(const m of raw.matchAll(refPattern()))if(m[1]==='embed'){
+            for(const m of raw.matchAll(refPattern()))if(m[1]==='embed'&&!isRangeNote(m[2])){
                 const note=db.blocks.find(n=>n.id===m[2]);if(note)selected.set(note.id,{note,piece});
             }
             if(!piece.local)for(const id of objectIds({body:raw}))ids.add(id);
-        }
-        for(const {chip,range,card} of textAnnotationRanges){
-            if(!chip.isConnected||!body.contains(chip)||range.collapsed)continue;
-            const piece=pieces.find(p=>p.card===card);
-            if(!piece||piece.local&&(piece.local.compareBoundaryPoints(Range.END_TO_START,range)>=0||piece.local.compareBoundaryPoints(Range.START_TO_END,range)<=0))continue;
-            const note=db.blocks.find(n=>n.id===chip.dataset.noteId);
-            if(note&&!selected.has(note.id))selected.set(note.id,{note,piece,highlightOnly:true});
         }
         if(ids.size)for(const note of db.blocks)for(const binding of objectNoteBindings(note))if(ids.has(binding.targetId)&&!selected.has(note.id))selected.set(note.id,{note,binding});
         // Free annotations have no text anchor. Include only markers whose
@@ -804,7 +802,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     function nativeRange(){const s=getSelection();return s?.rangeCount&&body.contains(s.anchorNode)&&body.contains(s.focusNode)?s.getRangeAt(0):null}
     function activeMixed(){
         if(mixed&&!mixed.collapsed&&body.contains(mixed.startContainer)&&body.contains(mixed.endContainer))return mixed;
-        const r=nativeRange();return r&&!r.collapsed&&(cardOf(r.startContainer)!==cardOf(r.endContainer)||selectedRangeNotes(r).length)?r:null
+        const r=nativeRange();return r&&!r.collapsed&&(cardOf(r.startContainer)!==cardOf(r.endContainer)||localRangeHasNoteAnchor(r))?r:null
     }
     root._mixedRange=activeMixed;
     // A native same-paragraph range can cover an atomic MathLive wrapper.
@@ -878,9 +876,9 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     const proseTouchTarget=target=>!!target.closest('.part-text .richText')&&!target.closest('math-field,.inlineMathAtom,[data-token],img,a,button,input,textarea,select,.resizeImage,.rangeHandle');
     root._isProseTouchTarget=proseTouchTarget;
     root._isTouchRangeDragging=()=>!!proseTouch?.word||dragging&&!!activeMixed();
-    function clearHighlight(){if(ownsHighlight&&window.CSS?.highlights){CSS.highlights.delete('paper-range');CSS.highlights.delete('paper-range-annotation');ownsHighlight=false}}
+    function clearHighlight(){if(ownsHighlight&&window.CSS?.highlights){CSS.highlights.delete('paper-range');ownsHighlight=false}}
     let highlightedNotes=[];
-    function clearRangeNotes(){for(const chip of highlightedNotes)chip.classList.remove('rangeNoteSelected','rangeAnnotationMathSelected');highlightedNotes=[]}
+    function clearRangeNotes(){for(const chip of highlightedNotes)chip.classList.remove('rangeNoteSelected');highlightedNotes=[]}
     let highlightedMath=new Set();
     function syncRangeMath(r,pieces=selectedPieces(r)){
         const next=new Set();
@@ -909,8 +907,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         clearRangeNotes();
         const ids=new Set(cross?selectedRangeNotes(cross,pieces).map(x=>x.note.id):[]);
         if(cross){highlightedNotes=[...(root.closest('.page')||root).querySelectorAll(noteLabelSelector)].filter(chip=>ids.has(chip.dataset.noteId));for(const chip of highlightedNotes)chip.classList.add('rangeNoteSelected')}
-        if(cross)for(const {chip,math} of textAnnotationRanges)if(body.contains(chip)&&ids.has(chip.dataset.noteId))for(const atom of math||[]){atom.classList.add('rangeAnnotationMathSelected');highlightedNotes.push(atom)}
-        if(cross&&window.CSS?.highlights&&window.Highlight){CSS.highlights.set('paper-range',new Highlight(...pieces.map(x=>x.local).filter(Boolean)));const h=new Highlight(...textAnnotationRanges.filter(x=>body.contains(x.chip)&&ids.has(x.chip.dataset.noteId)&&x.card._part.kind==='text').map(x=>x.range));h.priority=1;CSS.highlights.set('paper-range-annotation',h);ownsHighlight=true}else clearHighlight();
+        if(cross&&window.CSS?.highlights&&window.Highlight){CSS.highlights.set('paper-range',new Highlight(...pieces.map(x=>x.local).filter(Boolean)));ownsHighlight=true}else clearHighlight();
         if(!cross||!window.CSS?.highlights||!window.Highlight||!matchMedia('(pointer:coarse)').matches||!r||r.collapsed||!pieces.length){for(const h of handles)h.hidden=true;return}
         for(let i=0;i<2;i++){
             const piece=i?pieces.at(-1):pieces[0],rr=piece.local?.cloneRange();if(rr)rr.collapse(!i);
@@ -943,7 +940,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     // This also restores a real caret when reversing a cross-object range.
     function setKeyboardRange(a,b){
         const card=cardOf(b.node),area=card?.querySelector('.part-text .richText');
-        if(area&&area.contains(a.node)&&area.contains(b.node)&&!selectedRangeNotes(rangeOf(a,b)).length){
+        if(area&&area.contains(a.node)&&area.contains(b.node)&&!localRangeHasNoteAnchor(rangeOf(a,b))){
             clearMixed();clearObject();if(canEditControl(root))area.focus({preventScroll:true});
             getSelection().setBaseAndExtent(a.node,a.offset,b.node,b.offset);
             syncRange();scheduleToolbarUpdate()
@@ -985,7 +982,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             const rect=scroller.getBoundingClientRect(),x=Math.max(0,Math.min(innerWidth-1,Math.max(rect.left,Math.min(rect.right-1,latest.x)))),y=Math.max(0,Math.min(innerHeight-1,Math.max(rect.top,Math.min(rect.bottom-1,latest.y))));
             const b=pointAt(x,y,a);if(!b)return;
             const sameCard=!atomic&&cardOf(b.node)===startCard;
-            const includesNote=sameCard&&selectedRangeNotes(rangeOf(a,b)).length;
+            const includesNote=sameCard&&localRangeHasNoteAnchor(rangeOf(a,b));
             if(!crossed&&sameCard&&!includesNote)return;
             if(atomic){a=compare(b,lo)<0?hi:lo;if(compare(b,a)===0)return}
             crossed=true;dragging=true;
@@ -1041,7 +1038,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             let a=selectionAnchor();
             if(!a&&selectedObject){const c=cards().find(c=>c._part===selectedObject);if(c)a=edge(c,e.clientY<c.getBoundingClientRect().top)}
             const b=a&&pointAt(e.clientX,e.clientY,a);
-            if(a&&b&&(mixed||cardOf(a.node)!==cardOf(b.node)||selectedRangeNotes(rangeOf(a,b)).length)){e.preventDefault();e.stopImmediatePropagation();setRange(a,b);return}
+            if(a&&b&&(mixed||cardOf(a.node)!==cardOf(b.node)||localRangeHasNoteAnchor(rangeOf(a,b)))){e.preventDefault();e.stopImmediatePropagation();setRange(a,b);return}
         }
         if(e.button===0&&e.pointerType!=='touch'){clearMixed();if(!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.altKey)beginMouseRange(e)}
     },true);
@@ -1178,11 +1175,8 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     }
     function mixedClipboard(r,cut){
         const pieces=selectedPieces(r,true),notes=selectedRangeNotes(r,pieces),map=new Map();
-        const rangeIds=new Set(textAnnotationRanges.filter(x=>body.contains(x.chip)).map(x=>x.chip.dataset.noteId));
         const raw=pieces.map(p=>{
-            const prefix=notes.filter(n=>rangeIds.has(n.note.id)&&n.piece===p&&!pieces.some(q=>q.raw.includes('[[embed:'+n.note.id+']]'))).map(n=>'[[embed:'+n.note.id+']]').join('');
-            const suffix=notes.filter(n=>rangeIds.has(n.note.id)&&!pieces.some(q=>q.raw.includes('[[endembed:'+n.note.id+']]'))&&p===pieces.filter(q=>textAnnotationRanges.some(x=>body.contains(x.chip)&&x.chip.dataset.noteId===n.note.id&&x.card===q.card)).at(-1)).map(n=>'[[endembed:'+n.note.id+']]').join('');
-            const main=p.local?prefix+p.raw+suffix:[prefix,p.raw,suffix].filter(Boolean).join('\n\n');
+            const main=p.raw.replace(refPattern(),(m,k,id)=>k==='endembed'||k==='embed'&&isRangeNote(id)?'':m);
             return [main,...notes.filter(n=>n.free&&n.piece===p).map(n=>'[[embed:'+n.note.id+']]')].filter(x=>x.trim()).join('\n\n')
         }).filter(Boolean).join('\n\n');
         return rangeNoteClipboard(cut?raw:remapCopiedObjects(raw,owner,true,map),notes,cut,map)
@@ -1192,12 +1186,9 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         const pieces=selectedPieces(r,true,allowCaret);if(!pieces.length)return;
         const first=pieces[0],last=pieces.at(-1),i=parts.indexOf(first.p),j=parts.indexOf(last.p);if(i<0||j<i)return;
         return annotationEdit(()=>{
-        const selected=r.collapsed?[]:selectedRangeNotes(r,pieces);
-        const coversRange=id=>{const ranges=textAnnotationRanges.filter(x=>body.contains(x.chip)&&x.chip.dataset.noteId===id).map(x=>x.range);return ranges.length&&ranges.every(x=>{const before=x.cloneRange(),after=x.cloneRange();try{before.setEnd(r.startContainer,r.startOffset);after.setStart(r.endContainer,r.endOffset)}catch{return false}const empty=a=>!a.toString().trim()&&!a.cloneContents().querySelector('math-field,img,.visualCard');return (r.compareBoundaryPoints(Range.START_TO_START,x)<=0||empty(before))&&(r.compareBoundaryPoints(Range.END_TO_END,x)>=0||empty(after))})};
-        const rangeIds=new Set(textAnnotationRanges.filter(x=>body.contains(x.chip)).map(x=>x.chip.dataset.noteId));
-        const notes=selected.filter(({note})=>!rangeIds.has(note.id)||cut&&coversRange(note.id));
+        const notes=r.collapsed?[]:selectedRangeNotes(r,pieces);
         const noteIds=new Set(notes.map(n=>n.note.id));
-        const kept=pieces.flatMap(p=>[...p.raw.matchAll(refPattern())]).filter(m=>rangeIds.has(m[2])&&!noteIds.has(m[2]));
+        const kept=pieces.flatMap(p=>[...p.raw.matchAll(refPattern())]).filter(m=>['embed','endembed'].includes(m[1])&&isRangeNote(m[2])&&!noteIds.has(m[2]));
         first.before=(first.before||'')+kept.filter(m=>m[1]==='embed').map(m=>m[0]).join('');
         last.after=kept.filter(m=>m[1]==='endembed').map(m=>m[0]).join('')+(last.after||'');
         const stripSelected=raw=>raw?.replace(refPattern(),(m,k,id)=>['embed','endembed'].includes(k)&&noteIds.has(id)?'':m);

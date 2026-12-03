@@ -816,11 +816,10 @@ async function checkLocalRangeAnnotations(browser){
     await p.evaluate(raw=>{clearAnnotationPlacement(find('demo-free'));const note=find('demo-note');clearAnnotationPlacement(note);note.annotation={owner:'demo-start'};find('demo-start').body=raw;reindex();select('demo-start')},raw);
     await p.waitForFunction(()=>textAnnotationRanges.some(x=>x.chip.isConnected&&x.chip.dataset.noteId==='demo-note'));
     const at=offset=>p.evaluate(offset=>{const {range}=textAnnotationRanges.find(x=>x.chip.isConnected&&x.chip.dataset.noteId==='demo-note');const r=document.createRange();r.setStart(range.startContainer.childNodes[range.startOffset],offset);r.collapse(true);const b=r.getBoundingClientRect();return {x:b.x,y:b.y+b.height/2}},offset);
-    const drag=async(a,b)=>{const start=await at(a),end=await at(b);await p.mouse.move(start.x,start.y);await p.mouse.down();await p.mouse.move(end.x,end.y,{steps:12});await p.mouse.up();await p.waitForFunction(()=>document.querySelector('.rangeNoteSelected[data-note-id="demo-note"]'))};
+    const drag=async(a,b)=>{const start=await at(a),end=await at(b);await p.mouse.move(start.x,start.y);await p.mouse.down();await p.mouse.move(end.x,end.y,{steps:12});await p.mouse.up();assert(await p.evaluate(()=>!(document.querySelector('.rangeNoteSelected[data-note-id="demo-note"]')||selectedNoteId||dialog.open)));assert.equal(await p.evaluate(()=>getSelection().toString()),'marked words'.slice(Math.min(a,b),Math.max(a,b)))};
     await drag(2,9);assert.equal(await p.evaluate(()=>dialog.open),false);
-    assert.equal(await p.evaluate(()=>CSS.highlights.get('paper-range-annotation')?.size),1);
-    await p.keyboard.press('Control+C');await p.waitForFunction(()=>rangeNoteClipboardValue(localClipboard)?.notes.some(n=>n.id==='demo-note'));
-    assert((await p.evaluate(()=>rangeNoteClipboardValue(localClipboard).raw)).includes('[[embed:demo-note]]'));
+    assert.equal(await p.evaluate(()=>CSS.highlights.get('paper-annotation')?.size),1);
+    await p.keyboard.press('Control+C');assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),'rked wo');
     await drag(9,2);await p.keyboard.press('Control+X');await p.waitForFunction(()=>find('demo-start').body.includes('mards[[endembed:demo-note]]'));
     assert.equal(await p.evaluate(()=>annotationLocations(find('demo-note')).length),1);
     await p.evaluate(()=>undo(false));await p.waitForFunction(raw=>find('demo-start').body===raw,raw);
@@ -828,16 +827,31 @@ async function checkLocalRangeAnnotations(browser){
     await drag(2,9);await p.keyboard.press('Delete');await p.waitForFunction(()=>find('demo-start').body.includes('mards[[endembed:demo-note]]')&&!!find('demo-note'));
     await p.evaluate(()=>undo(false));await p.waitForFunction(raw=>find('demo-start').body===raw&&!!find('demo-note'),raw);
     await p.waitForFunction(()=>textAnnotationRanges.some(x=>x.chip.isConnected&&x.chip.dataset.noteId==='demo-note'));
-    await drag(0,12);await p.keyboard.press('Delete');
+    const dragAcrossAnchors=async()=>{
+        const coords=await p.evaluate(()=>{const area=document.querySelector('.pane .part-text .richText'),p=area.querySelector('p'),at=(n,i)=>{const r=document.createRange();r.setStart(n,i);r.collapse(true);const b=r.getBoundingClientRect();return {x:b.x,y:b.y+b.height/2}};return [at(p.firstChild,3),at(p.lastChild,3)]});
+        await p.mouse.move(coords[0].x,coords[0].y);await p.mouse.down();await p.mouse.move(coords[1].x,coords[1].y,{steps:15});await p.mouse.up();
+        await p.waitForFunction(()=>document.querySelector('.pane .visualDocument')._mixedRange());
+        assert.equal(await p.evaluate(()=>!!document.querySelector('.rangeNoteSelected[data-note-id="demo-note"]')),false);
+    };
+    await dragAcrossAnchors();await p.keyboard.press('Delete');
     await p.waitForFunction(()=>find('demo-start').body.includes('[[embed:demo-note]]')&&!find('demo-start').body.includes('[[endembed:demo-note]]')&&!!find('demo-note'));
     await p.evaluate(()=>undo(false));await p.waitForFunction(raw=>find('demo-start').body===raw,raw);
     await p.waitForFunction(()=>textAnnotationRanges.some(x=>x.chip.isConnected&&x.chip.dataset.noteId==='demo-note'));
-    await drag(0,12);await p.keyboard.press('Control+X');
-    await p.waitForFunction(()=>!annotationLocations(find('demo-note')).length);
-    assert((await p.evaluate(()=>rangeNoteClipboardValue(localClipboard).raw)).includes('[[endembed:demo-note]]'));
-    await p.evaluate(()=>select('demo-method'));
-    await p.locator('.pane .part-text .richText').first().evaluate(a=>{a.focus();const r=document.createRange();r.selectNodeContents(a);r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r);const d=new DataTransfer();d.setData('text/plain',localClipboard);a.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:d}))});
-    await p.waitForFunction(()=>find('demo-method').body.includes('[[embed:demo-note]]marked words[[endembed:demo-note]]'));
+    await dragAcrossAnchors();await p.keyboard.press('Control+X');
+    await p.waitForFunction(()=>find('demo-start').body.includes('[[embed:demo-note]]')&&!find('demo-start').body.includes('[[endembed:demo-note]]'));
+    assert.equal(await p.evaluate(()=>localClipboard),'ha marked words Om');
+    assert.equal(await p.evaluate(()=>annotationLocations(find('demo-note')).length),1);
+    await p.evaluate(()=>undo(false));await p.waitForFunction(raw=>find('demo-start').body===raw,raw);
+    // Cross-paragraph selection must not select a range note either, even when it covers both anchors.
+    const multi='Alpha [[embed:demo-note]]marked words\n\nsecond line[[endembed:demo-note]] Omega\n';
+    await p.evaluate(multi=>{find('demo-start').body=multi;renderPanes()},multi);
+    await p.waitForFunction(()=>textAnnotationRanges.filter(x=>x.chip.dataset.noteId==='demo-note').length===2);
+    const positions=await p.evaluate(()=>[...document.querySelectorAll('.pane .part-text .richText')].slice(0,2).map((a,i)=>{const n=i?a.querySelector('p').lastChild:a.querySelector('p').firstChild,r=document.createRange();r.setStart(n,3);r.collapse(true);const b=r.getBoundingClientRect();return {x:b.x,y:b.y+b.height/2}}));
+    await p.mouse.move(positions[0].x,positions[0].y);await p.mouse.down();await p.mouse.move(positions[1].x,positions[1].y,{steps:15});await p.mouse.up();
+    assert.equal(await p.evaluate(()=>!!document.querySelector('.rangeNoteSelected[data-note-id="demo-note"]')),false);
+    await p.keyboard.press('Control+C');await p.waitForFunction(()=>localClipboard.includes('second line'));
+    assert.equal(await p.evaluate(()=>localClipboard),'ha marked words\n\nsecond line Om');
+    await p.keyboard.press('Delete');await p.waitForFunction(()=>find('demo-start').body.includes('[[embed:demo-note]]')&&!find('demo-start').body.includes('[[endembed:demo-note]]'));
     assert.equal(await p.evaluate(()=>annotationLocations(find('demo-note')).length),1);
     assert.deepEqual(errors,[]);await context.close();
 }
@@ -5072,11 +5086,19 @@ async function run(){
             const check=()=>p.waitForFunction(({id,expected})=>JSON.stringify(textAnnotationRanges.filter(x=>x.chip.dataset.noteId===id).map(x=>x.range.toString().trim()))===JSON.stringify(expected),{id:note.id,expected});
             await check();await p.waitForFunction(()=>!dirty&&!saving);await p.reload();await p.waitForFunction(()=>typeof db!=='undefined'&&db?.thesis?.length===2);await check();
             const hit=await p.evaluate(id=>{const b=textAnnotationRanges.filter(x=>x.chip.dataset.noteId===id)[1].range.getClientRects()[0];return {x:b.left+b.width/2,y:b.top+b.height/2}},note.id);
+            await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[hit]});
+            await p.locator('.rangeEnd:visible').waitFor();
+            await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+            assert.equal(await p.evaluate(()=>!!(selectedNoteId||document.querySelector('.rangeNoteSelected')||dialog.open)),false);
+            await p.waitForFunction(()=>document.querySelector('#floatingTools [data-tool="复制"]').getAttribute('aria-disabled')==='false');
+            await tool('复制').tap();await p.waitForFunction(()=>!!localClipboard);
+            assert(await p.evaluate(()=>!rangeNoteClipboardValue(localClipboard)&&!localClipboard.includes('[[embed:')&&!localClipboard.includes('[[endembed:')));
+            await doc.evaluate(d=>{d._clearMixed();getSelection().removeAllRanges()});
             await p.touchscreen.tap(hit.x,hit.y);await p.waitForFunction(id=>dialog.open&&dialog._noteId===id,note.id);
             assert.equal(await p.evaluate(()=>editingEnabled),false);assert.deepEqual(errors,[]);await context.close();console.log('PASS: read-only mobile drag selection creates one annotation, highlights three paragraphs after reload, opens from middle paragraph');return
         }
         if(process.argv.includes('--newline-only')){await checkNewlineDeletion(browser,false);await checkNewlineDeletion(browser,true);console.log('PASS: paragraph joins, caret, undo, inline objects, desktop and mobile beforeinput');return}
-        if(process.argv.includes('--local-annotation-range-only')){await checkLocalRangeAnnotations(browser);console.log('PASS: same-paragraph annotation highlight selection, copy, cut, delete and undo');return}
+        if(process.argv.includes('--local-annotation-range-only')){await checkLocalRangeAnnotations(browser);console.log('PASS: native and cross-paragraph ranges exclude range annotations; copy, cut, delete and undo preserve notes');return}
         if(process.argv.includes('--inline-math-range-only')){await checkInlineMathRange(browser);await checkMixedRange(browser,false);await checkMixedRange(browser,true);console.log('PASS: inline math range highlight, reverse and shrink, native MathLive editing, desktop and mobile mixed ranges');return}
         if(process.argv.includes('--review-gesture-cache-only')){await checkReviewGestureCache(browser);console.log('PASS: cached Diff/additions gestures, local note opening and per-chapter invalidation');return}
         if(process.argv.includes('--drag-performance-only')){await checkDragSelectionPerformance(browser);console.log('PASS: long Diff document drag avoids serialization, review and toolbar rebuilds until release');return}
