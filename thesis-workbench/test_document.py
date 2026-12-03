@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import server
-from document import Document, readonly, revision, content, recover_document, annotation_locations, migrate_current_annotation_ranges, strip_legacy_annotation_ranges, validate_annotation_locations, preserve_range_anchors, collapse_empty_annotation_ranges
+from document import Document, History, readonly, revision, content, recover_document, annotation_locations, migrate_current_annotation_ranges, strip_legacy_annotation_ranges, validate_annotation_locations, preserve_range_anchors, collapse_empty_annotation_ranges
 from workspace import pack
 
 
@@ -281,6 +281,79 @@ class DocumentTests(unittest.TestCase):
             versions.reset_mock()
             self.assertEqual([e["id"] for e in self.doc.history_list(object_id=second)["items"]], expected[second])
             versions.assert_not_called()
+
+    def test_persistent_node_index_restart_partial_and_offline_commit(self):
+        history = self.doc.history
+        chapter = self.doc.state()['thesis'][0]['id']
+        rows = history.log_rows(history.head())
+        # Interrupt after one newest-first batch. Only the known prefix is
+        # visible and it must not be reported as the entire history.
+        self.assertTrue(history.index_node_batch(rows, batch_size=1))
+        partial = self.doc.history_list(object_id=chapter, partial=True)
+        self.assertTrue(partial['indexing'])
+        self.assertEqual(partial['items'][0]['id'], rows[0][0])
+        resumed = History(history.path)
+        with patch.object(resumed, 'versions', wraps=resumed.versions) as versions:
+            while resumed.warm_history():
+                pass
+            scanned = [oid for call in versions.call_args_list for oid in call.args[0]]
+            self.assertNotIn(rows[0][0], scanned)
+            self.assertIn(rows[-1][0], scanned)
+        expected = resumed.list(object_id=chapter, node_scope=True)
+        self.assertFalse(resumed.list(object_id=chapter, node_scope=True, partial=True)['indexing'])
+        restarted = History(history.path)
+        with patch.object(restarted, 'versions', wraps=restarted.versions) as versions:
+            self.assertFalse(restarted.warm_history())
+            self.assertEqual(restarted.list(object_id=chapter, node_scope=True), expected)
+            versions.assert_not_called()
+        # A different Document instance writes while the original service is
+        # absent. Reopening the index reads only the new commit and its parent.
+        offline = Document(self.file, server.validate_document_state)
+        state = offline.state()
+        self.assertEqual(offline.edit([{'op':'update','id':chapter,'body':'Offline change.'}],state['revision'])[0],200)
+        latest = offline.history.head()
+        fresh = History(history.path)
+        with patch.object(fresh, 'versions', wraps=fresh.versions) as versions:
+            self.assertFalse(fresh.warm_history())
+            self.assertEqual(versions.call_args.args[0], [latest, rows[0][0]])
+        self.assertEqual(fresh.list(object_id=chapter,node_scope=True)['items'][1:],expected['items'])
+        pinned = fresh.list(object_id=chapter,node_scope=True,partial=True,list_head=rows[0][0])
+        self.assertEqual(pinned['items'],expected['items'])
+        # A corrupt cache is disposable and never modifies Git snapshots.
+        fresh.node_index_path.write_text('{broken',encoding='utf-8')
+        rebuilt = History(history.path)
+        while rebuilt.warm_history():
+            pass
+        self.assertEqual(rebuilt.list(object_id=chapter,node_scope=True),fresh.list(object_id=chapter,node_scope=True))
+        read_only = History(history.path,read_only=True)
+        original = fresh.node_index_path.read_bytes()
+        self.assertEqual(read_only.list(object_id=chapter,node_scope=True),fresh.list(object_id=chapter,node_scope=True))
+        self.assertEqual(fresh.node_index_path.read_bytes(),original)
+
+    def test_service_warms_history_without_query(self):
+        history = self.doc.history
+        chapter = self.doc.state()['thesis'][0]['id']
+        self.assertFalse(history.node_index_path.exists())
+        finished = threading.Event()
+        original = history.warm_history
+        def warm():
+            pending = original()
+            if not pending:
+                finished.set()
+            return pending
+        with patch.object(server, 'PACKAGE', self.doc), patch.object(server, 'PUBLIC_DOCS', {}), patch.object(server, 'STOPPING', False), patch.object(history, 'warm_history', side_effect=warm):
+            worker = threading.Thread(target=server.warm_history_indexes, daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(finished.wait(15))
+                self.assertTrue(history.node_index_path.exists())
+                with patch.object(history, 'versions', wraps=history.versions) as versions:
+                    self.assertTrue(self.doc.history_list(object_id=chapter)['items'])
+                    versions.assert_not_called()
+            finally:
+                server.STOPPING = True
+                worker.join(5)
+            self.assertFalse(worker.is_alive())
 
     def test_shared_merge_paragraph_identity_and_stale_agent(self):
         initial = self.doc.state()

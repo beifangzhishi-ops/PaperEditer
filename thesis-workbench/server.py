@@ -514,7 +514,7 @@ class Handler(BaseHTTPRequestHandler):
                         q=parse_qs(u.query)
                         if q.get('workspace')!=[workspace_info()['id']]:return self.respond(409,{'error':'工作区已切换'})
                     else:return self.respond(200,[f.stem for f in sorted(glob_data(DATA/'history','*.json'),reverse=True)][:150])
-                return self.respond(200,package.history_list(max(0,int(q.get('offset',['0'])[0])),min(200,max(1,int(q.get('limit',['100'])[0]))),q.get('object',[None])[0]))
+                return self.respond(200,package.history_list(max(0,int(q.get('offset',['0'])[0])),min(200,max(1,int(q.get('limit',['100'])[0]))),q.get('object',[None])[0],partial=q.get('partial')==['1'],list_head=q.get('head',[None])[0]))
             if p=='/api/history/item':
                 key=parse_qs(u.query).get('id',[''])[0]
                 if not re.fullmatch(r'[\w.+-]+',key):raise ValueError('Invalid history ID')
@@ -1180,6 +1180,26 @@ def scan_workspaces():
                 previous_error=str(e);print('Document scan:',previous_error,flush=True)
         threading.Event().wait(2)
 
+def warm_history_indexes():
+    # Independent of the document scan and all write locks. Yield between
+    # bounded batches; opened collaboration documents share the same cache.
+    errors = {}
+    while not STOPPING:
+        with LOCK:
+            documents = list({d.id: d for d in [*PUBLIC_DOCS.values(), PACKAGE] if isinstance(d, Document)}.values())
+        pending = False
+        for doc in documents:
+            if STOPPING:
+                return
+            try:
+                pending = doc.history.warm_history() or pending
+                errors.pop(doc.id, None)
+            except Exception as exc:
+                if errors.get(doc.id) != str(exc):
+                    errors[doc.id] = str(exc)
+                    print('History index:', exc, flush=True)
+        threading.Event().wait(.2 if pending else 1)
+
 def run_service():
     global PACKAGE,WORKSPACE_ERROR,RUNTIME,STOPPING,PUBLIC_HTTP
     STOPPING=False
@@ -1210,6 +1230,7 @@ def run_service():
             try:apply_public_settings(collaboration.config())
             except (OSError,ValueError) as exc:print('Public listener:',exc,flush=True)
             threading.Thread(target=scan_workspaces,daemon=True).start()
+            threading.Thread(target=warm_history_indexes,daemon=True).start()
             http.serve_forever()
         finally:
             http.server_close()

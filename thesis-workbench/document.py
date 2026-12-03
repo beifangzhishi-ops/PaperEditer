@@ -452,9 +452,11 @@ class History:
         self._log_rows = []
         self._object_histories = {}
         self._list_lock = threading.Lock()
-        self._node_history_head = None
-        self._node_history_values = {}
-        self._node_history_changes = {}
+        self._node_history_changes = None
+        self._node_history_tip = None
+        self._node_history_values = None
+        self._node_index_error = None
+        self._node_index_complete_head = None
         self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
         self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                         GIT_AUTHOR_NAME="PaperEditer", GIT_AUTHOR_EMAIL="paperediter@localhost",
@@ -646,42 +648,121 @@ class History:
             del self._object_histories[next(iter(self._object_histories))]
         return [row for row in rows if row[0] in filtered]
 
-    def node_history(self, rows, head, object_id):
-        # One pass indexes all chapters and annotations, rather than
-        # rereading every snapshot when the reader changes chapter.
-        if self._node_history_head == head:
-            filtered = self._node_history_changes.get(object_id, set())
-            return [row for row in rows if row[0] in filtered]
-        boundary = next((i for i, row in enumerate(rows) if row[0] == self._node_history_head), None)
-        if boundary is None:
-            previous, changes, pending = {}, {}, rows
-        else:
-            previous = self._node_history_values
-            changes = {key: value.copy() for key, value in self._node_history_changes.items()}
-            pending = rows[:boundary]
-        chronological = list(reversed(pending))
-        for start in range(0, len(chronological), 32):
-            batch = chronological[start:start + 32]
-            for row, doc in zip(batch, self.versions([r[0] for r in batch])):
-                current = {node["id"]: (space, {k: v for k, v in node.items() if space != "blocks" or k != "title"})
-                           for space in SPACES for node in doc[space]}
-                for key in previous.keys() | current.keys():
-                    if previous.get(key) != current.get(key):
-                        changes.setdefault(key, set()).add(row[0])
-                previous = current
-        self._node_history_head, self._node_history_values, self._node_history_changes = head, previous, changes
-        filtered = changes.get(object_id, set())
-        return [row for row in rows if row[0] in filtered]
+    @property
+    def node_index_path(self):
+        return self.path / 'paperediter-node-index.json'
 
-    def list(self, offset=0, limit=100, object_id=None, node_scope=False):
+    def load_node_index(self):
+        if self._node_history_changes is not None:
+            return self._node_history_changes
+        try:
+            wrapper = json.loads(self.node_index_path.read_bytes())
+            changes = wrapper['changes']
+            digest = hashlib.sha256(json_bytes(changes)).hexdigest()
+            if wrapper['version'] != 1 or wrapper['sha256'] != digest or not isinstance(changes, dict):
+                raise ValueError('Invalid history index')
+            if not all(OID.fullmatch(key) and isinstance(value, list) and all(isinstance(i, str) for i in value)
+                       for key, value in changes.items()):
+                raise ValueError('Invalid history index entries')
+        except (OSError, ValueError, KeyError, TypeError):
+            changes = {}
+        self._node_history_changes = changes
+        return changes
+
+    @staticmethod
+    def node_values(doc):
+        return {node['id']: (space, {k: v for k, v in node.items() if space != 'blocks' or k != 'title'})
+                for space in SPACES for node in doc[space]}
+
+    def index_node_batch(self, rows, batch_size=16):
+        # A commit's changes depend only on its immutable snapshot and its
+        # parent. Work newest first so a partial index is a useful prefix.
+        changes = self.load_node_index()
+        start = next((i for i, row in enumerate(rows) if row[0] not in changes), len(rows))
+        if start == len(rows):
+            return False
+        end = start
+        while end < min(start + batch_size, len(rows)) and rows[end][0] not in changes:
+            end += 1
+        ids = [row[0] for row in rows[start:min(end + 1, len(rows))]]
+        # Reuse the boundary snapshot when a new save extends a warm index.
+        boundary = ids[-1] if end < len(rows) else None
+        cached_boundary = boundary is not None and boundary == self._node_history_tip
+        pending = ids[:-1] if cached_boundary else ids
+        values = [self.node_values(doc) for doc in self.versions(pending)]
+        if cached_boundary:
+            values.append(self._node_history_values)
+        if end == len(rows):
+            values.append({})
+        if len(values) != end - start + 1:
+            raise ValueError('Incomplete history snapshots')
+        for i, oid in enumerate(ids[:end-start]):
+            current, previous = values[i], values[i+1]
+            changes[oid] = sorted(key for key in current.keys() | previous.keys() if current.get(key) != previous.get(key))
+        if start == 0:
+            self._node_history_tip, self._node_history_values = ids[0], values[0]
+        # Cache entries are keyed by immutable commit IDs; discard unreachable
+        # entries if the repository history has changed.
+        reachable = {row[0] for row in rows}
+        for oid in changes.keys() - reachable:
+            del changes[oid]
+        if not self.read_only:
+            try:
+                replace_bytes(self.node_index_path, json_bytes({'version': 1, 'changes': changes,
+                              'sha256': hashlib.sha256(json_bytes(changes)).hexdigest()}))
+            except OSError:
+                # A derived cache must not prevent history access.
+                pass
+        return any(row[0] not in changes for row in rows[end:])
+
+    def warm_history(self):
+        # The service calls this outside the document and global locks.
+        # A busy history reader takes priority over background work.
+        if not self._list_lock.acquire(blocking=False):
+            return True
+        try:
+            head = self.head()
+            if head == self._node_index_complete_head:
+                return False
+            more = self.index_node_batch(self.log_rows(head))
+            if not more:
+                self._node_index_complete_head = head
+            self._node_index_error = None
+            return more
+        except Exception as exc:
+            self._node_index_error = str(exc)
+            raise
+        finally:
+            self._list_lock.release()
+
+    def node_history(self, rows, object_id, partial=False):
+        changes = self.load_node_index()
+        if partial and self._node_index_error:
+            raise RuntimeError(self._node_index_error)
+        if not partial:
+            while self.index_node_batch(rows):
+                pass
+        prefix = next((i for i, row in enumerate(rows) if row[0] not in changes), len(rows))
+        return [row for row in rows[:prefix] if object_id in changes[row[0]]], prefix < len(rows)
+
+    def list(self, offset=0, limit=100, object_id=None, node_scope=False, partial=False, list_head=None):
         with self._list_lock:
-            return self._list(offset, limit, object_id, node_scope)
+            return self._list(offset, limit, object_id, node_scope, partial, list_head)
 
-    def _list(self, offset, limit, object_id, node_scope):
+    def _list(self, offset, limit, object_id, node_scope, partial, list_head):
         head = self.head()
         rows = self.log_rows(head)
+        if partial and list_head and list_head != head:
+            boundary = next((i for i, row in enumerate(rows) if row[0] == list_head), None)
+            if boundary is None:
+                raise ValueError('History changed; reopen the history list')
+            head, rows = list_head, rows[boundary:]
+        indexing = False
         if object_id:
-            rows = self.node_history(rows, head, object_id) if node_scope or object_id in self._node_history_changes else self.object_history(rows, head, object_id)
+            if node_scope or any(object_id in ids for ids in self.load_node_index().values()):
+                rows, indexing = self.node_history(rows, object_id, partial)
+            else:
+                rows = self.object_history(rows, head, object_id)
         tags = self.tags()
         exports = self.export_tags()
         items = []
@@ -694,7 +775,10 @@ class History:
                     admin = collaboration.administrator()
                 actor = admin
             items.append(dict(id=oid, time=date, message=message, source=source.strip(), author=actor['name'], authorId=actor['id'], tag=tags.get(oid), exportTags=exports.get(oid, [])))
-        return {"items": items, "more": offset + limit < len(rows), "total": len(rows)}
+        result = {"items": items, "more": offset + limit < len(rows), "total": len(rows)}
+        if partial:
+            result.update(indexing=indexing, head=head)
+        return result
 
 
 def object_value(doc, object_id):
@@ -1558,12 +1642,12 @@ class Document:
                 return self.staged_image(doc, name)[1]
             return Path(path).read_bytes()
 
-    def history_list(self, offset=0, limit=100, object_id=None):
+    def history_list(self, offset=0, limit=100, object_id=None, partial=False, list_head=None):
         with self.transaction() as doc:
             node_scope = bool(object_id and any(n["id"] == object_id for space in SPACES for n in doc[space]))
         # Git snapshots are immutable; the potentially expensive index scan
         # must not retain the document write lock.
-        return self.history.list(offset, limit, object_id, node_scope)
+        return self.history.list(offset, limit, object_id, node_scope, partial, list_head)
 
     def history_item(self, oid):
         with self.transaction():

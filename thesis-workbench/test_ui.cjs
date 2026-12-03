@@ -130,7 +130,8 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             if(shared.historyFailures>0){shared.historyFailures--;return r.fulfill({status:503,json:{error:'Test history unavailable'}})}
             if(shared.historyGate){const gate=shared.historyGate;shared.historyGate=null;await gate}
             const offset=Number(u.searchParams.get('offset')||0),limit=shared.historyPageSize||Number(u.searchParams.get('limit')||100);
-            return r.fulfill({json:{items:shared.history.slice(offset,offset+limit),more:offset+limit<shared.history.length,total:shared.history.length}})
+            const visible=shared.historyVisible??shared.history.length;
+            return r.fulfill({json:{items:shared.history.slice(offset,Math.min(visible,offset+limit)),more:offset+limit<visible,total:visible,indexing:!!shared.historyIndexing}})
         }
         if(shared?.history&&name==='/api/history/item'){
             const id=u.searchParams.get('id');(shared.historyItemRequests??=[]).push(id);
@@ -1140,9 +1141,20 @@ async function run(){
                 await p.getByRole('combobox',{name:'历史范围'}).selectOption('');
                 await list.locator('.historyRow').first().waitFor();release();
                 assert.equal(await p.getByRole('combobox',{name:'历史范围'}).inputValue(),'');
+                await p.evaluate(()=>dialog.close());
+                shared.historyVisible=0;shared.historyIndexing=true;
+                await headerControl(p,'historyButton',mobile?'tap':'click');
+                await list.getByText('正在后台建立历史索引…',{exact:true}).waitFor();
+                assert(!((await list.textContent()).includes('没有相关历史')));
+                shared.historyVisible=1;
+                await list.locator('.historyRow').first().waitFor();
+                assert.equal(await list.locator('.historyRow').count(),1);
+                shared.historyVisible=2;shared.historyIndexing=false;
+                await p.waitForFunction(()=>document.querySelectorAll('.historyList .historyRow').length===2);
+                assert(!((await list.textContent()).includes('正在后台建立历史索引')));
                 assert.deepEqual(errors,[]);await context.close();
             }
-            console.log('PASS: desktop/mobile history initial failure, pagination retry, timeout and stale scope response');return;
+            console.log('PASS: desktop/mobile history initial failure, pagination retry, timeout, stale scope response and progressive index loading');return;
         }
         if(process.argv.includes('--progressive-chapter-only')){
             const state=structuredClone(data.state),entry={id:'b'.repeat(40),time:'2026-12-02T00:00:00Z',message:'Large chapter',source:'editor'};

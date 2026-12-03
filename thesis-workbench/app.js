@@ -1827,7 +1827,7 @@ async function showHistory(objectId=panes[active]?.id||null){
     const expand=btn('全部展开',()=>{const groups=[...list.querySelectorAll('details.historyGroup')];const opened=groups.every(x=>x.open);groups.forEach(x=>x.open=!opened);expand.textContent=opened?'全部展开':'全部折叠'});
     const authorFilter=el('select');authorFilter.setAttribute('aria-label','\u4fee\u6539\u8005');authorFilter.append(el('option','','\u5168\u90e8\u4fee\u6539\u8005'));authorFilter.firstChild.value='';authorFilter.onchange=()=>draw();heading.append(scope,authorFilter,expand);d.append(heading);
     const list=el('div','historyList');d.append(list);
-    let entries=[],more=true,loading=null,loadError='',viewSequence=0;
+    let entries=[],more=true,loading=null,loadError='',viewSequence=0,indexing=false,availableMore=false,listHead=null,indexTimer=null;
     const valid=()=>dialog.open&&d.contains(list)&&list.isConnected&&workspace===currentWorkspace?.id;
     function date(t){return new Date(t).toLocaleDateString()}
     function clock(t){return new Date(t).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}
@@ -1917,20 +1917,37 @@ async function showHistory(objectId=panes[active]?.id||null){
         if(loading)list.append(el('p','small','加载历史…'));
         else if(loadError){list.append(el('p','small','历史加载失败：'+loadError),btn('重试',fetchMore))}
         else{
-            if(!entries.length)list.append(el('p','muted','没有相关历史'));
-            if(more)list.append(btn('加载更多',fetchMore));
+            if(indexing)list.append(el('p','small','正在后台建立历史索引…'));
+            else if(!entries.length)list.append(el('p','muted','没有相关历史'));
+            if(availableMore||(indexing&&entries.length>=100))list.append(btn('加载更多',fetchMore));
         }
     }
-    async function fetchMore(){
+    async function fetchMore(automatic=false){
         if(!valid())return false;if(loading)return loading;
+        clearTimeout(indexTimer);
+        const before=entries.length,wasIndexing=indexing,wasMore=availableMore,hadError=!!loadError;
         loadError='';
         const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),45000);
         loading=(async()=>{
-            try{const result=await api(historyURL('/api/history',{offset:entries.length,limit:100,...(objectId?{object:objectId}:{})}),undefined,controller.signal);if(!valid())return false;entries.push(...result.items);more=!!result.more&&result.items.length>0;return true}
+            try{
+                const result=await api(historyURL('/api/history',{offset:entries.length,limit:100,partial:1,...(listHead?{head:listHead}:{}),...(objectId?{object:objectId}:{})}),undefined,controller.signal);
+                if(!valid())return false;
+                listHead=result.head||listHead;entries.push(...result.items);indexing=!!result.indexing;availableMore=!!result.more&&result.items.length>0;more=availableMore||indexing;
+                // A preview at the end of the indexed prefix must wait for a
+                // real predecessor, rather than treating it as the first commit.
+                if(indexing&&!result.items.length)await new Promise(r=>setTimeout(r,500));
+                return true;
+            }
             catch(e){if(valid())loadError=controller.signal.aborted?'请求超时，请重试':e.message||'网络连接失败';return false}
         })();
-        draw();
-        try{return await loading}finally{clearTimeout(timeout);loading=null;if(valid())draw()}
+        if(automatic!==true)draw();
+        try{return await loading}finally{
+            clearTimeout(timeout);loading=null;
+            if(valid()){
+                if(automatic!==true||entries.length!==before||indexing!==wasIndexing||availableMore!==wasMore||hadError||loadError)draw();
+                if(indexing&&!loadError&&entries.length<100&&!availableMore)indexTimer=setTimeout(()=>fetchMore(true),500);
+            }
+        }
     }
     await fetchMore();
 }
