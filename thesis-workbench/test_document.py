@@ -343,6 +343,21 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(read_only.list(object_id=chapter,node_scope=True),fresh.list(object_id=chapter,node_scope=True))
         self.assertEqual(fresh.node_index_path.read_bytes(),original)
 
+    def test_annotation_order_uses_shared_index(self):
+        for ident in ('sort-first', 'sort-second'):
+            self.assertEqual(self.doc.edit([dict(op='create', space='blocks', id=ident, body=ident)], self.doc.state()['revision'])[0], 200)
+        history = self.doc.history
+        while history.warm_history():
+            pass
+        with patch.object(history, 'versions', wraps=history.versions) as versions:
+            self.assertEqual(history.annotation_order(['sort-first','sort-second']), {'ids':['sort-second','sort-first'],'indexing':False})
+            versions.assert_not_called()
+        self.assertEqual(self.doc.edit([dict(op='update', id='sort-first', body='Updated')], self.doc.state()['revision'])[0], 200)
+        self.assertTrue(history.annotation_order(['sort-first','sort-second'])['indexing'])
+        while history.warm_history():
+            pass
+        self.assertEqual(history.annotation_order(['sort-first','sort-second']), {'ids':['sort-first','sort-second'],'indexing':False})
+
     def test_service_warms_history_without_query(self):
         history = self.doc.history
         chapter = self.doc.state()['thesis'][0]['id']

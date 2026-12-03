@@ -745,6 +745,23 @@ class History:
         prefix = next((i for i, row in enumerate(rows) if row[0] not in changes), len(rows))
         return [row for row in rows[:prefix] if object_id in changes[row[0]]], prefix < len(rows)
 
+    def annotation_order(self, ids):
+        """Latest recorded change first, using the shared newest-first index."""
+        with self._list_lock:
+            rows = self.log_rows(self.head())
+            changes = self.load_node_index()
+            if self._node_index_error:
+                raise RuntimeError(self._node_index_error)
+            remaining = set(ids)
+            order = []
+            for oid, *_ in rows:
+                if not remaining or oid not in changes:
+                    break
+                found = remaining.intersection(changes[oid])
+                order.extend(sorted(found))
+                remaining.difference_update(found)
+            return {'ids': order, 'indexing': bool(remaining and any(oid not in changes for oid, *_ in rows))}
+
     def list(self, offset=0, limit=100, object_id=None, node_scope=False, partial=False, list_head=None):
         with self._list_lock:
             return self._list(offset, limit, object_id, node_scope, partial, list_head)

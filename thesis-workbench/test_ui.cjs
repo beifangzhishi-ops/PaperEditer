@@ -125,6 +125,10 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             if(req.commit){shared.state={...next,revision:'bundle-'+shared.bundleCalls};result.revision=shared.state.revision;result.changed=true;shared.applied=req.mode}
             return r.fulfill({json:result})
         }
+        if(shared?.annotationOrder&&name==='/api/annotation-order'){
+            shared.annotationOrderRequests=(shared.annotationOrderRequests||0)+1;
+            return r.fulfill({json:shared.annotationOrder});
+        }
         if(shared?.history&&name==='/api/history'){
             (shared.historyRequests??=[]).push(u.searchParams.get('object'));
             if(shared.historyFailures>0){shared.historyFailures--;return r.fulfill({status:503,json:{error:'Test history unavailable'}})}
@@ -1029,6 +1033,27 @@ async function checkAnnotationNavDoubleClick(browser){
         assert(await p.evaluate(()=>view==='blocks'&&panes[active].id==='test-nav-unplaced'&&!dialog.open));
         await row('demo-note').locator('button').dblclick();
         assert(await p.evaluate(()=>view==='blocks'&&!dialog.open));
+        assert.deepEqual(errors,[]);
+    }finally{await context.close()}
+}
+async function checkAnnotationSort(browser,mobile){
+    const state=structuredClone(data.state);
+    state.blocks.reverse();
+    const shared={workspace:{...data.state.workspace,history:true},state,reading:{},recent:[],annotationOrder:{ids:['demo-free','demo-note'],indexing:false}};
+    const {p,context,errors}=await fixture(browser,mobile,shared);
+    try{
+        await p.evaluate(()=>setView('blocks'));
+        const ids=()=>p.evaluate(()=>[...document.querySelectorAll('.annotationRow')].map(e=>e.dataset.noteId));
+        const navIds=()=>p.evaluate(()=>[...document.querySelectorAll('.annotationNavRow')].map(e=>e.dataset.nodeId));
+        assert.deepEqual(await ids(),['demo-note','demo-free']);
+        assert.deepEqual(await navIds(),await ids());
+        await p.locator('.blockOverviewActions button').filter({hasText:'修改时间'}).click();
+        await p.waitForFunction(()=>document.querySelector('.annotationRow')?.dataset.noteId==='demo-free');
+        assert.deepEqual(await navIds(),await ids());
+        assert.equal(shared.annotationOrderRequests,1);
+        await p.locator('.blockOverviewActions button').filter({hasText:'正文顺序'}).click();
+        assert.deepEqual(await ids(),['demo-note','demo-free']);
+        assert.deepEqual(await navIds(),await ids());
         assert.deepEqual(errors,[]);
     }finally{await context.close()}
 }
@@ -2465,6 +2490,7 @@ async function run(){
             }
             console.log('PASS: spacious desktop/mobile menu, long-menu scrolling and edge bounds at 1x/2x/5x');return
         }
+        if(process.argv.includes('--annotation-sort-only')){await checkAnnotationSort(browser,false);await checkAnnotationSort(browser,true);console.log('PASS: annotation document and modification order, synchronized sidebar and overview on desktop/mobile');return}
         if(process.argv.includes('--annotation-nav-double-click-only')){await checkAnnotationNavDoubleClick(browser);console.log('PASS: native annotation navigation double-click, text/object/free/unplaced notes and menu isolation');return}
         if(process.argv.includes('--annotation-preview-refs-only')){
             for(const mobile of [false,true]){

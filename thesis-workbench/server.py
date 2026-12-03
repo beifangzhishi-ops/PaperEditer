@@ -507,6 +507,12 @@ class Handler(BaseHTTPRequestHandler):
                         except (OSError,ValueError,KeyError,TypeError) as e:
                             s['exports']={'enabled':False,'bundleEnabled':bool(doc),'jobs':[],'error':str(e)}
                 return self.respond(200,s)
+            if p=='/api/annotation-order':
+                with LOCK,workspace_tx():
+                    package=current_package()
+                    if parse_qs(u.query).get('workspace')!=[workspace_info()['id']]:return self.respond(409,{'error':'工作区已切换'})
+                    ids=[n['id'] for n in state()['blocks']]
+                return self.respond(200,package.history.annotation_order(ids) if isinstance(package,Document) else {'ids':[],'indexing':False})
             if p=='/api/history':
                 with LOCK:
                     package=current_package()
@@ -951,7 +957,7 @@ LOGIN_JS=b'''document.querySelector('form').onsubmit=async e=>{e.preventDefault(
 
 class PublicHandler(Handler):
     """Separate listener, explicit positive route list; no local management API."""
-    GET_ROUTES={'/api/state','/api/events','/api/history','/api/history/item','/api/shortcuts'}
+    GET_ROUTES={'/api/state','/api/events','/api/history','/api/history/item','/api/annotation-order','/api/shortcuts'}
     POST_ROUTES={'/api/save','/api/merge','/api/reading','/api/review','/api/shortcuts','/api/history/tag','/api/history/restore',
                  '/api/upload'}
     STATIC={'/','/index.html','/workbench.js','/app.js','/visual.js','/style.css','/visual.css','/manifest.webmanifest','/app-icon-192.png','/app-icon-512.png'}

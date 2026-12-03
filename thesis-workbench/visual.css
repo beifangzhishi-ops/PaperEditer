@@ -215,6 +215,7 @@ body.fullscreenHeaderHidden{--header-height:0px}
 body.fullscreenHeaderHidden header{display:none}
 .trashRow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--pe-border,#e6ebef);overflow-wrap:anywhere}.trashRow>div{min-width:0}.trashRow button{flex:none}
 .blockOverviewActions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.annotationSortControls{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
 .blockNetwork{margin-top:24px;padding-top:14px;border-top:1px solid var(--pe-border,#e6ebef)}.blockNetwork h2{font-size:17px;margin:0 0 8px}.blockNetwork .graph{margin:8px 0 12px}.networkJumpHighlight{outline:2px solid var(--pe-accent,#5c91c4)!important;outline-offset:4px;border-radius:5px;background-color:var(--pe-active,#edf5ff)!important;transition:background-color .2s}
 #revealFullscreenHeader{position:fixed;top:calc(var(--safe-top) + 3px);right:calc(env(safe-area-inset-right,0px) + 8px);z-index:12;width:32px;height:29px;padding:0;line-height:1;font-size:19px;opacity:.72;touch-action:manipulation}
 @media(max-width:760px){
