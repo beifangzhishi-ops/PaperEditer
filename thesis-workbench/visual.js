@@ -659,6 +659,14 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     root.append(body);root._owner=owner;root._internalObjects=internal;
     let selectedPart=parts[0],selectedObject=null,selectedInline=null;
     const value=()=>parts.map(p=>p.raw).filter(x=>x.trim()).join('\n\n')+'\n';
+    function syncEmptyBody(){
+        const empty=!internal&&parts.length===1&&parts[0].kind==='text'&&!parts[0].raw.trim();
+        root.classList.toggle('emptySectionBody',empty);root._emptyBodyChanged?.(empty)
+    }
+    root._focusEmptyBody=()=>{
+        if(!canEditControl(root)||!root.classList.contains('emptySectionBody'))return;
+        placeIn(body.querySelector('.part-text .richText'));remember()
+    };
     let lastValue=value(),draftUndo=[],draftRedo=[];
     function flush(edit=null,localText=false){
         const source=value(),starts=new Map(),ends=new Set(),keep=[];
@@ -682,7 +690,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                 });
             }
         }
-        const s=value();
+        const s=value();syncEmptyBody();
         if(s===lastValue)return;
         if(dialog.contains(root)){pushEditHistory(draftUndo,lastValue,edit,60);draftRedo=[]}
         lastValue=s;onUpdate(s,edit,localText)
@@ -1427,7 +1435,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         // A single empty paragraph is a real editable position. Delete only
         // that paragraph, not all empty blocks in the same editing host.
         if(p?.kind==='text'&&area.children.length<=1&&!area.textContent.replace(/[\u200b\u00a0]/g,'').trim()&&!area.querySelector('math-field,[data-token],img')){
-            if(parts.length===1){if(p.raw){p.raw='';flush()}return true}
+            if(parts.length===1){if(p.raw){p.raw='';flush()}if(!internal)root.focus({preventScroll:true});scheduleViewportLines();return true}
             const i=parts.indexOf(p);
             const before=cards().slice(0,i).reverse().find(c=>c._part.kind==='text')?.querySelector('.richText');
             const after=cards().slice(i+1).find(c=>c._part.kind==='text')?.querySelector('.richText');
@@ -1764,7 +1772,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     function draw(initial=false){
         if(chapterJob)chapterJob.cancelled=true;chapterJob=null;
         chapterTail?.remove();chapterTail=null;delete root._finishChapterLoading;
-        clearMixed();clearObject();body.replaceChildren();focused=null;selection=null;
+        clearMixed();clearObject();body.replaceChildren();focused=null;selection=null;syncEmptyBody();
         const iterator=drawCards();
         if(!initial||!progressivePane||parts.length<=12){for(const card of iterator){}refreshObjectAnnotations(root);return}
         let rendered=0;
@@ -2162,6 +2170,14 @@ function editor(n,host,pi,summary=null,progressivePane=null){
     if(!isBlock)heading.append(title);else heading.append(el('div','spacer'));
     heading.append(btn('⋯',e=>menuAt(e,sectionMenu()),'sectionMore'));context(heading,sectionMenu,()=>resolve(n.id),true);
     const doc=visualDocument(n.body,(s,edit,localText)=>{if(s===n.body)return;checkpoint(edit,n.id);n.body=s;change(false,localText&&!isBlock?doc.root:null);if(isBlock)renderNav()},n.id,pi,progressivePane);
+    if(!isBlock){
+        const addBody=btn('+',e=>{e.preventDefault();e.stopPropagation();doc.root._focusEmptyBody()},'emptyBodyAdd');
+        addBody.title='\u6dfb\u52a0\u6b63\u6587';addBody.setAttribute('aria-label',addBody.title);
+        heading.insertBefore(addBody,heading.querySelector('.sectionMore'));
+        doc.root._emptyBodyChanged=empty=>{addBody.hidden=!empty};
+        doc.root._emptyBodyChanged(doc.root.classList.contains('emptySectionBody'));
+        title.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&canEditControl(title)&&doc.root.classList.contains('emptySectionBody')){e.preventDefault();e.stopPropagation();doc.root._focusEmptyBody()}})
+    }
     bindCommittedTextInput(title,edit=>{if(!editingEnabled)return;const t=title.value.trim();if(t===n.title)return;checkpoint(edit,n.id);n.title=t;change(false);renderNav();if(summary)summary.querySelector('.childCollapsedTitle').textContent=label(n)});
     doc.root._sectionMenu=sectionMenu;
     if(summary){summary.append(heading);title.addEventListener('click',e=>e.stopPropagation());refreshObjectAnnotations(heading)}else host.append(heading);

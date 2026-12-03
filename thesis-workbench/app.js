@@ -1674,7 +1674,8 @@ function updateViewportLines(){
                 for(const card of doc.querySelector(':scope > .visualBody').children){
                     const part=card._part;if(!part)continue;
                     const area=part.kind==='text'?card.querySelector('.richText'):card;
-                    const layout=viewportPartLayout(part,area),normalized=liveCardParts(card);
+                    const normalized=liveCardParts(card);if(!normalized.length)continue;
+                    const layout=viewportPartLayout(part,area);
                     const start=line;for(const row of layout.rows)label(page,doc,doc._owner,index,row.y,line++);
                     if(normalized.length<=1){
                         if(normalized.length)parts.push({part:normalized[0],layout,start});

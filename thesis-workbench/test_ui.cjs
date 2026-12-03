@@ -2555,7 +2555,7 @@ async function run(){
                 const {p,context,errors}=await fixture(browser,mobile);
                 try{
                     const reset=raw=>p.evaluate(raw=>{find('demo-start').body=raw;select('demo-start');renderPanes();if(!editingEnabled)toggleEditMode();undoStack=[];redoStack=[]},raw);
-                    const areas=p.locator('.pane .visualDocument .part-text .richText');
+                    const doc=p.locator('.pane .visualDocument').first(),areas=doc.locator('.part-text .richText');
                     const raw=()=>p.evaluate(()=>find('demo-start').body);
                     const start=loc=>loc.evaluate(a=>{a.focus();const r=document.createRange();r.setStart(a.firstElementChild||a,0);r.collapse(true);getSelection().removeAllRanges();getSelection().addRange(r)});
                     const backspace=()=>mobile?p.evaluate(()=>document.activeElement.dispatchEvent(new InputEvent('beforeinput',{inputType:'deleteContentBackward',bubbles:true,cancelable:true}))):p.keyboard.press('Backspace');
@@ -2566,7 +2566,15 @@ async function run(){
                     await p.evaluate(()=>toolbarUndo(false));assert.equal(await raw(),'<br>\n\nAlpha\n');
                     await start(areas.first());await backspace();assert.equal(await raw(),'Alpha\n');
                     await reset('<br>\n');await start(areas.first());await backspace();assert.equal((await raw()).trim(),'');
-                    await p.keyboard.type('New text');assert.equal(await raw(),'New text\n');
+                    const add=p.locator('.pane .editableHeading .emptyBodyAdd').first();
+                    const noRow=()=>p.evaluate(()=>{updateViewportLines();const doc=[...document.querySelectorAll('.pane .visualDocument')].find(d=>d._owner==='demo-start');return doc.querySelector('.visualCard').getBoundingClientRect().height===0&&!document.querySelector('.viewportLineNumber[data-viewport-owner="demo-start"]')});
+                    assert(await noRow());
+                    await reset('');assert(await noRow());
+                    assert.equal(await p.evaluate(()=>{updateViewportLines();return document.querySelector('.viewportLineNumber[data-viewport-owner="demo-method"]')?.dataset.viewportLine}),'1');
+                    await add[mobile?'tap':'click']();assert(await areas.first().evaluate(a=>a===document.activeElement&&a.getBoundingClientRect().height>0));
+                    await backspace();assert(await noRow());
+                    await add[mobile?'tap':'click']();await p.keyboard.type('New text');assert.equal(await raw(),'New text\n');
+                    assert.equal(await add.isVisible(),false);
                     assert.deepEqual(errors,[]);
                 }finally{await context.close()}
             }
