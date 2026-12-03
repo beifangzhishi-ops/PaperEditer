@@ -324,7 +324,7 @@ function selectNoteLabel(chip){
 function noteLabelMenu(chip){
     const id=chip.dataset.noteId,n=find(id);if(!n)return [];
     const detach=()=>{if(!chip.isConnected||!requireEditMode())return;clearNoteLabel();if(dialog.open&&dialog._noteId===id&&!chip.matches('.noteWindowHandle'))closeWorkbenchDialog();chip._detachNote?.()};
-    return [['剪切',async()=>{if(chip._detachNote&&requireEditMode()){await writeEditorClipboard(annotationClipboard(n,true));detach()}},!chip._detachNote],['复制',()=>writeEditorClipboard(annotationClipboard(n))],
+    return [['剪切',async()=>{if(chip._detachNote&&requireEditMode()){await writeEditorClipboard(annotationClipboard(n,true));preserveClipboardViewport(chip);detach()}},!chip._detachNote],['复制',()=>writeEditorClipboard(annotationClipboard(n))],
         ['打开批注',()=>chip._openNote?.()],
         ['删除批注',()=>{if(!requireEditMode())return;clearNoteLabel();if(dialog.open)closeWorkbenchDialog();deleteNode(find(id))}],
         ...(chip.matches('.objectNoteMarker')?[['解除绑定',detach]]:chip.matches('.freeNoteMarker')?[['移除此处标记',detach]]:[])];
@@ -464,38 +464,38 @@ function caretBounds(range){
     }
     return null
 }
-// Preserve the document viewport, not the visibility of the pasted caret.
-const pasteViewports=new Map();
-function releasePasteViewport(scroller,state){
-    if(pasteViewports.get(scroller)!==state)return;
+// Clipboard operations preserve the reading viewport rather than revealing the resulting caret.
+const clipboardViewports=new Map();
+function releaseClipboardViewport(scroller,state){
+    if(clipboardViewports.get(scroller)!==state)return;
     scroller.style.overflowAnchor=state.anchor;
-    pasteViewports.delete(scroller);
+    clipboardViewports.delete(scroller);
     clearTimeout(state.timer);
 }
-function preservePasteViewport(target){
-    const scroller=target?.closest('dialog,.pane');
-    if(!scroller||pasteViewports.has(scroller))return;
+function preserveClipboardViewport(target){
+    const scroller=target?.closest('.blankNoteDialog .visualDocument,dialog,.pane');
+    if(!scroller||clipboardViewports.has(scroller))return;
     scroller._restoringReading=false;
     const state={top:scroller.scrollTop,left:scroller.scrollLeft,anchor:scroller.style.overflowAnchor};
-    pasteViewports.set(scroller,state);
+    clipboardViewports.set(scroller,state);
     scroller.style.overflowAnchor='none';
     const restore=()=>{
-        if(pasteViewports.get(scroller)!==state)return;
-        if(!scroller.isConnected){releasePasteViewport(scroller,state);return}
+        if(clipboardViewports.get(scroller)!==state)return;
+        if(!scroller.isConnected){releaseClipboardViewport(scroller,state);return}
         scroller.scrollTop=state.top;scroller.scrollLeft=state.left;
     };
     state.restore=restore;
     queueMicrotask(restore);
     requestAnimationFrame(()=>{restore();requestAnimationFrame(restore)});
     // Mobile keyboard and MathLive can finish moving the viewport after layout.
-    state.timer=setTimeout(()=>{restore();releasePasteViewport(scroller,state)},350);
+    state.timer=setTimeout(()=>{restore();releaseClipboardViewport(scroller,state)},350);
 }
-document.addEventListener('paste',e=>{if(canEditControl(e.target))preservePasteViewport(e.target)},true);
-document.addEventListener('beforeinput',e=>{if(e.inputType==='insertFromPaste'&&canEditControl(e.target))preservePasteViewport(e.target)},true);
+for(const type of ['cut','copy','paste'])document.addEventListener(type,e=>{if(editorEventContext(e)&&(type==='copy'||canEditControl(e.target)))preserveClipboardViewport(e.target)},true);
+document.addEventListener('beforeinput',e=>{if(['insertFromPaste','deleteByCut'].includes(e.inputType)&&editorEventContext(e)&&canEditControl(e.target))preserveClipboardViewport(e.target)},true);
 for(const type of ['pointerdown','keydown','wheel','touchstart','touchmove'])document.addEventListener(type,()=>{
-    for(const [scroller,state] of pasteViewports)releasePasteViewport(scroller,state)
+    for(const [scroller,state] of clipboardViewports)releaseClipboardViewport(scroller,state)
 },{capture:true,passive:true});
-window.visualViewport?.addEventListener('resize',()=>{for(const state of pasteViewports.values())state.restore()});
+window.visualViewport?.addEventListener('resize',()=>{for(const state of clipboardViewports.values())state.restore()});
 // The system keyboard shrinks the visual viewport, not the layout viewport
 // used by dvh. Move the document with the keyboard, then reverse that movement
 // on dismissal without undoing intervening typing or manual scrolling.
@@ -528,7 +528,7 @@ function updateKeyboardViewport(){
         if(height)document.body.style.setProperty('--editor-viewport-height',height+'px');
         else document.body.style.removeProperty('--editor-viewport-height');
     }
-    if(change&&movingPane&&!pasteViewports.has(movingPane)){
+    if(change&&movingPane&&!clipboardViewports.has(movingPane)){
         let movement=change;
         if(change>0){
             // The caret must not disappear underneath the sticky toolbar.
@@ -547,7 +547,7 @@ function updateKeyboardViewport(){
     if(change<0)return;
     if(!height)return;
     const pane=activePane;
-    if(!pane||!pane.clientHeight||pasteViewports.has(pane))return;
+    if(!pane||!pane.clientHeight||clipboardViewports.has(pane))return;
     const rect=keyboardCaret(pane);
     if(!rect?.height)return;
     const {top,bottom}=keyboardReadableBounds(pane,v);
@@ -1228,7 +1228,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         if(root.isConnected){const card=cards().find(c=>c._part===selectedPart),dest=card?.querySelector('.part-text .richText');if(dest){placeIn(dest,!equationTail&&(!!pastedEnd||!!caretPart&&!last.after?.trim()));if(caret){getSelection().removeAllRanges();getSelection().addRange(caret)}remember()}else{root.focus({preventScroll:true})}}})
     }
     function mixedMenu(r,e){
-        const items=[['剪切',async()=>{if(requireEditMode(root)){await writeEditorClipboard(mixedClipboard(r,true));replaceMixed(r,'',true)}}],['复制',()=>writeEditorClipboard(mixedClipboard(r,false))],['粘贴',async()=>{if(requireEditMode(root)){const t=await readEditorClipboard();if(t!=null){preservePasteViewport(root);const tex=formulaClipboardLatex(null,t);if(tex)pasteFormulaRange(r,tex,t);else replaceMixed(r,t)}}}]];
+        const items=[['剪切',async()=>{if(requireEditMode(root)){await writeEditorClipboard(mixedClipboard(r,true));preserveClipboardViewport(root);replaceMixed(r,'',true)}}],['复制',()=>writeEditorClipboard(mixedClipboard(r,false))],['粘贴',async()=>{if(requireEditMode(root)){const t=await readEditorClipboard();if(t!=null){preserveClipboardViewport(root);const tex=formulaClipboardLatex(null,t);if(tex)pasteFormulaRange(r,tex,t);else replaceMixed(r,t)}}}]];
         const binding=e&&root._rangeAnnotationBinding(r);if(binding)items.push(['新建批注',()=>newAnnotation(binding,e)]);
         return items
     }
@@ -1525,7 +1525,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     }
     function addImages(images,after=selectedPart,pasted=false){
         if(!canEditControl(root)||!images.length||!root.isConnected)return;
-        if(pasted)preservePasteViewport(root);
+        if(pasted)preserveClipboardViewport(root);
         const card=[...body.children].find(c=>c._part===after);
         if(after?.kind==='figure'&&card?._appendImages){card._appendImages(images);return}
         const id='fig-'+uid(),data=images[0].name.replace(/[\r\n]/g,' ')+'\n\n'+images.map(imageMarkup).join(' ');
@@ -2090,7 +2090,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         const field=e.target.closest('.subfigureCaptionInput');
         if(field){
             const a=field.selectionStart,b=field.selectionEnd;
-            const put=value=>{if(!canEditControl(field)||field.readOnly||!field.isConnected)return;field.focus();field.setRangeText(value.replace(/\r?\n/g,' '),a,b,'end');field.dispatchEvent(new Event('input',{bubbles:true}))};
+            const put=value=>{if(!canEditControl(field)||field.readOnly||!field.isConnected)return;preserveClipboardViewport(field);field.focus({preventScroll:true});field.setRangeText(value.replace(/\r?\n/g,' '),a,b,'end');field.dispatchEvent(new Event('input',{bubbles:true}))};
             return [['剪切',async()=>{if(!canEditControl(field))return;await writeEditorClipboard(field.value.slice(a,b));put('')},a===b],
                 ['复制',()=>writeEditorClipboard(field.value.slice(a,b)),a===b],
                 ['粘贴',async()=>{const value=await readEditorClipboard();if(value!=null)put(value)}]]
@@ -2114,9 +2114,9 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         const object=!!card&&p.kind!=='text'&&!area&&!math;
         const copyOrCut=async cut=>{
             if(cut&&!requireEditMode(root))return;
-            if(object){const data=objectClipboardData(p,card,cut);await writeEditorClipboard(data.text);if(cut)data.remove();return}
-            if(math){const value=math.selectionIsCollapsed?math.value:math.getValue(math.selection,'latex');if(!value||cut&&math.selectionIsCollapsed)return;await writeEditorClipboard(formulaClipboardText(value));if(cut&&canEditControl(root)&&math.isConnected){math.executeCommand?.('deleteBackward');math.dispatchEvent(new Event('input',{bubbles:true}))}return}
-            if(!selected)return;await writeEditorClipboard(text());if(cut&&canEditControl(root)&&restore()){document.execCommand('delete');area.dispatchEvent(new Event('input',{bubbles:true}))}
+            if(object){const data=objectClipboardData(p,card,cut);await writeEditorClipboard(data.text);if(cut){preserveClipboardViewport(root);data.remove()}return}
+            if(math){const value=math.selectionIsCollapsed?math.value:math.getValue(math.selection,'latex');if(!value||cut&&math.selectionIsCollapsed)return;await writeEditorClipboard(formulaClipboardText(value));if(cut&&canEditControl(root)&&math.isConnected){preserveClipboardViewport(math);math.executeCommand?.('deleteBackward');math.dispatchEvent(new Event('input',{bubbles:true}))}return}
+            if(!selected)return;await writeEditorClipboard(text());if(cut&&canEditControl(root)){preserveClipboardViewport(root);if(restore()){document.execCommand('delete');area.dispatchEvent(new Event('input',{bubbles:true}))}}
         };
         const paste=async()=>{
             if(!requireEditMode(root))return;
@@ -2129,7 +2129,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                 }catch{}
                 if(value==null)showToast('无法读取剪贴板，请使用系统粘贴');return
             }
-            preservePasteViewport(root);
+            preserveClipboardViewport(root);
             const tex=formulaClipboardLatex(null,value);
             if(math?.isConnected){math.focus({preventScroll:true});math.insert(tex||value,{insertionMode:'replaceSelection',...(tex?{format:'latex'}:{})});math.dispatchEvent(new Event('input',{bubbles:true}));return}
             if(area&&restore()){

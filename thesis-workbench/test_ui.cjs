@@ -4635,6 +4635,51 @@ async function run(){
             }
             console.log('PASS: inline formula paste preserves visible insertion scroll on desktop and mobile');if(process.argv.includes('--formula-paste-scroll-only'))return
         }
+        if(process.argv.includes('--clipboard-viewport-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    await p.evaluate(()=>{
+                        if(!editingEnabled)toggleEditMode();
+                        const n=find('demo-method'),past=structuredClone(db);
+                        const paragraphs=Array.from({length:40},(_,i)=>'Paragraph '+i+' '+('some words '.repeat(12)));
+                        n.body=paragraphs.join('\n\n');past.thesis.find(x=>x.id===n.id).body=paragraphs.map((v,i)=>i===8?v+' OLD':v).join('\n\n');
+                        select(n.id,0);openLiveDiff({id:'a'.repeat(40),time:'2026-12-01T00:00:00Z'},past);
+                    });
+                    for(const mode of ['diff','additions','normal']){
+                        await p.evaluate(mode=>{const n=find('demo-method');n.body=Array.from({length:40},(_,i)=>'Paragraph '+i+' '+('some words '.repeat(12))).join('\n\n');select(n.id,0);setReviewMode(mode)},mode);
+                        const selectRange=()=>p.evaluate(()=>{
+                            const pane=document.querySelector('.pane.activepane'),areas=pane.querySelectorAll('.part-text .richText'),a=areas[8],b=areas[10],r=document.createRange();
+                            a.focus({preventScroll:true});r.setStart(a.querySelector('p').firstChild,0);r.setEnd(b.querySelector('p').firstChild,10);
+                            const s=getSelection();s.removeAllRanges();s.addRange(r);
+                            pane._restoringReading=false;pane.scrollTop+=b.getBoundingClientRect().top-pane.querySelector('.toolbar').getBoundingClientRect().bottom-100;
+                            return {top:pane.scrollTop,body:find('demo-method').body}
+                        });
+                        const before=await selectRange();
+                        const action=async(type)=>{
+                            if(!mobile){await p.keyboard.press(type==='copy'?'Control+c':'Control+x');return}
+                            await p.evaluate(async type=>{
+                                const s=getSelection(),root=s.anchorNode.parentElement.closest('.visualDocument');
+                                const target=s.anchorNode.parentElement;
+                                const item=root._clipboardMenu({target,useCurrentSelection:true,preview:true}).find(i=>i[0]===(type==='copy'?'\u590d\u5236':'\u526a\u5207'));
+                                if(!item||item[2])throw Error('Unavailable '+type);
+                                await item[1]()
+                            },type)
+                        };
+                        const check=async(before)=>{await p.waitForTimeout(450);const top=await p.evaluate(()=>document.querySelector('.pane.activepane').scrollTop);assert(Math.abs(top-before.top)<=3,JSON.stringify({mobile,mode,before:before.top,top}))};
+                        await action('copy');await check(before);assert.equal(await p.evaluate(()=>find('demo-method').body),before.body);
+                        assert.match(await p.evaluate(()=>navigator.clipboard.readText()),/Paragraph 8/);
+                        const cutBefore=await selectRange();await action('cut');await check(cutBefore);
+                        assert.notEqual(await p.evaluate(()=>find('demo-method').body),cutBefore.body);
+                        assert.match(await p.evaluate(()=>navigator.clipboard.readText()),/Paragraph 8/);
+                        await p.waitForTimeout(2300);
+                        assert.equal(await p.evaluate(()=>panes[active].id),'demo-method');
+                    }
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: copy and cut preserve the reading viewport in Diff, additions and normal modes on desktop and mobile');return
+        }
         if(process.argv.includes('--paste-viewport-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);

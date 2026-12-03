@@ -2273,7 +2273,7 @@ function editorClipboardMenu(e){
     const input=e.target.closest('input.editableTitle,input:not([readonly]),textarea:not([readonly])');
     if(!input||typeof input.selectionStart!=='number')return [];
     const a=input.selectionStart,b=input.selectionEnd;
-    const put=txt=>{if(!input.isConnected||input.readOnly||!editingEnabled)return;input.focus();input.setRangeText(txt,a,b,'end');input.dispatchEvent(new Event('input',{bubbles:true}))};
+    const put=txt=>{if(!input.isConnected||input.readOnly||!editingEnabled)return;preserveClipboardViewport(input);input.focus({preventScroll:true});input.setRangeText(txt,a,b,'end');input.dispatchEvent(new Event('input',{bubbles:true}))};
     return [['剪切',async()=>{await writeEditorClipboard(input.value.slice(a,b));put('')},a===b],['复制',()=>writeEditorClipboard(input.value.slice(a,b)),a===b],['粘贴',async()=>{const t=await readEditorClipboard();if(t!=null)put(t);else showToast('无法读取剪贴板，请使用系统粘贴')}]];
 }
 const FLOATING_TOOLS_KEY='wb:floating-tools:v2';
