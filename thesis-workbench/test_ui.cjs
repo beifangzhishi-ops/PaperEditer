@@ -32,7 +32,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
     function currentState(){return shared?{...(shared.state||data.state),workspace:shared.workspace,readingPosition:shared.reading[shared.workspace.id]||null,reviewState:shared.reviewState||{version:0,state:null}}:ownState}
     p.setDefaultTimeout(12000);
     p.on('pageerror',e=>errors.push(e.message));
-    p.on('dialog',d=>{if(d.message().startsWith('未完成审阅：')&&shared?.reviewTest){shared.reviewPrompts=(shared.reviewPrompts||0)+1;return shared.cancelReviewPrompt?d.dismiss():d.accept()}if(d.type()!=='beforeunload'&&!(shared?.allowRestore&&d.message().startsWith('恢复此')))errors.push('Unexpected dialog: '+d.message());d.accept()});
+    p.on('dialog',d=>{if(d.message().startsWith('未完成审阅：')&&shared?.reviewTest){shared.reviewPrompts=(shared.reviewPrompts||0)+1;return shared.cancelReviewPrompt?d.dismiss():d.accept()}if(d.type()!=='beforeunload'&&!(shared?.allowRestore&&d.message().startsWith('恢复整个文档至此版本？')))errors.push('Unexpected dialog: '+d.message());d.accept()});
     await p.route(origin+'/**',async r=>{
         const u=new URL(r.request().url()),name=u.pathname;
         if(name==='/api/exports/download/previous-pdf'&&shared?.exportTest)return r.continue();
@@ -130,8 +130,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             if(shared.historyFailures>0){shared.historyFailures--;return r.fulfill({status:503,json:{error:'Test history unavailable'}})}
             if(shared.historyGate){const gate=shared.historyGate;shared.historyGate=null;await gate}
             const offset=Number(u.searchParams.get('offset')||0),limit=shared.historyPageSize||Number(u.searchParams.get('limit')||100);
-            const visible=shared.historyVisible??shared.history.length;
-            return r.fulfill({json:{items:shared.history.slice(offset,Math.min(visible,offset+limit)),more:offset+limit<visible,total:visible,indexing:!!shared.historyIndexing}})
+            return r.fulfill({json:{items:shared.history.slice(offset,offset+limit),more:offset+limit<shared.history.length,total:shared.history.length}})
         }
         if(shared?.history&&name==='/api/history/item'){
             const id=u.searchParams.get('id');(shared.historyItemRequests??=[]).push(id);
@@ -145,7 +144,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             return r.fulfill({json:{tag:entry.tag}});
         }
         if(shared?.history&&name==='/api/history/restore'){
-            const req=r.request().postDataJSON();shared.restoreCalls=(shared.restoreCalls||0)+1;
+            const req=r.request().postDataJSON();assert.equal(req.object,undefined);shared.restoreCalls=(shared.restoreCalls||0)+1;
             shared.state={...shared.versions[req.id],revision:'restore-'+shared.restoreCalls};return r.fulfill({json:{revision:shared.state.revision}});
         }
         if(name==='/assets/demo.png')return r.fulfill({body:Buffer.from(data.image,'base64'),contentType:'image/png'});
@@ -1138,23 +1137,17 @@ async function run(){
                 let release;shared.historyGate=new Promise(r=>release=r);
                 await headerControl(p,'historyButton',mobile?'tap':'click');
                 await p.waitForFunction(()=>document.querySelector('.historyList').textContent.includes('加载历史…'));
-                await p.getByRole('combobox',{name:'历史范围'}).selectOption('');
-                await list.locator('.historyRow').first().waitFor();release();
-                assert.equal(await p.getByRole('combobox',{name:'历史范围'}).inputValue(),'');
                 await p.evaluate(()=>dialog.close());
-                shared.historyVisible=0;shared.historyIndexing=true;
                 await headerControl(p,'historyButton',mobile?'tap':'click');
-                await list.getByText('正在后台建立历史索引…',{exact:true}).waitFor();
-                assert(!((await list.textContent()).includes('没有相关历史')));
-                shared.historyVisible=1;
-                await list.locator('.historyRow').first().waitFor();
+                await list.locator('.historyRow').first().waitFor();release();
+                assert.equal(await p.getByRole('combobox',{name:'历史范围'}).count(),0);
                 assert.equal(await list.locator('.historyRow').count(),1);
-                shared.historyVisible=2;shared.historyIndexing=false;
+                await list.getByRole('button',{name:'加载更多'}).click();
                 await p.waitForFunction(()=>document.querySelectorAll('.historyList .historyRow').length===2);
-                assert(!((await list.textContent()).includes('正在后台建立历史索引')));
+                assert(shared.historyRequests.every(id=>id===null));
                 assert.deepEqual(errors,[]);await context.close();
             }
-            console.log('PASS: desktop/mobile history initial failure, pagination retry, timeout, stale scope response and progressive index loading');return;
+            console.log('PASS: desktop/mobile full history initial failure, pagination retry, timeout and stale dialog response');return;
         }
         if(process.argv.includes('--progressive-chapter-only')){
             const state=structuredClone(data.state),entry={id:'b'.repeat(40),time:'2026-12-02T00:00:00Z',message:'Large chapter',source:'editor'};
@@ -4245,14 +4238,16 @@ async function run(){
             assert.equal(shared.tagCalls,1);assert.equal(await p.locator('#dialog').isVisible(),false);
             await headerControl(p,'historyButton','click');
             await p.locator('.historyRow.named').first().waitFor();
-            const scope=p.getByRole('combobox',{name:'历史范围'});
-            assert.equal(await scope.inputValue(),'demo-start');
-            assert.match(await scope.locator('option:checked').textContent(),/^当前章节：/);
-            assert.equal(shared.historyRequests.at(-1),'demo-start');
-            await scope.selectOption('');await p.waitForFunction(()=>document.querySelector('.historyRow.named'));
-            assert.equal(await scope.inputValue(),'');assert.equal(shared.historyRequests.at(-1),null);
-            await scope.selectOption('demo-start');await p.waitForFunction(()=>document.querySelector('.historyRow.named'));
-            assert.equal(shared.historyRequests.at(-1),'demo-start');
+            assert.equal(await p.getByRole('combobox',{name:'历史范围'}).count(),0);
+            assert.equal(await p.getByRole('combobox',{name:'修改者'}).count(),1);
+            assert.equal(shared.historyRequests.at(-1),null);
+            await p.evaluate(()=>{dialog.close();select('demo-method',0)});
+            await headerControl(p,'historyButton','click');
+            await p.locator('.historyRow.named').first().waitFor();
+            assert.equal(shared.historyRequests.at(-1),null);
+            await p.evaluate(()=>{dialog.close();select('demo-start',0)});
+            await headerControl(p,'historyButton','click');
+            await p.locator('.historyRow.named').first().waitFor();
             assert.equal(await p.locator('.historyGroup').count(),1);
             assert.equal(await p.locator('.historyGroup').evaluate(x=>x.open),false);
             const group=p.locator('.historyGroup'),summary=group.locator('summary');

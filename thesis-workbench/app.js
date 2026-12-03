@@ -1800,34 +1800,22 @@ function renderHistoricalPage(pane,p,pi){
     const host=historyRenderHost(h);page.append(host);renderHistoryDiff(host,h,pane);
     pane.append(toolbar,page);paneBox.insertBefore(pane,paneBox.children[pi]||null);updateHistoryReviewToolbar(pane,h);
 }
-async function restoreHistory(entry,objectId){
-    if(!confirm('恢复此'+(objectId?'对象':'文档')+'版本？当前版本仍会保留在历史中。'))return;
+async function restoreHistory(entry){
+    if(!confirm('恢复整个文档至此版本？当前版本仍会保留在历史中。'))return;
     if(!await flushDocument())return;
     try{
-        await api('/api/history/restore',{id:entry.id,object:objectId,revision:db.revision});
+        await api('/api/history/restore',{id:entry.id,revision:db.revision});
         dialog.close();await syncNow(true);showToast('已恢复历史版本');
     }catch(e){showToast(e.message)}
 }
-async function showHistory(objectId=panes[active]?.id||null){
+async function showHistory(){
     if(!currentWorkspace?.history||!db)return;
     const workspace=currentWorkspace.id,d=showDialog('历史版本');
-    const heading=el('div','historyControls'),scope=el('select');scope.setAttribute('aria-label','历史范围');
-    const ids=[['','全文历史']];
-    const current=objectId||panes[active]?.id;
-    if(current){
-        const historical=panes[active]?.history;
-        const section=historical&&historyNavNodes(historical).find(n=>n.id===current);
-        const node=find(current),target=resolve(current);
-        const label=section?.title||target?.title||(node&&(spaceOf(current)==='blocks'?blockLabel(node.body):node.title));
-        const kind=section||node&&spaceOf(current)==='thesis'?'当前章节':node?'当前批注':current.startsWith('para-')?'当前段落':'当前对象';
-        ids.push([current,label?kind+'：'+label:kind]);
-    }
-    for(const [id,label] of ids){const opt=el('option','',label);opt.value=id;scope.append(opt)}
-    scope.value=objectId||'';scope.onchange=()=>showHistory(scope.value||null);
+    const heading=el('div','historyControls');
     const expand=btn('全部展开',()=>{const groups=[...list.querySelectorAll('details.historyGroup')];const opened=groups.every(x=>x.open);groups.forEach(x=>x.open=!opened);expand.textContent=opened?'全部展开':'全部折叠'});
-    const authorFilter=el('select');authorFilter.setAttribute('aria-label','\u4fee\u6539\u8005');authorFilter.append(el('option','','\u5168\u90e8\u4fee\u6539\u8005'));authorFilter.firstChild.value='';authorFilter.onchange=()=>draw();heading.append(scope,authorFilter,expand);d.append(heading);
+    const authorFilter=el('select');authorFilter.setAttribute('aria-label','\u4fee\u6539\u8005');authorFilter.append(el('option','','\u5168\u90e8\u4fee\u6539\u8005'));authorFilter.firstChild.value='';authorFilter.onchange=()=>draw();heading.append(authorFilter,expand);d.append(heading);
     const list=el('div','historyList');d.append(list);
-    let entries=[],more=true,loading=null,loadError='',viewSequence=0,indexing=false,availableMore=false,listHead=null,indexTimer=null;
+    let entries=[],more=true,loading=null,loadError='',viewSequence=0,listHead=null;
     const valid=()=>dialog.open&&d.contains(list)&&list.isConnected&&workspace===currentWorkspace?.id;
     function date(t){return new Date(t).toLocaleDateString()}
     function clock(t){return new Date(t).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}
@@ -1844,7 +1832,7 @@ async function showHistory(objectId=panes[active]?.id||null){
                 const currentIndex=entries.findIndex(e=>e.id===target.entry.id),selectedIndex=entries.findIndex(e=>e.id===entry.id);
                 let selectedNewer;
                 if(currentIndex>=0&&selectedIndex>=0)selectedNewer=selectedIndex<currentIndex;
-                else{ // The active commit may not appear in a scoped or paginated history list.
+                else{ // The active commit may not appear in a paginated history list.
                     let offset=0;
                     while(true){const r=await api(historyURL('/api/history',{offset,limit:100}));if(!valid()||token!==viewSequence)return;
                         const first=r.items.find(e=>e.id===entry.id||e.id===target.entry.id);
@@ -1889,7 +1877,7 @@ async function showHistory(objectId=panes[active]?.id||null){
             input.onkeydown=e=>{e.stopPropagation();if(e.key==='Enter'){e.preventDefault();const value=input.value.trim();if(value)setName(value);else showToast('请输入版本名称')}else if(e.key==='Escape'){e.preventDefault();input.replaceWith(name)}};
             input.onblur=()=>{if(input.isConnected)input.replaceWith(name)};
         }
-        const menu=()=>[['查看差异',()=>preview(entry,false,true)],['复制版本 ID',()=>copy(entry.id)],['恢复版本',()=>restoreHistory(entry,objectId)],['设置版本名称',rename],...(entry.tag?[['清除版本名称',()=>setName(null,true)]]:[])];
+        const menu=()=>[['查看差异',()=>preview(entry,false,true)],['复制版本 ID',()=>copy(entry.id)],['恢复版本',()=>restoreHistory(entry)],['设置版本名称',rename],...(entry.tag?[['清除版本名称',()=>setName(null,true)]]:[])];
         context(r,menu,null,true);
         r.append(btn('⋯',e=>menuAt(e,menu()),'historyMore'));if(entry.tag||entry.exportTags?.length)r.classList.add('named');return r;
     }
@@ -1917,36 +1905,27 @@ async function showHistory(objectId=panes[active]?.id||null){
         if(loading)list.append(el('p','small','加载历史…'));
         else if(loadError){list.append(el('p','small','历史加载失败：'+loadError),btn('重试',fetchMore))}
         else{
-            if(indexing)list.append(el('p','small','正在后台建立历史索引…'));
-            else if(!entries.length)list.append(el('p','muted','没有相关历史'));
-            if(availableMore||(indexing&&entries.length>=100))list.append(btn('加载更多',fetchMore));
+            if(!entries.length)list.append(el('p','muted','没有历史版本'));
+            if(more)list.append(btn('加载更多',fetchMore));
         }
     }
-    async function fetchMore(automatic=false){
+    async function fetchMore(){
         if(!valid())return false;if(loading)return loading;
-        clearTimeout(indexTimer);
-        const before=entries.length,wasIndexing=indexing,wasMore=availableMore,hadError=!!loadError;
         loadError='';
         const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),45000);
         loading=(async()=>{
             try{
-                const result=await api(historyURL('/api/history',{offset:entries.length,limit:100,partial:1,...(listHead?{head:listHead}:{}),...(objectId?{object:objectId}:{})}),undefined,controller.signal);
+                const result=await api(historyURL('/api/history',{offset:entries.length,limit:100,partial:1,...(listHead?{head:listHead}:{})}),undefined,controller.signal);
                 if(!valid())return false;
-                listHead=result.head||listHead;entries.push(...result.items);indexing=!!result.indexing;availableMore=!!result.more&&result.items.length>0;more=availableMore||indexing;
-                // A preview at the end of the indexed prefix must wait for a
-                // real predecessor, rather than treating it as the first commit.
-                if(indexing&&!result.items.length)await new Promise(r=>setTimeout(r,500));
+                listHead=result.head||listHead;entries.push(...result.items);more=!!result.more&&result.items.length>0;
                 return true;
             }
             catch(e){if(valid())loadError=controller.signal.aborted?'请求超时，请重试':e.message||'网络连接失败';return false}
         })();
-        if(automatic!==true)draw();
+        draw();
         try{return await loading}finally{
             clearTimeout(timeout);loading=null;
-            if(valid()){
-                if(automatic!==true||entries.length!==before||indexing!==wasIndexing||availableMore!==wasMore||hadError||loadError)draw();
-                if(indexing&&!loadError&&entries.length<100&&!availableMore)indexTimer=setTimeout(()=>fetchMore(true),500);
-            }
+            if(valid())draw();
         }
     }
     await fetchMore();
