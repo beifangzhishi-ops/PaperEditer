@@ -2744,6 +2744,67 @@ function numberedSearchLabel(t){
     const kind={figure:'\u56fe',subfigure:'\u5b50\u56fe',table:'\u8868',equation:'\u516c\u5f0f'}[t.kind];
     return kind&&t.number?kind+' '+t.number:'';
 }
+let searchJumpTimer,searchJumpElement;
+function clearSearchJump(){
+    clearTimeout(searchJumpTimer);
+    CSS.highlights?.delete('paper-search-hit');
+    searchJumpElement?.classList.remove('searchJumpHighlight','highlight');
+    searchJumpElement=null;
+}
+// Locate rendered text without changing the editable DOM or native selection.
+function searchTextRange(root,query){
+    const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,{acceptNode:n=>n.parentElement.closest('button,script,style,.katex-mathml,.reviewInlineGhost,.visualCardHead,.textPartTools')?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT});
+    let text='',node;const runs=[];
+    while(node=walker.nextNode()){runs.push({node,start:text.length,end:text.length+node.length});text+=node.data}
+    const at=text.toLowerCase().indexOf(query);if(at<0)return null;
+    const first=runs.find(r=>r.end>at),last=runs.find(r=>r.end>=at+query.length);
+    if(!first||!last)return null;
+    const range=document.createRange();range.setStart(first.node,at-first.start);range.setEnd(last.node,at+query.length-last.start);return range
+}
+function openSearchHit(id,query,object=null){
+    clearSearchJump();
+    select(id,active,null,view==='blocks');
+    const pane=paneBox.children[active];if(!pane)return;
+    const historical=!!panes[active].history;
+    let heading,body,parts,target,range;
+    if(historical){
+        pane.querySelector('.historyPageDiff')?._finishHistoryLoading?.();
+        body=[...pane.querySelectorAll('.historyDiffSection')].find(s=>s._viewportOwner===id&&!s._viewportNote);
+        heading=body?.querySelector('.historyDiffHeading');
+        parts=[...body?.querySelectorAll(':scope > .viewportDiffPart')||[]];
+        if(object)target=parts.find(g=>g._viewportPart?.id===object)||[...body?.querySelectorAll('.historicalFigureImage')||[]].find(g=>g.dataset.subfigure===object);
+    }else{
+        body=ensureChapterOwner(pane,id);
+        heading=[...pane.querySelectorAll('.editableHeading')].find(h=>h.dataset.bindObject===id);
+        parts=[...body?.querySelectorAll(':scope > .visualBody > .visualCard')||[]];
+        if(object)target=[...body?.querySelectorAll('[data-object]')||[]].find(e=>e.dataset.object===object);
+    }
+    if(!target&&!object){
+        const title=heading?.querySelector('.editableTitle');
+        if(title&&((heading.querySelector('.headingNumber')?.textContent||'')+' '+title.value).toLowerCase().includes(query))target=heading;
+        else if(heading&&(range=searchTextRange(heading,query)))target=heading;
+        else for(const part of parts){
+            const scope=part.querySelector('.visualCardContent')||part;
+            const match=searchTextRange(scope,query);
+            if(match){range=match;target=part;break}
+        }
+        if(!target)target=parts.find(p=>(p._part?.raw||p._viewportPart?.raw||'').toLowerCase().includes(query))||heading||parts[0];
+    }
+    if(!target)return;
+    const card=target.closest('.visualCard');if(card?.classList.contains('folded'))card._setFolded?.(false);
+    pane._restoringReading=false;
+    if(range&&CSS.highlights&&window.Highlight){
+        const highlight=new Highlight(range);highlight.priority=2;CSS.highlights.set('paper-search-hit',highlight);
+    }else{
+        searchJumpElement=target;target.classList.add('searchJumpHighlight','highlight');
+    }
+    const rect=range?.getClientRects()[0]||target.getBoundingClientRect(),viewport=pane.getBoundingClientRect();
+    const toolbar=pane.querySelector(':scope > .toolbar')?.offsetHeight||0;
+    pane.scrollTop+=rect.top+rect.height/2-viewport.top-(toolbar+pane.clientHeight)/2;
+    if(object||card)alignLockedPeer(active,{owner:id,object:object||card?.dataset.object||null,index:parts.indexOf(card||target)});
+    capturePane(pane);rememberPosition();
+    searchJumpTimer=setTimeout(clearSearchJump,2500);
+}
 function renderHistoricalNav(h){
     const list=historyNavNodes(h),base=h.comparison?h.comparison.doc:h.past,doc=historyTargetDoc(h),current=documentIndex(doc),previous=documentIndex(base);
     const ids=new Set(list.map(n=>n.id)),targetIds=new Set(doc.thesis.map(n=>n.id));
@@ -2757,7 +2818,7 @@ function renderHistoricalNav(h){
         const children=kids(n.id),row=el('div','navrow treeNavRow'+(panes[active].id===n.id?' selected':'')+(!targetIds.has(n.id)?' historyNavRemoved':''));
         row.dataset.nodeId=n.id;row.style.paddingLeft=Math.min(depth,8)*12+'px';
         const toggle=btn(children.length?(open.has(n.id)?'▾':'▸'):'·',()=>{if(open.has(n.id))open.delete(n.id);else open.add(n.id);renderNav()},'navToggle');
-        row.append(toggle,el('span','navlabel',title(n)));row.addEventListener('click',()=>selectHistoricalPage(n.id,null,active));nav.append(row);
+        row.append(toggle,el('span','navlabel',title(n)));row.addEventListener('click',()=>hit?openSearchHit(n.id,query):selectHistoricalPage(n.id,null,active));nav.append(row);
         if(!hit&&open.has(n.id))for(const c of children)add(c,depth+1);
     }
     if(query){
@@ -2765,13 +2826,14 @@ function renderHistoricalNav(h){
         for(const t of targets.values()){
             if(!ids.has(t.owner)||h.mode==='additions'&&!current.targets.has(t.id))continue;
             const name=numberedSearchLabel(t);if(!name||!compact(name).includes(compact(query)))continue;
-            const row=el('div','navrow objectSearchRow');row.dataset.searchObject=t.id;row.append(el('span','navlabel',name));row.addEventListener('click',()=>selectHistoricalPage(t.owner,t.kind==='node'?null:t.id,active));nav.append(row);
+            const row=el('div','navrow objectSearchRow');row.dataset.searchObject=t.id;row.append(el('span','navlabel',name));row.addEventListener('click',()=>openSearchHit(t.owner,query,t.id));nav.append(row);
         }
         for(const n of list){const rendered=n.body.replace(refPattern(),(m,k,id)=>['ref','eqref'].includes(k)?(current.targets.get(id)||previous.targets.get(id))?.number||m:m);if((title(n)+' '+n.body+' '+rendered).toLowerCase().includes(query))add(n,0,true)}
     }else for(const n of kids(null))add(n,0);
     if(!list.length)nav.append(el('div','empty','此版本没有章节'));
 }
 function renderNav(){
+    $('clearSearch').hidden=!search;
     if(!db)return;
     syncLiveComparison();
     const focusedAnnotation=document.activeElement?.matches('.annotationNavRow')?document.activeElement.dataset.nodeId:null;
@@ -2787,7 +2849,7 @@ function renderNav(){
             const row=el('div','navrow annotationNavRow'+(panes[active].id===n.id?' selected':''));row.dataset.nodeId=n.id;
             row.append(el('span','navlabel',blockLabel(n.body)),btn('⋯',e=>menuAt(e,nodeMenu(n))));
             bindAnnotationDelete(row,n.id);
-            row.addEventListener('click',e=>{if(e.detail<=1)openAnnotationFromList(n.id,true)});
+            row.addEventListener('click',e=>{if(e.detail<=1){if(query){openSearchHit(n.id,query);focusAnnotationNav(n.id)}else openAnnotationFromList(n.id,true)}});
             row.addEventListener('dblclick',e=>{
                 if(e.target.closest('button'))return;
                 e.preventDefault();const place=annotationLocations(n)[0];
@@ -2820,7 +2882,7 @@ function renderNav(){
         const rowMenu=()=>view==='blocks'?[...nodeMenu(n),['删除',()=>deleteNode(n)]]:nodeMenu(n);
         const t=el('span','navlabel',label(n));row.append(toggle,t,btn('⋯',e=>menuAt(e,rowMenu())));
         if(hit){const excerpt=source.toLowerCase().indexOf(query);if(excerpt>=0){const sub=el('span','searchhit',source.slice(Math.max(0,excerpt-14),excerpt+40));t.append(sub)}}
-        row.addEventListener('click',()=>select(n.id));context(row,rowMenu,()=>resolve(n.id),true);
+        row.addEventListener('click',()=>hit?openSearchHit(n.id,query):select(n.id));context(row,rowMenu,()=>resolve(n.id),true);
         row.addEventListener('dragstart',e=>{if(!editingEnabled){e.preventDefault();return}clearTreeDrop();dragging=n.id;e.dataTransfer.setData('text/plain',n.id);row.classList.add('dragging')});
         row.addEventListener('dragend',()=>{clearTreeDrop();dragging=null;row.classList.remove('dragging')});
         row.addEventListener('dragover',e=>{if(updateTreeDrop(row,n,e))e.preventDefault()});
@@ -2840,7 +2902,7 @@ function renderNav(){
             const row=el('div','navrow objectSearchRow');row.dataset.searchObject=t.id;
             const heading=el('span','navlabel',name+(t.kind==='equation'||t.kind==='subfigure'?'':' '+t.title));
             heading.append(el('span','searchhit',label(find(t.owner))));row.append(heading);
-            row.addEventListener('click',()=>jump(t.id));nav.append(row);
+            row.addEventListener('click',()=>openSearchHit(t.owner,query,t.actualId||t.id));nav.append(row);
         }
         for(const n of list){
             const rendered=n.body.replace(refPattern(),(m,k,id)=>['ref','eqref'].includes(k)?referenceLabel(k,id):m);
@@ -3517,7 +3579,9 @@ function renderPanes(preserveHome=false,preserveUnchanged=false){
 }
 $('treeTab').onclick=()=>setView('thesis');$('blockTab').onclick=()=>setView('blocks');
 $('drawer').onclick=()=>{$('sidebar').classList.toggle('open');$('overlay').classList.toggle('show')};$('overlay').onclick=mobileClose;
-$('search').oninput=e=>{search=e.target.value;renderNav();if(view==='blocks')refreshAnnotationLists()};$('newNode').onclick=()=>newNode(view);
+$('search').oninput=e=>{clearSearchJump();search=e.target.value;renderNav();if(view==='blocks')refreshAnnotationLists()};
+$('clearSearch').onclick=()=>{const input=$('search');input.value='';input.dispatchEvent(new Event('input'));input.focus({preventScroll:true})};
+$('newNode').onclick=()=>newNode(view);
 $('dual').onclick=()=>{if(view==='blocks')return;captureReading();readingInteracted=true;if(panes.length===1){panes.push(makePane({id:find(panes[0].id)?panes[0].id:defaultHomeLayout().panes[0].id,edit:false}));active=1}else{panes=[panes[active]];active=0}pageLocked=false;renderPanes();renderNav()};
 $('refresh').onclick=()=>{if(dialog._commitNote)closeWorkbenchDialog();if(conflict){showSyncConflict();return}if(workspaceChanged||!db){load();return}syncNow(true)};$('closeDialog').onclick=()=>closeWorkbenchDialog();
 $('saveVersion').onclick=markVersion;$('historyButton').onclick=()=>showHistory();

@@ -1292,8 +1292,32 @@ async function run(){
                 await input.fill('\u8868 1.1');await result('demo-table').click();await p.locator('.pane [data-object="demo-table"].highlight').waitFor();
                 await input.fill('\u516c\u5f0f1.1');await result('demo-eq').click();await p.locator('.pane [data-object="demo-eq"].highlight').waitFor();
                 await input.fill('cross-references');assert.equal(await p.locator('#nav [data-node-id="demo-method"]').count(),1);
+                await p.evaluate(()=>{
+                    const n=find('demo-method');
+                    n.body=Array.from({length:30},(_,i)=>'Unrelated paragraph '+i+'.').join('\n\n')+'\n\n'+n.body+'\n\n'+Array.from({length:30},(_,i)=>'Following paragraph '+i+'.').join('\n\n');
+                    reindex();renderNav();renderPanes();
+                });
+                await p.locator('#nav [data-node-id="demo-method"]').click();
+                const hit=await p.evaluate(()=>{
+                    const h=CSS.highlights.get('paper-search-hit'),range=[...h][0],r=range.getClientRects()[0],pane=document.querySelector('.activepane'),v=pane.getBoundingClientRect(),toolbar=pane.querySelector('.toolbar').offsetHeight;
+                    return {text:range.toString(),offset:Math.abs(r.top+r.height/2-v.top-(toolbar+pane.clientHeight)/2)};
+                });
+                assert.equal(hit.text,'cross-references');assert.ok(hit.offset<8,JSON.stringify(hit));
+                await p.waitForFunction(()=>!CSS.highlights.has('paper-search-hit'),null,{timeout:4000});
+                await p.locator('#nav [data-node-id="demo-method"]').click();
+                await p.locator('#clearSearch').click();
+                assert.equal(await input.inputValue(),'');assert.equal(await p.locator('#clearSearch').isVisible(),false);
+                assert.equal(await p.evaluate(()=>CSS.highlights.has('paper-search-hit')),false);
                 await input.fill('1.26');await p.evaluate(()=>{const n=find('demo-start');n.body=n.body.replace(':::figure search-fig-0\nEarlier figure\n:::\n\n','');change()});
                 assert.equal(await result('demo-fig').count(),0);await input.fill('\u56fe1.25');assert.equal(await result('demo-fig').count(),1);
+                await p.evaluate(()=>{
+                    const past=structuredClone(db);
+                    openTestHistory({id:'a'.repeat(40),time:'2026-12-01T10:00:00Z',message:'Search fixture'},past,{entry:null,doc:{thesis:[],blocks:[]}});
+                });
+                await input.fill('cross-references');await p.locator('#nav [data-node-id="demo-method"]').click();
+                assert.equal(await p.evaluate(()=>[...CSS.highlights.get('paper-search-hit')][0].toString()),'cross-references');
+                assert.ok(await p.evaluate(()=>document.querySelector('.historicalPane.activepane').contains([...CSS.highlights.get('paper-search-hit')][0].startContainer)));
+                await p.locator('#clearSearch').click();assert.equal(await p.evaluate(()=>CSS.highlights.has('paper-search-hit')),false);
                 assert.deepEqual(errors,[]);console.log('PASS: numbered object search, direct jump, text search and live renumbering');
             }finally{await context.close()}return;
         }
