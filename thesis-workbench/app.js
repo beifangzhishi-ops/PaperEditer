@@ -2962,7 +2962,6 @@ function renderNav(){
     if(view==='blocks'){
         $('sideTools').replaceChildren();$('newNode').title='新建批注';
         $('sideTools').append(annotationSortControls());
-        nav.append(btn('批注一览',()=>{setView('blocks');mobileClose()},'navlabel'));
         const query=search.trim().toLowerCase();
         for(const n of sortedAnnotations().filter(n=>n.body.toLowerCase().includes(query))){
             const row=el('div','navrow annotationNavRow'+(panes[active].id===n.id?' selected':''));row.dataset.nodeId=n.id;

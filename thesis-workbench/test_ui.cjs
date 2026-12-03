@@ -1068,6 +1068,20 @@ async function checkAnnotationSort(browser,mobile){
         await p.locator('.blockOverviewActions button').filter({hasText:'正文顺序'}).click();
         assert.deepEqual(await ids(),['demo-note','demo-free']);
         assert.deepEqual(await navIds(),await ids());
+        assert.equal(await p.locator('#nav > button').count(),0);
+        await p.evaluate(()=>{for(let i=0;i<60;i++)db.blocks.push({id:'sort-scroll-'+i,body:'Scroll test '+i,parent:null,level:1,order:db.blocks.length});renderNav()});
+        if(mobile)await p.locator('#drawer').click();
+        await p.locator('#sidebar').evaluate(e=>e.scrollTop=e.scrollHeight);
+        await p.waitForFunction(()=>document.getElementById('sidebar').scrollTop>100);
+        const sort=p.locator('#sideTools button').filter({hasText:'修改时间'});
+        await p.waitForFunction(()=>{const e=document.querySelector('#sideTools .annotationSortControls button:nth-child(2)'),r=e.getBoundingClientRect(),s=document.getElementById('search').getBoundingClientRect();return r.top>=s.bottom&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))});
+        await sort.click();
+        assert.equal(await sort.getAttribute('aria-pressed'),'true');
+        await p.locator('#sidebar').evaluate(e=>e.scrollTop=0);
+        await p.locator('#nav .annotationNavRow[data-node-id="demo-note"] .navlabel').click();
+        assert.equal(await p.evaluate(()=>panes[active].id),'demo-note');
+        await p.locator('#blockTab').click();
+        assert.equal(await p.locator('.pane h1').innerText(),'批注一览');
         assert.deepEqual(errors,[]);
     }finally{await context.close()}
 }
