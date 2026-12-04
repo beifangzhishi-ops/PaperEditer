@@ -217,7 +217,7 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(cli('service','status')['observedUrl'],url)
         self.assertEqual(cli('service','status')['shareUrl'],'https://fixed.example.test/pe')
         self.assertEqual(cli('service','config','--public-url','auto')['shareUrl'],url)
-        self.assertEqual(self.req('/api/share',local=True)[1],{'shareUrl':url,'anonymousEnabled':False})
+        self.assertEqual(self.req('/api/share?doc='+self.first['id'],local=True)[1],{'shareUrl':url,'anonymousEnabled':False,'shared':True})
         self.assertEqual(self.req('/api/share')[0],401)
         self.assertEqual(self.req('/api/share',cookie=self.login('Alice'))[1],{'shareUrl':url,'anonymousEnabled':False})
         result=cli('service','config','--anonymous-enabled','true')

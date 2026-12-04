@@ -1,9 +1,13 @@
 """Real Windows sandbox + independent Git profile integration, opt-in."""
 import json
+import contextlib
 import os
 from pathlib import Path
 import socket
 import tempfile
+import threading
+import subprocess
+import shutil
 import unittest
 from unittest.mock import patch
 import urllib.request
@@ -118,6 +122,42 @@ class IntegrationTests(unittest.TestCase):
                     with self.assertRaises(urllib.error.HTTPError) as exc:
                         req("/api/collaboration", cookie=cookie)
                     self.assertEqual(exc.exception.code, 404)
+                    # Revocation is revision checked and removes the public
+                    # document, including its disposable history. Republish
+                    # starts from the trusted master's current snapshot.
+                    remote=RemoteEndpoint(control, ident, master.filename.name, server.validate_document_state)
+                    old=replica_sync.token(remote.read())
+                    save_public("Unsynced edit.\n")
+                    with self.assertRaises(replica_sync.StaleReplica):
+                        control.call("unpublish",id=ident,expected=old)
+                    control.call("unpublish",id=ident,expected=replica_sync.token(remote.read()))
+                    self.assertIsNone(remote.read())
+                    self.assertEqual(json.loads(req("/api/workspaces",cookie=cookie)[0])["files"],[])
+                    with self.assertRaises(urllib.error.HTTPError):
+                        webstate()
+                    self.assertEqual(master.state()["thesis"][0]["body"],"Master changed.\n\nSecond.\n")
+                    remote.compare_and_swap(None,local.read(),local.image)
+                    self.assertEqual(webstate()["thesis"][0]["body"],"Master changed.\n\nSecond.\n")
+                    if os.environ.get("PAPEREDITER_COLLAB_BROWSER")=="1":
+                        with contextlib.ExitStack() as stack:
+                            for name,value in {"CONFIG":profile/"settings.json","PACKAGE":master,"PUBLIC_DOCS":{},"WORKSPACE_ERROR":None,"STOPPING":False}.items():
+                                stack.enter_context(patch.object(server,name,value))
+                            server.record_workspace(master.filename,rid=master.id)
+                            server.shared_ids()
+                            private=server.new_workspace(str(root/"new-private.json"),activate=False,blank=True)
+                            self.assertNotIn(private["id"],server.shared_ids())
+                            manager=replica_manager.Manager(server.shared_documents,lambda i:server.registered_document(i,local=True),server.validate_document_state,server.notify_change)
+                            manager.supervisor=supervisor
+                            manager.coordinator=coordinator
+                            stack.enter_context(patch.object(server,"PUBLIC_MANAGER",manager))
+                            collaboration.save_config({**cfg,"publicUrl":"https://papers.example.test/pe"})
+                            http=server.WorkbenchServer(("127.0.0.1",0),server.Handler)
+                            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+                            try:
+                                result=subprocess.run([shutil.which("node"),"test_sharing_state_ui.cjs",f"http://127.0.0.1:{http.server_port}",url,private["id"],"Example-password-123"],cwd=Path(__file__).parent,capture_output=True,text=True,encoding="utf-8",timeout=90)
+                                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                            finally:
+                                http.shutdown();http.server_close();thread.join(3)
                 except BaseException:
                     # Test-only diagnostics; never read a real untrusted
                     # runtime's log from the trusted service.

@@ -4013,7 +4013,7 @@ $('shortcutSettings').onclick=shortcutSettings;
 async function openWorkspaceDialog(){
     if(dialog._commitNote)closeWorkbenchDialog();
     const d=showDialog('打开文件');
-    d.append(el('p','small',publicEditor?'选择已登记的共享文档。':'输入服务器上的 .json 文件绝对路径打开或新建文件。新建时可留空，自动在用户数据 workspaces 目录创建包含各类对象示例的文件，不覆盖已有文件。支持本地磁盘和 UNC 网络共享路径。'));
+    d.append(el('p','small',publicEditor?'选择已共享的文档。':'输入服务器上的 .json 文件绝对路径打开或新建文件。新建时可留空，自动在用户数据 workspaces 目录创建包含各类对象示例的文件，不覆盖已有文件。支持本地磁盘和 UNC 网络共享路径。'));
     const form=el('form','workspacePathForm'),input=el('input','workspacePath');input.type='text';input.required=true;input.autocomplete='off';input.autocapitalize='off';input.spellcheck=false;input.placeholder='C:\\项目\\文件.json 或 \\\\服务器\\共享\\文件.json';input.setAttribute('aria-label','服务器文件路径');
     const submit=el('button','','打开');submit.type='submit';form.append(input,submit);d.append(form);
     const create=btn('新建文件',()=>openPath(input.value,'new'));
@@ -4077,7 +4077,9 @@ async function openWorkspaceDialog(){
                         finally{submit.disabled=false}
                     };
                 }
-                b.append(el('strong','',(f.id===documentId&&db?documentTitle():f.title||f.name)+(f.id===documentId?'\uff08\u5f53\u524d\uff09':'')));if(!publicEditor)b.append(el('span','small',f.path));
+                const recordTitle=el('strong','',(f.id===documentId&&db?documentTitle():f.title||f.name)+(f.id===documentId?'\uff08\u5f53\u524d\uff09':''));
+                if(!publicEditor&&f.shared){const mark=el('span','workspaceSharedMark',' ↗');mark.title='已共享';mark.setAttribute('aria-label','已共享');recordTitle.append(mark)}
+                b.append(recordTitle);if(!publicEditor)b.append(el('span','small',f.path));
                 if(f.availability&&f.availability!=='present')b.append(el('span','small',f.availability==='missing'?'\u6587\u4ef6\u5df2\u4e22\u5931':'\u6587\u4ef6\u6682\u4e0d\u53ef\u8bbf\u95ee'));
                 const star=btn(f.favorite?'\u2605':'\u2606',()=>changeRecords('favorite',{path:f.path,favorite:!f.favorite}),'workspaceRecordAction');
                 star.title=f.favorite?'\u53d6\u6d88\u6536\u85cf':'\u6dfb\u52a0\u6536\u85cf';star.setAttribute('aria-label',star.title+' '+f.name);
@@ -4233,7 +4235,7 @@ function agentInvitationGuide(base,id,title){
         '发现工具：'+JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/list',params:{}}),
         '工具调用示例：'+JSON.stringify({jsonrpc:'2.0',id:3,method:'tools/call',params:id?{name:'status',arguments:{document:id}}:{name:'documents',arguments:{}}}),
         '检查 HTTP 状态、JSON-RPC error 和 result.isError；工具结果为 result.content[0].text 中的 JSON。先 list/search/read 获取对象 ID 和 revision，再按用户要求调用 edit；冲突时重新读取并合并，保存后复读验证。',
-        '账号可访问全部已登记文档，本次仅操作用户指定文档。邀请仅供受信任的协作者使用，请勿公开或提交凭据。'
+        '账号可访问全部已共享文档，本次仅操作用户指定文档。邀请仅供受信任的协作者使用，请勿公开或提交凭据。'
     ].join('\n');
 }
 function mcpConfig(url,key){return JSON.stringify({mcpServers:{PaperEditer:{type:'http',url,headers:{Authorization:'Bearer '+key}}}},null,2)}
@@ -4263,25 +4265,72 @@ async function shareDocumentDialog(){
     const id=currentWorkspace.id,title=documentTitle(),d=showDialog('分享文档'),generation=dialogPlacementVersion;
     const content=el('div','collaborationSettings shareSettings'),message=el('p','small'),preview=el('div','sharePreview');
     d.append(content);content.append(el('strong','',title));
+    const sharingRow=el('label','accountEnable shareState'),sharing=el('input'),sharingText=el('span');
+    sharing.type='checkbox';sharing.setAttribute('aria-label','共享文档');sharing.disabled=true;sharingRow.append(sharing,sharingText);
+    if(!publicEditor)content.append(sharingRow);
     const selectAccount=el('select');selectAccount.setAttribute('aria-label','协作账号');
     selectAccount.append(new Option('不选择账号',''));
     const field=el('label','accountField');field.append(el('span','','协作账号'),selectAccount);
     if(!publicEditor)content.append(field);
     const address=el('div','shareAddress'),hint=el('p','small');preview.append(address,hint);content.append(preview,message);
-    let state=null;
+    let state=null,busy=false,awaitingDecision=false;
+    const decisionBox=el('div','shareDecision');content.append(decisionBox);
     const valid=()=>dialog.open&&dialogPlacementVersion===generation;
+    const getShare=()=>api('/api/share?doc='+encodeURIComponent(id));
+    const cancelDecision=async()=>{
+        if(!awaitingDecision)return;
+        awaitingDecision=false;
+        decisionBox.replaceChildren();
+        try{await api('/api/share',{id,shared:false,decision:'cancel'})}catch(e){if(valid())message.textContent=e.message}
+    };
+    if(!publicEditor)dialog.addEventListener('close',()=>{if(!busy)cancelDecision()},{once:true});
     function render(){
         const url=documentShareURL(state?.shareUrl,id);
+        sharing.checked=!!state?.shared;sharing.disabled=busy||!state;
+        sharingText.textContent=state?.shared?'已共享':'未共享（复制分享信息时自动开启）';
         address.textContent=url||'尚未识别公网入口，请在网络服务中配置外部访问地址';
         hint.textContent=selectAccount.value?'复制时附上该账号的登录信息':state?.anonymousEnabled?'匿名查看及批注':'访问者需要登录';
-        button.disabled=!url;
-        agentButton.disabled=!url||!selectAccount.value;
+        button.disabled=busy||!url;
+        agentButton.disabled=busy||!url||!selectAccount.value;
+        selectAccount.disabled=busy;
     }
+    async function changeSharing(enabled,decision,versions,choices){
+        busy=true;decisionBox.replaceChildren();message.textContent='';render();
+        try{
+            if(enabled&&!await flushDocument())return;
+            const result=await api('/api/share',{id,shared:enabled,...(decision?{decision,versions,choices}:{})});
+            if(!valid()){
+                if(result.requiresDecision)await api('/api/share',{id,shared:false,decision:'cancel'});
+                return;
+            }
+            state=await getShare();
+            awaitingDecision=!!result.requiresDecision;
+            if(result.requiresDecision){
+                const selected={};
+                decisionBox.append(el('p','small','公网副本存在尚未同步的修改。请先合并到内网本体，或丢弃公网修改。'));
+                const merge=btn('合并并关闭共享',()=>changeSharing(false,'merge',result.versions,selected));
+                const discard=btn('丢弃公网修改并关闭',()=>changeSharing(false,'discard',result.versions));
+                for(const c of result.conflicts){
+                    const item=el('div','conflictItem'),diff=conflictDiff(c),select=el('select');
+                    diff.views.local.panel.querySelector('h4').textContent='内网本体';
+                    diff.views.remote.panel.querySelector('h4').textContent='公网副本';
+                    select.append(new Option('请选择',''),new Option('保留内网','local'),new Option('保留公网','remote'));
+                    select.onchange=()=>{selected[c.key]=select.value;merge.disabled=!result.canMerge||result.conflicts.some(x=>!selected[x.key])};
+                    item.append(el('h4','',c.key),diff.grid,select);decisionBox.append(item);
+                }
+                merge.disabled=!result.canMerge||result.conflicts.length>0;
+                decisionBox.append(merge,discard,btn('取消',cancelDecision));
+            }else showToast(enabled?'已开启共享':'已关闭共享');
+        }catch(e){if(valid()){message.textContent=e.message;try{state=await getShare()}catch{}}}
+        finally{busy=false;if(valid())render();else await cancelDecision()}
+    }
+    sharing.onchange=()=>changeSharing(sharing.checked);
     async function copyShare(agent=false){
-        button.disabled=agentButton.disabled=selectAccount.disabled=true;message.textContent='';
+        await cancelDecision();
+        busy=true;decisionBox.replaceChildren();message.textContent='';render();
         try{
             let account=null;
-            state=await api('/api/share');
+            state=await getShare();
             if(selectAccount.value&&!publicEditor){
                 const r=await api('/api/collaboration/credentials?id='+encodeURIComponent(selectAccount.value));
                 account=r.accounts[0];if(!account?.enabled)throw new Error('该账号已停用或不存在');
@@ -4290,6 +4339,13 @@ async function shareDocumentDialog(){
             const url=documentShareURL(state.shareUrl,id);
             if(!url)throw new Error('尚未识别公网入口');
             if(!valid())return;
+            if(agent&&(!account||account.password===null))throw new Error('请先保存所选协作账号的登录信息');
+            if(!publicEditor&&!state.shared){
+                if(!await flushDocument())return;
+                await api('/api/share',{id,shared:true});
+                state=await getShare();
+                if(!valid())return;
+            }
             const info=[title,url,...(account?['用户名：'+account.name,...(account.password!==null?['密码：'+account.password]:[])]:[])].join('\n');
             if(agent){
                 if(!account||account.password===null)throw new Error('请先保存所选协作账号的登录信息');
@@ -4298,7 +4354,7 @@ async function shareDocumentDialog(){
                     '使用上述协作账号登录：POST '+base+'/api/auth/login，JSON 字段 name 和 password。使用同一登录会话访问个人账号接口 GET '+base+'/api/account，取得当前账号的 MCP 连接信息，再执行上述 MCP 流程。');
             }else await copy(info);
             if(account?.password===null)message.textContent='该账号的密码未保存，仅复制了用户名。';
-        }catch(e){if(valid())message.textContent=e.message}finally{if(valid()){selectAccount.disabled=false;render()}}
+        }catch(e){if(valid()){message.textContent=e.message;try{state=await getShare()}catch{}}}finally{busy=false;if(valid())render()}
     }
     const button=btn('复制分享信息',()=>copyShare());
     const agentButton=btn('复制 AI 协作邀请',()=>copyShare(true));
@@ -4306,10 +4362,10 @@ async function shareDocumentDialog(){
     content.append(button);if(!publicEditor)content.append(agentButton);
     button.disabled=agentButton.disabled=true;selectAccount.onchange=render;
     try{
-        state=await api('/api/share');
+        state=await getShare();
         if(!publicEditor){
             const result=await api('/api/collaboration');
-            state={shareUrl:result.shareUrl,anonymousEnabled:result.config.anonymousEnabled};
+            state={...state,shareUrl:result.shareUrl,anonymousEnabled:result.config.anonymousEnabled};
             for(const a of result.accounts.filter(a=>a.enabled))selectAccount.append(new Option(a.name,a.id));
         }
         if(valid()){selectAccount.options[0].textContent=state.anonymousEnabled?'不选择账号（匿名访问）':'不选择账号（需要登录）';render()}
@@ -4456,8 +4512,8 @@ async function serviceSettingsDialog(){
         function updateExternal(state){externalAddress=state.shareUrl||state.config.publicUrl||state.observedUrl||'';observed.textContent=(state.config.publicUrl?'手动地址：':'自动识别地址：')+(externalAddress||'尚未识别');copyExternal.disabled=!externalAddress}
         updateExternal(remote);
         const guest=el('input');guest.type='checkbox';guest.checked=cfg.anonymousEnabled;const guestLabel=el('label','accountEnable');guestLabel.append(guest,el('span','','允许匿名查看及批注'));
-        const guestInfo=el('p','small','开启后访客无需登录即可查看所有已登记文档及添加批注。');
-        const apply=btn('保存并应用',async()=>{if(guest.checked&&!cfg.anonymousEnabled&&!confirm('开启后，所有已登记的文档（包括以后登记的文档）均可匿名查看及批注。继续？'))return;apply.disabled=true;try{const r=await api('/api/collaboration',{action:'config',config:{enabled:enable.checked,port:Number(publicPort.input.value),publicUrl:url.input.value.trim(),anonymousEnabled:guest.checked}});result.textContent=r.running?'协作服务运行中，设置已应用':'协作服务已关闭，设置已保存';url.input.value=r.config.publicUrl;updateExternal(r);Object.assign(cfg,r.config);if(r.running&&!r.config.publicUrl&&!r.observedUrl)alert('配置好反向代理后，建议手动访问一次外部登录页以自动识别网址，或手动输入外部访问地址。')}catch(e){result.textContent=e.message}finally{apply.disabled=false}});
+        const guestInfo=el('p','small','开启后访客无需登录即可查看所有已共享文档及添加批注。');
+        const apply=btn('保存并应用',async()=>{if(guest.checked&&!cfg.anonymousEnabled&&!confirm('开启后，所有已共享的文档均可匿名查看及批注。继续？'))return;apply.disabled=true;try{const r=await api('/api/collaboration',{action:'config',config:{enabled:enable.checked,port:Number(publicPort.input.value),publicUrl:url.input.value.trim(),anonymousEnabled:guest.checked}});result.textContent=r.running?'协作服务运行中，设置已应用':'协作服务已关闭，设置已保存';url.input.value=r.config.publicUrl;updateExternal(r);Object.assign(cfg,r.config);if(r.running&&!r.config.publicUrl&&!r.observedUrl)alert('配置好反向代理后，建议手动访问一次外部登录页以自动识别网址，或手动输入外部访问地址。')}catch(e){result.textContent=e.message}finally{apply.disabled=false}});
         const remoteActions=el('div','networkActions');remoteActions.append(apply,result);
         section.append(line,publicPort.wrap,url.wrap,externalRow,guestLabel,guestInfo,remoteActions);panel.append(section);
         if(remote.replica){
@@ -4502,7 +4558,7 @@ async function serviceSettingsDialog(){
                     btn(r.paused?'恢复同步':'暂停同步',()=>refresh({action:r.paused?'sync-resume':'sync-pause'})));
                 info.replaceChildren(el('p','small',r.error?'运行错误：'+r.error:r.paused?'同步已暂停':syncState.running?'自动同步已启用':'公网服务未启动'));
                 for(const doc of syncState.documents){
-                    const state=r.documents[doc.id],labels={synced:'已同步',paused:'待处理冲突',interrupted:'同步中断',missing:'副本缺失',uninitialized:'等待初始化',error:'同步失败'};
+                    const state=r.documents[doc.id],labels={synced:'已同步',paused:'待处理冲突',interrupted:'同步中断',missing:'副本缺失',uninitialized:'等待初始化',error:'同步失败',closing:'等待关闭共享'};
                     const row=el('div','networkAddressRow');
                     row.append(el('span','small',doc.name+' · '+(labels[state?.status]||'等待同步')));
                     if(['paused','interrupted'].includes(state?.status))row.append(btn('处理',()=>review(doc.id)));

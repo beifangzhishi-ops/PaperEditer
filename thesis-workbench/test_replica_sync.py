@@ -4,11 +4,13 @@ import io
 import os
 from pathlib import Path
 import tempfile
+import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
 from PIL import Image
 import replica_sync as rs
+from replica_manager import Manager
 import server
 from document import create_document
 from paragraphs import rebuild
@@ -137,6 +139,74 @@ class ReplicaTests(unittest.TestCase):
         self.assertEqual(self.local.value, old)
         with self.assertRaises(Exception):
             rs.image_bytes(b"not an image", hashlib.sha256(b"not an image").hexdigest(), "evil.png")
+
+    def sharing_manager(self):
+        manager=Manager.__new__(Manager)
+        manager.lock=threading.RLock()
+        manager.coordinator=self.coordinator
+        manager.validator=server.validate_document_state
+        manager.endpoints=lambda ident:(self.local,self.remote)
+        manager.statuses={}
+        manager.closing=set()
+        manager.notify=lambda:None
+        manager.supervisor=Mock()
+        def control(action, **values):
+            self.assertEqual(action,"unpublish")
+            if rs.token(self.remote.read())!=values["expected"]:
+                raise rs.StaleReplica("Concurrent edit")
+            self.remote.value=None
+        manager.supervisor.control.call.side_effect=control
+        return manager
+
+    def test_close_share_clean_local_only_and_republish(self):
+        manager=self.sharing_manager()
+        change(self.local,"Local only.\n")
+        self.assertEqual(manager.close_share(self.ident),{"shared":False})
+        self.assertEqual(self.local.value["state"]["thesis"][0]["body"],"Local only.\n")
+        self.assertIsNone(self.remote.value)
+        self.assertEqual(self.coordinator.status(self.ident)["status"],"new")
+        self.assertEqual(self.sync()["status"],"synced")
+
+    def test_close_share_discard_stale_and_merge(self):
+        manager=self.sharing_manager()
+        change(self.remote,"Public edit.\n")
+        preview=manager.close_share(self.ident)
+        self.assertTrue(preview["requiresDecision"])
+        self.assertIn(self.ident,manager.closing)
+        change(self.remote,"New public edit.\n")
+        with self.assertRaises(rs.StaleReplica):
+            manager.close_share(self.ident,"discard",preview["versions"])
+        preview=manager.close_share(self.ident)
+        self.assertEqual(manager.close_share(self.ident,"discard",preview["versions"]),{"shared":False})
+        self.assertEqual(self.local.value["state"]["thesis"][0]["body"],"First.\n\nSecond.\n")
+        self.assertEqual(self.sync()["status"],"synced")
+        change(self.local,"Mine.\n\nSecond.\n")
+        change(self.remote,"First.\n\nTheirs.\n")
+        preview=manager.close_share(self.ident)
+        self.assertEqual(preview["conflicts"],[])
+        self.assertEqual(manager.close_share(self.ident,"merge",preview["versions"],{}),{"shared":False})
+        self.assertEqual(self.local.value["state"]["thesis"][0]["body"],"Mine.\n\nTheirs.\n")
+
+    def test_close_share_conflict(self):
+        manager=self.sharing_manager()
+        change(self.local,"Mine.\n")
+        change(self.remote,"Theirs.\n")
+        preview=manager.close_share(self.ident)
+        self.assertTrue(preview["conflicts"])
+        choices={c["key"]:"remote" for c in preview["conflicts"]}
+        self.assertEqual(manager.close_share(self.ident,"merge",preview["versions"],choices),{"shared":False})
+        self.assertEqual(self.local.value["state"]["thesis"][0]["body"],"Theirs.\n")
+
+    def test_sharing_migrates_once(self):
+        path=self.root/"settings.json"
+        original={"a"*32:"old.json"}
+        with patch.object(server,"CONFIG",path),patch.object(server,"registered_history_paths",side_effect=lambda:original.copy()):
+            self.assertEqual(server.shared_ids(),{"a"*32})
+            original["b"*32]="new.json"
+            self.assertEqual(server.shared_ids(),{"a"*32})
+            server.save_sharing("b"*32,True)
+            server.save_sharing("a"*32,False)
+            self.assertEqual(server.shared_documents(),{"b"*32:"new.json"})
 
 
 class DocumentAdapterTests(unittest.TestCase):

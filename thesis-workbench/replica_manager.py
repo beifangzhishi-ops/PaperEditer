@@ -22,7 +22,7 @@ import time
 
 import collaboration
 from local_runtime import FROZEN, user_dir, write_json
-from replica_sync import Coordinator, DocumentEndpoint, ID, StaleReplica, token
+from replica_sync import Coordinator, DocumentEndpoint, ID, StaleReplica, token, reconcile
 from replica_transport import ControlClient, RemoteEndpoint
 import replica_sandbox as sandbox
 
@@ -259,6 +259,7 @@ class Manager:
         self.lock = threading.RLock()
         self.stop_event = threading.Event()
         self.statuses = {}
+        self.closing = set()
         self.paused = False
         self.error = None
         self.thread = None
@@ -306,10 +307,12 @@ class Manager:
         if not isinstance(remote_ids,list) or any(not isinstance(i,str) or not ID.fullmatch(i) for i in remote_ids):
             raise RuntimeError("Invalid public catalog")
         for ident in set(remote_ids)-set(catalog):
-            control.call("unpublish", id=ident)
+            # Revoke orphaned registrations without destroying unreviewed data.
+            control.call("hide",id=ident)
         for ident in catalog:
             if self.stop_event.is_set() or self.paused:
                 return
+            if ident in self.closing:continue
             try:
                 before=self.coordinator.status(ident)
                 record = self.coordinator.sync(ident, *self.endpoints(ident))
@@ -319,6 +322,54 @@ class Manager:
             except Exception as exc:
                 self.statuses[ident] = {"status": "error", "error": type(exc).__name__}
         self.statuses = {i:v for i,v in self.statuses.items() if i in catalog}
+
+    def publish_document(self, ident):
+        with self.lock:
+            self.closing.discard(ident)
+            cfg=collaboration.config()
+            if not cfg["enabled"]:return
+            if not self.supervisor.running():self.configure(cfg)
+            record=self.coordinator.sync(ident,*self.endpoints(ident))
+            self.statuses[ident]={"status":record["status"],"conflicts":len(record.get("conflicts",[]))}
+            if record["status"] not in ("synced","paused","interrupted"):
+                raise RuntimeError("Public replica not ready")
+
+    def close_share(self, ident, decision=None, versions=None, choices=None):
+        """Check the last common baseline and revoke by CAS, not by stale UI state."""
+        with self.lock:
+            if not self.supervisor.running():
+                if not self.supervisor.meta.is_file() and self.coordinator.status(ident)["status"]=="new":
+                    return {"shared":False}
+                self.configure(collaboration.config())
+            local,remote=self.endpoints(ident)
+            record=self.coordinator.status(ident)
+            a,b=local.read(),remote.read()
+            observed=[token(a),token(b)]
+            base=record.get("base")
+            dirty=b is not None and token(b)!=token(a) and (base is None or token(b)!=token(base) or bool(record.get("pending")))
+            if decision is not None and (decision not in ("merge","discard") or versions!=observed):
+                raise StaleReplica("Document changed; check sharing again")
+            if dirty and decision is None:
+                conflicts=[]
+                if base is not None:
+                    _,conflicts=reconcile(base,a,b,self.validator)
+                self.closing.add(ident)
+                return {"shared":True,"requiresDecision":True,"versions":observed,"conflicts":conflicts,"canMerge":base is not None}
+            expected=observed[1]
+            if dirty and decision=="merge":
+                if base is None:raise ValueError("No common synchronization baseline")
+                record=self.coordinator.sync(ident,local,remote,choices=choices or {},expected=observed)
+                if record["status"]!="synced":
+                    raise StaleReplica("Merge not completed; check sharing again")
+                expected=token(record["base"])
+            if b is None and record.get("pending"):
+                raise RuntimeError("Public replica missing during synchronization")
+            self.supervisor.control.call("unpublish",id=ident,expected=expected)
+            self.coordinator._path(ident).unlink(missing_ok=True)
+            self.statuses.pop(ident,None)
+            self.closing.discard(ident)
+            self.notify()
+            return {"shared":False}
 
     def account(self, action, **values):
         with self.lock:
@@ -339,6 +390,7 @@ class Manager:
 
     def review(self, ident, choices=None, versions=None):
         with self.lock:
+            if ident in self.closing:raise ValueError("Finish or cancel closing document sharing first")
             endpoints = self.endpoints(ident)
             if choices is None:
                 return self.coordinator.preview(ident, *endpoints)

@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import stat
 import socket
 import sys
 import threading
@@ -92,6 +94,31 @@ def create_replica(ident, name, snapshot):
         server.record_workspace(doc.filename, activate=False, rid=ident)
         server.PUBLIC_DOCS[ident] = doc
     return DocumentEndpoint(doc, resource_dir)
+
+def remove_replica(ident, expected):
+    """Only disposable worker data; never touches the trusted master or its history."""
+    with server.LOCK:
+        endpoint=get_endpoint(ident)
+        if token(endpoint.read() if endpoint else None)!=expected:
+            raise StaleReplica("Replica revision changed")
+        filename=server.registered_documents().get(ident)
+        if filename:
+            server.forget_workspace(filename)
+            server.PUBLIC_DOCS.pop(ident,None)
+        def writable_remove(func,path,exc):
+            os.chmod(path,stat.S_IWRITE|stat.S_IREAD)
+            func(path)
+        with document.history_index() as index:
+            index.pop(ident,None)
+        for path in (ROOT/ident,document.history_root()/(ident+".git")):
+            if path.exists():shutil.rmtree(path,onerror=writable_remove)
+    server.notify_change()
+
+class ReplicaPublicHandler(server.PublicHandler):
+    def do_POST(self):
+        # Serialize public saves and MCP calls with revision-checked revocation.
+        with SYNC_LOCK:
+            return super().do_POST()
 
 
 def account_action(payload):
@@ -228,11 +255,14 @@ class ControlHandler(BaseHTTPRequestHandler):
             server.notify_change()
             return {"ok": True}
         if action == "unpublish":
+            remove_replica(ident,payload["expected"])
+            return {"ok": True}
+        if action == "hide":
             with server.LOCK:
-                filename = server.registered_documents().get(ident)
+                filename=server.registered_documents().get(ident)
                 if filename:
                     server.forget_workspace(filename)
-                    server.PUBLIC_DOCS.pop(ident, None)
+                    server.PUBLIC_DOCS.pop(ident,None)
             server.notify_change()
             return {"ok": True}
         raise ValueError("Invalid control action")
@@ -265,7 +295,7 @@ def run():
     import replica_history  # Verify the in-process dependency before listening.
     document.ISOLATED_HISTORY = True
     control = delegated_server(sockets["control"], ControlHandler)
-    public = delegated_server(sockets["public"], server.PublicHandler) if sockets.get("public") else None
+    public = delegated_server(sockets["public"], ReplicaPublicHandler) if sockets.get("public") else None
     if public:
         server.PUBLIC_HTTP = public
         threading.Thread(target=public.serve_forever, daemon=True).start()

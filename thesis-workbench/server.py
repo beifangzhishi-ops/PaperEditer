@@ -74,6 +74,47 @@ def settings_load():
 def settings_save(settings):
     settings.pop('roots',None)
     write_json(CONFIG,settings)
+
+def shared_ids():
+    """Private, stable document identities; never stored in document history."""
+    with LOCK:
+        path=CONFIG.with_name('document-sharing.json')
+        if not path.exists():
+            write_json(path, sorted(registered_history_paths()))
+        return set(json.loads(path.read_text(encoding='utf-8')))
+
+def shared_documents():
+    with LOCK:
+        ids=shared_ids()
+        return {i:p for i,p in registered_history_paths().items() if i in ids}
+
+def save_sharing(ident, enabled):
+    with LOCK:
+        ids=shared_ids()
+        if enabled:ids.add(ident)
+        else:ids.discard(ident)
+        write_json(CONFIG.with_name('document-sharing.json'),sorted(ids))
+
+def document_sharing(payload):
+    ident=payload['id']
+    if ident not in registered_history_paths():raise ValueError('Unknown registered document')
+    enabled=payload['shared']
+    if type(enabled) is not bool:raise ValueError('Invalid sharing state')
+    manager=PUBLIC_MANAGER
+    if manager is None:raise RuntimeError('Public replica manager unavailable')
+    with manager.lock:
+        if payload.get('decision')=='cancel':
+            manager.closing.discard(ident)
+            return {'shared':ident in shared_ids()}
+        if enabled:
+            save_sharing(ident,True)
+            manager.publish_document(ident)
+        elif ident in shared_ids():
+            result=manager.close_share(ident,payload.get('decision'),payload.get('versions'),payload.get('choices'))
+            if result.get('requiresDecision'):return result
+            save_sharing(ident,False)
+        notify_change()
+        return {'shared':enabled}
 REVIEW_SHORTCUTS={'上一处':{'ctrl':False,'alt':False,'shift':False,'key':'pageup'},'下一处':{'ctrl':False,'alt':False,'shift':False,'key':'pagedown'}}
 SHORTCUT_TOOLS={'切换查看/编辑模式','剪切','复制','粘贴','新建批注','添加公式','复制交叉引用','撤销','重做','显示/隐藏工具栏'}|set(REVIEW_SHORTCUTS)
 def shortcut_settings(settings):
@@ -142,9 +183,11 @@ def workspace_catalog():
     settings=settings_load();files=[]
     if reconcile_file_records(settings):settings_save(settings)
     favorites=settings.get('favorites',[])
+    sharing=shared_ids()
     for filename in dict.fromkeys(favorites+settings.get('recent',[])):
         if isinstance(filename,str):
-            files.append({'id':settings.get('recordIds',{}).get(path_key(filename)),'path':filename,'name':Path(filename).name,'title':catalog_title(filename),'active':current_package() is not None and path_key(filename)==path_key(current_package().filename),'favorite':filename in favorites,'availability':path_status(filename)})
+            ident=settings.get('recordIds',{}).get(path_key(filename))
+            files.append({'id':ident,'path':filename,'name':Path(filename).name,'title':catalog_title(filename),'active':current_package() is not None and path_key(filename)==path_key(current_package().filename),'favorite':filename in favorites,'availability':path_status(filename),'shared':ident in sharing})
     return {'files':files,'current':workspace_info(),'error':current_error()}
 def record_workspace(p,remember=True,activate=True,previous=None,legacy_id=None,rid=None):
     settings=settings_load();filename=str(p);key=path_key(filename)
@@ -492,7 +535,8 @@ class Handler(BaseHTTPRequestHandler):
             if p=='/api/settings/service':
                 with LOCK:return self.respond(200,service_status(self))
             if p=='/api/share':
-                return self.respond(200,{'shareUrl':managed_share_url(),'anonymousEnabled':collaboration.config()['anonymousEnabled']})
+                ident=request_document_id(self)
+                return self.respond(200,{'shareUrl':managed_share_url(),'anonymousEnabled':collaboration.config()['anonymousEnabled'],'shared':ident in shared_ids()})
             if p=='/api/collaboration':
                 return self.respond(200,collaboration_status())
             if p=='/api/collaboration/credentials':
@@ -698,6 +742,9 @@ class Handler(BaseHTTPRequestHandler):
             payload=json.loads(self.rfile.read(n))
             if self.path=='/api/collaboration':
                 return self.respond(200,manage_collaboration(payload))
+            if self.path=='/api/share':
+                if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
+                return self.respond(200,document_sharing(payload))
             if self.path=='/api/bundle/import':
                 with LOCK:
                     info=workspace_info()
@@ -981,13 +1028,13 @@ def collaboration_status():
     observed=managed_observed_url()
     try:accounts=managed_accounts('accounts')
     except (OSError,RuntimeError,ValueError):accounts=[]
-    with LOCK:documents=[{'id':i,'name':Path(p).name} for i,p in registered_documents().items()]
+    with LOCK:documents=[{'id':i,'name':Path(p).name} for i,p in shared_documents().items()]
     return {'config':cfg,'accounts':accounts,
             'running':bool(manager.supervisor.running() and manager.supervisor.public_enabled) if manager else PUBLIC_HTTP is not None,
             'configPath':str(collaboration.config_path()),
             'observedUrl':observed,'shareUrl':cfg['publicUrl'] or observed,
             'documents':documents,
-            'replica':{'paused':manager.paused,'error':manager.error,'documents':dict(manager.statuses)} if manager else None}
+            'replica':{'paused':manager.paused,'error':manager.error,'documents':{**manager.statuses,**{i:{'status':'closing'} for i in manager.closing}}} if manager else None}
 
 
 def service_status(handler):
@@ -1291,6 +1338,7 @@ def run_service():
     directory=prepare_profile(user_dir())
     ensure_git()
     with file_lock(directory/'service.lock',timeout=.1):
+        shared_ids()
         settings=settings_load()
         http=bind_server(lambda address:WorkbenchServer(address,Handler),settings,os.environ.get('PAPEREDITER_PORT'))
         try:
@@ -1313,9 +1361,9 @@ def run_service():
             print(f'PaperEditer 127.0.0.1:{port}',flush=True)
             from replica_manager import Manager
             def replica_catalog():
-                with LOCK:return registered_documents()
+                return shared_documents()
             def replica_document(ident):
-                with LOCK:return registered_document(ident)
+                with LOCK:return registered_document(ident,local=True)
             PUBLIC_MANAGER=Manager(replica_catalog,replica_document,validate_document_state,notify_change)
             PUBLIC_MANAGER.start_background()
             threading.Thread(target=scan_workspaces,daemon=True).start()
