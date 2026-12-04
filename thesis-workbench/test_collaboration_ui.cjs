@@ -41,7 +41,7 @@ async function main(){
         await login(alice,'Alice');await login(bob,'Bob');
         for(const p of [alice,bob]){
             assert(!await p.locator('#exportButton').isVisible());assert(!await p.locator('#importButton').isVisible());
-            await p.locator('#shortcutSettings').click();await p.getByRole('button',{name:'个人账号',exact:true}).click();await p.locator('.collaborationSettings').getByText('MCP 地址',{exact:true}).waitFor();
+            await p.locator('#aiCollaborationButton').click();await p.locator('.collaborationSettings').getByText('MCP 地址',{exact:true}).waitFor();
             assert(!await p.locator('.collaborationSettings').getByText('协作账号',{exact:true}).isVisible());
             await p.evaluate(()=>dialog.close());
         }

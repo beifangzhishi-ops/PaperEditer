@@ -2210,7 +2210,7 @@ function jump(id,other=false){const t=resolve(id);if(!t){showToast('未找到引
 async function copy(s){await writeEditorClipboard(s);showToast('已复制，可直接粘贴')}
 function menuAt(e,items,anchor=null){
     items=modeMenuItems(items,e.target||toolbarContext()?.event.target);
-    const m=$('menu');(dialog.open?dialog:document.body).append(m);m.replaceChildren();for(const [s,fn,disabled,checked] of items){const b=btn(s,()=>{m.hidden=true;fn()});b.disabled=!!disabled;if(typeof checked==='boolean'){b.setAttribute('role','menuitemcheckbox');b.setAttribute('aria-checked',String(checked));b.classList.add('checkableMenuItem')}if(sectionShortcutTools.has(s)&&toolShortcuts[s]){b.title=shortcutLabel(toolShortcuts[s]);b.setAttribute('aria-keyshortcuts',b.title.replace('Ctrl','Control'))}m.append(b)}m.hidden=!items.length;if(!items.length)return;
+    const m=$('menu');(dialog.open?dialog:document.body).append(m);m.replaceChildren();for(const [s,fn,disabled,checked] of items){const b=btn(s,()=>{m.hidden=true;fn()});b.disabled=!!disabled;if(typeof checked==='boolean'){b.setAttribute('role','menuitemcheckbox');b.setAttribute('aria-checked',String(checked));b.classList.add('checkableMenuItem')}m.append(b)}m.hidden=!items.length;if(!items.length)return;
     m._toolbarAnchor=anchor;
     if(anchor){positionToolbarMore();return}
     const {w,h,ox,oy,scale,pad}=menuViewport(m);
@@ -2864,6 +2864,20 @@ function createEmptyThesis(parent=null,after=null){
     if(after){const sibling=find(after),last=descendants('thesis',after).at(-1)||sibling;list.splice(list.indexOf(last)+1,0,n)}else list.push(n);
     normalizeOrder('thesis');change(false);select(id);return id;
 }
+function bindDirectoryKeys(row,id){
+    row.addEventListener('keydown',e=>{
+        if(!['Enter','Backspace','Delete'].includes(e.key)||e.defaultPrevented||e.isComposing||e.keyCode===229||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey||e.target!==row||!row.classList.contains('selected')||dialog.open||document.querySelector('#bundleImportDialog[open]')||!$('menu').hidden)return;
+        if(view!=='thesis'||!editingEnabled||panes[active]?.history)return;
+        e.preventDefault();e.stopPropagation();
+        if(e.repeat)return;
+        const root=id===DOCUMENT_ROOT,n=root?null:db.thesis.find(x=>x.id===id);
+        if(!root&&!n)return;
+        if(e.key==='Enter'){
+            const created=createEmptyThesis(n?.parent||null,n?.id||null);
+            if(created)paneBox.children[active]?.querySelector('.editableHeading .editableTitle')?.focus({preventScroll:true});
+        }else if(n)deleteNode(n)
+    })
+}
 const SECTION_CLIPBOARD='PaperEditer-section-v1:';
 function sectionClipboard(n,doc=db){
     const nodes=historyPageNodes(doc,n.id);
@@ -3118,6 +3132,7 @@ function renderNav(){
     syncLiveComparison();
     const focusedAnnotation=document.activeElement?.matches('.annotationNavRow')?document.activeElement.dataset.nodeId:null;
     const focusedTree=document.activeElement?.matches('.treeNavRow.selected')?document.activeElement.dataset.nodeId:null;
+    const focusedRoot=document.activeElement?.matches('.documentRoot.selected');
     clearTreeDrop();
     nav.replaceChildren();
     const h=view==='thesis'?panes[active]?.history:null;
@@ -3143,7 +3158,9 @@ function renderNav(){
     }
     $('sideTools').replaceChildren();
     if(panes.length>1||h){const info=el('span','navVersion',`${panes.length>1?(active===0?'左页':'右页')+' · ':''}${versionText(panes[active])}`);info.title=info.textContent;$('sideTools').append(info)}
-    const rootTitle=documentTitle(h?historyTargetDoc(h):db),rootButton=btn(rootTitle,()=>navigateSection(DOCUMENT_ROOT),'documentRoot');rootButton.title=rootTitle;rootButton.classList.toggle('selected',panes[active].id===DOCUMENT_ROOT);rootButton.setAttribute('aria-label','全文：'+rootTitle);$('sideTools').prepend(rootButton);
+    const rootTitle=documentTitle(h?historyTargetDoc(h):db),rootButton=btn(rootTitle,()=>{navigateSection(DOCUMENT_ROOT);$('sideTools').querySelector('.documentRoot.selected')?.focus({preventScroll:true})},'documentRoot');rootButton.title=rootTitle;rootButton.classList.toggle('selected',panes[active].id===DOCUMENT_ROOT);rootButton.setAttribute('aria-label','全文：'+rootTitle);$('sideTools').prepend(rootButton);
+    if(!h)bindDirectoryKeys(rootButton,DOCUMENT_ROOT);
+    if(focusedRoot&&rootButton.classList.contains('selected'))rootButton.focus({preventScroll:true});
     if(h){renderHistoricalNav(h);if(focusedTree===panes[active].id)nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true});rememberPosition();return}
     const branches=db[view].filter(n=>children(view,n.id).length).map(n=>n.id);
     const collapsed=branches.every(id=>!open.has(id));
@@ -3165,11 +3182,7 @@ function renderNav(){
         const t=el('span','navlabel',label(n));row.append(toggle,t,btn('⋯',e=>menuAt(e,rowMenu())));
         if(hit){const excerpt=source.toLowerCase().indexOf(query);if(excerpt>=0){const sub=el('span','searchhit',source.slice(Math.max(0,excerpt-14),excerpt+40));t.append(sub)}}
         row.addEventListener('click',()=>{if(hit)openSearchHit(n.id,query);else navigateSection(n.id);nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true})});context(row,rowMenu,()=>resolve(n.id),true);
-        row.addEventListener('keydown',e=>{
-            if(e.key!=='Delete'||e.defaultPrevented||e.isComposing||e.keyCode===229||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey||e.target!==row||!row.classList.contains('selected')||dialog.open||document.querySelector('#bundleImportDialog[open]'))return;
-            e.preventDefault();e.stopPropagation();
-            if(editingEnabled&&!e.repeat&&view==='thesis'&&!panes[active]?.history)deleteNode(db.thesis.find(x=>x.id===n.id))
-        });
+        bindDirectoryKeys(row,n.id);
         row.addEventListener('dragstart',e=>{if(!editingEnabled){e.preventDefault();return}clearTreeDrop();dragging=n.id;e.dataTransfer.setData('text/plain',n.id);row.classList.add('dragging')});
         row.addEventListener('dragend',()=>{clearTreeDrop();dragging=null;row.classList.remove('dragging')});
         row.addEventListener('dragover',e=>{if(updateTreeDrop(row,n,e))e.preventDefault()});
@@ -4117,14 +4130,12 @@ const defaultShortcuts={
     [MODE_TOOL]:combo('e',true),
     '剪切':combo('x'),'复制':combo('c'),'粘贴':combo('v'),
     '新建批注':combo('f'),
-    '新建同级目录':combo('n',true),'新建子目录':combo('n',true,true),
     '添加公式':{ctrl:false,alt:true,shift:false,key:'='},
     '复制交叉引用':combo('r',true),'撤销':combo('z'),'重做':combo('y'),
     '显示/隐藏工具栏':combo('t',true),
     '上一处':{ctrl:false,alt:false,shift:false,key:'pageup'},
     '下一处':{ctrl:false,alt:false,shift:false,key:'pagedown'}
 };
-const sectionShortcutTools=new Set(['新建同级目录','新建子目录']);
 const reviewShortcutTools=new Set(['上一处','下一处']);
 function shortcutKeyLabel(key){return key==='pageup'?'Page Up':key==='pagedown'?'Page Down':key.toUpperCase()}
 function shortcutLabel(s){return s?[s.ctrl?'Ctrl':'',s.alt?'Alt':'',s.shift?'Shift':'',shortcutKeyLabel(s.key)].filter(Boolean).join('+'):'未设置'}
@@ -4208,6 +4219,45 @@ function accountPasswordField(value=''){
     inputRow.append(field.input,visibility,generate);return field
 }
 function documentShareURL(base,id){return base?base.replace(/\/+$/,'')+'/?'+new URLSearchParams({doc:id}):''}
+function agentInvitationGuide(base,id,title){
+    const endpoint=base.replace(/\/+$/,'')+'/mcp';
+    return [
+        'PaperEditer AI 协作邀请',
+        '请按用户后续要求自主操作 PaperEditer，无需安装客户端或修改全局 MCP 配置。',
+        ...(id?['目标文档：'+JSON.stringify(title),'文档链接：'+documentShareURL(base,id),'document ID：'+id]:['未指定文档，请根据用户要求通过 documents 工具选择。']),
+        'MCP 地址：'+endpoint,
+        '支持 Streamable HTTP MCP；也可以通过终端的 Python 或 curl 直接发送 JSON-RPC 请求。',
+        'POST MCP 地址，Authorization: Bearer <MCP key>，Content-Type: application/json，Accept: application/json, text/event-stream。',
+        'initialize：'+JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'agent',version:'1.0'}}}),
+        '通知：'+JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'（HTTP 202，无正文）。后续请求携带协商后的 MCP-Protocol-Version。',
+        '发现工具：'+JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/list',params:{}}),
+        '工具调用示例：'+JSON.stringify({jsonrpc:'2.0',id:3,method:'tools/call',params:id?{name:'status',arguments:{document:id}}:{name:'documents',arguments:{}}}),
+        '检查 HTTP 状态、JSON-RPC error 和 result.isError；工具结果为 result.content[0].text 中的 JSON。先 list/search/read 获取对象 ID 和 revision，再按用户要求调用 edit；冲突时重新读取并合并，保存后复读验证。',
+        '账号可访问全部已登记文档，本次仅操作用户指定文档。邀请仅供受信任的协作者使用，请勿公开或提交凭据。'
+    ].join('\n');
+}
+function mcpConfig(url,key){return JSON.stringify({mcpServers:{PaperEditer:{type:'http',url,headers:{Authorization:'Bearer '+key}}}},null,2)}
+async function aiCollaborationDialog(){
+    if(!publicEditor||guestEditor)return;
+    const d=showDialog('AI 协作入口'),generation=dialogPlacementVersion;
+    const content=el('div','collaborationSettings'),error=el('p','small');
+    d.append(content,error);content.append(el('p','small','复制 AI 协作邀请，直接发送给 Codex 等具备终端能力的 Agent。'));
+    const id=currentWorkspace?.id,title=id?documentTitle():'';
+    try{
+        const a=await api('/api/account');
+        if(!dialog.open||generation!==dialogPlacementVersion)return;
+        const base=location.origin+appBasePath,url=base+'/mcp';
+        const address=accountField('MCP 地址','text',url),key=accountField('MCP 密钥','password',a.key);
+        address.input.readOnly=key.input.readOnly=true;
+        content.append(btn('复制 AI 协作邀请',()=>copy(agentInvitationGuide(base,id,title)+'\nMCP 配置：\n'+mcpConfig(url,key.input.value))),address.wrap,key.wrap);
+        const buttons=el('div','edittools');
+        buttons.append(btn('显示／隐藏密钥',()=>key.input.type=key.input.type==='password'?'text':'password'),btn('复制密钥',()=>copy(key.input.value)),btn('复制 MCP 配置',()=>copy(mcpConfig(url,key.input.value))),btn('轮换密钥',async()=>{
+            if(!confirm('轮换后旧密钥立即失效，继续？'))return;
+            try{key.input.value=(await api('/api/account/rotate',{})).key;showToast('已轮换密钥')}catch(e){error.textContent=e.message}
+        }));
+        content.append(buttons);
+    }catch(e){if(dialog.open&&generation===dialogPlacementVersion)error.textContent=e.message}
+}
 async function shareDocumentDialog(){
     if(!db||!currentWorkspace)return;
     const id=currentWorkspace.id,title=documentTitle(),d=showDialog('分享文档'),generation=dialogPlacementVersion;
@@ -4225,9 +4275,10 @@ async function shareDocumentDialog(){
         address.textContent=url||'尚未识别公网入口，请在网络服务中配置外部访问地址';
         hint.textContent=selectAccount.value?'复制时附上该账号的登录信息':state?.anonymousEnabled?'匿名查看及批注':'访问者需要登录';
         button.disabled=!url;
+        agentButton.disabled=!url||!selectAccount.value;
     }
-    const button=btn('复制分享信息',async()=>{
-        button.disabled=selectAccount.disabled=true;message.textContent='';
+    async function copyShare(agent=false){
+        button.disabled=agentButton.disabled=selectAccount.disabled=true;message.textContent='';
         try{
             let account=null;
             state=await api('/api/share');
@@ -4239,11 +4290,21 @@ async function shareDocumentDialog(){
             const url=documentShareURL(state.shareUrl,id);
             if(!url)throw new Error('尚未识别公网入口');
             if(!valid())return;
-            await copy([title,url,...(account?['用户名：'+account.name,...(account.password!==null?['密码：'+account.password]:[])]:[])].join('\n'));
+            const info=[title,url,...(account?['用户名：'+account.name,...(account.password!==null?['密码：'+account.password]:[])]:[])].join('\n');
+            if(agent){
+                if(!account||account.password===null)throw new Error('请先保存所选协作账号的登录信息');
+                const base=state.shareUrl.replace(/\/+$/,'');
+                await copy(agentInvitationGuide(base,id,title)+'\n\n'+info+'\n'+
+                    '使用上述协作账号登录：POST '+base+'/api/auth/login，JSON 字段 name 和 password。使用同一登录会话访问个人账号接口 GET '+base+'/api/account，取得当前账号的 MCP 连接信息，再执行上述 MCP 流程。');
+            }else await copy(info);
             if(account?.password===null)message.textContent='该账号的密码未保存，仅复制了用户名。';
         }catch(e){if(valid())message.textContent=e.message}finally{if(valid()){selectAccount.disabled=false;render()}}
-    });
-    content.append(button);button.disabled=true;selectAccount.onchange=render;
+    }
+    const button=btn('复制分享信息',()=>copyShare());
+    const agentButton=btn('复制 AI 协作邀请',()=>copyShare(true));
+    agentButton.title='选择协作账号后复制，可直接转发给 Agent';
+    content.append(button);if(!publicEditor)content.append(agentButton);
+    button.disabled=agentButton.disabled=true;selectAccount.onchange=render;
     try{
         state=await api('/api/share');
         if(!publicEditor){
@@ -4277,11 +4338,7 @@ async function collaborationDialog(){
     async function run(fn){try{error.textContent='';await fn()}catch(e){error.textContent=e.message}}
     if(publicEditor){
         await run(async()=>{
-            const a=await api('/api/account');if(!valid())return;
-            content.append(el('h3','',a.user.name));
-            a.url=location.origin+appBasePath+'/mcp';const url=accountField('MCP 地址','text',a.url),key=accountField('MCP 密钥','password',a.key);
-            url.input.readOnly=key.input.readOnly=true;content.append(url.wrap,key.wrap);
-            const buttons=el('div','edittools');buttons.append(btn('显示／隐藏密钥',()=>key.input.type=key.input.type==='password'?'text':'password'),btn('复制密钥',()=>copy(key.input.value)),btn('复制 MCP 配置',()=>copy(JSON.stringify({mcpServers:{PaperEditer:{type:'http',url:a.url,headers:{Authorization:'Bearer '+key.input.value}}}},null,2))),btn('轮换密钥',()=>run(async()=>{if(!confirm('轮换后旧密钥立即失效，继续？'))return;key.input.value=(await api('/api/account/rotate',{})).key;showToast('已轮换密钥')})));content.append(buttons);
+            content.append(el('h3','',collaborationSession.user.name));
             const old=accountField('当前密码','password'),next=accountField('新密码','password');content.append(el('h3','','修改密码'),old.wrap,next.wrap,btn('修改密码',()=>run(async()=>{if(db&&!await flushDocument())return;await api('/api/account/password',{oldPassword:old.input.value,password:next.input.value});location.reload()})),btn('退出登录',()=>run(async()=>{if(db&&!await flushDocument())return;await api('/api/auth/logout',{});location.reload()})));
         });content.append(error);return
     }
@@ -4544,19 +4601,6 @@ document.addEventListener('keydown',e=>{
         const h=panes[active]?.history,id=sectionRow.dataset.nodeId;
         if(h){const target=historyTargetDoc(h),base=h.comparison?h.comparison.doc:h.past,source=target.thesis.some(n=>n.id===id)?target:base,n=source.thesis.find(n=>n.id===id);if(label==='复制'&&n)copySection(n,source);else showToast('历史版本只读')}
         else {const n=find(id);if(n){if(label==='复制')copySection(n);else pasteSection(n)}}
-        return
-    }
-    if(sectionShortcutTools.has(label)){
-        if(dialog.open||view!=='thesis'||!editingEnabled||e.target.closest?.('input:not(.editableTitle),textarea,select,math-field,#menu,#exportPanel,.ML__keyboard'))return;
-        const pane=e.target.closest?.('#panes > .pane'),pi=pane?[...paneBox.children].indexOf(pane):active;
-        if(panes[pi]?.history)return;
-        const row=e.target.closest?.('.treeNavRow'),heading=e.target.closest?.('.editableHeading'),doc=e.target.closest?.('.visualDocument');
-        const n=find(row?.dataset.nodeId||heading?.dataset.bindObject||doc?._owner||panes[pi]?.id);
-        if(n&&spaceOf(n.id)!=='thesis')return;
-        e.preventDefault();e.stopImmediatePropagation();if(e.repeat)return;
-        active=pi;
-        const id=label==='新建子目录'?createEmptyThesis(n?.id||null):createEmptyThesis(n?.parent||null,n?.id||null);
-        if(id)paneBox.children[active]?.querySelector('.editableHeading .editableTitle')?.focus({preventScroll:true});
         return
     }
     if(label==='复制'&&(historicalSelection()||historicalObjectClipboard(document))&&matches(defaultShortcuts[label]))return;
@@ -4924,6 +4968,7 @@ async function showBundleImport(){
 bundleDialog.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();bundleImportSession?.cancel?.()}e.stopPropagation()});
 bundleDialog.addEventListener('close',()=>{if(bundleImportSession&&!bundleImportSession.applying&&!bundleDialog.open)bundleImportSession.cancel?.()});
 const shareButton=btn('分享',shareDocumentDialog);shareButton.id='shareButton';shareButton.hidden=true;$('shortcutSettings').before(shareButton);
+const aiCollaborationButton=btn('AI 协作入口',aiCollaborationDialog);aiCollaborationButton.id='aiCollaborationButton';aiCollaborationButton.hidden=!publicEditor||guestEditor;$('shortcutSettings').before(aiCollaborationButton);
 const exportButton=btn('导出',()=>{exportPanel.hidden=!exportPanel.hidden;exportButton.setAttribute('aria-expanded',String(!exportPanel.hidden));if(!exportPanel.hidden){positionExportPanel();pollExports()}});
 exportButton.id='exportButton';exportButton.hidden=true;
 exportButton.setAttribute('aria-haspopup','true');
@@ -5130,7 +5175,7 @@ const headerIdentityItems=['workspaceName','status'].map(id=>{
     control.before(marker);return {control,marker};
 });
 const headerStatusDetail=el('div');headerStatusDetail.id='headerStatusDetail';headerMorePanel.append(headerStatusDetail);
-const headerMoreItems=['openWorkspace','shareButton','importButton','historyButton','dual','pageLock','refresh','shortcutSettings','themeToggle','installApp'].map(id=>{
+const headerMoreItems=['openWorkspace','shareButton','aiCollaborationButton','importButton','historyButton','dual','pageLock','refresh','shortcutSettings','themeToggle','installApp'].map(id=>{
     const control=$(id),marker=document.createComment(id);
     control.before(marker);return {control,marker};
 });
