@@ -2210,7 +2210,7 @@ function jump(id,other=false){const t=resolve(id);if(!t){showToast('未找到引
 async function copy(s){await writeEditorClipboard(s);showToast('已复制，可直接粘贴')}
 function menuAt(e,items,anchor=null){
     items=modeMenuItems(items,e.target||toolbarContext()?.event.target);
-    const m=$('menu');(dialog.open?dialog:document.body).append(m);m.replaceChildren();for(const [s,fn,disabled,checked] of items){const b=btn(s,()=>{m.hidden=true;fn()});b.disabled=!!disabled;if(typeof checked==='boolean'){b.setAttribute('role','menuitemcheckbox');b.setAttribute('aria-checked',String(checked));b.classList.add('checkableMenuItem')}if(sectionShortcutTools.has(s)&&toolShortcuts[s]){b.title=shortcutLabel(toolShortcuts[s]);b.setAttribute('aria-keyshortcuts',b.title.replace('Ctrl','Control'))}m.append(b)}m.hidden=!items.length;if(!items.length)return;
+    const m=$('menu');(dialog.open?dialog:document.body).append(m);m.replaceChildren();for(const [s,fn,disabled,checked] of items){const b=btn(s,()=>{m.hidden=true;fn()});b.disabled=!!disabled;if(typeof checked==='boolean'){b.setAttribute('role','menuitemcheckbox');b.setAttribute('aria-checked',String(checked));b.classList.add('checkableMenuItem')}m.append(b)}m.hidden=!items.length;if(!items.length)return;
     m._toolbarAnchor=anchor;
     if(anchor){positionToolbarMore();return}
     const {w,h,ox,oy,scale,pad}=menuViewport(m);
@@ -2864,6 +2864,20 @@ function createEmptyThesis(parent=null,after=null){
     if(after){const sibling=find(after),last=descendants('thesis',after).at(-1)||sibling;list.splice(list.indexOf(last)+1,0,n)}else list.push(n);
     normalizeOrder('thesis');change(false);select(id);return id;
 }
+function bindDirectoryKeys(row,id){
+    row.addEventListener('keydown',e=>{
+        if(!['Enter','Backspace','Delete'].includes(e.key)||e.defaultPrevented||e.isComposing||e.keyCode===229||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey||e.target!==row||!row.classList.contains('selected')||dialog.open||document.querySelector('#bundleImportDialog[open]')||!$('menu').hidden)return;
+        if(view!=='thesis'||!editingEnabled||panes[active]?.history)return;
+        e.preventDefault();e.stopPropagation();
+        if(e.repeat)return;
+        const root=id===DOCUMENT_ROOT,n=root?null:db.thesis.find(x=>x.id===id);
+        if(!root&&!n)return;
+        if(e.key==='Enter'){
+            const created=createEmptyThesis(n?.parent||null,n?.id||null);
+            if(created)paneBox.children[active]?.querySelector('.editableHeading .editableTitle')?.focus({preventScroll:true});
+        }else if(n)deleteNode(n)
+    })
+}
 const SECTION_CLIPBOARD='PaperEditer-section-v1:';
 function sectionClipboard(n,doc=db){
     const nodes=historyPageNodes(doc,n.id);
@@ -3118,6 +3132,7 @@ function renderNav(){
     syncLiveComparison();
     const focusedAnnotation=document.activeElement?.matches('.annotationNavRow')?document.activeElement.dataset.nodeId:null;
     const focusedTree=document.activeElement?.matches('.treeNavRow.selected')?document.activeElement.dataset.nodeId:null;
+    const focusedRoot=document.activeElement?.matches('.documentRoot.selected');
     clearTreeDrop();
     nav.replaceChildren();
     const h=view==='thesis'?panes[active]?.history:null;
@@ -3143,7 +3158,9 @@ function renderNav(){
     }
     $('sideTools').replaceChildren();
     if(panes.length>1||h){const info=el('span','navVersion',`${panes.length>1?(active===0?'左页':'右页')+' · ':''}${versionText(panes[active])}`);info.title=info.textContent;$('sideTools').append(info)}
-    const rootTitle=documentTitle(h?historyTargetDoc(h):db),rootButton=btn(rootTitle,()=>navigateSection(DOCUMENT_ROOT),'documentRoot');rootButton.title=rootTitle;rootButton.classList.toggle('selected',panes[active].id===DOCUMENT_ROOT);rootButton.setAttribute('aria-label','全文：'+rootTitle);$('sideTools').prepend(rootButton);
+    const rootTitle=documentTitle(h?historyTargetDoc(h):db),rootButton=btn(rootTitle,()=>{navigateSection(DOCUMENT_ROOT);$('sideTools').querySelector('.documentRoot.selected')?.focus({preventScroll:true})},'documentRoot');rootButton.title=rootTitle;rootButton.classList.toggle('selected',panes[active].id===DOCUMENT_ROOT);rootButton.setAttribute('aria-label','全文：'+rootTitle);$('sideTools').prepend(rootButton);
+    if(!h)bindDirectoryKeys(rootButton,DOCUMENT_ROOT);
+    if(focusedRoot&&rootButton.classList.contains('selected'))rootButton.focus({preventScroll:true});
     if(h){renderHistoricalNav(h);if(focusedTree===panes[active].id)nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true});rememberPosition();return}
     const branches=db[view].filter(n=>children(view,n.id).length).map(n=>n.id);
     const collapsed=branches.every(id=>!open.has(id));
@@ -3165,11 +3182,7 @@ function renderNav(){
         const t=el('span','navlabel',label(n));row.append(toggle,t,btn('⋯',e=>menuAt(e,rowMenu())));
         if(hit){const excerpt=source.toLowerCase().indexOf(query);if(excerpt>=0){const sub=el('span','searchhit',source.slice(Math.max(0,excerpt-14),excerpt+40));t.append(sub)}}
         row.addEventListener('click',()=>{if(hit)openSearchHit(n.id,query);else navigateSection(n.id);nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true})});context(row,rowMenu,()=>resolve(n.id),true);
-        row.addEventListener('keydown',e=>{
-            if(e.key!=='Delete'||e.defaultPrevented||e.isComposing||e.keyCode===229||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey||e.target!==row||!row.classList.contains('selected')||dialog.open||document.querySelector('#bundleImportDialog[open]'))return;
-            e.preventDefault();e.stopPropagation();
-            if(editingEnabled&&!e.repeat&&view==='thesis'&&!panes[active]?.history)deleteNode(db.thesis.find(x=>x.id===n.id))
-        });
+        bindDirectoryKeys(row,n.id);
         row.addEventListener('dragstart',e=>{if(!editingEnabled){e.preventDefault();return}clearTreeDrop();dragging=n.id;e.dataTransfer.setData('text/plain',n.id);row.classList.add('dragging')});
         row.addEventListener('dragend',()=>{clearTreeDrop();dragging=null;row.classList.remove('dragging')});
         row.addEventListener('dragover',e=>{if(updateTreeDrop(row,n,e))e.preventDefault()});
@@ -4117,14 +4130,12 @@ const defaultShortcuts={
     [MODE_TOOL]:combo('e',true),
     '剪切':combo('x'),'复制':combo('c'),'粘贴':combo('v'),
     '新建批注':combo('f'),
-    '新建同级目录':combo('n',true),'新建子目录':combo('n',true,true),
     '添加公式':{ctrl:false,alt:true,shift:false,key:'='},
     '复制交叉引用':combo('r',true),'撤销':combo('z'),'重做':combo('y'),
     '显示/隐藏工具栏':combo('t',true),
     '上一处':{ctrl:false,alt:false,shift:false,key:'pageup'},
     '下一处':{ctrl:false,alt:false,shift:false,key:'pagedown'}
 };
-const sectionShortcutTools=new Set(['新建同级目录','新建子目录']);
 const reviewShortcutTools=new Set(['上一处','下一处']);
 function shortcutKeyLabel(key){return key==='pageup'?'Page Up':key==='pagedown'?'Page Down':key.toUpperCase()}
 function shortcutLabel(s){return s?[s.ctrl?'Ctrl':'',s.alt?'Alt':'',s.shift?'Shift':'',shortcutKeyLabel(s.key)].filter(Boolean).join('+'):'未设置'}
@@ -4539,19 +4550,6 @@ document.addEventListener('keydown',e=>{
         const h=panes[active]?.history,id=sectionRow.dataset.nodeId;
         if(h){const target=historyTargetDoc(h),base=h.comparison?h.comparison.doc:h.past,source=target.thesis.some(n=>n.id===id)?target:base,n=source.thesis.find(n=>n.id===id);if(label==='复制'&&n)copySection(n,source);else showToast('历史版本只读')}
         else {const n=find(id);if(n){if(label==='复制')copySection(n);else pasteSection(n)}}
-        return
-    }
-    if(sectionShortcutTools.has(label)){
-        if(dialog.open||view!=='thesis'||!editingEnabled||e.target.closest?.('input:not(.editableTitle),textarea,select,math-field,#menu,#exportPanel,.ML__keyboard'))return;
-        const pane=e.target.closest?.('#panes > .pane'),pi=pane?[...paneBox.children].indexOf(pane):active;
-        if(panes[pi]?.history)return;
-        const row=e.target.closest?.('.treeNavRow'),heading=e.target.closest?.('.editableHeading'),doc=e.target.closest?.('.visualDocument');
-        const n=find(row?.dataset.nodeId||heading?.dataset.bindObject||doc?._owner||panes[pi]?.id);
-        if(n&&spaceOf(n.id)!=='thesis')return;
-        e.preventDefault();e.stopImmediatePropagation();if(e.repeat)return;
-        active=pi;
-        const id=label==='新建子目录'?createEmptyThesis(n?.id||null):createEmptyThesis(n?.parent||null,n?.id||null);
-        if(id)paneBox.children[active]?.querySelector('.editableHeading .editableTitle')?.focus({preventScroll:true});
         return
     }
     if(label==='复制'&&(historicalSelection()||historicalObjectClipboard(document))&&matches(defaultShortcuts[label]))return;

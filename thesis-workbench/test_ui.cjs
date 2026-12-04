@@ -1477,13 +1477,24 @@ async function run(){
             const {p,context,errors}=await fixture(browser);
             await p.evaluate(()=>{select('demo-start');if(!editingEnabled)toggleEditMode()});
             const row=p.locator('.treeNavRow[data-node-id="demo-start"]');await row.click();
-            await p.keyboard.press('Control+Alt+N');
+            await p.keyboard.press('Control+Alt+N');await p.keyboard.press('Control+Alt+Shift+N');
+            assert.equal(await p.evaluate(()=>db.thesis.length),2);
+            await p.keyboard.press('Enter');
             assert(await p.evaluate(()=>{const n=find(panes[active].id);return db.thesis.length===3&&n.parent===find('demo-start').parent&&document.activeElement.matches('.editableTitle')}));
-            const parent=await p.evaluate(()=>panes[active].id);
-            await p.keyboard.press('Control+Alt+Shift+N');
-            assert(await p.evaluate(parent=>db.thesis.length===4&&find(panes[active].id).parent===parent,parent));
-            await p.evaluate(()=>toggleEditMode());await p.keyboard.press('Control+Alt+N');assert.equal(await p.evaluate(()=>db.thesis.length),4);
-            assert.deepEqual(errors,[]);await context.close();console.log('PASS: section shortcuts and view mode guard');
+            const created=await p.evaluate(()=>panes[active].id);
+            await p.locator('.activepane .editableTitle').first().fill('New section');
+            await p.keyboard.press('Enter');assert.equal(await p.evaluate(()=>db.thesis.length),3);
+            await p.locator('.treeNavRow[data-node-id="'+created+'"]').click();
+            await p.keyboard.press('Backspace');await p.waitForFunction(id=>!find(id),created);
+            const root=p.locator('.documentRoot');await root.click();
+            assert(await root.evaluate(e=>document.activeElement===e));
+            await p.keyboard.press('Backspace');await p.keyboard.press('Delete');assert.equal(await p.evaluate(()=>db.thesis.length),2);
+            await p.keyboard.press('Enter');
+            assert(await p.evaluate(()=>db.thesis.length===3&&!find(panes[active].id).parent&&document.activeElement.matches('.editableTitle')));
+            const childRow=p.locator('.treeNavRow[data-node-id="demo-method"]');await row.click();await childRow.click();await p.keyboard.press('Enter');
+            assert(await p.evaluate(()=>db.thesis.length===4&&find(panes[active].id).parent===find('demo-method').parent));
+            await p.evaluate(()=>toggleEditMode());await row.click();await p.keyboard.press('Enter');await p.keyboard.press('Backspace');assert.equal(await p.evaluate(()=>db.thesis.length),4);
+            assert.deepEqual(errors,[]);await context.close();console.log('PASS: directory Enter, Backspace, root, title focus and view mode guard');
             if(process.argv.includes('--section-shortcuts-only'))return
         }
         if(process.argv.includes('--navigation-history-only')){
