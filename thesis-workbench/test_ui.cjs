@@ -246,7 +246,7 @@ async function checkSectionMenu(p){
     await menu(p,'新建子目录').click();
     const nested=await p.evaluate(()=>panes[active].id);
     assert(await p.evaluate(([id,parent])=>find(id).parent===parent&&find(id).title===''&&find(id).body===''&&!dialog.open,[nested,sibling]));
-    await p.evaluate(id=>{select(id);window.confirm=()=>true},sibling);
+    await p.evaluate(id=>select(id),sibling);
     await p.locator('.pane .sectionMore').first().click();await menu(p,'删除').click();
     assert(await p.evaluate(([id,child])=>!find(id)&&!find(child),[sibling,nested]));
 }
@@ -319,7 +319,6 @@ async function checkTreeMenuDrag(p){
     await drag(.9,false);assert.equal(await p.evaluate(id=>find(id).parent,sibling),null);
     await p.evaluate(id=>select(id),sibling);
     await p.locator('#nav .navrow.selected button').last().click();
-    await p.evaluate(()=>window.confirm=()=>true);
     await menu(p,'删除').click();
     assert(await p.evaluate(([a,b])=>!find(a)&&!find(b)&&!!find('demo-start'),[sibling,child]));
     await p.evaluate(()=>undo(false));assert(await p.evaluate(([a,b])=>!!find(a)&&!!find(b),[sibling,child]));
@@ -1381,31 +1380,30 @@ async function run(){
         if(process.argv.includes('--section-delete-only')||process.argv.length===2){
             const {p,context,errors}=await fixture(browser);
             try{
-                let confirmCount=0,accept=false;
-                p.removeAllListeners('dialog');
-                p.on('dialog',d=>{if(d.type()!=='confirm')errors.push('Unexpected dialog: '+d.message());else confirmCount++;return accept?d.accept():d.dismiss()});
                 const child=await p.evaluate(()=>{if(!editingEnabled)toggleEditMode();return createEmptyThesis('demo-start')});
                 const row=p.locator('.treeNavRow[data-node-id="demo-start"]');
-                await row.click();await p.keyboard.press('Delete');
-                assert.equal(confirmCount,1);assert(await p.evaluate(id=>!!find('demo-start')&&!!find(id),child));
+                const intact=()=>p.evaluate(id=>!!find('demo-start')&&!!find(id),child);
                 await p.evaluate(()=>toggleEditMode());await row.click();await p.keyboard.press('Delete');
-                assert.equal(confirmCount,1);
+                assert(await intact());
                 await p.evaluate(()=>toggleEditMode());
                 await p.locator('#search').focus();await p.keyboard.press('Delete');
-                assert.equal(confirmCount,1);
+                assert(await intact());
                 await row.click();await p.locator('.activepane .editableTitle').first().focus();await p.keyboard.press('Delete');
-                assert.equal(confirmCount,1);
-                await row.click();accept=true;await p.keyboard.press('Delete');
+                assert(await intact());
+                await row.click();await p.keyboard.press('Delete');
                 await p.waitForFunction(id=>!find('demo-start')&&!find(id),child);
-                assert.equal(confirmCount,2);
+                await p.evaluate(()=>undo(false));
+                await p.waitForFunction(id=>!!find('demo-start')&&!!find(id),child);
+                await row.click();await row.locator('button').last().click();await menu(p,'删除').click();
+                await p.waitForFunction(id=>!find('demo-start')&&!find(id),child);
                 await p.evaluate(()=>undo(false));
                 await p.waitForFunction(id=>!!find('demo-start')&&!!find(id),child);
                 await p.evaluate(()=>{const past=clone(db);openHistoricalVersion({id:'a'.repeat(40),time:new Date().toISOString(),message:'History'},past,null,active,'demo-start')});
                 await row.click();await p.keyboard.press('Delete');
-                assert.equal(confirmCount,2);assert(await p.evaluate(id=>!!find('demo-start')&&!!find(id),child));
+                assert(await intact());
                 assert.deepEqual(errors,[]);
             }finally{await context.close()}
-            console.log('PASS: section Delete, cancel, subtree deletion, undo, read-only and input isolation');
+            console.log('PASS: section Delete and menu without confirmation, subtree deletion, undo, read-only and input isolation');
             if(process.argv.includes('--section-delete-only'))return
         }
         if(process.argv.includes('--section-shortcuts-only')||process.argv.length===2){

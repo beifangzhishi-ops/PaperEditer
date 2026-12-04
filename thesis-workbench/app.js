@@ -3199,8 +3199,6 @@ function deleteNode(n){
     const nodeIds=new Set([n.id,...kids.map(x=>x.id)]);
     if(s==='blocks'&&dialog.open&&nodeIds.has(dialog._noteId))closeWorkbenchDialog();
     const ids=new Set([...nodeIds,...[n,...kids].flatMap(objectIds),...[...targets.values(),...aliases.values()].filter(t=>nodeIds.has(t.owner)).map(t=>t.id)]);
-    const count=all().filter(x=>!ids.has(x.id)&&[...x.body.matchAll(refPattern())].some(m=>ids.has(m[2])&&(s!=='blocks'||!['embed','endembed'].includes(m[1])))).length;
-    if(s!=='blocks'&&!confirm('删除“'+n.title+'”'+(kids.length?'及 '+kids.length+' 个下级':'')+'？'+(count?'有 '+count+' 个节点引用其中对象，删除会留下失效交叉引用。':'')))return;
     if(dialog.open&&ids.has(dialog._noteId))closeWorkbenchDialog();
     checkpoint();
     if(s==='blocks'){
