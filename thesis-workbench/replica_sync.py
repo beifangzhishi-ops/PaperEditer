@@ -225,9 +225,11 @@ def image_bytes(data, digest, name):
     from PIL import Image
     if not isinstance(data, bytes) or len(data) > MAX_IMAGE or hashlib.sha256(data).hexdigest() != digest:
         raise ValueError("Invalid image bytes")
-    formats = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".gif": "GIF", ".webp": "WEBP"}
+    formats = {"JPEG", "PNG", "GIF", "WEBP"}
+    if Path(name).suffix.lower() not in IMAGE_TYPES:
+        raise ValueError("Invalid image suffix")
     with Image.open(io.BytesIO(data)) as img:
-        if img.format != formats[Path(name).suffix.lower()] or img.width * img.height > 50_000_000:
+        if img.format not in formats or img.width * img.height > 50_000_000:
             raise ValueError("Invalid image format or dimensions")
         img.verify()
     return data

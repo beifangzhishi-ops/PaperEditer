@@ -140,6 +140,20 @@ class ReplicaTests(unittest.TestCase):
         with self.assertRaises(Exception):
             rs.image_bytes(b"not an image", hashlib.sha256(b"not an image").hexdigest(), "evil.png")
 
+    def test_raster_validation_uses_actual_format(self):
+        png=io.BytesIO()
+        Image.new("RGB",(12,12)).save(png,format="PNG")
+        data=png.getvalue()
+        digest=hashlib.sha256(data).hexdigest()
+        self.assertEqual(rs.image_bytes(data,digest,"valid.jpg"),data)
+        with self.assertRaises(ValueError):
+            rs.image_bytes(data,digest,"invalid.svg")
+        bmp=io.BytesIO()
+        Image.new("RGB",(12,12)).save(bmp,format="BMP")
+        data=bmp.getvalue()
+        with self.assertRaises(ValueError):
+            rs.image_bytes(data,hashlib.sha256(data).hexdigest(),"invalid.png")
+
     def sharing_manager(self):
         manager=Manager.__new__(Manager)
         manager.lock=threading.RLock()
