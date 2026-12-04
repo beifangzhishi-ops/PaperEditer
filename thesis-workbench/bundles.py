@@ -145,7 +145,7 @@ def read_bundle(path):
         if manifest.get("format") != FORMAT or manifest.get("version") != 1:
             raise ValueError("Not a PaperEditer document bundle")
         state = manifest["state"]
-        if set(state) != {"thesis", "blocks", "trash", "paragraphs"} or state["trash"] != []:
+        if set(state)-{"title"} != {"thesis", "blocks", "trash", "paragraphs"} or state["trash"] != []:
             raise ValueError("Invalid portable document state")
         if not paragraph_index_valid(state):
             raise ValueError("Invalid paragraph identity index")
@@ -292,6 +292,7 @@ def plan_import(document, path, mode, base=None, choices=None, expected=None, co
         if not commit or conflicts: return 200, result
         if not expected: raise ValueError("Import requires preview revision")
         next_doc = {**local, **state}
+        if "title" not in state:next_doc.pop("title",None)
         next_doc["paragraphs"] = rebuild(local, next_doc)
         # Use incoming paragraph identities for genuinely new prose, without
         # replacing already-established local identities.

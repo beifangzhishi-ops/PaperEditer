@@ -130,13 +130,19 @@ def reconcile_file_records(settings):
             result.append(new)
         settings[field]=result[0] if field=='workspace' else list(dict.fromkeys(result))
     return changed
+def catalog_title(filename):
+    try:
+        with open(filename,encoding="utf-8") as f:title=json.load(f).get("title")
+        return title if isinstance(title,str) and title.strip() else Path(filename).stem
+    except (OSError,ValueError,AttributeError):return Path(filename).stem
+
 def workspace_catalog():
     settings=settings_load();files=[]
     if reconcile_file_records(settings):settings_save(settings)
     favorites=settings.get('favorites',[])
     for filename in dict.fromkeys(favorites+settings.get('recent',[])):
         if isinstance(filename,str):
-            files.append({'id':settings.get('recordIds',{}).get(path_key(filename)),'path':filename,'name':Path(filename).name,'active':current_package() is not None and path_key(filename)==path_key(current_package().filename),'favorite':filename in favorites,'availability':path_status(filename)})
+            files.append({'id':settings.get('recordIds',{}).get(path_key(filename)),'path':filename,'name':Path(filename).name,'title':catalog_title(filename),'active':current_package() is not None and path_key(filename)==path_key(current_package().filename),'favorite':filename in favorites,'availability':path_status(filename)})
     return {'files':files,'current':workspace_info(),'error':current_error()}
 def record_workspace(p,remember=True,activate=True,previous=None,legacy_id=None,rid=None):
     settings=settings_load();filename=str(p);key=path_key(filename)
@@ -333,6 +339,8 @@ def valid_trash_token(token):
     return bool(matches) and ''.join(m[0] for m in matches)==token and all(m[1]!='cite' for m in matches)
 
 def validate_document_state(payload):
+        title=payload.get("title")
+        if title is not None and (not isinstance(title,str) or not title.strip() or len(title)>1000 or any(c in title for c in "\r\n")):raise ValueError("Invalid document title")
         active_ids=check(payload['thesis'],'thesis');block_ids=check(payload['blocks'],'blocks')
         if active_ids&block_ids:raise ValueError('Duplicate cross-space ID')
         trash=payload.get('trash',[])
@@ -923,13 +931,13 @@ def public_catalog(actor):
     favorites=prefs.get('favorites',[])
     catalog=registered_documents()
     order=[i for i in favorites if i in catalog]+[i for i in catalog if i not in favorites]
-    return {'files':[{'id':ident,'path':ident,'name':Path(path).name,'active':bool(current_package() and current_package().id==ident),
+    return {'files':[{'id':ident,'path':ident,'name':Path(path).name,'title':catalog_title(path),'active':bool(current_package() and current_package().id==ident),
                       'favorite':ident in favorites,'availability':path_status(path)} for ident in order for path in [catalog[ident]]],
             'current':None,'error':None}
 
 
 def validate_public_operations(operations):
-    allowed={'create','update','delete','move','bind'}
+    allowed={'create','update','delete','move','bind','rename-document'}
     if not isinstance(operations,list) or any(not isinstance(op,dict) or op.get('op') not in allowed for op in operations):
         raise ValueError('Only document-content operations are available through the public service')
 

@@ -1339,6 +1339,44 @@ async function checkCloseSecondPane(browser,mobile){
 async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
+    if(process.argv.includes('--full-document-only')){
+        try{
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                if(mobile)await p.locator('#drawer').click();
+                await p.locator('.documentRoot').click();
+                await p.waitForFunction(()=>panes[active].id===DOCUMENT_ROOT&&document.querySelectorAll('.fullDocumentPage > details.child').length>=1);
+                const title=p.locator('.activepane .documentTitleInput');
+                assert.equal(await title.inputValue(),'example');
+                await p.evaluate(()=>{if(!editingEnabled)toggleEditMode()});
+                await title.fill('A revised title');
+                await p.waitForFunction(()=>db.title==='A revised title'&&document.querySelector('#workspaceName').textContent===db.title);
+                await p.evaluate(()=>undo(false));
+                await p.waitForFunction(()=>!db.title&&panes[active].id===DOCUMENT_ROOT);
+                await p.evaluate(()=>undo(true));
+                await p.waitForFunction(()=>db.title==='A revised title');
+                await p.evaluate(()=>{select('demo-method',active,null,false,true)});
+                assert.equal(await p.evaluate(()=>panes[active].id), '@document');
+                await p.waitForFunction(()=>Array.from(document.querySelectorAll('.fullDocumentPage .visualDocument')).some(d=>d._owner==='demo-method'));
+                await p.evaluate(()=>{const old=clone(db);old.title='Old title';openLiveDiff({id:'c'.repeat(40),time:new Date().toISOString()},old);});
+                await p.waitForFunction(()=>document.querySelector('.activepane .documentTitleInput.reviewTitleAdded'));
+                await p.evaluate(()=>{jumpReview(currentReviewUnits().find(u=>u.owner===DOCUMENT_ROOT));});
+                assert.equal(await p.evaluate(()=>panes[active].id),'@document');
+                await p.evaluate(()=>exitLiveDiff());
+                if(mobile)await p.evaluate(()=>document.getElementById('dual').click());else await p.locator('#dual').click();
+                await p.waitForFunction(()=>panes.length===2&&panes.every(p=>p.id===DOCUMENT_ROOT));
+                await p.evaluate(()=>select('demo-method',active));
+                assert.equal(await p.evaluate(()=>panes[0].id),'@document');
+                assert.equal(await p.evaluate(()=>panes[1].id),'demo-method');
+                await p.evaluate(()=>closePane(1));
+                await p.evaluate(()=>{const old=clone(db);old.title='Old title';openHistoricalVersion({id:'a'.repeat(40),time:new Date().toISOString(),message:'Title'},clone(db),{entry:{id:'b'.repeat(40)},doc:old},active,DOCUMENT_ROOT)});
+                await p.waitForSelector('.activepane .documentTitleHistory');
+                assert.match(await p.locator('.activepane .documentTitleHistory').textContent(),/Old title|A revised title/);
+                assert.deepEqual(errors,[]);await context.close();
+            }
+            console.log('PASS: full-document root, editing, undo/redo, internal jump, read-only history on desktop/mobile');return
+        }finally{await browser.close()}
+    }
     try{
         if(process.argv.includes('--navigation-history-only')){
             for(const mobile of [false,true]){

@@ -321,7 +321,7 @@ def create_document(filename, validator, initial=None):
                    thesis=[], blocks=[], trash=[], originalLabels={}, importReport={},
                    assets={}, sources={}, uploadDirectory=str(filename.with_name(filename.stem + "-assets")))
         if initial is not None:
-            for key in (*SPACES, "trash", "originalLabels", "importReport", "assets", "sources", "assetHashes", "sourceHashes"):
+            for key in (*SPACES, "title", "trash", "originalLabels", "importReport", "assets", "sources", "assetHashes", "sourceHashes"):
                 if key in initial:
                     doc[key] = copy.deepcopy(initial[key])
         strip_annotation_titles(doc)
@@ -349,12 +349,13 @@ def revision(value):
 
 
 def content(doc):
-    return strip_annotation_titles({key: copy.deepcopy(doc[key]) for key in (*SPACES, "trash")})
+    return strip_annotation_titles({key: copy.deepcopy(doc[key]) for key in (*SPACES, "trash", "title") if key in doc})
 
 
 def validate_guest_save(old, new, actor):
     # Guest access is annotation-only. Compare the actual locked current
     # document, not an untrusted browser's claimed base or revision.
+    if old.get("title") != new.get("title"):raise ValueError("Visitors cannot change the document title")
     before={n['id']:n for n in old['blocks']};after={n['id']:n for n in new['blocks']}
     authors=old.get('annotationAuthors',{})
     if not before.keys()<=after.keys():raise ValueError('Visitors cannot delete annotations')
@@ -858,6 +859,10 @@ def apply_operations(doc, operations):
     for op in operations:
         before = copy.deepcopy(doc)
         kind = op.get("op")
+        if kind == "rename-document":
+            if not isinstance(op.get("title"),str) or not op["title"].strip():raise ValueError("Invalid document title")
+            doc["title"] = op["title"].strip()
+            continue
         para = paragraph_value(doc, op.get("id", "")) if kind in ("update", "delete") else None
         if para:
             n = next(n for n in doc[para["space"]] if n["id"] == para["owner"])
@@ -1462,6 +1467,9 @@ class Document:
             if payload.get("revision") != revision(doc):
                 return 409, {"error": "Document revision changed"}
             next_doc = {**doc, **{k: copy.deepcopy(payload.get(k, doc[k])) for k in (*SPACES, "trash")}}
+            if "title" in payload:
+                if payload["title"] is None:next_doc.pop("title", None)
+                else:next_doc["title"]=payload["title"]
             actor=collaboration.ACTOR.get()
             if actor and actor.get('guest'):
                 if source!='editor' or payload.get('trash'):raise ValueError('Visitors cannot restore or delete content')
@@ -1513,6 +1521,7 @@ class Document:
                 if plan["conflicts"]:
                     return 409, {"error": "Concurrent edit conflict; read and resolve", "conflicts": plan["conflicts"]}
                 next_doc = {**doc, **plan["state"]}
+                if not plan["state"].get("title"):next_doc.pop("title", None)
                 next_doc["paragraphs"] = rebuild(doc, next_doc)
                 for key in ("assets", "sources", "uploadDirectory"):
                     if local[key] != base[key]:

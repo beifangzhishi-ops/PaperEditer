@@ -89,6 +89,26 @@ class DocumentTests(unittest.TestCase):
         self.original = self.file.read_bytes()
         self.doc = Document(self.file, server.validate_document_state)
 
+    def test_document_title_history_and_merge(self):
+        old=self.doc.state()
+        head=self.doc.history.head()
+        self.assertNotIn('title',old)
+        self.assertEqual(self.doc.save({**old,'title':'New title'})[0],200)
+        renamed=self.doc.state()
+        self.assertEqual(renamed['title'],'New title')
+        self.assertEqual(self.file.name,'demo.json')
+        self.assertNotIn('title',self.doc.history_item(head))
+        self.assertEqual(self.doc.edit([{'op':'rename-document','title':'Another title'}],renamed['revision'])[0],200)
+        current=self.doc.state()
+        self.assertEqual(current['title'],'Another title')
+        self.assertEqual(self.doc.restore(head,current['revision'])[0],200)
+        self.assertNotIn('title',self.doc.state())
+        from merge import merge_content
+        local={**old,'title':'Local'};remote={**old,'title':'Remote'}
+        self.assertEqual(merge_content(old,local,remote)['conflicts'][0]['key'],'document:title')
+        self.assertEqual(merge_content(old,local,remote,{'document:title':'remote'})['state']['title'],'Remote')
+        self.assertRaises(ValueError,self.doc.save,{**self.doc.state(),'title':' '})
+
     def test_annotation_body_only_and_old_history(self):
         state = self.doc.state()
         chapter_title = state["thesis"][0]["title"]
