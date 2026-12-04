@@ -101,6 +101,8 @@ def merge_content(base, local, remote, choices=None):
             return b
         return choose(key, label, a, b, o)
     result = {}
+    title = select("document:title", "\u6587\u6863\u6807\u9898", base.get("title"), local.get("title"), remote.get("title"))
+    if title is not None:result["title"] = title
     for space in SPACES:
         original, mine, theirs = (x[space] for x in (base, local, remote))
         om, lm, rm = ({n["id"]: n for n in seq} for seq in (original, mine, theirs))

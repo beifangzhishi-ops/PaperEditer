@@ -67,6 +67,7 @@ function buildReviewUnits(oldDoc,newDoc,notes,alignments){
     const before=reviewNodeMap(oldDoc),after=reviewNodeMap(newDoc),units=[],removed=[],added=[];
     const add=(u,signature)=>{u.signature=reviewSignature(signature);units.push(u);return u};
     const oldNodes=oldDoc.thesis||[],newNodes=newDoc.thesis||[];
+    if(documentTitle(oldDoc)!==documentTitle(newDoc))add({key:reviewKey('title',DOCUMENT_ROOT),kind:'title',owner:DOCUMENT_ROOT,old:{title:documentTitle(oldDoc),stored:oldDoc.title},now:{title:documentTitle(newDoc),stored:newDoc.title}},[oldDoc.title,newDoc.title]);
     // A subtree added/removed in one operation is one unit. Existing children
     // that move in or out of that subtree are still independent changes.
     const structural=(nodes,other,map,side)=>{
@@ -156,6 +157,7 @@ function buildReviewUnits(oldDoc,newDoc,notes,alignments){
 }
 function reviewRanks(oldDoc,newDoc){
     const oldNodes=oldDoc.thesis||[],newNodes=newDoc.thesis||[],ranks=new Map(newNodes.map((n,i)=>[n.id,i]));
+    ranks.set(DOCUMENT_ROOT,-1);
     const live=new Set(newNodes.map(n=>n.id));
     for(const [i,n] of oldNodes.entries())if(!ranks.has(n.id)){
         const next=oldNodes.slice(i+1).find(x=>live.has(x.id));
@@ -234,7 +236,7 @@ function reviewUndoSnapshot(){return {...editableSnapshot(),review:reviewUndoSta
 function reviewOnlyUndo(redo){
     const s=(redo?redoStack:undoStack).at(-1);
     return !!s&&s.review?.taskId===reviewTask?.taskId&&!!reviewTask&&
-        syncEqual({thesis:s.thesis,blocks:s.blocks,trash:s.trash},editableSnapshot())
+        syncEqual({thesis:s.thesis,blocks:s.blocks,trash:s.trash,...(s.title?{title:s.title}:{})},editableSnapshot())
 }
 // Follow pending content through local splits, joins, and cross-owner moves.
 function reviewPendingFragments(units,old){
@@ -469,6 +471,7 @@ function currentReviewUnits(pi=active){
     return mode==='review'?units.filter(u=>reviewTask?.units[u.key]?.status!=='accepted'):units
 }
 function reviewLocation(u,pi=active){
+    if(u.owner===DOCUMENT_ROOT)return DOCUMENT_ROOT;
     if(find(u.owner)&&spaceOf(u.owner)==='thesis')return u.owner;
     const old=paneLiveComparison(pi)?.past?.thesis||[],map=new Map(old.map(n=>[n.id,n]));
     let parent=map.get(u.owner)?.parent;
@@ -713,7 +716,8 @@ function reviewPutNode(nodes,n,base){
 function reviewCandidate(unit){
     const past=paneLiveComparison().past,result=editableSnapshot(),nodes=result.thesis,base=past.thesis,old=reviewNodeMap(past);
     const node=nodes.find(n=>n.id===unit.owner);
-    if(unit.kind==='title')node.title=unit.old.title;
+    if(unit.kind==='title'&&unit.owner===DOCUMENT_ROOT){if(unit.old.stored)result.title=unit.old.stored;else delete result.title}
+    else if(unit.kind==='title')node.title=unit.old.title;
     else if(unit.kind==='move'){
         nodes.splice(nodes.indexOf(node),1);node.parent=unit.old.parent;reviewPutNode(nodes,node,base)
     }else if(unit.kind==='section'){
@@ -750,12 +754,12 @@ async function rejectReview(){
         const units=currentReviewUnits(),i=units.findIndex(u=>u.key===selected);if(i<0)return;
         const u=units[i],before=reviewUndoSnapshot(),candidate=reviewCandidate(u);
         paneBox.inert=true;saving=true;status('保存中');
-        const r=await api('/api/save',{...candidate,revision:db.revision,reviewAction:'reject'});
+        const r=await api('/api/save',{...candidate,title:candidate.title??null,revision:db.revision,reviewAction:'reject'});
         if(workspace!==currentWorkspace?.id)return;
         endTypingUndo();pushEditHistory(undoStack,before,null,30);redoStack=[];
-        Object.assign(db,r.reviewDocument||candidate,{revision:r.revision,paragraphs:r.paragraphs});
+        Object.assign(db,r.reviewDocument||candidate,{revision:r.revision,paragraphs:r.paragraphs});if(!candidate.title)delete db.title;updateDocumentIdentity();
         syncBase=editableSnapshot();dirty=false;version++;persistDraft();reindex();reviewReconcile('local');
-        for(const p of panes)if(!p.history&&p.id&&!find(p.id))p.id=reviewLocation(u);
+        for(const p of panes)if(!p.history&&p.id&&p.id!==DOCUMENT_ROOT&&!find(p.id))p.id=reviewLocation(u);
         renderNav();renderPanes();syncStatus();nextReviewAfter(units,i)
     }catch(e){showToast(e.message);if(e.status===409)syncNeeded=true}
     finally{saving=false;paneBox.inert=false;reviewBusy=false;updateReviewToolbar();queueReviewWrite();scheduleToolbarUpdate();if(syncNeeded||syncSignalPending)syncNow()}
@@ -1004,7 +1008,7 @@ function refreshReviewProjection(additionsOnly=false,loadedDoc=null){
         const comparison=paneLiveComparison(pi);
         const units=currentReviewUnits(pi);
         const docs=new Map((loadedDoc?[loadedDoc]:[...pane.querySelectorAll('.visualDocument')]).filter(d=>!d._finishChapterLoading||additionsOnly).map(d=>[d._owner,d]));
-        const headings=new Map([...pane.querySelectorAll('.editableHeading')].filter(e=>docs.has(e.dataset.bindObject)).map(e=>[e.dataset.bindObject,e]));
+        const headings=new Map([...pane.querySelectorAll('.editableHeading')].filter(e=>docs.has(e.dataset.bindObject)||!loadedDoc&&e.dataset.bindObject===DOCUMENT_ROOT).map(e=>[e.dataset.bindObject,e]));
         const heading=id=>headings.get(id);
         const maps=new Map();
         const mapFor=d=>{if(!maps.has(d))maps.set(d,reviewCardMap(d));return maps.get(d)};
@@ -1204,7 +1208,7 @@ function stepHistoryReview(h,delta){
         const u=reviewStepUnit(units,historyReviewPosition(pane,h,units),delta,h.comparison?h.comparison.doc:h.past,h.comparison?h.past:db);
         if(!u)return;
         recordNavigation(pi);clearReviewJumpSelection(pane);
-        selectHistoricalPage(u.owner,null,pi);
+        if(panes[pi].id!==DOCUMENT_ROOT)selectHistoricalPage(u.owner,null,pi);
         h=panes[pi].history;
         h.reviewSelected=u.key;reviewCaretTargets.delete(panes[pi]);
         active=pi;for(const [i,p] of [...paneBox.children].entries())p.classList.toggle('activepane',i===pi);

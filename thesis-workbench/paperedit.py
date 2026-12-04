@@ -322,7 +322,7 @@ def main():
     p = sub.add_parser("read", help="Read an object by ID, optionally at a history commit")
     p.add_argument("id")
     p.add_argument("--version")
-    p = sub.add_parser("edit", help="Apply an atomic revision-checked JSON batch", epilog=REFERENCE_GUIDANCE)
+    p = sub.add_parser("edit", help="Apply an atomic revision-checked JSON batch", epilog=REFERENCE_GUIDANCE+' Rename document title with {"op":"rename-document","title":"New title"}; the file path stays unchanged.')
     p.add_argument("--file", required=True, help="JSON operation batch with revision and operations; - for stdin")
     p.add_argument("--revision")
     p.add_argument("-m", "--message")
@@ -468,7 +468,7 @@ def main():
         state = c.state()
         history = c.history(limit=1)
         snapshot = isinstance(c.doc, SnapshotDocument)
-        emit(dict(workspace=c.info, revision=state["revision"], head=history["items"][0] if history["items"] else None, mode="snapshot" if snapshot else "local-core" if c.doc else "api", protected=not bool(c.doc.filename.stat().st_mode & stat.S_IWUSR) if snapshot else True))
+        emit(dict(workspace={**c.info,"title":state.get("title") or Path(c.info["name"]).stem}, revision=state["revision"], head=history["items"][0] if history["items"] else None, mode="snapshot" if snapshot else "local-core" if c.doc else "api", protected=not bool(c.doc.filename.stat().st_mode & stat.S_IWUSR) if snapshot else True))
     elif cmd in ("list", "search"):
         state = c.state()
         rows = []

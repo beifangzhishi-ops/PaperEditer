@@ -25,14 +25,14 @@ TOOLS = [
     tool('list', 'List stable object IDs. Use the returned revision for edits.', {'space': {'type':'string','enum':['thesis','blocks']}}),
     tool('search', 'Search document objects for text.', {'query':TEXT,'space':{'type':'string','enum':['thesis','blocks']}}, ('query',)),
     tool('read', 'Read an object by stable ID; optionally from a historical commit.', {'id':TEXT,'version':TEXT}, ('id',)),
-    tool('edit', 'Apply an atomic batch of content operations. Read the revision first. Supported operations: create, update, move, bind, delete. '+REFERENCE_GUIDANCE, {'revision':TEXT,'operations':{'type':'array','items':{'type':'object'},'minItems':1,'maxItems':1000},'message':TEXT}, ('revision','operations')),
+    tool('edit', 'Apply an atomic batch of content operations. Read the revision first. Supported operations: create, update, move, bind, delete, rename-document (title). '+REFERENCE_GUIDANCE, {'revision':TEXT,'operations':{'type':'array','items':{'type':'object'},'minItems':1,'maxItems':1000},'message':TEXT}, ('revision','operations')),
     tool('history', 'List commits with author, timestamp, and optional object filter.', {'id':TEXT,'offset':NUMBER,'limit':NUMBER}),
     tool('diff', 'Compare a commit against current or another commit.', {'version':TEXT,'other':TEXT,'object':TEXT}, ('version',)),
     tool('tag', 'Name or clear a historical version tag.', {'version':TEXT,'name':TEXT,'clear':BOOL,'revision':TEXT}),
     tool('restore', 'Restore a document or object from history as a new revision.', {'version':TEXT,'revision':TEXT,'object':TEXT}, ('version','revision')),
 ]
 SCHEMAS = {x['name']:x['inputSchema'] for x in TOOLS}
-PUBLIC_OPS = {'create','update','move','bind','delete'}
+PUBLIC_OPS = {'create','update','move','bind','delete','rename-document'}
 
 
 def validate_operations(operations):
@@ -73,7 +73,8 @@ def call(name,args,catalog,get_doc,lock,notify):
         doc=get_doc(args['document'])
         if name=='status':
             history=doc.history_list(0,1)['items']
-            return {'document':doc.id,'name':doc.filename.name,'revision':doc.state()['revision'],'head':history[0] if history else None}
+            state=doc.state()
+            return {'document':doc.id,'name':doc.filename.name,'title':state.get('title') or doc.filename.stem,'revision':state['revision'],'head':history[0] if history else None}
         if name in ('list','search'):return listing(doc.state(),args.get('space'),args.get('query'))
         if name=='read':
             past=args.get('version');state=doc.history_item(past) if past else doc.state()
