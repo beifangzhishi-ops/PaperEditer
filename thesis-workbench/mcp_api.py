@@ -3,7 +3,7 @@ import difflib
 import json
 from pathlib import Path
 
-from document import content, objects, object_value, revision, REFERENCE_GUIDANCE
+from document import content, objects, object_value, revision, REFERENCE_GUIDANCE, IMAGE_GUIDANCE
 
 PROTOCOLS = ('2025-11-25', '2025-06-18', '2025-03-26')
 TEXT = {'type': 'string'}
@@ -25,7 +25,7 @@ TOOLS = [
     tool('list', 'List stable object IDs. Use the returned revision for edits.', {'space': {'type':'string','enum':['thesis','blocks']}}),
     tool('search', 'Search document objects for text.', {'query':TEXT,'space':{'type':'string','enum':['thesis','blocks']}}, ('query',)),
     tool('read', 'Read an object by stable ID; optionally from a historical commit.', {'id':TEXT,'version':TEXT}, ('id',)),
-    tool('edit', 'Apply an atomic batch of content operations. Read the revision first. Supported operations: create, update, move, bind, delete. '+REFERENCE_GUIDANCE, {'revision':TEXT,'operations':{'type':'array','items':{'type':'object'},'minItems':1,'maxItems':1000},'message':TEXT}, ('revision','operations')),
+    tool('edit', 'Apply an atomic batch of content operations. Read the revision first. Supported operations: create, update, move, bind, delete. '+REFERENCE_GUIDANCE+' '+IMAGE_GUIDANCE, {'revision':TEXT,'operations':{'type':'array','items':{'type':'object'},'minItems':1,'maxItems':1000},'message':TEXT}, ('revision','operations')),
     tool('history', 'List commits with author, timestamp, and optional object filter.', {'id':TEXT,'offset':NUMBER,'limit':NUMBER}),
     tool('diff', 'Compare a commit against current or another commit.', {'version':TEXT,'other':TEXT,'object':TEXT}, ('version',)),
     tool('tag', 'Name or clear a historical version tag.', {'version':TEXT,'name':TEXT,'clear':BOOL,'revision':TEXT}),
