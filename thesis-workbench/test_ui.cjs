@@ -1398,12 +1398,26 @@ async function run(){
                 await p.waitForFunction(id=>!find('demo-start')&&!find(id),child);
                 await p.evaluate(()=>undo(false));
                 await p.waitForFunction(id=>!!find('demo-start')&&!!find(id),child);
+                assert.deepEqual(errors,[]);
+                const outside=await p.evaluate(id=>{const outside=createEmptyThesis(null);find(outside).body='[[ref:'+id+']] [[eqref:demo-eq]]';change(true);return outside},child);
+                let warnings=0,accept=false;
+                p.removeAllListeners('dialog');
+                p.on('dialog',d=>{warnings++;if(d.type()!=='confirm'||!d.message().includes('1 个节点中的交叉引用失效'))errors.push('Unexpected dialog: '+d.message());return accept?d.accept():d.dismiss()});
+                await row.click();await p.keyboard.press('Delete');
+                assert.equal(warnings,1);assert(await intact());
+                accept=true;
+                await row.locator('button').last().click();await menu(p,'删除').click();
+                await p.waitForFunction(id=>!find('demo-start')&&!find(id),child);
+                assert.equal(warnings,2);
+                assert(await p.evaluate(id=>find(id).body.includes('[[eqref:demo-eq]]'),outside));
+                await p.evaluate(()=>undo(false));
+                await p.waitForFunction(id=>!!find('demo-start')&&!!find(id),child);
                 await p.evaluate(()=>{const past=clone(db);openHistoricalVersion({id:'a'.repeat(40),time:new Date().toISOString(),message:'History'},past,null,active,'demo-start')});
                 await row.click();await p.keyboard.press('Delete');
-                assert(await intact());
+                assert(await intact());assert.equal(warnings,2);
                 assert.deepEqual(errors,[]);
             }finally{await context.close()}
-            console.log('PASS: section Delete and menu without confirmation, subtree deletion, undo, read-only and input isolation');
+            console.log('PASS: direct section Delete and menu, external reference warning and cancellation, undo, read-only and input isolation');
             if(process.argv.includes('--section-delete-only'))return
         }
         if(process.argv.includes('--section-shortcuts-only')||process.argv.length===2){

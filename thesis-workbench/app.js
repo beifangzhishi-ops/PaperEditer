@@ -3199,6 +3199,10 @@ function deleteNode(n){
     const nodeIds=new Set([n.id,...kids.map(x=>x.id)]);
     if(s==='blocks'&&dialog.open&&nodeIds.has(dialog._noteId))closeWorkbenchDialog();
     const ids=new Set([...nodeIds,...[n,...kids].flatMap(objectIds),...[...targets.values(),...aliases.values()].filter(t=>nodeIds.has(t.owner)).map(t=>t.id)]);
+    if(s==='thesis'){
+        const count=all().filter(x=>!nodeIds.has(x.id)&&[...x.body.matchAll(refPattern())].some(m=>['ref','eqref'].includes(m[1])&&ids.has(m[2]))).length;
+        if(count&&!confirm('删除“'+n.title+'”'+(kids.length?'及 '+kids.length+' 个下级':'')+'会导致 '+count+' 个节点中的交叉引用失效。仍然删除？'))return;
+    }
     if(dialog.open&&ids.has(dialog._noteId))closeWorkbenchDialog();
     checkpoint();
     if(s==='blocks'){
