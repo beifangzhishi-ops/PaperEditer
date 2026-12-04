@@ -3616,10 +3616,23 @@ async function run(){
                     const removed=history.locator('.historyRemoved').first(),old=await selectText(removed);assert.match(old,/old/);
                     if(!mobile){await removed.click({button:'right'});await p.locator('#menu button').first().click();assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),old)}
                     assert.equal(await p.locator('.historicalPane [contenteditable=true],.historicalPane math-field').count(),0);
+                    if(!mobile){
+                        await p.evaluate(()=>{
+                            const newer=structuredClone(db),older=structuredClone(db);
+                            openTestHistory({id:'b'.repeat(40),time:'2026-11-27T10:00:00Z',message:'Named historical target',tag:{name:'Named version'}},newer,{entry:{id:'a'.repeat(40)},doc:older});
+                        });
+                        const id=p.locator('.historicalPane .paneVersionId');
+                        await id.dblclick();
+                        assert.equal(await p.evaluate(()=>getSelection().toString()),'bbbbbbbb');
+                        await p.evaluate(()=>navigator.clipboard.writeText('stale'));
+                        await p.keyboard.press('Control+c');
+                        assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),'bbbbbbbb');
+                        assert.equal(await p.evaluate(()=>getSelection().toString()),'bbbbbbbb');
+                    }
                     assert.deepEqual(errors,[]);
                 }finally{await context.close()}
             }
-            console.log('PASS: read-only diff selection copy, keyboard, context menu and mobile toolbar');return;
+            console.log('PASS: read-only diff selection copy, keyboard, context menu, native version ID copy and mobile toolbar');return;
         }
         if(process.argv.includes('--history-new-paragraph-only')){
             for(const mobile of [false,true]){

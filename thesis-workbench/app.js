@@ -2183,6 +2183,8 @@ const isActionSurface=e=>!!e?.closest?.('#menu,#floatingTools,#headerActions,#ex
 function editorInteractionTarget(node){
     const target=node?.nodeType===Node.ELEMENT_NODE?node:node?.parentElement;
     if(target?.closest('.reviewGhost,.reviewControls'))return false;
+    // Page chrome and version labels are native UI, not document content.
+    if(target?.closest('.navVersion')||target?.closest('#panes .pane > .toolbar')&&!target.closest('button'))return false;
     return !!target?.closest('#panes .pane,#sidebar,#dialog .visualDocument,#dialog .noteWindowHandle,#dialog .historyPreview');
 }
 function nativeUiSelection(){
