@@ -87,7 +87,7 @@ class CollaborationTests(unittest.TestCase):
         a=self.login('Alice');self.assertEqual(self.req('/api/collaboration',cookie=a)[0],404)
         self.assertEqual(self.req('/api/collaboration/credentials',cookie=a)[0],404)
         self.assertEqual(self.req('/api/account',cookie=a,headers={'Host':'papers.example.test'})[1]['url'],'https://papers.example.test/paperediter/mcp')
-        self.assertEqual(self.req('/api/state',cookie=a,headers={'Host':'papers.example.test','Origin':'https://papers.example.test'})[0],200)
+        self.assertEqual(self.req('/api/state?doc='+self.first['id'],cookie=a,headers={'Host':'papers.example.test','Origin':'https://papers.example.test'})[0],200)
         self.assertIn(b'/paperediter/workbench.js',self.req('/',cookie=a)[1])
         self.assertIn(b'/paperediter/',self.req('/manifest.webmanifest',cookie=a)[1])
         self.assertEqual(self.req('/api/settings/stop',{},cookie=a)[0],404)
@@ -107,14 +107,14 @@ class CollaborationTests(unittest.TestCase):
     def test_web_and_mcp_identity_isolation_and_revisions(self):
         a,b=self.login('Alice'),self.login('Bob')
         self.select(a,self.first);self.select(b,self.second)
-        state=self.req('/api/state',cookie=a)[1]
-        self.assertEqual(state['workspace']['id'],self.first['id']);self.assertEqual(self.req('/api/state',cookie=b)[1]['workspace']['id'],self.second['id'])
+        state=self.req('/api/state?doc='+self.first['id'],cookie=a)[1]
+        self.assertEqual(state['workspace']['id'],self.first['id']);self.assertEqual(self.req('/api/state?doc='+self.second['id'],cookie=b)[1]['workspace']['id'],self.second['id'])
         self.assertEqual(self.req('/api/state',local=True)[1]['workspace']['id'],self.second['id'])
         reading={'view':'thesis','panes':[{'id':'demo-start','scroll':123}]}
         self.assertEqual(self.req('/api/reading',reading,cookie=a,headers={'X-PaperEditer-Workspace':self.first['id']})[0],200)
         self.select(b,self.first)
-        self.assertIsNone(self.req('/api/state',cookie=b)[1]['readingPosition'])
-        self.assertEqual(self.req('/api/state',cookie=a)[1]['readingPosition'],reading)
+        self.assertIsNone(self.req('/api/state?doc='+self.first['id'],cookie=b)[1]['readingPosition'])
+        self.assertEqual(self.req('/api/state?doc='+self.first['id'],cookie=a)[1]['readingPosition'],reading)
         old=state['revision'];state['thesis'][0]['body']+='\nAlice addition.\n';state['blocks'][0]['body']+='\nAlice note.'
         code,saved,_=self.req('/api/save',state,cookie=a,headers={'X-PaperEditer-Workspace':self.first['id']})
         self.assertEqual(code,200,saved);self.assertEqual(saved['annotationAuthors'][state['blocks'][0]['id']]['modified']['id'],self.alice)
@@ -125,7 +125,7 @@ class CollaborationTests(unittest.TestCase):
         self.assertIn('edit',[t['name'] for t in self.rpc(key,'tools/list')[1]['result']['tools']])
         failed,result=self.tool(key,'edit',{'document':self.first['id'],'revision':old,'operations':[{'op':'update','id':state['thesis'][1]['id'],'body':state['thesis'][1]['body']+'\nBob addition.'}]})
         self.assertFalse(failed,result)
-        latest=self.req('/api/state',cookie=a)[1]
+        latest=self.req('/api/state?doc='+self.first['id'],cookie=a)[1]
         self.assertIn('Alice addition',latest['thesis'][0]['body']);self.assertIn('Bob addition',latest['thesis'][1]['body'])
         failed,history=self.tool(key,'history',{'document':self.first['id']})
         self.assertFalse(failed);self.assertEqual([r['author'] for r in history['items'][:2]],['Bob','Alice'])
@@ -140,10 +140,47 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(self.req('/api/collaboration',{'action':'update','id':self.bob,'password':'New-password-123'},local=True)[0],200)
         self.assertEqual(self.req('/api/state',cookie=b)[0],401)
 
+    def test_same_account_independent_document_routes_and_reading(self):
+        a=self.login('Alice')
+        first,second=self.first['id'],self.second['id']
+        self.assertEqual(self.req('/api/state',cookie=a)[0],409)
+        self.assertEqual(self.req('/api/state?doc=unknown',cookie=a)[0],400)
+        self.select(a,self.first);self.select(a,self.second)
+        self.assertNotIn('workspace',self.accounts.preferences(self.alice))
+        for local in (False,True):
+            auth={'local':local,**({} if local else {'cookie':a})}
+            def get(ident):return self.req('/api/state?doc='+ident,**auth)[1]
+            def headers(ident):return {'X-PaperEditer-Workspace':ident,'X-PaperEditer-Document':ident}
+            one,two=get(first),get(second)
+            self.assertEqual(one['workspace']['id'],first)
+            self.assertEqual(two['workspace']['id'],second)
+            for ident,chapter in ((first,'demo-start'),(second,'demo-method')):
+                position={'view':'thesis','panes':[{'id':chapter,'reading':{'top':135}}]}
+                self.assertEqual(self.req('/api/reading',position,headers=headers(ident),**auth)[0],200)
+                self.assertEqual(get(ident)['readingPosition'],position)
+            self.assertEqual(get(first)['readingPosition']['panes'][0]['id'],'demo-start')
+            self.assertEqual(get(second)['readingPosition']['panes'][0]['id'],'demo-method')
+            one['thesis'][0]['body']+='\nIndependent document '+str(local)
+            code,result,_=self.req('/api/save',one,headers=headers(first),**auth)
+            self.assertEqual(code,200,result)
+            self.assertIn('Independent document '+str(local),get(first)['thesis'][0]['body'])
+            self.assertEqual(get(second)['revision'],two['revision'])
+            self.assertEqual(self.req('/api/save',one,headers={**headers(first),'X-PaperEditer-Workspace':second},**auth)[0],409)
+            self.assertEqual(self.req('/api/history?workspace='+first+'&doc='+first,**auth)[0],200)
+            self.assertEqual(self.req('/api/history?workspace='+first+'&doc='+second,**auth)[0],409)
+            self.assertEqual(self.req('/assets/'+server.EXAMPLE_IMAGE+'?doc='+first,**auth)[0],200)
+        opened=self.req('/api/workspaces/open',{'path':self.first['path'],'browser':True},local=True)
+        self.assertEqual(opened[0],200)
+        self.assertEqual(self.req('/api/state',local=True)[1]['workspace']['id'],second)
+        # A second browser login to the same account resumes that document,
+        # rather than taking over another tab's active document.
+        a2=self.login('Alice')
+        self.assertEqual(self.req('/api/state?doc='+first,cookie=a2)[1]['readingPosition']['panes'][0]['id'],'demo-start')
+
     def test_public_export_and_import_are_unavailable(self):
         a=self.login('Alice');key=self.req('/api/account',cookie=a)[1]['key']
         self.select(a,self.first)
-        self.assertNotIn('exports',self.req('/api/state?bootstrap=1',cookie=a)[1])
+        self.assertNotIn('exports',self.req('/api/state?bootstrap=1&doc='+self.first['id'],cookie=a)[1])
         for path in ('/api/exports?workspace='+self.first['id'],'/api/exports/download/'+'a'*32+'?workspace='+self.first['id']):
             self.assertEqual(self.req(path,cookie=a)[0],404)
             self.assertEqual(self.req(path,key=key)[0],401)
@@ -216,11 +253,11 @@ class CollaborationTests(unittest.TestCase):
         catalog=self.req('/api/workspaces',cookie=cookie)[1]
         self.assertEqual({f['path'] for f in catalog['files']},{self.first['id'],self.second['id']})
         self.assertEqual(self.req('/api/workspaces/open',{'path':self.first['id']},cookie=cookie)[0],200)
-        state=self.req('/api/state',cookie=cookie)[1];self.assertEqual(state['workspace']['id'],self.first['id']);self.assertFalse(state['workspace']['history'])
+        state=self.req('/api/state?doc='+self.first['id'],cookie=cookie)[1];self.assertEqual(state['workspace']['id'],self.first['id']);self.assertFalse(state['workspace']['history'])
         self.assertEqual(state['trash'],[])
         for route in ('/api/account','/api/history','/api/history/item'):self.assertEqual(self.req(route,cookie=cookie)[0],403)
         self.assertEqual(self.req('/api/workspaces/open',{'path':self.second['id']},cookie=cookie)[0],200)
-        self.assertEqual(self.req('/api/state',cookie=cookie)[1]['workspace']['id'],self.second['id'])
+        self.assertEqual(self.req('/api/state?doc='+self.second['id'],cookie=cookie)[1]['workspace']['id'],self.second['id'])
         self.assertEqual(self.req('/api/workspaces/open',{'path':self.first['path']},cookie=cookie)[0],400)
         self.assertEqual(self.req('/api/workspaces/open',{'path':self.first['id']},cookie=cookie)[0],200)
         head={'X-PaperEditer-Workspace':self.first['id']}
@@ -232,9 +269,9 @@ class CollaborationTests(unittest.TestCase):
         state['blocks'].append(node);state['thesis'][0]['body']+='[[embed:'+note+']]'
         code,saved,_=self.req('/api/save',state,cookie=cookie,headers=head);self.assertEqual(code,200,saved)
         self.assertEqual(saved['annotationAuthors'][note]['created']['id'],actor['id'])
-        state=self.req('/api/state',cookie=cookie)[1];state['blocks'][-1]['body']='Updated guest note\n'
+        state=self.req('/api/state?doc='+self.first['id'],cookie=cookie)[1];state['blocks'][-1]['body']='Updated guest note\n'
         self.assertEqual(self.req('/api/save',state,cookie=cookie,headers=head)[0],200)
-        other=self.req('/')[2]['Set-Cookie'].split(';',1)[0];self.req('/api/workspaces/open',{'path':self.first['id']},cookie=other);state=self.req('/api/state',cookie=other)[1];state['blocks'][-1]['body']='Not mine'
+        other=self.req('/')[2]['Set-Cookie'].split(';',1)[0];self.req('/api/workspaces/open',{'path':self.first['id']},cookie=other);state=self.req('/api/state?doc='+self.first['id'],cookie=other)[1];state['blocks'][-1]['body']='Not mine'
         self.assertEqual(self.req('/api/save',state,cookie=other,headers=head)[0],400)
         collaboration.save_config({**collaboration.config(),'anonymousEnabled':False})
         self.assertEqual(self.req('/api/state',cookie=cookie)[0],401)

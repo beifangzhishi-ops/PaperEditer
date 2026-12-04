@@ -306,6 +306,11 @@ class CLITests(unittest.TestCase):
         first = before['head']['id']
         self.batch(before['revision'], [{'op':'create','space':'blocks','id':'history-note','body':'Synthetic history'}])
         expected = self.run_cli('status')
+        # The online history query may populate its derived index. Establish
+        # the baseline after those online calls, so only snapshot reads are
+        # checked for writes below.
+        expected_history = self.run_cli('history','history-note')
+        expected_node = self.run_cli('read','history-note','--version',expected['head']['id'])
         root = self.root / 'history'
         def tree():
             return {str(p.relative_to(root)):(p.read_bytes(),p.stat().st_mtime_ns) for p in root.rglob('*') if p.is_file()}
@@ -318,8 +323,8 @@ class CLITests(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr.decode('utf-8','replace'))
             return json.loads(p.stdout)
         self.assertEqual(run('status'), {**expected,'mode':'snapshot'})
-        self.assertEqual(run('history','history-note'), self.run_cli('history','history-note'))
-        self.assertEqual(run('read','history-note','--version',expected['head']['id']), self.run_cli('read','history-note','--version',expected['head']['id']))
+        self.assertEqual(run('history','history-note'), expected_history)
+        self.assertEqual(run('read','history-note','--version',expected['head']['id']), expected_node)
         self.assertIn('Synthetic history',run('diff',first,'--object','history-note')['diff'])
         self.assertEqual(tree(), history_before)
         self.assertEqual(self.file.read_bytes(), raw_before)

@@ -114,3 +114,5 @@
 - 正文及批注首个空段落无论是否已经独立挂载，均支持 Backspace / Delete 删除；章节允许零段正文，空正文的临时输入占位不保存、不占行号，未聚焦及查看模式不占正文行高；编辑模式可通过章节标题旁的 + 或标题内 Enter 激活输入，删除最后一个空段落或对临时占位再次删除时收起输入位置。
 
 Use the dev source launcher for the owner's daily running instance. After a verified dev update, stop the current service with paperedit stop and launch the source checkout with python local_runtime.py --background (from thesis-workbench). Do not rebuild or install the distribution unless the user requests a formal release or installation. Both entry points use the same user profile, so a running release must be stopped before starting the new source code. Preserve the user's data and avoid forwarding-tool changes.
+
+- 网页以独立 `/?doc=ID` 寻址文档；无 ID 为文档选择入口。本地和协作网页所有文档 API、历史、资源和导出均按请求的文档 ID 解析，不使用账号或服务端当前网页文档。文档列表使用原生链接支持浏览器标签页；阅读进度按账号与文档 ID 保存，最近的主动阅读操作更新进度，非激活页面不自动跳转。CLI 默认文档与网页分离，本地网页打开、新建和导入不修改 CLI 默认目标。

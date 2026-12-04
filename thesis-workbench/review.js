@@ -302,7 +302,7 @@ async function flushReviewWrite(){
     reviewWritePending=false;
     reviewWriteFlight=(async()=>{
         try{
-            const response=await fetch(appURL('/api/review'),{method:'POST',headers:{'Content-Type':'application/json','X-PaperEditer-Workspace':workspace},body:JSON.stringify(payload),keepalive:JSON.stringify(payload).length<16000});
+            const response=await fetch(appURL('/api/review'),{method:'POST',headers:{'Content-Type':'application/json',...documentHeaders(workspace)},body:JSON.stringify(payload),keepalive:JSON.stringify(payload).length<16000});
             const result=await response.json();if(workspace!==currentWorkspace?.id)return;
             if(response.status===409&&Number.isInteger(result.version)){
                 reviewWritePending=false;await adoptReview(result,true);showToast('其他设备已更新审阅进度，已同步');return

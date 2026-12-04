@@ -295,7 +295,7 @@ def management_command(args):
 
 def main():
     parser = argparse.ArgumentParser(prog="paperedit", description=__doc__)
-    parser.add_argument("--workspace", help="Absolute server-side path; does not change web selection")
+    parser.add_argument("--workspace", help="Absolute server-side path; independent of browser tabs")
     parser.add_argument("--url", default=os.environ.get("PAPEREDITER_URL"))
     parser.add_argument("--offline", action="store_true", help="Use the shared locked document core directly")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -303,11 +303,11 @@ def main():
     p = sub.add_parser("launch", help="Start or reuse the local service and open the browser")
     p.add_argument("--background", action="store_true", help="Start without opening a browser")
     sub.add_parser("stop", help="Stop the local service after saving open documents")
-    p = sub.add_parser("open", help="Explicitly change active web workspace")
+    p = sub.add_parser("open", help="Set the default CLI document")
     p.add_argument("path")
-    p = sub.add_parser("new", help="Create and open an example document; omit path to use the user data workspaces directory")
+    p = sub.add_parser("new", help="Create a document and set the default CLI target; omit path to use the user data workspaces directory")
     p.add_argument("path", nargs="?", default="")
-    p.add_argument("--background", action="store_true", help="Register without switching the web document")
+    p.add_argument("--background", action="store_true", help="Register without changing the default CLI document")
     p.add_argument("--blank", action="store_true", help="Create an empty delivery document")
     p = sub.add_parser("register", help="Register an existing document without switching the web document")
     p.add_argument("path")

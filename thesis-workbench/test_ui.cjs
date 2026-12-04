@@ -29,7 +29,11 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
         requestAnimationFrame(frame);
     });
     if(legacy)await context.addInitScript(values=>{if(!localStorage.getItem('wb:tool-shortcuts:v2'))localStorage.setItem('wb:tool-shortcuts:v2',JSON.stringify(values))},legacy);
-    function currentState(){return shared?{...(shared.state||data.state),workspace:shared.workspace,readingPosition:shared.reading[shared.workspace.id]||null,reviewState:shared.reviewState||{version:0,state:null}}:ownState}
+    function currentState(id){
+        if(!shared)return ownState;
+        const workspace=shared.recent?.find(x=>x.id===id)||shared.workspace;
+        return {...(shared.state||data.state),workspace,readingPosition:shared.reading[workspace.id]||null,reviewState:shared.reviewState||{version:0,state:null}};
+    }
     p.setDefaultTimeout(12000);
     p.on('pageerror',e=>errors.push(e.message));
     p.on('dialog',d=>{if(d.message().startsWith('未完成审阅：')&&shared?.reviewTest){shared.reviewPrompts=(shared.reviewPrompts||0)+1;return shared.cancelReviewPrompt?d.dismiss():d.accept()}if(d.type()!=='beforeunload'&&!(shared?.allowRestore&&d.message().startsWith('恢复整个文档至此版本？')))errors.push('Unexpected dialog: '+d.message());d.accept()});
@@ -66,7 +70,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
         }
         if(name==='/api/state'){
             if(shared?.unavailable)return r.fulfill({status:503,json:{error:'Service is stopping'}});
-            const state=currentState();if(u.searchParams.get('since')===state.revision&&u.searchParams.get('workspace')===state.workspace.id)return r.fulfill({json:{unchanged:true,revision:state.revision,workspace:state.workspace,reviewState:state.reviewState}});
+            const state=currentState(u.searchParams.get('doc'));if(u.searchParams.get('since')===state.revision&&u.searchParams.get('workspace')===state.workspace.id)return r.fulfill({json:{unchanged:true,revision:state.revision,workspace:state.workspace,reviewState:state.reviewState}});
             if(u.searchParams.get('bootstrap')==='1'){
                 if(shared?.headerTest){shared.bootstrapRequests=(shared.bootstrapRequests||0)+1;await new Promise(r=>setTimeout(r,250))}
             return r.fulfill({json:{...state,exports:{enabled:!!shared?.exportTest&&shared.exportEnabled!==false,bundleEnabled:!!shared?.bundleTest,jobs:shared?.exportJobs||[],templates:shared?.exportTemplates||[],settings:shared?.exportSettings||{}}}});
@@ -105,7 +109,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
         }
         if(name==='/api/save'){
             if(shared?.unavailable)return r.fulfill({status:503,json:{error:'Service is stopping'}});
-            const payload=r.request().postDataJSON(),state=currentState();
+            const payload=r.request().postDataJSON(),state=currentState(r.request().headers()['x-paperediter-workspace']);
             if(payload.revision!==state.revision||r.request().headers()['x-paperediter-workspace']!==state.workspace.id)return r.fulfill({status:409,json:{error:'版本冲突'}});
             const revision='mock-'+(shared?(shared.rev=(shared.rev||0)+1):++rev),next={...state,...payload,revision};
             if(shared)shared.state=next;else ownState=next;
@@ -159,7 +163,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
         const ext=path.extname(resolved),type={'.js':'text/javascript','.css':'text/css','.html':'text/html','.woff2':'font/woff2','.woff':'font/woff'}[ext];
         return r.fulfill({path:resolved,...(type?{contentType:type}:{})});
     });
-    await p.goto(origin);await p.waitForFunction(()=>typeof db!=='undefined'&&db?.thesis?.length===2&&!document.querySelector('header').hasAttribute('data-initializing')).catch(async e=>{console.error('fixture startup',errors,await p.locator('#status').textContent());throw e});
+    await p.goto(origin+'/?doc='+encodeURIComponent(shared?.workspace.id||ownState.workspace.id));await p.waitForFunction(()=>typeof db!=='undefined'&&db?.thesis?.length===2&&!document.querySelector('header').hasAttribute('data-initializing')).catch(async e=>{console.error('fixture startup',errors,await p.locator('#status').textContent());throw e});
     return {p,context,errors};
 }
 async function headerControl(p,id,method='click'){
@@ -5188,7 +5192,7 @@ async function run(){
             await headerControl(desktop.p,'openWorkspace','click');
             await desktop.p.getByRole('textbox',{name:'服务器文件路径'}).fill(network);
             await desktop.p.locator('.workspacePathForm button').click();
-            await desktop.p.waitForFunction(()=>currentWorkspace?.name==='network.json');assert.equal(shared.requested,network);
+            await desktop.p.waitForFunction(()=>typeof currentWorkspace!=='undefined'&&currentWorkspace?.name==='network.json');assert.equal(shared.requested,network);
             await desktop.p.locator('#blockTab').click();
             await desktop.p.waitForTimeout(650);assert.equal(shared.reading[network].view,'blocks');
             const mobile=await fixture(browser,true,shared);
@@ -5198,7 +5202,8 @@ async function run(){
             await mobile.p.locator('.workspacePathForm button').tap();
             await mobile.p.getByText('文件不存在',{exact:true}).waitFor();assert.equal(await mobile.p.evaluate(()=>currentWorkspace.name),'network.json');
             await mobile.p.locator('.workspaceRecent').filter({hasText:'example.json'}).tap();
-            await mobile.p.waitForFunction(()=>currentWorkspace?.name==='example.json');assert.equal(shared.requested,initial);
+            await mobile.p.waitForFunction(()=>typeof currentWorkspace!=='undefined'&&currentWorkspace?.name==='example.json');assert.equal(new URL(mobile.p.url()).searchParams.get('doc'),initial);
+            assert.equal(await desktop.p.evaluate(()=>currentWorkspace.id),network);
             assert.deepEqual(desktop.errors,[]);assert.deepEqual(mobile.errors,[]);await desktop.context.close();await mobile.context.close();console.log('PASS: desktop and mobile path input, UNC forwarding, shared history and reading, invalid path preserves document');return;
         }
         if(process.argv.includes('--new-workspace-only')){
@@ -5212,12 +5217,12 @@ async function run(){
                 await p.getByRole('button',{name:'新建文件',exact:true}).click();await p.getByText('文件已存在',{exact:true}).waitFor();
                 assert.equal(await p.evaluate(()=>currentWorkspace.name),'existing.json');
                 await p.getByRole('textbox',{name:'服务器文件路径'}).fill(target);
-                await p.getByRole('button',{name:'新建文件',exact:true}).click();await p.waitForFunction(()=>currentWorkspace?.name==='new.json'&&db.thesis.length===2&&db.blocks.length>0);
+                await p.getByRole('button',{name:'新建文件',exact:true}).click();await p.waitForFunction(()=>typeof currentWorkspace!=='undefined'&&currentWorkspace?.name==='new.json'&&db.thesis.length===2&&db.blocks.length>0);
                 assert.equal(shared.requestedNew,target);
                 await headerControl(p,'openWorkspace','click');assert.equal(await p.getByRole('button',{name:'打开示例文件',exact:true}).count(),0);
                 await p.getByRole('textbox',{name:'服务器文件路径'}).fill('   ');
                 await p.getByRole('button',{name:'新建文件',exact:true}).click();
-                await p.waitForFunction(()=>currentWorkspace?.name==='Untitled-test.json');
+                await p.waitForFunction(()=>typeof currentWorkspace!=='undefined'&&currentWorkspace?.name==='Untitled-test.json');
                 assert.equal(shared.requestedNew,'');
                 await headerControl(p,'openWorkspace','click');
                 await p.getByRole('button',{name:'删除打开记录 Untitled-test.json',exact:true}).click();

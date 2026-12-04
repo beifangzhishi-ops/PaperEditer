@@ -31,12 +31,29 @@ CHANGE_GENERATION=0
 PUBLIC_DOC=contextvars.ContextVar("public_document",default=None)
 PUBLIC_HTTP=None
 PUBLIC_DOCS={}
+REQUEST_DOC=contextvars.ContextVar("request_document",default=None)
+
+def request_document_id(handler):
+    query=parse_qs(urlparse(handler.path).query)
+    return query.get('doc',[None])[0] or handler.headers.get('X-PaperEditer-Document')
+
+@contextlib.contextmanager
+def local_document_scope(handler):
+    ident=request_document_id(handler)
+    if not ident or collaboration.ACTOR.get() is not None or not urlparse(handler.path).path.startswith(('/api/','/assets/')):
+        yield
+        return
+    with LOCK:doc=registered_document(ident,local=True)
+    token=REQUEST_DOC.set(doc)
+    try:yield
+    finally:REQUEST_DOC.reset(token)
+
 
 def current_package():
-    return PUBLIC_DOC.get() if collaboration.ACTOR.get() is not None else PACKAGE
+    return PUBLIC_DOC.get() if collaboration.ACTOR.get() is not None else REQUEST_DOC.get() or PACKAGE
 
 def current_error():
-    return (None if current_package() is not None else "Choose a registered document") if collaboration.ACTOR.get() is not None else WORKSPACE_ERROR
+    return (None if current_package() is not None else "Choose a registered document") if collaboration.ACTOR.get() is not None else None if REQUEST_DOC.get() is not None else WORKSPACE_ERROR
 
 def personal_settings():
     actor=collaboration.ACTOR.get()
@@ -119,7 +136,7 @@ def workspace_catalog():
     favorites=settings.get('favorites',[])
     for filename in dict.fromkeys(favorites+settings.get('recent',[])):
         if isinstance(filename,str):
-            files.append({'path':filename,'name':Path(filename).name,'active':current_package() is not None and path_key(filename)==path_key(current_package().filename),'favorite':filename in favorites,'availability':path_status(filename)})
+            files.append({'id':settings.get('recordIds',{}).get(path_key(filename)),'path':filename,'name':Path(filename).name,'active':current_package() is not None and path_key(filename)==path_key(current_package().filename),'favorite':filename in favorites,'availability':path_status(filename)})
     return {'files':files,'current':workspace_info(),'error':current_error()}
 def record_workspace(p,remember=True,activate=True,previous=None,legacy_id=None,rid=None):
     settings=settings_load();filename=str(p);key=path_key(filename)
@@ -449,6 +466,10 @@ class Handler(BaseHTTPRequestHandler):
         return not isinstance(self,PublicHandler) and collaboration.ACTOR.get() is None
     def do_GET(self):
         try:
+            with local_document_scope(self):return self.get_scoped()
+        except (OSError,ValueError,RuntimeError) as exc:return self.respond(409,{'error':str(exc)})
+    def get_scoped(self):
+        try:
             u=urlparse(self.path);p=unquote(u.path)
             if p=='/api/runtime/identity':
                 nonce=parse_qs(u.query).get('nonce',[''])[0]
@@ -605,7 +626,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(503,{'error':'Service is stopping'})
             except (OSError,ValueError):return
         try:
-            self.dispatch_post()
+            try:
+                with local_document_scope(self):self.dispatch_post()
+            except (OSError,ValueError,RuntimeError) as exc:self.respond(409,{'error':str(exc)})
         finally:
             with POST_DRAIN:
                 ACTIVE_POSTS-=1
@@ -677,7 +700,7 @@ class Handler(BaseHTTPRequestHandler):
                     if payload.get('mode')=='new':
                         if collaboration.ACTOR.get() is not None:return self.respond(403,{'error':'Create documents from the local editor'})
                         doc=bundles.open_bundle(target,workspace_path(payload['path']),validate_document_state)
-                        result=open_workspace(str(doc.filename))
+                        result=register_workspace(str(doc.filename)) if REQUEST_DOC.get() is not None else open_workspace(str(doc.filename))
                         target.unlink(missing_ok=True)
                         notify_change()
                         return self.respond(200,result)
@@ -739,12 +762,14 @@ class Handler(BaseHTTPRequestHandler):
                 code,result=save_shortcuts(payload);return self.respond(code,result)
             if self.path=='/api/workspaces/open':
                 with LOCK:
-                    result=open_workspace(payload['path'],attach_from=payload.get('attachFrom'),new_copy=payload.get('newCopy',False));notify_change()
+                    op=register_workspace if payload.get('browser') else open_workspace
+                    result=op(payload['path'],attach_from=payload.get('attachFrom'),new_copy=payload.get('newCopy',False))
+                    if not payload.get('browser'):notify_change()
                 return self.respond(200,result)
             if self.path=='/api/workspaces/new':
                 with LOCK:
-                    result=new_workspace(payload['path'],activate=not payload.get('background',False),blank=payload.get('blank',False))
-                    if not payload.get('background',False):notify_change()
+                    result=new_workspace(payload['path'],activate=not (payload.get('background',False) or payload.get('browser')),blank=payload.get('blank',False))
+                    if not (payload.get('background',False) or payload.get('browser')):notify_change()
                 return self.respond(200,result)
             if self.path=='/api/document':
                 # Explicit path CLI operations never depend on the selected UI document.
@@ -876,11 +901,12 @@ def registered_documents():
     return result
 
 
-def public_document(ident):
-    filename=registered_documents().get(ident)
+def registered_document(ident,local=False):
+    filename=(registered_history_paths() if local else registered_documents()).get(ident)
     if not filename:raise ValueError('Unknown registered document')
-    if isinstance(PACKAGE,Document) and path_key(PACKAGE.filename)==path_key(filename) and PACKAGE.id==ident:return PACKAGE
     doc=PUBLIC_DOCS.get(ident)
+    if doc is None and isinstance(PACKAGE,Document) and path_key(PACKAGE.filename)==path_key(filename) and PACKAGE.id==ident:
+        doc=PUBLIC_DOCS[ident]=PACKAGE
     if doc is None or path_key(doc.filename)!=path_key(filename):
         doc=Document(workspace_path(filename),validate_document_state)
         if doc.id!=ident:raise ValueError('Document registration changed')
@@ -888,28 +914,18 @@ def public_document(ident):
     return doc
 
 
+def public_document(ident):
+    return registered_document(ident)
+
+
 def public_catalog(actor):
     prefs=collaboration.Accounts().preferences(actor['id'])
     favorites=prefs.get('favorites',[])
     catalog=registered_documents()
     order=[i for i in favorites if i in catalog]+[i for i in catalog if i not in favorites]
-    return {'files':[{'path':ident,'name':Path(path).name,'active':bool(current_package() and current_package().id==ident),
+    return {'files':[{'id':ident,'path':ident,'name':Path(path).name,'active':bool(current_package() and current_package().id==ident),
                       'favorite':ident in favorites,'availability':path_status(path)} for ident in order for path in [catalog[ident]]],
-            'current':workspace_info(),'error':current_error()}
-
-
-def selected_public_document(actor):
-    accounts=collaboration.Accounts();prefs=accounts.preferences(actor['id'])
-    registered=registered_documents()
-    ident=prefs.get('workspace')
-    if not ident:
-        ident=next(iter(registered),None)
-        if ident:
-            prefs['workspace']=ident;accounts.save_preferences(actor['id'],prefs)
-    if ident not in registered:return None
-    if not ident:return None
-    try:return public_document(ident)
-    except (OSError,ValueError,RuntimeError):return None
+            'current':None,'error':None}
 
 
 def validate_public_operations(operations):
@@ -952,7 +968,7 @@ def manage_collaboration(payload):
 
 LOGIN_HTML=b'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PaperEditer</title><link rel="stylesheet" href="/login.css"><script defer src="/login.js"></script></head><body><main><h1>PaperEditer</h1><form id="login"><label for="name">&#29992;&#25143;&#21517;</label><input id="name" autocomplete="username" required autofocus><label for="password">&#23494;&#30721;</label><input id="password" type="password" autocomplete="current-password" required><button>&#30331;&#24405;</button><p role="alert" id="message"></p></form></main></body></html>'''
 LOGIN_CSS=b'''html{color-scheme:light dark;font:16px system-ui}body{margin:0;min-height:100vh;display:grid;place-items:center}main{width:min(340px,85vw);padding:24px;border:1px solid #8886;border-radius:12px}form{display:grid;gap:10px}input,button{font:inherit;padding:10px;border-radius:6px;border:1px solid #8888}button{cursor:pointer}#message{margin:0;min-height:1.4em;color:#b44}'''
-LOGIN_JS=b'''document.querySelector('form').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button'),m=document.querySelector('#message');b.disabled=true;m.textContent='';try{const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:document.querySelector('#name').value,password:document.querySelector('#password').value})});if(r.ok){location.replace('/');return}m.textContent=(await r.json()).error||'Login failed'}catch{m.textContent='Connection failed'}finally{b.disabled=false}};'''
+LOGIN_JS=b'''document.querySelector('form').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button'),m=document.querySelector('#message');b.disabled=true;m.textContent='';try{const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:document.querySelector('#name').value,password:document.querySelector('#password').value})});if(r.ok){location.reload();return}m.textContent=(await r.json()).error||'Login failed'}catch{m.textContent='Connection failed'}finally{b.disabled=false}};'''
 
 
 class PublicHandler(Handler):
@@ -1020,7 +1036,7 @@ class PublicHandler(Handler):
             if not re.fullmatch(r'(?:/[A-Za-z0-9_-]+)*',prefix) or self.command!='GET':
                 self.respond(404,{'error':'Not found'});return False
             if prefix and not path.endswith('/'):
-                self.send_response(308);self.send_header('Location',prefix+'/');self.send_header('Content-Length','0');self.end_headers();return False
+                self.send_response(308);self.send_header('Location',prefix+'/'+('?' + urlparse(self.path).query if urlparse(self.path).query else ''));self.send_header('Content-Length','0');self.end_headers();return False
         else:prefix='/'+'/'.join(parts[:boundary]) if boundary else ''
         if not re.fullmatch(r'(?:/[A-Za-z0-9_-]+)*',prefix):self.respond(404,{'error':'Not found'});return False
         self._mount=prefix
@@ -1030,7 +1046,10 @@ class PublicHandler(Handler):
     @contextlib.contextmanager
     def scope(self,actor,document=True):
         with collaboration.as_actor(actor):
-            with LOCK:doc=selected_public_document(actor) if document else None
+            ident=request_document_id(self)
+            if not ident and self.command=='GET':ident=parse_qs(urlparse(self.path).query).get('workspace',[None])[0]
+            if not ident and self.command=='POST':ident=self.headers.get('X-PaperEditer-Workspace')
+            with LOCK:doc=public_document(ident) if document and ident else None
             token=PUBLIC_DOC.set(doc)
             try:yield
             finally:PUBLIC_DOC.reset(token)
@@ -1043,7 +1062,7 @@ class PublicHandler(Handler):
             if path in ('/app-icon-192.png','/app-icon-512.png'):return self.file(ROOT/path[1:],ROOT)
             if path=='/login.js':
                 observe=b"if(location.protocol==='https:')fetch('/api/access/observe',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:location.origin+location.pathname.replace(/\\/index\\.html$|\\/$/,'')})}).catch(()=>{});"
-                script=(observe+LOGIN_JS).replace(b"fetch('/api/",b"fetch('"+self.base_path().encode('ascii')+b"/api/").replace(b"location.replace('/')",b"location.replace('"+self.base_path().encode('ascii')+b"/')")
+                script=(observe+LOGIN_JS).replace(b"fetch('/api/",b"fetch('"+self.base_path().encode('ascii')+b"/api/")
                 return self.respond(200,script,'text/javascript; charset=utf-8')
             if path=='/mcp':return self.respond(405,{'error':'Use MCP Streamable HTTP POST'})
             actor=self.web_account()
@@ -1070,7 +1089,7 @@ class PublicHandler(Handler):
             if guest and path in ('/api/history','/api/history/item'):return self.respond(403,{'error':'Login required for history'})
             if path not in self.GET_ROUTES and path!='/api/workspaces' and not re.fullmatch(r'/assets/[\w.-]+',path):
                 return self.respond(404,{'error':'Not found'})
-            with self.scope(actor):
+            with self.scope(actor,document=path not in ('/api/workspaces','/api/events','/api/shortcuts')):
                 if path=='/api/workspaces':
                     with LOCK:return self.respond(200,public_catalog(actor))
                 if path not in ('/api/events','/api/shortcuts') and current_package() is None:return self.respond(409,{'error':'Choose a registered document'})
@@ -1113,16 +1132,15 @@ class PublicHandler(Handler):
                 if not proof:return self.respond(403,{'error':'当前密码错误'})
                 accounts.logout(proof);accounts.update(actor['id'],password=payload['password']);self.set_session(None)
                 return self.respond(200,{'ok':True})
-            with self.scope(actor):
+            with self.scope(actor,document=path in self.POST_ROUTES and path!='/api/shortcuts'):
                 if path in ('/api/workspaces/open','/api/workspaces/favorite','/api/workspaces/reorder'):
                     payload=self.json_body(65536)
                     with LOCK:
                         prefs=personal_settings();catalog=registered_documents()
                         if path.endswith('/open'):
                             if set(payload)!={'path'}:raise ValueError('Only registered documents can be opened')
-                            doc=public_document(payload['path']);prefs['workspace']=doc.id;save_personal_settings(prefs)
-                            PUBLIC_DOC.set(doc)
-                            return self.respond(200,workspace_info())
+                            doc=public_document(payload['path'])
+                            return self.respond(200,{'id':doc.id,'path':doc.id,'name':doc.filename.name,'history':not actor.get('guest')})
                         favorites=[x for x in prefs.get('favorites',[]) if x in catalog]
                         if path.endswith('/favorite'):
                             ident=payload['path']
@@ -1175,9 +1193,12 @@ def scan_workspaces():
         try:
             with LOCK:
                 if STOPPING:return
-                if isinstance(PACKAGE,Document):
-                    before=PACKAGE._known_head;PACKAGE.scan(lock_timeout=0)
-                    if PACKAGE._known_head!=before:notify_change()
+                documents=list({d.id:d for d in [*PUBLIC_DOCS.values(),PACKAGE] if isinstance(d,Document)}.values())
+            for doc in documents:
+                try:
+                    before=doc._known_head;doc.scan(lock_timeout=0)
+                    if doc._known_head!=before:notify_change()
+                except TimeoutError:pass
             previous_error=None
         except TimeoutError:
             pass

@@ -84,3 +84,5 @@ PaperEditer 采用 [GNU AGPL-3.0-only](LICENSE) 开源许可证。第三方依�
 Windows user data defaults to `%LOCALAPPDATA%/PaperEditer`, outside the checkout. See [local-first source application](thesis-workbench/README.md#local-first-source-application) for migration and port configuration.
 
 中文等输入法组词期间由浏览器维护候选文本，确认上屏后更新正文、标题和自动保存数据；Diff、高亮、行号和工具栏在组词结束后刷新。
+
+每篇文档具有独立网址 `/?doc=ID`，首页用于选择文档。在文档列表普通单击打开当前标签页，Ctrl+单击、中键和浏览器右键菜单支持新标签页。同一账号按文档同步章节、阅读位置、双页布局、历史与 Diff 模式，不同步打开的标签页。已打开的页面不跟随其他设备跳转，下次打开文档时恢复最近阅读进度。CLI 的默认文档由 `paperedit open` 独立设定，命令可通过 `--workspace` 显式指定文档路径。

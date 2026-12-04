@@ -636,7 +636,7 @@ document.addEventListener('input',()=>{verticalCaretX=null},true);
 function visualImageUpload(file,done){
     if(!file)return Promise.resolve();
     return (async()=>{try{
-        const r=await fetch(appURL('/api/upload'),{method:'POST',headers:{'Content-Type':'application/octet-stream','X-PaperEditer-Workspace':currentWorkspace?.id||''},body:file});
+        const r=await fetch(appURL('/api/upload'),{method:'POST',headers:{'Content-Type':'application/octet-stream',...documentHeaders()},body:file});
         const result=await r.json();if(!r.ok)throw new Error(result.error||'HTTP '+r.status);
         done?.(result.url,file.name||'图片');return {url:result.url,name:file.name||'图片'}
     }catch(e){showToast(e.message)}})()

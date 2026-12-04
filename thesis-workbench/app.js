@@ -9,10 +9,23 @@ const publicEditor=collaborationSession.public;
 const guestEditor=!!collaborationSession.user.guest;
 function guestOwnsNote(id){return !guestEditor||!id||db?.annotationAuthors?.[id]?.created?.id===collaborationSession.user.id||!db?.annotationAuthors?.[id]&&!syncBase?.blocks?.some(n=>n.id===id)}
 const appBasePath=collaborationSession.basePath||'';
-const appURL=path=>appBasePath&&path.startsWith('/')&&!path.startsWith('//')&&path!==appBasePath&&!path.startsWith(appBasePath+'/')?appBasePath+path:path;
-function assetSource(img){const src=img.getAttribute('src')||'';return appBasePath&&src.startsWith(appBasePath+'/assets/')?src.slice(appBasePath.length):src}
+const documentId=new URLSearchParams(window.location.search).get('doc');
+const documentURL=id=>appBasePath+'/?'+new URLSearchParams({doc:id});
+const mountedURL=path=>appBasePath&&path.startsWith('/')&&!path.startsWith('//')&&path!==appBasePath&&!path.startsWith(appBasePath+'/')?appBasePath+path:path;
+function appURL(path,id=documentId){
+    const url=mountedURL(path);
+    if(!id||!/^\/(?:assets\/|api\/(?:state|history(?:\/item)?|annotation-order|exports(?:\/download\/[^?]+)?)(?:\?|$))/.test(path))return url;
+    const u=new URL(url,window.location.href);u.searchParams.set('doc',id);return u.pathname+u.search;
+}
+function documentHeaders(id=currentWorkspace?.id){return {'X-PaperEditer-Workspace':id||'',...(id?{'X-PaperEditer-Document':id}:{})}}
+function assetSource(img){
+    let src=img.getAttribute('src')||'';
+    if(appBasePath&&src.startsWith(appBasePath+'/assets/'))src=src.slice(appBasePath.length);
+    if(!src.startsWith('/assets/')||!src.includes('?'))return src;
+    const [path,query]=src.split('?'),parts=query.split('&').filter(x=>!x.startsWith('doc='));
+    return path+(parts.length?'?'+parts.join('&'):'');
+}
 function setMarkdownHTML(host,html){
-    if(!appBasePath){host.innerHTML=html;return}
     const template=document.createElement('template');template.innerHTML=html;
     for(const img of template.content.querySelectorAll('img')){
         const src=assetSource(img);
@@ -307,7 +320,7 @@ function flushReading(){
     const pending=readingPending;readingPending=null;
     if(!pending)return readingFlight;
     readingFlight=readingFlight.catch(()=>{}).then(async()=>{
-        const r=await fetch(appURL('/api/reading'),{method:'POST',headers:{'Content-Type':'application/json','X-PaperEditer-Workspace':pending.id},body:pending.body,keepalive:pending.body.length<16000});
+        const r=await fetch(appURL('/api/reading'),{method:'POST',headers:{'Content-Type':'application/json',...documentHeaders(pending.id)},body:pending.body,keepalive:pending.body.length<16000});
         if(!r.ok)throw new Error('Reading position: HTTP '+r.status);
     }).catch(e=>{console.warn(e);if(currentWorkspace?.id===pending.id&&readingLast===pending.body)readingLast=''});
     return readingFlight;
@@ -316,8 +329,8 @@ function rememberPosition(){
     if(!readingReady||!db||!readingInteracted||!currentWorkspace)return;
     const body=JSON.stringify(positionSnapshot());
     try{localStorage.setItem(workspaceStorageKey(READING_KEY),body)}catch{}
-    if(body===readingLast)return;
-    readingLast=body;readingPending={id:currentWorkspace.id,body};clearTimeout(readingTimer);readingTimer=setTimeout(flushReading,350);
+    if(body===readingLast){if(!readingPending)readingInteracted=false;return}
+    readingLast=body;readingPending={id:currentWorkspace.id,body};clearTimeout(readingTimer);readingTimer=setTimeout(()=>{readingInteracted=false;flushReading()},350);
 }
 function readingInteraction(e){if(e.target.closest?.('#panes,#nav,#sideTools,#treeTab,#blockTab,#dual'))readingInteracted=true}
 for(const type of ['pointerdown','wheel','touchstart','keydown'])document.addEventListener(type,readingInteraction,{capture:true,passive:true});
@@ -462,7 +475,7 @@ const texTarget=t=>!!t&&spaceOf(t.owner)==='thesis'&&!!(t.number||db.originalLab
 function showToast(t){$('toast').textContent=t;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,3000)}
 function status(t){const node=$('status');if(node.textContent!==t)node.textContent=t}
 async function api(url,body,signal){
-    let r;try{r=await fetch(appURL(url),body===undefined?{signal}:{method:'POST',headers:{'Content-Type':'application/json','X-PaperEditer-Workspace':currentWorkspace?.id||''},body:JSON.stringify(body),signal})}catch(e){throw Object.assign(e,{temporary:true})}
+    let r;try{r=await fetch(appURL(url),body===undefined?{signal}:{method:'POST',headers:{'Content-Type':'application/json',...documentHeaders(/^\/api\/(?:workspaces\/|settings\/|collaboration|shortcuts|auth\/|account\/|access\/)/.test(url)?null:currentWorkspace?.id)},body:JSON.stringify(body),signal})}catch(e){throw Object.assign(e,{temporary:true})}
     let v;try{v=await r.json()}catch(e){throw Object.assign(new Error('HTTP '+r.status),{status:r.status,temporary:r.ok||[502,503,504].includes(r.status)})}
     if(!r.ok)throw Object.assign(new Error(v.error||'HTTP '+r.status),{status:r.status,temporary:[502,503,504].includes(r.status)});return v
 }
@@ -1947,23 +1960,18 @@ async function load(force=false,renderReady=null){
     clearTimeout(timer);
     try{
         const result=await api('/api/state?bootstrap=1');
+        if(result.workspace?.id!==documentId)throw new Error('\u6587\u6863\u6807\u8bc6\u4e0d\u4e00\u81f4');
         const initialExports=result.exports;delete result.exports;
         const nextWorkspace=result.workspace||null;
         readingReady=false;readingInteracted=false;readingLast='';
         if(nextWorkspace?.id!==currentWorkspace?.id){
             resetNavigationHistory();
-            const first=currentWorkspace===null&&!readingRestored;
             currentWorkspace=nextWorkspace;readingReady=false;readingRestored=false;panes=[makePane({id:null,edit:false})];active=0;pageLocked=false;homeLayout=null;open=new Set();view='thesis';search='';$('search').value='';
-            // Migrate the original single-workspace reading settings once.
             try{
-                if(first&&!publicEditor&&!localStorage.getItem('wb:workspace-reading-migrated')){
-                    for(const k of [READING_KEY,PAGE_FOLD_KEY]){const v=localStorage.getItem(k);if(v&&!localStorage.getItem(workspaceStorageKey(k)))localStorage.setItem(workspaceStorageKey(k),v)}
-                    localStorage.setItem('wb:workspace-reading-migrated','1')
-                }
                 pageFoldStates=JSON.parse(localStorage.getItem(workspaceStorageKey(PAGE_FOLD_KEY))||'{}')||{}
             }catch{pageFoldStates={}}
         }
-        $('workspaceName').textContent=currentWorkspace?.name||'PaperEditer';$('workspaceName').title=currentWorkspace?.name||'PaperEditer';
+        $('workspaceName').textContent=currentWorkspace?.name||'PaperEditer';$('workspaceName').title=currentWorkspace?.name||'PaperEditer';document.title=currentWorkspace?.name?currentWorkspace.name+' - PaperEditer':'PaperEditer';
         stripAnnotationTitles(result);db=clone(result);trashSupported=Array.isArray(result.trash);db.trash=db.trash||[];dirty=false;conflict=false;undoStack=[];redoStack=[];
         updateHistoryControls();
         bootstrapExports(nextWorkspace,initialExports);
@@ -3833,8 +3841,8 @@ async function openWorkspaceDialog(){
             if(dirty)await save();
             if(dirty||conflict)throw new Error('当前工作区有未保存的内容，不能切换。');
             captureReading();await flushReading();await flushReviewWrite();
-            await api('/api/workspaces/'+mode,{path:path.trim(),...extra});
-            readingReady=false;readingInteracted=false;dialog.close();await load(true);
+            const target=await api('/api/workspaces/'+mode,{path:path.trim(),...extra,...(publicEditor?{}:{browser:true})});
+            window.location.assign(documentURL(target.id));
         }catch(e){message.textContent=e.message;input.disabled=submit.disabled=create.disabled=false;for(const button of list.querySelectorAll('button'))button.disabled=false}
     }
     form.addEventListener('submit',e=>{e.preventDefault();openPath(input.value)});
@@ -3860,7 +3868,25 @@ async function openWorkspaceDialog(){
             if(!group.length)list.append(el('p','small',title==='\u6536\u85cf'?'\u6682\u65e0\u6536\u85cf':'\u6682\u65e0\u6253\u5f00\u8bb0\u5f55\u3002'));
             for(const f of group){
                 const row=el('div','workspaceRecentRow');
-                const b=btn('',()=>openPath(f.path),'workspaceRecent');b.append(el('strong','',f.name+(f.active?'\uff08\u5f53\u524d\uff09':'')));if(!publicEditor)b.append(el('span','small',f.path));
+                const available=f.id&&(!f.availability||f.availability==='present');
+                const b=available?el('a','workspaceRecent'):btn('',()=>openPath(f.path),'workspaceRecent');
+                if(available){
+                    b.href=documentURL(f.id);
+                    b.onclick=async e=>{
+                        if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||e.button!==0)return;
+                        e.preventDefault();
+                        if(submit.disabled)return;
+                        if(f.id===documentId){dialog.close();return}
+                        submit.disabled=true;
+                        try{
+                            if(db&&!await flushDocument())return;
+                            captureReading();await flushReading();await flushReviewWrite();
+                            window.location.assign(b.href);
+                        }catch(err){message.textContent=err.message}
+                        finally{submit.disabled=false}
+                    };
+                }
+                b.append(el('strong','',f.name+(f.id===documentId?'\uff08\u5f53\u524d\uff09':'')));if(!publicEditor)b.append(el('span','small',f.path));
                 if(f.availability&&f.availability!=='present')b.append(el('span','small',f.availability==='missing'?'\u6587\u4ef6\u5df2\u4e22\u5931':'\u6587\u4ef6\u6682\u4e0d\u53ef\u8bbf\u95ee'));
                 const star=btn(f.favorite?'\u2605':'\u2606',()=>changeRecords('favorite',{path:f.path,favorite:!f.favorite}),'workspaceRecordAction');
                 star.title=f.favorite?'\u53d6\u6d88\u6536\u85cf':'\u6dfb\u52a0\u6536\u85cf';star.setAttribute('aria-label',star.title+' '+f.name);
@@ -3891,7 +3917,6 @@ async function openWorkspaceDialog(){
     const asCopy=btn('\u4f5c\u4e3a\u65b0\u526f\u672c\u6253\u5f00',()=>{if(input.value.trim()&&confirm('\u4e3a\u6b64\u6587\u4ef6\u5efa\u7acb\u72ec\u7acb\u5386\u53f2\uff1f'))openPath(input.value,'open',{newCopy:true})});actions.append(asCopy);
     try{
         const catalog=await api('/api/workspaces');
-        if(catalog.error)message.textContent=catalog.error;
         renderRecent(catalog);
     }catch(e){message.textContent=e.message}
 }
@@ -4490,7 +4515,7 @@ async function showBundleImport(){
         const valid=()=>!session.closed&&bundleImportSession===session&&bundleDialog.open&&workspace===currentWorkspace?.id;
         const call=(params)=>api('/api/bundle/import',{token:session.token,mode:kind,...params});
         try{
-            const response=await fetch('/api/bundle/upload',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-PaperEditer-Workspace':workspace},body:selected,signal:controller.signal});
+            const response=await fetch(mountedURL('/api/bundle/upload'),{method:'POST',headers:{'Content-Type':'application/octet-stream',...documentHeaders(workspace)},body:selected,signal:controller.signal});
             const uploaded=await response.json();
             if(!response.ok)throw new Error(uploaded.error||'上传失败');
             session.token=uploaded.token;
@@ -4504,7 +4529,7 @@ async function showBundleImport(){
                     try{
                         session.applying=true;await captureReading();await flushReading();
                         const r=await call({path:path.value.trim()});session.closed=true;bundleImportSession=null;bundleDialog.close();
-                        readingReady=false;readingInteracted=false;await load(true);showToast('已创建 '+r.path)
+                        window.location.assign(documentURL(r.id));showToast('已创建 '+r.path)
                     }catch(e){session.applying=false;showToast(e.message)}
                 }));return
             }
@@ -4699,7 +4724,7 @@ function exportRender(){
             cancel.disabled=j.state==='cancelling'||exportCancelling.has(j.id);item.append(cancel);
         }else if(j.state==='complete'){
             const a=el('a','exportDownload','下载 '+(j.format==='pdf'?'PDF':j.format==='bundle'?'文档包':'LaTeX 压缩包'));
-            a.href='/api/exports/download/'+encodeURIComponent(j.id)+'?workspace='+encodeURIComponent(j.workspace);
+            a.href=appURL('/api/exports/download/'+encodeURIComponent(j.id)+'?workspace='+encodeURIComponent(j.workspace),j.workspace);
             a.download=j.filename;a.addEventListener('click',()=>showToast('已发起下载，请查看浏览器下载进度'));item.append(a);
             if(j.warnings?.length)item.append(el('div','small danger','审阅版 · '+j.warnings.length+' 处悬空引用：'+j.warnings.join('、')));
         }else if(j.state==='failed')item.append(el('div','small danger',j.error||'导出失败'));
@@ -4880,6 +4905,14 @@ document.addEventListener('DOMContentLoaded',async()=>{
     // rendering formulas needs the bounded MathLive readiness wait.
     syncShortcuts();
     if(publicEditor&&location.protocol==='https:')api('/api/access/observe',{url:location.origin+appBasePath}).catch(()=>{});
-    await load(false,renderReady);
+    if(documentId){
+        await load(false,renderReady);
+    }else{
+        for(const id of ['treeTab','blockTab','dual','newNode','search'])$(id).disabled=true;
+        status('\u9009\u62e9\u6587\u6863');updateHistoryControls();bootstrapExports(null,null);revealInitialHeader();
+        const openButton=btn('\u6253\u5f00\u6587\u6863',openWorkspaceDialog);
+        const home=el('div','empty');home.append(openButton);paneBox.replaceChildren(home);
+        if(!guestEditor)await openWorkspaceDialog();
+    }
     if(guestEditor){const login=btn('登录',guestLoginDialog);$('shortcutSettings').before(login);if(!sessionStorage.getItem('pe:guest-view:'+appBasePath)){sessionStorage.setItem('pe:guest-view:'+appBasePath,'1');guestLoginDialog()}}
 });

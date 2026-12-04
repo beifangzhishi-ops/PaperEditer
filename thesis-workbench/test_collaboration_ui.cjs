@@ -13,7 +13,7 @@ async function main(){
         const outside=[];
         for(const p of [alice,bob])p.on('request',r=>{const u=new URL(r.url());if(u.origin===new URL(remote).origin&&u.pathname!==new URL(remote).pathname&&!u.pathname.startsWith(new URL(remote).pathname+'/'))outside.push(u.pathname)});
         async function ready(p){await p.waitForFunction(()=>typeof db!=='undefined'&&db&&document.querySelector('header')&&!document.querySelector('header').hasAttribute('inert'))}
-        await owner.goto(local);await ready(owner);
+        await owner.goto(local+'/?doc='+second);await ready(owner);
         await owner.locator('#shortcutSettings').click();await owner.getByRole('button',{name:'账号管理',exact:true}).click();
         const cards=owner.locator('.accountCards .collaborationAccountRow');await cards.first().waitFor();
         assert(await owner.locator('.collaborationSettings').getByText('协作账号',{exact:true}).isVisible());
@@ -37,7 +37,7 @@ async function main(){
         await cards.last().getByRole('button',{name:'复制登录信息',exact:true}).click();await owner.waitForFunction(()=>window.__copiedCredentials?.includes('New-Charlie-password-123'));
         await owner.evaluate(()=>dialog.close());
         assert(await owner.locator('#exportButton').isVisible());
-        async function login(p,name){await p.goto(remote+'/');await p.locator('#login #name').fill(name);await p.locator('#password').fill(name+'-password-123');await p.locator('#login button').click();await ready(p);assert(await p.evaluate(()=>publicEditor));assert.equal(await p.evaluate(()=>appBasePath),'/paperediter');}
+        async function login(p,name){await p.goto(remote+'/?doc='+first);await p.locator('#login #name').fill(name);await p.locator('#password').fill(name+'-password-123');await p.locator('#login button').click();await ready(p);assert(await p.evaluate(()=>publicEditor));assert.equal(await p.evaluate(()=>appBasePath),'/paperediter');}
         await login(alice,'Alice');await login(bob,'Bob');
         for(const p of [alice,bob]){
             assert(!await p.locator('#exportButton').isVisible());assert(!await p.locator('#importButton').isVisible());
@@ -45,8 +45,19 @@ async function main(){
             assert(!await p.locator('.collaborationSettings').getByText('协作账号',{exact:true}).isVisible());
             await p.evaluate(()=>dialog.close());
         }
-        async function choose(p,id){await p.evaluate(async id=>{await api('/api/workspaces/open',{path:id});await load(true)},id);await p.waitForFunction(id=>currentWorkspace?.id===id,id);}
+        async function choose(p,id){await p.goto(remote+'/?doc='+encodeURIComponent(id));await ready(p);await p.waitForFunction(id=>currentWorkspace?.id===id,id);}
         await choose(alice,first);await choose(bob,second);assert.equal(await alice.evaluate(()=>currentWorkspace.id),first);
+        await alice.evaluate(()=>openWorkspaceDialog());
+        const link=alice.locator('.workspaceRecentList a.workspaceRecent').filter({hasText:'second.json'});
+        assert((await link.getAttribute('href')).includes('doc='+second));
+        const [sibling]=await Promise.all([alice.context().waitForEvent('page'),link.click({modifiers:['Control']})]);
+        sibling.on('pageerror',e=>errors.push(String(e)));await ready(sibling);
+        assert.equal(await sibling.evaluate(()=>currentWorkspace.id),second);
+        await sibling.locator('#blockTab').click();
+        await sibling.waitForFunction(async()=>(await api('/api/state')).readingPosition?.view==='blocks');
+        assert.equal(await alice.evaluate(()=>currentWorkspace.id),first);
+        await sibling.reload();await ready(sibling);assert.equal(await sibling.evaluate(()=>view),'blocks');
+        await sibling.close();await alice.evaluate(()=>dialog.close());
         await alice.evaluate(()=>{select('demo-start');if(!editingEnabled)toggleEditMode()});
         const image=alice.locator('.pane img[src*="/paperediter/assets/"]').first();await image.scrollIntoViewIfNeeded();await image.evaluate(img=>img.decode());assert(await image.evaluate(img=>img.naturalWidth>0));
         const area=alice.locator('.pane .visualDocument .part-text .richText').first();await area.waitFor();await area.click();await alice.keyboard.press('End');await alice.keyboard.type(' Browser collaboration smoke.');
@@ -54,8 +65,6 @@ async function main(){
         const history=await alice.evaluate(()=>api(historyURL('/api/history',{limit:1})));
         assert.equal(history.items[0].author,'Alice');
         await choose(bob,first);assert(await bob.evaluate(()=>find('demo-start').body.includes('Browser collaboration smoke.')));
-        await owner.evaluate(async()=>{const catalog=await api('/api/workspaces');const doc=catalog.files.find(d=>d.name==='first.json');await api('/api/workspaces/open',{path:doc.path});await load(true)});
-        await owner.waitForFunction(id=>currentWorkspace?.id===id,first);
         await owner.locator('#shortcutSettings').click();await owner.getByRole('button',{name:'网络服务',exact:true}).click();
         const anon=owner.getByLabel('允许匿名查看及批注',{exact:true});await anon.waitFor();assert(!await anon.isChecked());
         const portRow=owner.locator('.networkPortRow'),copyAddress=owner.getByRole('button',{name:'复制外部访问地址',exact:true});
@@ -79,12 +88,12 @@ async function main(){
         await owner.waitForFunction(async ()=>(await api('/api/collaboration')).config.anonymousEnabled);
         await owner.evaluate(()=>dialog.close());
         const guest=await browser.newPage({viewport:{width:1440,height:900}});guest.on('pageerror',e=>errors.push(String(e)));
-        await guest.goto(remote+'/');await ready(guest);await guest.getByRole('button',{name:'匿名查看并批注',exact:true}).waitFor();
+        await guest.goto(remote+'/?doc='+first);await ready(guest);await guest.getByRole('button',{name:'匿名查看并批注',exact:true}).waitFor();
         assert(await guest.evaluate(()=>guestEditor&&!editingEnabled&&!!db.thesis.length));
         await guest.getByRole('button',{name:'匿名查看并批注',exact:true}).click();
         const initial=await guest.evaluate(()=>currentWorkspace.id),other=initial===first?second:first,otherName=initial===first?'second.json':'first.json';
         await guest.evaluate(()=>openWorkspaceDialog());const nextFile=guest.locator('.workspaceRecentList .workspaceRecent').filter({hasText:otherName});await nextFile.waitFor();
-        await nextFile.click();await guest.waitForFunction(id=>currentWorkspace?.id===id,other);
+        await nextFile.click();await guest.waitForURL(u=>u.searchParams.get('doc')===other);await ready(guest);await guest.waitForFunction(id=>currentWorkspace?.id===id,other);
         await choose(guest,first);
         assert(!await guest.locator('#historyButton').isVisible());
         await guest.evaluate(()=>{select('demo-start');newAnnotation(null,{clientX:200,clientY:200,target:document.querySelector('.pane')})});
