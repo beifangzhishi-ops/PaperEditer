@@ -4207,9 +4207,60 @@ function accountPasswordField(value=''){
     field.mask=()=>{field.input.type='password';visibility.textContent='显示'};
     inputRow.append(field.input,visibility,generate);return field
 }
+function documentShareURL(base,id){return base?base.replace(/\/+$/,'')+'/?'+new URLSearchParams({doc:id}):''}
+async function shareDocumentDialog(){
+    if(!db||!currentWorkspace)return;
+    const id=currentWorkspace.id,title=documentTitle(),d=showDialog('分享文档'),generation=dialogPlacementVersion;
+    const content=el('div','collaborationSettings shareSettings'),message=el('p','small'),preview=el('div','sharePreview');
+    d.append(content);content.append(el('strong','',title));
+    const selectAccount=el('select');selectAccount.setAttribute('aria-label','协作账号');
+    selectAccount.append(new Option('不选择账号',''));
+    const field=el('label','accountField');field.append(el('span','','协作账号'),selectAccount);
+    if(!publicEditor)content.append(field);
+    const address=el('div','shareAddress'),hint=el('p','small');preview.append(address,hint);content.append(preview,message);
+    let state=null;
+    const valid=()=>dialog.open&&dialogPlacementVersion===generation;
+    function render(){
+        const url=documentShareURL(state?.shareUrl,id);
+        address.textContent=url||'尚未识别公网入口，请在网络服务中配置外部访问地址';
+        hint.textContent=selectAccount.value?'复制时附上该账号的登录信息':state?.anonymousEnabled?'匿名查看及批注':'访问者需要登录';
+        button.disabled=!url;
+    }
+    const button=btn('复制分享信息',async()=>{
+        button.disabled=selectAccount.disabled=true;message.textContent='';
+        try{
+            let account=null;
+            state=await api('/api/share');
+            if(selectAccount.value&&!publicEditor){
+                const r=await api('/api/collaboration/credentials?id='+encodeURIComponent(selectAccount.value));
+                account=r.accounts[0];if(!account?.enabled)throw new Error('该账号已停用或不存在');
+                state.shareUrl=r.shareUrl;
+            }
+            const url=documentShareURL(state.shareUrl,id);
+            if(!url)throw new Error('尚未识别公网入口');
+            if(!valid())return;
+            await copy([title,url,...(account?['用户名：'+account.name,...(account.password!==null?['密码：'+account.password]:[])]:[])].join('\n'));
+            if(account?.password===null)message.textContent='该账号的密码未保存，仅复制了用户名。';
+        }catch(e){if(valid())message.textContent=e.message}finally{if(valid()){selectAccount.disabled=false;render()}}
+    });
+    content.append(button);button.disabled=true;selectAccount.onchange=render;
+    try{
+        state=await api('/api/share');
+        if(!publicEditor){
+            const result=await api('/api/collaboration');
+            state={shareUrl:result.shareUrl,anonymousEnabled:result.config.anonymousEnabled};
+            for(const a of result.accounts.filter(a=>a.enabled))selectAccount.append(new Option(a.name,a.id));
+        }
+        if(valid()){selectAccount.options[0].textContent=state.anonymousEnabled?'不选择账号（匿名访问）':'不选择账号（需要登录）';render()}
+    }catch(e){if(valid())message.textContent=e.message}
+}
 function guestLoginDialog(){
     const d=showDialog('PaperEditer 登录');dialog.classList.add('guestLogin');
-    dialog.addEventListener('close',()=>dialog.classList.remove('guestLogin'),{once:true});
+    const generation=dialogPlacementVersion;
+    dialog.addEventListener('close',()=>{
+        dialog.classList.remove('guestLogin');
+        if(!documentId&&!dialog.open&&generation===dialogPlacementVersion)openWorkspaceDialog();
+    },{once:true});
     const name=accountField('用户名'),password=accountField('密码','password'),error=el('p','small');
     name.input.autocomplete='username';password.input.autocomplete='current-password';
     const form=el('form','guestLoginForm'),submit=el('button','','登录');submit.type='submit';
@@ -4343,7 +4394,7 @@ async function serviceSettingsDialog(){
         const publicPort=accountField('监听端口','number',String(cfg.port)),url=accountField('外部访问地址（选填）','url',cfg.publicUrl);url.input.placeholder='留空自动识别';
         const result=el('p','small',remote.running?'协作服务运行中':'协作服务未启动'),observed=el('span','small');
         let externalAddress='';
-        const copyExternal=btn('复制外部访问地址',()=>copy(externalAddress.replace(/\/+$/,'')+'/'));
+        const copyExternal=btn('复制外部访问地址',async()=>{try{updateExternal(await api('/api/collaboration'));if(externalAddress)await copy(externalAddress.replace(/\/+$/,'')+'/')}catch(e){result.textContent=e.message}});
         const externalRow=el('div','networkAddressRow');externalRow.append(observed,copyExternal);
         function updateExternal(state){externalAddress=state.shareUrl||state.config.publicUrl||state.observedUrl||'';observed.textContent=(state.config.publicUrl?'手动地址：':'自动识别地址：')+(externalAddress||'尚未识别');copyExternal.disabled=!externalAddress}
         updateExternal(remote);
@@ -4821,6 +4872,7 @@ async function showBundleImport(){
 }
 bundleDialog.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();bundleImportSession?.cancel?.()}e.stopPropagation()});
 bundleDialog.addEventListener('close',()=>{if(bundleImportSession&&!bundleImportSession.applying&&!bundleDialog.open)bundleImportSession.cancel?.()});
+const shareButton=btn('分享',shareDocumentDialog);shareButton.id='shareButton';shareButton.hidden=true;$('shortcutSettings').before(shareButton);
 const exportButton=btn('导出',()=>{exportPanel.hidden=!exportPanel.hidden;exportButton.setAttribute('aria-expanded',String(!exportPanel.hidden));if(!exportPanel.hidden){positionExportPanel();pollExports()}});
 exportButton.id='exportButton';exportButton.hidden=true;
 exportButton.setAttribute('aria-haspopup','true');
@@ -4889,6 +4941,7 @@ function positionExportPanel(){
 }
 function hideExportPanel(){exportPanel.hidden=true;exportButton.setAttribute('aria-expanded','false')}
 function exportRender(){
+    shareButton.hidden=!currentWorkspace||!db;
     if(publicEditor){exportButton.hidden=importButton.hidden=true;return}
     exportButton.hidden=!exportEnabled&&!bundleEnabled;importButton.hidden=!bundleEnabled;
     if(exportButton.hidden)hideExportPanel();
@@ -5026,7 +5079,7 @@ const headerIdentityItems=['workspaceName','status'].map(id=>{
     control.before(marker);return {control,marker};
 });
 const headerStatusDetail=el('div');headerStatusDetail.id='headerStatusDetail';headerMorePanel.append(headerStatusDetail);
-const headerMoreItems=['openWorkspace','importButton','historyButton','dual','pageLock','refresh','shortcutSettings','themeToggle','installApp'].map(id=>{
+const headerMoreItems=['openWorkspace','shareButton','importButton','historyButton','dual','pageLock','refresh','shortcutSettings','themeToggle','installApp'].map(id=>{
     const control=$(id),marker=document.createComment(id);
     control.before(marker);return {control,marker};
 });
@@ -5113,7 +5166,7 @@ document.addEventListener('DOMContentLoaded',async()=>{
         status('\u9009\u62e9\u6587\u6863');updateHistoryControls();bootstrapExports(null,null);revealInitialHeader();
         const openButton=btn('\u6253\u5f00\u6587\u6863',openWorkspaceDialog);
         const home=el('div','empty');home.append(openButton);paneBox.replaceChildren(home);
-        if(!guestEditor)await openWorkspaceDialog();
+        if(!guestEditor||sessionStorage.getItem('pe:guest-view:'+appBasePath))await openWorkspaceDialog();
     }
     if(guestEditor){const login=btn('登录',guestLoginDialog);$('shortcutSettings').before(login);if(!sessionStorage.getItem('pe:guest-view:'+appBasePath)){sessionStorage.setItem('pe:guest-view:'+appBasePath,'1');guestLoginDialog()}}
 });

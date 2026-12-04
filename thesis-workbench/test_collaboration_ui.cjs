@@ -48,7 +48,7 @@ async function main(){
         async function choose(p,id){await p.goto(remote+'/?doc='+encodeURIComponent(id));await ready(p);await p.waitForFunction(id=>currentWorkspace?.id===id,id);}
         await choose(alice,first);await choose(bob,second);assert.equal(await alice.evaluate(()=>currentWorkspace.id),first);
         await alice.evaluate(()=>openWorkspaceDialog());
-        const link=alice.locator('.workspaceRecentList a.workspaceRecent').filter({hasText:'second.json'});
+        const link=alice.locator('.workspaceRecentList a.workspaceRecent[href$="doc='+second+'"]');
         assert((await link.getAttribute('href')).includes('doc='+second));
         const [sibling]=await Promise.all([alice.context().waitForEvent('page'),link.click({modifiers:['Control']})]);
         sibling.on('pageerror',e=>errors.push(String(e)));await ready(sibling);
@@ -91,8 +91,8 @@ async function main(){
         await guest.goto(remote+'/?doc='+first);await ready(guest);await guest.getByRole('button',{name:'匿名查看并批注',exact:true}).waitFor();
         assert(await guest.evaluate(()=>guestEditor&&!editingEnabled&&!!db.thesis.length));
         await guest.getByRole('button',{name:'匿名查看并批注',exact:true}).click();
-        const initial=await guest.evaluate(()=>currentWorkspace.id),other=initial===first?second:first,otherName=initial===first?'second.json':'first.json';
-        await guest.evaluate(()=>openWorkspaceDialog());const nextFile=guest.locator('.workspaceRecentList .workspaceRecent').filter({hasText:otherName});await nextFile.waitFor();
+        const initial=await guest.evaluate(()=>currentWorkspace.id),other=initial===first?second:first;
+        await guest.evaluate(()=>openWorkspaceDialog());const nextFile=guest.locator('.workspaceRecentList a.workspaceRecent[href$="doc='+other+'"]');await nextFile.waitFor();
         await nextFile.click();await guest.waitForURL(u=>u.searchParams.get('doc')===other);await ready(guest);await guest.waitForFunction(id=>currentWorkspace?.id===id,other);
         await choose(guest,first);
         assert(!await guest.locator('#historyButton').isVisible());

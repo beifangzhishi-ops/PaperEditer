@@ -94,7 +94,7 @@ def observe_url(value):
     value=validate_url(value)
     if not value:return
     with LOCK:
-        if not config()['publicUrl'] and not observed_url():
+        if value != observed_url():
             write_json(user_dir()/'collaboration-address.json',{'url':value})
 
 

@@ -492,6 +492,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(503,{'error':'Service is stopping'})
             if p=='/api/settings/service':
                 with LOCK:return self.respond(200,service_status(self))
+            if p=='/api/share':
+                return self.respond(200,{'shareUrl':collaboration.share_url(),'anonymousEnabled':collaboration.config()['anonymousEnabled']})
             if p=='/api/collaboration':
                 with LOCK:return self.respond(200,collaboration_status())
             if p=='/api/collaboration/credentials':
@@ -1087,6 +1089,7 @@ class PublicHandler(Handler):
             guest=actor.get('guest',False)
             if path=='/session.js':return self.session_script(True,actor)
             if path=='/api/session':return self.respond(200,{'public':True,'user':actor})
+            if path=='/api/share':return self.respond(200,{'shareUrl':collaboration.share_url(),'anonymousEnabled':collaboration.config()['anonymousEnabled']})
             if path=='/api/account':
                 if guest:return self.respond(403,{'error':'Login required'})
                 return self.respond(200,{'user':actor,'url':self.external_url()+'/mcp','key':collaboration.Accounts().key(actor['id'])})

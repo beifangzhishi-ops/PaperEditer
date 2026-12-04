@@ -208,6 +208,18 @@ class CollaborationTests(unittest.TestCase):
         url='https://papers.example.test/paperediter'
         self.assertEqual(self.req('/api/access/observe',{'url':url},headers=headers)[0],200)
         self.assertEqual(cli('service','status')['shareUrl'],url)
+        headers2={'Host':'new.example.test','Origin':'https://new.example.test','Sec-Fetch-Site':'same-origin'}
+        url2='https://new.example.test/paperediter'
+        self.assertEqual(self.req('/api/access/observe',{'url':url2},headers=headers2)[0],200)
+        self.assertEqual(cli('service','status')['shareUrl'],url2)
+        cli('service','config','--public-url','https://fixed.example.test/pe')
+        self.assertEqual(self.req('/api/access/observe',{'url':url},headers=headers)[0],200)
+        self.assertEqual(cli('service','status')['observedUrl'],url)
+        self.assertEqual(cli('service','status')['shareUrl'],'https://fixed.example.test/pe')
+        self.assertEqual(cli('service','config','--public-url','auto')['shareUrl'],url)
+        self.assertEqual(self.req('/api/share',local=True)[1],{'shareUrl':url,'anonymousEnabled':False})
+        self.assertEqual(self.req('/api/share')[0],401)
+        self.assertEqual(self.req('/api/share',cookie=self.login('Alice'))[1],{'shareUrl':url,'anonymousEnabled':False})
         result=cli('service','config','--anonymous-enabled','true')
         self.assertTrue(result['collaboration']['anonymousEnabled'])
         self.assertFalse(cli('service','config','--anonymous-enabled','false')['collaboration']['anonymousEnabled'])
@@ -275,6 +287,11 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(self.req('/api/save',state,cookie=other,headers=head)[0],400)
         collaboration.save_config({**collaboration.config(),'anonymousEnabled':False})
         self.assertEqual(self.req('/api/state',cookie=cookie)[0],401)
+
+    @unittest.skipUnless(os.environ.get('PAPEREDITER_COLLAB_BROWSER')=='1','Run with PAPEREDITER_COLLAB_BROWSER=1 for browser checks')
+    def test_browser_document_share(self):
+        result=subprocess.run([shutil.which('node'),'test_share_ui.cjs',self.local,self.public,self.first['id'],self.second['id']],cwd=Path(__file__).resolve().parent,capture_output=True,text=True,encoding='utf-8',timeout=90)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
     @unittest.skipUnless(os.environ.get('PAPEREDITER_COLLAB_BROWSER')=='1','Run with PAPEREDITER_COLLAB_BROWSER=1 for browser checks')
     def test_browser_login_and_edit(self):

@@ -100,3 +100,4 @@
 !/thesis-workbench/mcp_api.py
 !/thesis-workbench/test_collaboration.py
 !/thesis-workbench/test_collaboration_ui.cjs
+!/thesis-workbench/test_share_ui.cjs
