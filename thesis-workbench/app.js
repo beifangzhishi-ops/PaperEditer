@@ -3132,6 +3132,11 @@ function renderNav(){
         const t=el('span','navlabel',label(n));row.append(toggle,t,btn('⋯',e=>menuAt(e,rowMenu())));
         if(hit){const excerpt=source.toLowerCase().indexOf(query);if(excerpt>=0){const sub=el('span','searchhit',source.slice(Math.max(0,excerpt-14),excerpt+40));t.append(sub)}}
         row.addEventListener('click',()=>{if(hit)openSearchHit(n.id,query);else navigateSection(n.id);nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true})});context(row,rowMenu,()=>resolve(n.id),true);
+        row.addEventListener('keydown',e=>{
+            if(e.key!=='Delete'||e.defaultPrevented||e.isComposing||e.keyCode===229||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey||e.target!==row||!row.classList.contains('selected')||dialog.open||document.querySelector('#bundleImportDialog[open]'))return;
+            e.preventDefault();e.stopPropagation();
+            if(editingEnabled&&!e.repeat&&view==='thesis'&&!panes[active]?.history)deleteNode(db.thesis.find(x=>x.id===n.id))
+        });
         row.addEventListener('dragstart',e=>{if(!editingEnabled){e.preventDefault();return}clearTreeDrop();dragging=n.id;e.dataTransfer.setData('text/plain',n.id);row.classList.add('dragging')});
         row.addEventListener('dragend',()=>{clearTreeDrop();dragging=null;row.classList.remove('dragging')});
         row.addEventListener('dragover',e=>{if(updateTreeDrop(row,n,e))e.preventDefault()});
