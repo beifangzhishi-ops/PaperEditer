@@ -109,6 +109,15 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(merge_content(old,local,remote,{'document:title':'remote'})['state']['title'],'Remote')
         self.assertRaises(ValueError,self.doc.save,{**self.doc.state(),'title':' '})
 
+    def test_section_numbering_history(self):
+        old=self.doc.state(); node=old['thesis'][0]['id']; head=self.doc.history.head()
+        self.assertEqual(self.doc.edit([{'op':'update','id':node,'numbered':False}],old['revision'])[0],200)
+        current=self.doc.state()
+        self.assertIs(current['thesis'][0]['numbered'],False)
+        self.assertRaises(ValueError,self.doc.edit,[{'op':'update','id':node,'numbered':'false'}],current['revision'])
+        self.assertEqual(self.doc.restore(head,current['revision'])[0],200)
+        self.assertIsNot(self.doc.state()['thesis'][0].get('numbered'),False)
+
     def test_annotation_body_only_and_old_history(self):
         state = self.doc.state()
         chapter_title = state["thesis"][0]["title"]

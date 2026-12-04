@@ -330,7 +330,8 @@ def main():
                 'For local images not yet registered in the target document, include a resource operation in the same edit batch: '
                 '{"op":"resource","name":"example.png","path":"C:/absolute/path/example.png"}. '
                 'Use the registered name in /assets/example.png.',
-                'Rename document title with {"op":"rename-document","title":"New title"}; the file path stays unchanged.')
+                'Rename document title with {"op":"rename-document","title":"New title"}; the file path stays unchanged.',
+                'Section create/update accepts boolean numbered; false omits numbering for the section and its descendants. Descendants retain their own settings.')
         ))
     p.add_argument("--file", required=True, help="JSON operation batch with revision and operations; - for stdin")
     p.add_argument("--revision")

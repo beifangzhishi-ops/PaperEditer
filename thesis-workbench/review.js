@@ -91,7 +91,7 @@ function buildReviewUnits(oldDoc,newDoc,notes,alignments){
     for(const n of newNodes){
         const old=before.get(n.id);if(!old)continue;
         if(moved.has(n.id))add({key:reviewKey('move',n.id),kind:'move',owner:n.id,old,now:n},[old.parent,n.parent,n.order]);
-        if(old.title!==n.title)add({key:reviewKey('title',n.id),kind:'title',owner:n.id,old,now:n},[old.title,n.title]);
+        if(old.title!==n.title||sectionNumbered(old)!==sectionNumbered(n))add({key:reviewKey('title',n.id),kind:'title',owner:n.id,old,now:n},[old.title,n.title,sectionNumbered(old),sectionNumbered(n)]);
         if(old.body===n.body)continue;
         const cached=cache.get(n.id);
         let bodyUnits;
@@ -717,7 +717,7 @@ function reviewCandidate(unit){
     const past=paneLiveComparison().past,result=editableSnapshot(),nodes=result.thesis,base=past.thesis,old=reviewNodeMap(past);
     const node=nodes.find(n=>n.id===unit.owner);
     if(unit.kind==='title'&&unit.owner===DOCUMENT_ROOT){if(unit.old.stored)result.title=unit.old.stored;else delete result.title}
-    else if(unit.kind==='title')node.title=unit.old.title;
+    else if(unit.kind==='title'){node.title=unit.old.title;if('numbered' in unit.old)node.numbered=unit.old.numbered;else delete node.numbered}
     else if(unit.kind==='move'){
         nodes.splice(nodes.indexOf(node),1);node.parent=unit.old.parent;reviewPutNode(nodes,node,base)
     }else if(unit.kind==='section'){
@@ -1021,8 +1021,10 @@ function refreshReviewProjection(additionsOnly=false,loadedDoc=null){
             if(u.kind==='objectMove'){bodyUnit(u.destination,u);bodyUnit(u.source,u);continue}
             if(u.kind==='title'){
                 const h=heading(u.owner);if(!h)continue;
+                const numberingChanged=u.owner!==DOCUMENT_ROOT&&sectionNumbered(u.old)!==sectionNumbered(u.now);
+                const oldTitle=(u.old.title||'未命名')+(numberingChanged?(sectionNumbered(u.old)?'（自动编号）':'（无编号）'):'');
                 if(additionsOnly){h.querySelector('.editableTitle')?.classList.add('reviewTitleAdded');continue}
-                if(reviewShowsDeletions(h)){const ghost=reviewGhost(u,h.parentElement,h);ghost.append(el('span','historyRemoved',u.old.title||'未命名'));reviewMark(ghost,u)}
+                if(reviewShowsDeletions(h)){const ghost=reviewGhost(u,h.parentElement,h);ghost.append(el('span','historyRemoved',oldTitle));reviewMark(ghost,u)}
                 h.querySelector('.editableTitle')?.classList.add('reviewTitleAdded');reviewMark(h,u);continue
             }
             if(u.kind==='move'){

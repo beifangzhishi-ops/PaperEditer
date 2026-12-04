@@ -160,10 +160,10 @@ def convert(raw,owner):
             out.append(':::equation '+lab+('\n' if not m[1].endswith('*') else ' unnumbered\n')+expr+'\n:::')
     out.append(text(s[i:]))
     return '\n\n'.join(x for x in out if x.strip())+'\n'
-def add(title,lev,parent,id_,raw,source,number=''):
+def add(title,lev,parent,id_,raw,source,number='',numbered=True):
     id_=id_ or 'section-'+hashlib.sha1((source+title).encode()).hexdigest()[:12]
     file=ident(id_)+'-'+hashlib.sha1(id_.encode()).hexdigest()[:6]+'.md'
-    node={'id':id_,'title':text(title),'level':lev,'parent':parent,'number':number,'file':'thesis/'+file,'source':source,'order':len(nodes)}
+    node={'id':id_,'title':text(title),'numbered':numbered,'level':lev,'parent':parent,'number':number,'file':'thesis/'+file,'source':source,'order':len(nodes)}
     nodes.append(node)
     write(DATA/'original'/file.replace('.md','.tex'),raw)
     write(DATA/node['file'],convert(raw,id_))
@@ -171,10 +171,10 @@ def add(title,lev,parent,id_,raw,source,number=''):
 for lang,title in [('zh','中文摘要'),('en','英文摘要')]:
     s=(SRC/'contents'/'abstract.tex').read_text(encoding='utf-8')
     m=re.search(r'\\begin\{abstract\}\['+lang+r'\](.*?)\\end\{abstract\}',s,re.S)
-    if m:add(title,1,None,'abstract-'+lang,m[1],'contents/abstract.tex')
+    if m:add(title,1,None,'abstract-'+lang,m[1],'contents/abstract.tex',numbered=False)
 for f in sorted((SRC/'contents').glob('chapter*.tex')):
     s=(f).read_text(encoding='utf-8');s=strip_comments(s)
-    heading=re.compile(r'\\(chapter|section|subsection|subsubsection)\*?\s*(?:\[[^\]]*\]\s*)?')
+    heading=re.compile(r'\\(chapter|section|subsection|subsubsection)(\*)?\s*(?:\[[^\]]*\]\s*)?')
     hs=list(heading.finditer(s));stack={}
     for j,m in enumerate(hs):
         title,end=group(s,m.end())
@@ -185,7 +185,7 @@ for f in sorted((SRC/'contents').glob('chapter*.tex')):
         lev=['chapter','section','subsection','subsubsection'].index(m[1])+1
         parent=stack.get(lev-1)
         num=labels.get(lab,{}).get('number','')
-        stack[lev]=add(title,lev,parent,lab,raw,str(f.relative_to(SRC)).replace('\\','/'),num)
+        stack[lev]=add(title,lev,parent,lab,raw,str(f.relative_to(SRC)).replace('\\','/'),num,not m[2])
 # Preserve source bibliography as a separate readable resource.
 shutil.copy2(SRC/'refs.bib',DATA/'references.bib')
 dump(DATA/'outline.json',nodes)

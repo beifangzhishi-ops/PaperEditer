@@ -209,22 +209,39 @@ async function checkSectionCopy(p){
     assert(await p.evaluate(()=>{const [r,c,n,k]=db.thesis;return n.parent===r.id&&k.parent===n.id&&numbers.get(n.id)==='1.2'&&numbers.get(k.id)==='1.2.1'}));
     await p.evaluate(()=>undo(false));await p.waitForFunction(()=>db.thesis.length===2);
     // Copy from a true historical version (including the historical title).
-    await p.evaluate(()=>{const past=clone(db);past.thesis[0].title='Historical root';openTestHistory({id:'a'.repeat(40),time:'2026-12-01T10:00:00Z',message:'History fixture'},past,{entry:null,doc:{thesis:[],blocks:[]}},1)});
+    await p.evaluate(()=>{const past=clone(db);past.thesis[0].title='Historical root';past.thesis[0].numbered=false;openTestHistory({id:'a'.repeat(40),time:'2026-12-01T10:00:00Z',message:'History fixture'},past,{entry:null,doc:{thesis:[],blocks:[]}},1)});
     await p.locator('#nav .treeNavRow[data-node-id="demo-start"]').click();
     await p.keyboard.press('Control+c');await p.waitForFunction(async()=> (await navigator.clipboard.readText()).includes('Historical root'));
     await p.evaluate(()=>switchPane(0));
     await p.locator('#nav .treeNavRow[data-node-id="demo-start"]').click();await p.keyboard.press('Control+v');await p.waitForFunction(()=>db.thesis.length===4);
-    assert(await p.evaluate(()=>db.thesis[2].title==='Historical root'));
+    assert(await p.evaluate(()=>db.thesis[2].title==='Historical root'&&db.thesis[2].numbered===false&&!numbers.get(db.thesis[2].id)&&!numbers.get(db.thesis[3].id)));
     await p.evaluate(()=>undo(false));await p.waitForFunction(()=>db.thesis.length===2);
     return clip;
 }
 async function checkSectionMenu(p){
     await p.evaluate(()=>select('demo-start'));
-    const expected=['复制交叉引用','复制章节','粘贴章节','新建同级目录','新建子目录','删除'];
+    const expected=['复制交叉引用','复制章节','粘贴章节','自动编号','新建同级目录','新建子目录','删除'];
     const heading=p.locator('.pane .editableHeading').first();
     const child=p.locator('details.child[data-section-id="demo-method"] > summary');
     const check=async()=>assert.deepEqual(await p.locator('#menu button').allTextContents(),expected);
     await heading.locator('.sectionMore').click();await check();
+    const numbering=p.locator('#menu').getByRole('menuitemcheckbox',{name:'自动编号'});
+    assert.equal(await numbering.getAttribute('aria-checked'),'true');
+    await numbering.click();
+    assert.equal(await heading.locator('.headingNumber').count(),0);
+    assert.equal(await child.locator('.headingNumber').count(),0);
+    await heading.locator('.sectionMore').click();
+    assert.equal(await numbering.getAttribute('aria-checked'),'false');await numbering.click();
+    assert.equal(await heading.locator('.headingNumber').textContent(),'1');
+    const title=heading.locator('.editableTitle'),original=await title.inputValue();
+    await title.focus();await title.evaluate(t=>t.setSelectionRange(0,0));await p.keyboard.press('Backspace');
+    assert.equal(await title.inputValue(),original);
+    assert.equal(await heading.locator('.headingNumber').count(),0);
+    assert(await title.evaluate(t=>document.activeElement===t&&t.selectionStart===0));
+    await p.keyboard.press('Control+z');await p.waitForFunction(()=>numbers.get('demo-start')==='1');
+    await p.keyboard.press('Control+y');await p.waitForFunction(()=>!numbers.get('demo-start'));
+    await heading.locator('.sectionMore').click();await numbering.click();
+    assert.equal(await child.locator('.headingNumber').textContent(),'1.1');
     await contextAt(p,heading.locator('.editableTitle'));await check();
     await child.locator('.sectionMore').click();await check();
     await contextAt(p,child.locator('.editableTitle'));await check();
@@ -234,6 +251,10 @@ async function checkSectionMenu(p){
     await area.click();await p.keyboard.press('Home');await p.keyboard.press('Control+v');
     const ref=area.locator('.visualRef[data-token="[[ref:demo-method]]"]');
     await ref.waitFor();assert.equal(await ref.textContent(),'1.1');
+    await p.evaluate(()=>setSectionNumbered(find('demo-method'),false));
+    assert.equal(await ref.textContent(),await p.evaluate(()=>find('demo-method').title));
+    await p.evaluate(()=>setSectionNumbered(find('demo-method'),true));
+    assert.equal(await ref.textContent(),'1.1');
     assert(await p.evaluate(()=>find('demo-start').body.includes('[[ref:demo-method]]')));
     await ref.click();await p.waitForFunction(()=>panes[active].id==='demo-method');
     await p.evaluate(()=>select('demo-start'));
@@ -275,7 +296,7 @@ async function checkTreeMenuDrag(p){
     await body.click();await p.keyboard.press('Control+Alt+r');
     assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),'body clipboard');
     await row.locator('button').last().click();
-    assert.deepEqual(await p.locator('#menu button').allTextContents(),['复制交叉引用','复制章节','粘贴章节','新建同级目录','新建子目录','删除']);
+    assert.deepEqual(await p.locator('#menu button').allTextContents(),['复制交叉引用','复制章节','粘贴章节','自动编号','新建同级目录','新建子目录','删除']);
     await menu(p,'复制交叉引用').click();
     await p.waitForFunction(async()=>await navigator.clipboard.readText()==='[[ref:demo-start]]');
     await p.evaluate(()=>{if(editingEnabled)toggleEditMode()});
@@ -289,7 +310,7 @@ async function checkTreeMenuDrag(p){
     const sibling=await p.evaluate(()=>panes[active].id);
     assert(await p.evaluate(id=>find(id).title===''&&find(id).body===''&&find(id).parent===null&&!dialog.open&&children('thesis',null).at(-1).id===id,sibling));
     await contextAt(p,p.locator('#nav .navrow.selected'));
-    assert.deepEqual(await p.locator('#menu button').allTextContents(),['复制交叉引用','复制章节','粘贴章节','新建同级目录','新建子目录','删除']);
+    assert.deepEqual(await p.locator('#menu button').allTextContents(),['复制交叉引用','复制章节','粘贴章节','自动编号','新建同级目录','新建子目录','删除']);
     await menu(p,'新建子目录').click();
     const child=await p.evaluate(()=>panes[active].id);
     assert(await p.evaluate(([id,parent])=>find(id).parent===parent&&find(id).title===''&&find(id).body===''&&!dialog.open,[child,sibling]));

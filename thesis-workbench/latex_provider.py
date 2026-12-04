@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image
 import tables
+from document import section_numbered
 
 ROOT = Path(__file__).resolve().parent / 'latex_templates'
 IDS = ('article', 'sjtu-doctor')
@@ -298,17 +299,55 @@ def generate_document(snapshot, ident, mapping, out):
     contents={slot:[] for slot in template['slots']}
     c=Converter(out,snapshot)
     c.prepare_images(nodes)
+    effective={}
+    roots={}
+    unnamed=set()
+    group=None
+    kinds=('figure','table','equation')
+    def counter_scope(start):
+        if start:
+            return '\n'.join([r'\clearpage',r'\begingroup',*(line for k in kinds for line in (
+                rf'\setcounter{{PEsaved{k}}}{{\value{{{k}}}}}',
+                rf'\setcounter{{{k}}}{{\value{{PEunnumbered{k}}}}}',
+                rf'\renewcommand{{\the{k}}}{{\arabic{{{k}}}}}',
+                rf'\renewcommand{{\theH{k}}}{{pe-unnum.\arabic{{{k}}}}}'
+            ))])
+        return '\n'.join([r'\clearpage',*(line for k in kinds for line in (
+            rf'\setcounter{{PEunnumbered{k}}}{{\value{{{k}}}}}',
+            rf'\setcounter{{{k}}}{{\value{{PEsaved{k}}}}}'
+        )),r'\endgroup'])
+    counter_scope_used=False
     for node in nodes:
+        parent=node.get('parent')
+        effective[node['id']]=section_numbered(node) and effective.get(parent,True)
+        roots[node['id']]=roots.get(parent,node['id'])
         slot=assigned.get(node['id'],'body')
         level=node['level']
         require(type(level)==int and 1<=level<=len(headings),'Unsupported heading level: '+node['id'])
         label=r'\label{'+safe_id(node['id'])+'}'
         body=c.body(node['body'])
         if slot=='body':
-            body='\\'+headings[level-1]+'{'+prose(node['title'])+'}'+label+'\n'+body
+            root=roots[node['id']]
+            next_group=root if headings[0]=='chapter' and not effective[root] else None
+            if group!=next_group:
+                if group is not None:contents['body'].append(counter_scope(False))
+                if next_group is not None:
+                    if not counter_scope_used:
+                        contents['body'].insert(0,'\n'.join(r'\newcounter{'+prefix+k+'}' for k in kinds for prefix in ('PEsaved','PEunnumbered')))
+                        counter_scope_used=True
+                    contents['body'].append(counter_scope(True))
+                group=next_group
+            command=headings[level-1]
+            title=prose(node['title'])
+            if effective[node['id']]:
+                body='\\'+command+'{'+title+'}'+label+'\n'+body
+            else:
+                unnamed.add(safe_id(node['id']))
+                body='\\'+command+'*{'+title+'}'+label+'\n'+r'\addcontentsline{toc}{'+command+'}{'+title+'}\n'+body
         else:
-            body=label+'\n'+body
+            body=(r'\phantomsection' if not effective[node['id']] else '')+label+'\n'+body
         contents[slot].append(body)
+    if group is not None:contents['body'].append(counter_scope(False))
     for slot,parts in contents.items():
         value='\n\n'.join(parts)
         if slot=='nomenclature' and 'symbols' in mapping:
@@ -338,6 +377,13 @@ def generate_document(snapshot, ident, mapping, out):
         generated={name:re.sub(r'\\(ref|eqref)\{([^}]+)\}',lambda m:'\\'+m[1]+'{'+references.get(m[2],m[2])+'}',source) for name,source in generated.items()}
         text='\n'.join(generated.values())
     refs=set(re.findall(r'\\(?:ref|eqref)\{([^}]+)\}',text))
+    mapped_titles={safe_id(n['id']):prose(n['title']) for n in nodes if assigned.get(n['id'],'body')!='body' and not effective[n['id']]}
+    def title_reference(m):
+        target=m[1]
+        if target in unnamed:return r'\nameref{'+target+'}'
+        if target in mapped_titles:return r'\hyperref['+target+']{'+mapped_titles[target]+'}'
+        return m[0]
+    generated={name:re.sub(r'\\ref\{([^}]+)\}',title_reference,source) for name,source in generated.items()}
     cites={k.strip() for v in re.findall(r'\\cite\{([^}]+)\}',text) for k in v.split(',')}
     require(not cites-set(BIB_KEY.findall(bib)),'Missing citations: '+', '.join(sorted(cites-set(BIB_KEY.findall(bib)))))
     for name,source in generated.items():write_changed(out/name,source.encode('utf-8'))

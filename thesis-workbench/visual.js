@@ -2172,7 +2172,9 @@ function editor(n,host,pi,summary=null,progressivePane=null){
         heading.insertBefore(addBody,heading.querySelector('.sectionMore'));
         doc.root._emptyBodyChanged=empty=>{addBody.hidden=!empty};
         doc.root._emptyBodyChanged(doc.root.classList.contains('emptySectionBody'));
-        title.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&canEditControl(title)&&doc.root.classList.contains('emptySectionBody')){e.preventDefault();e.stopPropagation();doc.root._focusEmptyBody()}})
+        const deleteNumber=e=>{if(e.isComposing||!canEditControl(title)||title.selectionStart!==0||title.selectionEnd!==0||!numbers.get(n.id))return false;e.preventDefault();e.stopPropagation();return setSectionNumbered(n,false)};
+        title.addEventListener('keydown',e=>{if(e.key==='Backspace'&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.shiftKey&&deleteNumber(e))return;if(e.key==='Enter'&&!e.isComposing&&canEditControl(title)&&doc.root.classList.contains('emptySectionBody')){e.preventDefault();e.stopPropagation();doc.root._focusEmptyBody()}});
+        title.addEventListener('beforeinput',e=>{if(e.inputType==='deleteContentBackward'&&e.cancelable)deleteNumber(e)})
     }
     bindCommittedTextInput(title,edit=>{if(!editingEnabled)return;const t=title.value.trim();if(t===n.title)return;checkpoint(edit,n.id);n.title=t;change(false);renderNav();if(summary)summary.querySelector('.childCollapsedTitle').textContent=label(n)});
     doc.root._sectionMenu=sectionMenu;

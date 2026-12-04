@@ -322,6 +322,7 @@ def check(nodes,space):
         if not re.fullmatch(r'[\w:.-]{1,160}',n.get('id','')) or n['id'] in ids:raise ValueError('Duplicate or invalid ID')
         ids.add(n['id'])
         if space=='thesis' and (not isinstance(n.get('title'),str) or len(n['title'])>500):raise ValueError('Invalid title')
+        if 'numbered' in n and (space!='thesis' or type(n['numbered']) is not bool):raise ValueError('Invalid section numbering')
         if not isinstance(n.get('body'),str) or len(n['body'])>3000000:raise ValueError('Invalid body')
         for match in OBJECT.finditer(n['body']):
             if match[1]=='table':

@@ -821,10 +821,14 @@ def object_value(doc, object_id):
     return None
 
 
+def section_numbered(node):
+    return node.get('numbered', not node['id'].startswith(('abstract-', 'front-', 'back-')))
+
+
 def objects(doc):
     for space in SPACES:
         for n in doc[space]:
-            yield {"id": n["id"], "kind": "section" if space == "thesis" else "block", "space": space, **({"title": n["title"]} if space == "thesis" else {}), "parent": n.get("parent"), "body": n["body"]}
+            yield {"id": n["id"], "kind": "section" if space == "thesis" else "block", "space": space, **({"title": n["title"], "numbered": section_numbered(n)} if space == "thesis" else {}), "parent": n.get("parent"), "body": n["body"]}
             for m in OBJECT.finditer(n["body"]):
                 yield {"id": m[2], "kind": m[1], "owner": n["id"], "space": space, "body": m[0]}
             for record in doc.get("paragraphs", {}).get(n["id"], []):
@@ -871,6 +875,8 @@ def apply_operations(doc, operations):
             continue
         para = paragraph_value(doc, op.get("id", "")) if kind in ("update", "delete") else None
         if para:
+            if "numbered" in op:
+                raise ValueError("Numbering applies only to sections")
             n = next(n for n in doc[para["space"]] if n["id"] == para["owner"])
             replacement = op["body"] if kind == "update" else ""
             if op.get("preserveAnchors", True):
@@ -892,6 +898,9 @@ def apply_operations(doc, operations):
                      file=space + "/" + id + ".md")
             if space == "thesis":
                 n["title"] = op.get("title", "")
+                n["numbered"] = op.get("numbered", True)
+            elif "numbered" in op:
+                raise ValueError("Numbering applies only to sections")
             doc[space].append(n)
             normalize(space)
         elif kind == "resource":
@@ -924,6 +933,8 @@ def apply_operations(doc, operations):
         else:
             space, n, m = locate(op.get("id"))
             if kind == "update":
+                if "numbered" in op and (m is not None or space != "thesis"):
+                    raise ValueError("Numbering applies only to sections")
                 if m:
                     body = op["body"]
                     # Accept a complete explicit object, or replace its content.
@@ -936,7 +947,7 @@ def apply_operations(doc, operations):
                         replacement = ":::" + m[1] + " " + m[2] + ((" " + m[3]) if m[3] else "") + "\n" + body.rstrip("\n") + "\n:::"
                     n["body"] = n["body"][:m.start()] + replacement + n["body"][m.end():]
                 else:
-                    for k in ("title", "body", "annotation", "objectBindings", "freePlacements"):
+                    for k in ("title", "numbered", "body", "annotation", "objectBindings", "freePlacements"):
                         if k in op and (k != "title" or space == "thesis"):
                             value = copy.deepcopy(op[k])
                             if k == "body" and op.get("preserveAnchors", True):
@@ -1443,6 +1454,13 @@ class Document:
                     doc["paragraphs"] = rebuild(original, doc)
                     self.replace(raw, doc)
                     self.record(doc, "Migrate annotation anchors", "migration")
+                    raw = self.filename.read_bytes()
+                legacy_sections=[n for n in doc["thesis"] if "numbered" not in n and not section_numbered(n)]
+                if legacy_sections:
+                    self.record(doc, "Before migrating section numbering", "external")
+                    for n in legacy_sections:n["numbered"]=False
+                    self.replace(raw, doc)
+                    self.record(doc, "Migrate section numbering", "migration")
                     raw = self.filename.read_bytes()
                 self._cached_raw, self._cached_doc = raw, copy.deepcopy(doc)
             readonly(self.filename)

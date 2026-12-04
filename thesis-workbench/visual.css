@@ -130,6 +130,7 @@
 .reviewGhost .mathscroll{overflow-x:auto}
 .reviewSelected{outline:2px solid var(--pe-accent,#3977b5);outline-offset:1px}
 .reviewGreen,.reviewTitleAdded{background-color:var(--pe-added-bg,#e0f2e6)!important;color:var(--pe-added-text,#176237)!important}
+#menu button.checkableMenuItem{position:relative;padding-right:38px}#menu button.checkableMenuItem[aria-checked="true"]::after{content:"✓";position:absolute;right:14px;top:50%;transform:translateY(-50%);font-weight:650}
 ::highlight(paper-review-added){background-color:var(--pe-added-bg,#e0f2e6);color:var(--pe-added-text,#176237)}
 @media(max-width:760px){.reviewControls button{min-height:36px}.reviewControls{gap:4px}.reviewNavigation{gap:3px}}
 .conflictLegend{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;font-size:12px;margin:8px 0}

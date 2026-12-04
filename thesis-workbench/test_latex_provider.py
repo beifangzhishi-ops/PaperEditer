@@ -54,6 +54,46 @@ class LatexProviderTests(unittest.TestCase):
                 self.assertEqual(len(list((out/'figures').glob('*.png'))),1)
                 self.assertIn('@article{demo',(out/'refs.bib').read_text(encoding='utf-8'))
 
+    def test_unnumbered_sections_and_inherited_numbering(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            root=Path(tmp); snapshot=self.fixture(root)
+            snapshot['thesis'][1]['numbered']=False
+            snapshot['thesis'][2].update(parent='intro',numbered=True)
+            snapshot['thesis'].append(dict(id='results',title='Results',level=1,order=3,body='[[ref:intro]] and [[ref:method]]'))
+            for ident,heading,sub in [('article','section','subsection'),('sjtu-doctor','chapter','section')]:
+                out=root/ident;out.mkdir()
+                self.assertEqual(lp.generate(snapshot,ident,self.mapping(ident),out),[])
+                body=(out/'body.tex').read_text(encoding='utf-8')
+                self.assertIn('\\'+heading+'*{Introduction}\\label{intro}',body)
+                self.assertIn('\\'+sub+'*{Method}\\label{method}',body)
+                self.assertIn(r'\addcontentsline{toc}{'+heading+'}{Introduction}',body)
+                self.assertIn('\\'+heading+'{Results}',body)
+                self.assertIn(r'\nameref{intro} and \nameref{method}',body)
+
+    @unittest.skipUnless(all(shutil.which(x) for x in ('latexmk','xelatex','biber','xdvipdfmx','kpsewhich')),'TeX Live not installed')
+    def test_real_pdf_unnumbered_chapters(self):
+        import subprocess
+        if subprocess.run(['kpsewhich','sjtuthesis.cls'],capture_output=True).returncode:
+            self.skipTest('SJTUTeX not installed')
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            root=Path(tmp); s=self.fixture(root)
+            s['thesis'][1]['numbered']=False
+            s['thesis'][2].update(parent='intro')
+            s['thesis'] += [
+                dict(id='results',title='Results',level=1,order=3,body='[[ref:intro]], [[ref:method]].\n\n:::equation eq-result\ny=1\n:::'),
+                dict(id='end',title='End',level=1,order=4,numbered=False,body=':::equation eq-end\nz=1\n:::'),
+                dict(id='last',title='Last',level=1,order=5,body=':::equation eq-last\nu=1\n:::')]
+            out=root/'cache'; result=root/'result.pdf'
+            try:
+                lp.export_pdf(s,'sjtu-doctor',self.mapping('sjtu-doctor'),out,result)
+            except RuntimeError:
+                log=(out/'main.log').read_text(encoding='utf-8',errors='replace')
+                self.fail('\n'.join(log.splitlines()[-75:]))
+            aux=(out/'main.aux').read_text(encoding='utf-8',errors='replace')
+            for ident,number in [('eq-demo','1'),('eq-result','1.1'),('eq-end','2'),('eq-last','2.1')]:
+                self.assertIn(r'\newlabel{'+ident+'}{{'+number+'}',aux)
+            self.assertNotIn('There were undefined references',(out/'main.log').read_text(encoding='utf-8',errors='replace'))
+
     def test_rejects_unmapped_metadata_duplicate_or_unknown_section_and_bad_heading(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
             s=self.fixture(Path(tmp))
