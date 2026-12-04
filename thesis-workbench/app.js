@@ -2178,7 +2178,7 @@ function jump(id,other=false){const t=resolve(id);if(!t){showToast('未找到引
 async function copy(s){await writeEditorClipboard(s);showToast('已复制，可直接粘贴')}
 function menuAt(e,items,anchor=null){
     items=modeMenuItems(items,e.target||toolbarContext()?.event.target);
-    const m=$('menu');(dialog.open?dialog:document.body).append(m);m.replaceChildren();for(const [s,fn,disabled] of items){const b=btn(s,()=>{m.hidden=true;fn()});b.disabled=!!disabled;m.append(b)}m.hidden=!items.length;if(!items.length)return;
+    const m=$('menu');(dialog.open?dialog:document.body).append(m);m.replaceChildren();for(const [s,fn,disabled] of items){const b=btn(s,()=>{m.hidden=true;fn()});b.disabled=!!disabled;if(sectionShortcutTools.has(s)&&toolShortcuts[s]){b.title=shortcutLabel(toolShortcuts[s]);b.setAttribute('aria-keyshortcuts',b.title.replace('Ctrl','Control'))}m.append(b)}m.hidden=!items.length;if(!items.length)return;
     m._toolbarAnchor=anchor;
     if(anchor){positionToolbarMore();return}
     const {w,h,ox,oy,scale,pad}=menuViewport(m);
@@ -2830,7 +2830,7 @@ function createEmptyThesis(parent=null,after=null){
     checkpoint();const id='sec-'+uid(),n={id,title:'',parent,level:1,number:'',file:'thesis/'+id+'.md',source:'',order:db.thesis.length,body:''};
     const list=db.thesis;
     if(after){const sibling=find(after),last=descendants('thesis',after).at(-1)||sibling;list.splice(list.indexOf(last)+1,0,n)}else list.push(n);
-    normalizeOrder('thesis');change(false);select(id);
+    normalizeOrder('thesis');change(false);select(id);return id;
 }
 const SECTION_CLIPBOARD='PaperEditer-section-v1:';
 function sectionClipboard(n,doc=db){
@@ -4082,12 +4082,14 @@ const defaultShortcuts={
     [MODE_TOOL]:combo('e',true),
     '剪切':combo('x'),'复制':combo('c'),'粘贴':combo('v'),
     '新建批注':combo('f'),
+    '新建同级目录':combo('n',true),'新建子目录':combo('n',true,true),
     '添加公式':{ctrl:false,alt:true,shift:false,key:'='},
     '复制交叉引用':combo('r',true),'撤销':combo('z'),'重做':combo('y'),
     '显示/隐藏工具栏':combo('t',true),
     '上一处':{ctrl:false,alt:false,shift:false,key:'pageup'},
     '下一处':{ctrl:false,alt:false,shift:false,key:'pagedown'}
 };
+const sectionShortcutTools=new Set(['新建同级目录','新建子目录']);
 const reviewShortcutTools=new Set(['上一处','下一处']);
 function shortcutKeyLabel(key){return key==='pageup'?'Page Up':key==='pagedown'?'Page Down':key.toUpperCase()}
 function shortcutLabel(s){return s?[s.ctrl?'Ctrl':'',s.alt?'Alt':'',s.shift?'Shift':'',shortcutKeyLabel(s.key)].filter(Boolean).join('+'):'未设置'}
@@ -4405,6 +4407,19 @@ document.addEventListener('keydown',e=>{
         const h=panes[active]?.history,id=sectionRow.dataset.nodeId;
         if(h){const target=historyTargetDoc(h),base=h.comparison?h.comparison.doc:h.past,source=target.thesis.some(n=>n.id===id)?target:base,n=source.thesis.find(n=>n.id===id);if(label==='复制'&&n)copySection(n,source);else showToast('历史版本只读')}
         else {const n=find(id);if(n){if(label==='复制')copySection(n);else pasteSection(n)}}
+        return
+    }
+    if(sectionShortcutTools.has(label)){
+        if(dialog.open||view!=='thesis'||!editingEnabled||e.target.closest?.('input:not(.editableTitle),textarea,select,math-field,#menu,#exportPanel,.ML__keyboard'))return;
+        const pane=e.target.closest?.('#panes > .pane'),pi=pane?[...paneBox.children].indexOf(pane):active;
+        if(panes[pi]?.history)return;
+        const row=e.target.closest?.('.treeNavRow'),heading=e.target.closest?.('.editableHeading'),doc=e.target.closest?.('.visualDocument');
+        const n=find(row?.dataset.nodeId||heading?.dataset.bindObject||doc?._owner||panes[pi]?.id);
+        if(n&&spaceOf(n.id)!=='thesis')return;
+        e.preventDefault();e.stopImmediatePropagation();if(e.repeat)return;
+        active=pi;
+        const id=label==='新建子目录'?createEmptyThesis(n?.id||null):createEmptyThesis(n?.parent||null,n?.id||null);
+        if(id)paneBox.children[active]?.querySelector('.editableHeading .editableTitle')?.focus({preventScroll:true});
         return
     }
     if(label==='复制'&&(historicalSelection()||historicalObjectClipboard(document))&&matches(defaultShortcuts[label]))return;

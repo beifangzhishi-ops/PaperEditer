@@ -1378,6 +1378,19 @@ async function run(){
         }finally{await browser.close()}
     }
     try{
+        if(process.argv.includes('--section-shortcuts-only')||process.argv.length===2){
+            const {p,context,errors}=await fixture(browser);
+            await p.evaluate(()=>{select('demo-start');if(!editingEnabled)toggleEditMode()});
+            const row=p.locator('.treeNavRow[data-node-id="demo-start"]');await row.click();
+            await p.keyboard.press('Control+Alt+N');
+            assert(await p.evaluate(()=>{const n=find(panes[active].id);return db.thesis.length===3&&n.parent===find('demo-start').parent&&document.activeElement.matches('.editableTitle')}));
+            const parent=await p.evaluate(()=>panes[active].id);
+            await p.keyboard.press('Control+Alt+Shift+N');
+            assert(await p.evaluate(parent=>db.thesis.length===4&&find(panes[active].id).parent===parent,parent));
+            await p.evaluate(()=>toggleEditMode());await p.keyboard.press('Control+Alt+N');assert.equal(await p.evaluate(()=>db.thesis.length),4);
+            assert.deepEqual(errors,[]);await context.close();console.log('PASS: section shortcuts and view mode guard');
+            if(process.argv.includes('--section-shortcuts-only'))return
+        }
         if(process.argv.includes('--navigation-history-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
@@ -5613,7 +5626,7 @@ async function run(){
         await q.waitForTimeout(550);
         await headerControl(q,'shortcutSettings','tap');
         await tools.waitFor({state:'hidden'});
-        assert.equal(await q.locator('.shortcutRow').count(),12);
+        assert.equal(await q.locator('.shortcutRow').count(),14);
         const copyShortcut=q.getByRole('textbox',{name:'复制快捷键',exact:true});
         await copyShortcut.focus();await copyShortcut.press('Control+Alt+B');
         assert.equal(await copyShortcut.inputValue(),'Ctrl+Alt+B');
