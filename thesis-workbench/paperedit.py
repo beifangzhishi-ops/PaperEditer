@@ -7,6 +7,7 @@ import shutil
 import secrets
 import stat
 import sys
+import textwrap
 import time
 import uuid
 import urllib.error
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import server
 from local_runtime import discover, launch, stop, check_profile, prepare_profile, user_dir
-from document import Document, SnapshotDocument, objects, object_value, revision, recover_document, REFERENCE_GUIDANCE
+from document import Document, SnapshotDocument, objects, object_value, revision, recover_document, REFERENCE_GUIDANCE, IMAGE_GUIDANCE
 
 
 READ_COMMANDS = frozenset(('status', 'list', 'search', 'read', 'history', 'diff', 'export-status'))
@@ -322,7 +323,15 @@ def main():
     p = sub.add_parser("read", help="Read an object by ID, optionally at a history commit")
     p.add_argument("id")
     p.add_argument("--version")
-    p = sub.add_parser("edit", help="Apply an atomic revision-checked JSON batch", epilog=REFERENCE_GUIDANCE+' Rename document title with {"op":"rename-document","title":"New title"}; the file path stays unchanged.')
+    p = sub.add_parser("edit", help="Apply an atomic revision-checked JSON batch",
+        formatter_class=argparse.RawDescriptionHelpFormatter, epilog="\n\n".join(
+            textwrap.fill(paragraph, width=78, break_on_hyphens=False, break_long_words=False)
+            for paragraph in (REFERENCE_GUIDANCE, IMAGE_GUIDANCE,
+                'For local images not yet registered in the target document, include a resource operation in the same edit batch: '
+                '{"op":"resource","name":"example.png","path":"C:/absolute/path/example.png"}. '
+                'Use the registered name in /assets/example.png.',
+                'Rename document title with {"op":"rename-document","title":"New title"}; the file path stays unchanged.')
+        ))
     p.add_argument("--file", required=True, help="JSON operation batch with revision and operations; - for stdin")
     p.add_argument("--revision")
     p.add_argument("-m", "--message")
