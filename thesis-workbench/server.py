@@ -30,6 +30,7 @@ CHANGE_EVENT=threading.Condition()
 CHANGE_GENERATION=0
 PUBLIC_DOC=contextvars.ContextVar("public_document",default=None)
 PUBLIC_HTTP=None
+PUBLIC_MANAGER=None
 PUBLIC_DOCS={}
 REQUEST_DOC=contextvars.ContextVar("request_document",default=None)
 
@@ -493,13 +494,12 @@ class Handler(BaseHTTPRequestHandler):
             if p=='/api/settings/service':
                 with LOCK:return self.respond(200,service_status(self))
             if p=='/api/share':
-                return self.respond(200,{'shareUrl':collaboration.share_url(),'anonymousEnabled':collaboration.config()['anonymousEnabled']})
+                return self.respond(200,{'shareUrl':managed_share_url(),'anonymousEnabled':collaboration.config()['anonymousEnabled']})
             if p=='/api/collaboration':
-                with LOCK:return self.respond(200,collaboration_status())
+                return self.respond(200,collaboration_status())
             if p=='/api/collaboration/credentials':
-                with LOCK:
-                    ident=parse_qs(u.query).get('id',[None])[0]
-                    return self.respond(200,{'accounts':collaboration.Accounts().credentials(ident),'shareUrl':collaboration.share_url()})
+                ident=parse_qs(u.query).get('id',[None])[0]
+                return self.respond(200,{'accounts':managed_accounts('credentials',id=ident),'shareUrl':managed_share_url()})
             if p=='/api/session':return self.respond(200,{'public':False,'user':collaboration.identity()})
             if p=='/session.js':return self.session_script(False,collaboration.identity())
             if p=='/api/events':return self.events()
@@ -699,7 +699,7 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<n<=32*1024*1024:return self.respond(413,{'error':'Invalid request size'})
             payload=json.loads(self.rfile.read(n))
             if self.path=='/api/collaboration':
-                with LOCK:return self.respond(200,manage_collaboration(payload))
+                return self.respond(200,manage_collaboration(payload))
             if self.path=='/api/bundle/import':
                 with LOCK:
                     info=workspace_info()
@@ -948,11 +948,48 @@ def validate_public_operations(operations):
         raise ValueError('Only document-content operations are available through the public service')
 
 
+def managed_accounts(action, **values):
+    if PUBLIC_MANAGER is not None:
+        result=PUBLIC_MANAGER.account(action, **values)
+        if result is not None:return result
+        if PUBLIC_MANAGER.supervisor.meta.is_file():
+            raise RuntimeError('Public account store unavailable')
+    accounts=collaboration.Accounts()
+    if action=='accounts':return accounts.listing()
+    if action=='credentials':return accounts.credentials(values.get('id'))
+    if action=='account-create':return accounts.create(values['name'],values['password'])
+    if action=='account-update':
+        ident=values.pop('id')
+        return accounts.update(ident,**values)
+    raise ValueError('Unknown account action')
+
+
+def managed_observed_url():
+    if PUBLIC_MANAGER is not None:
+        try:
+            value=PUBLIC_MANAGER.observed_url()
+            if value:collaboration.observe_url(value)
+        except (OSError,RuntimeError,ValueError):pass
+    return collaboration.observed_url()
+
+
+def managed_share_url():
+    return collaboration.config()['publicUrl'] or managed_observed_url()
+
+
 def collaboration_status():
-    return {'config':collaboration.config(),'accounts':collaboration.Accounts().listing(),
-            'running':PUBLIC_HTTP is not None,'configPath':str(collaboration.config_path()),
-            'observedUrl':collaboration.observed_url(),'shareUrl':collaboration.share_url(),
-            'documents':[{'id':i,'name':Path(p).name} for i,p in registered_documents().items()]}
+    cfg=collaboration.config()
+    manager=PUBLIC_MANAGER
+    observed=managed_observed_url()
+    try:accounts=managed_accounts('accounts')
+    except (OSError,RuntimeError,ValueError):accounts=[]
+    with LOCK:documents=[{'id':i,'name':Path(p).name} for i,p in registered_documents().items()]
+    return {'config':cfg,'accounts':accounts,
+            'running':bool(manager.supervisor.running() and manager.supervisor.public_enabled) if manager else PUBLIC_HTTP is not None,
+            'configPath':str(collaboration.config_path()),
+            'observedUrl':observed,'shareUrl':cfg['publicUrl'] or observed,
+            'documents':documents,
+            'replica':{'paused':manager.paused,'error':manager.error,'documents':dict(manager.statuses)} if manager else None}
 
 
 def service_status(handler):
@@ -963,18 +1000,30 @@ def service_status(handler):
 
 
 def manage_collaboration(payload):
-    accounts=collaboration.Accounts()
+    manager=PUBLIC_MANAGER
     action=payload.get('action')
-    if action=='create':accounts.create(payload['name'],payload['password'])
-    elif action=='update':accounts.update(payload['id'],**{k:payload[k] for k in ('name','password','enabled') if k in payload})
+    if action=='create':managed_accounts('account-create',name=payload['name'],password=payload['password'])
+    elif action=='update':managed_accounts('account-update',id=payload['id'],**{k:payload[k] for k in ('name','password','enabled') if k in payload})
     elif action=='config':
         changes=payload['config']
         if not isinstance(changes,dict) or not changes or set(changes)-set(collaboration.DEFAULTS):raise ValueError('Invalid collaboration settings')
         value=collaboration.validate_config({**collaboration.config(),**changes})
         local=service_settings(settings_load())
         if value['enabled'] and local['portMode']=='fixed' and value['port']==local['preferredPort']:raise ValueError('Management and collaboration ports must differ')
-        if any(x['name'].casefold()==value['adminName'].casefold() for x in accounts.listing()):raise ValueError('Administrator name is already in use')
+        if any(x['name'].casefold()==value['adminName'].casefold() for x in managed_accounts('accounts')):raise ValueError('Administrator name is already in use')
         apply_public_settings(value,save=True)
+    elif manager is not None and action=='sync-review':
+        return manager.review(payload['id'],payload.get('choices'),payload.get('versions'))
+    elif manager is not None and action in ('sync-now','sync-pause','sync-resume','sync-rebuild'):
+        with manager.lock:
+            if action=='sync-pause':manager.paused=True
+            elif action=='sync-resume':manager.paused=False
+            elif action=='sync-rebuild':
+                if payload.get('confirm') is not True:raise ValueError('Explicit rebuild confirmation required')
+                manager.rebuild()
+            elif action=='sync-now':
+                if not manager.supervisor.running():raise RuntimeError('Public replica is offline')
+                manager.sync_once()
     else:raise ValueError('Unknown account management action')
     notify_change()
     return collaboration_status()
@@ -1182,23 +1231,21 @@ class PublicHandler(Handler):
 
 def apply_public_settings(value,save=False):
     global PUBLIC_HTTP
+    if PUBLIC_MANAGER is not None:
+        with PUBLIC_MANAGER.lock:
+            PUBLIC_MANAGER.configure(value)
+            if save:collaboration.save_config(value)
+        return
+    # Only an explicitly constructed in-process test listener may be updated.
     previous=PUBLIC_HTTP
-    same=previous is not None and value['enabled'] and previous.server_port==value['port']
-    candidate=previous if same else None
-    if value['enabled'] and not same:
-        candidate=WorkbenchServer(('127.0.0.1',value['port']),PublicHandler)
-    try:
-        if save:collaboration.save_config(value)
-    except BaseException:
-        if candidate is not None and candidate is not previous:candidate.server_close()
-        raise
-    PUBLIC_HTTP=candidate
-    if candidate is not None and candidate is not previous:
-        threading.Thread(target=candidate.serve_forever,daemon=True).start()
-        print(f'PaperEditer public listener 127.0.0.1:{candidate.server_port}',flush=True)
-    if previous is not None and previous is not candidate:
+    if value['enabled'] and (previous is None or previous.server_port!=value['port']):
+        raise RuntimeError('Public service requires isolated runtime')
+    if save:collaboration.save_config(value)
+    if previous is not None and not value['enabled']:
+        PUBLIC_HTTP=None
         def close():previous.shutdown();previous.server_close()
         threading.Thread(target=close,daemon=True).start()
+
 
 def scan_workspaces():
     # Do not depend on an open browser. Observe the active document while the
@@ -1243,7 +1290,7 @@ def warm_history_indexes():
         threading.Event().wait(.2 if pending else 1)
 
 def run_service():
-    global PACKAGE,WORKSPACE_ERROR,RUNTIME,STOPPING,PUBLIC_HTTP
+    global PACKAGE,WORKSPACE_ERROR,RUNTIME,STOPPING,PUBLIC_HTTP,PUBLIC_MANAGER
     STOPPING=False
     check_profile()
     directory=prepare_profile(user_dir())
@@ -1269,13 +1316,20 @@ def run_service():
             else:WORKSPACE_ERROR='尚未打开文档，请输入服务器上的 .json 文件路径。'
             write_json(runtime_path(),RUNTIME)
             print(f'PaperEditer 127.0.0.1:{port}',flush=True)
-            try:apply_public_settings(collaboration.config())
-            except (OSError,ValueError) as exc:print('Public listener:',exc,flush=True)
+            from replica_manager import Manager
+            def replica_catalog():
+                with LOCK:return registered_documents()
+            def replica_document(ident):
+                with LOCK:return registered_document(ident)
+            PUBLIC_MANAGER=Manager(replica_catalog,replica_document,validate_document_state,notify_change)
+            PUBLIC_MANAGER.start_background()
             threading.Thread(target=scan_workspaces,daemon=True).start()
             threading.Thread(target=warm_history_indexes,daemon=True).start()
             http.serve_forever()
         finally:
             http.server_close()
+            manager=PUBLIC_MANAGER;PUBLIC_MANAGER=None
+            if manager is not None:manager.close()
             public=PUBLIC_HTTP;PUBLIC_HTTP=None
             if public is not None:public.shutdown();public.server_close()
             with LOCK:

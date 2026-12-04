@@ -8,9 +8,13 @@ def main():
     parser = argparse.ArgumentParser(prog="PaperEditer")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--serve", action="store_true")
+    mode.add_argument("--public-replica", action="store_true", help=argparse.SUPPRESS)
     mode.add_argument("--background", action="store_true")
     mode.add_argument("--stop", action="store_true")
     args = parser.parse_args()
+    if args.public_replica:
+        import replica_worker
+        return replica_worker.run()
     if args.serve:
         return run_logged_service()
     if args.stop:

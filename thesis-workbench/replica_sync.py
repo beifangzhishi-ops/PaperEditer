@@ -1,0 +1,349 @@
+"""Trusted per-document replica synchronization (transport independent).
+
+Only portable snapshots and image hashes cross the trust boundary. The
+journal must be stored outside the public runtime and never writable by it.
+"""
+import copy
+import hashlib
+import io
+import os
+import json
+import re
+import threading
+from pathlib import Path
+
+from document import (ASSET, IMAGE_TYPES, content, revision, validate_annotation_locations,
+                      check_document, reject_encoding_loss)
+from merge import merge_content
+from local_runtime import write_json
+from paragraphs import paragraph_index_valid, rebuild
+from bundles import referenced_assets, file_hash
+import collaboration
+
+MAX_STATE = 32 * 1024 * 1024
+MAX_IMAGE = 32 * 1024 * 1024
+ID = re.compile(r"[0-9a-f]{32}")
+HASH = re.compile(r"[0-9a-f]{64}")
+FIELDS = {"id", "title", "parent", "level", "order", "number", "numbered",
+          "file", "source", "body", "annotation", "textBindings",
+          "objectBindings", "freePlacements"}
+
+
+def node_projection(node, space):
+    result = {k: copy.deepcopy(v) for k, v in node.items() if k in FIELDS}
+    result["file"] = space + "/" + hashlib.sha256(node["id"].encode()).hexdigest() + ".md"
+    result["source"] = ""
+    return result
+
+
+def project(doc):
+    state = content(doc)
+    for space in ("thesis", "blocks"):
+        state[space] = [node_projection(n, space) for n in state[space]]
+    # Do not publish pre-sharing deleted notes or their contents.
+    state["trash"] = []
+    state.setdefault("title", "")
+    return state
+
+
+def validate(snapshot, validator):
+    if not isinstance(snapshot, dict) or set(snapshot) != {"state", "images", "paragraphs"}:
+        raise ValueError("Invalid replica snapshot")
+    if len(json.dumps(snapshot, ensure_ascii=False).encode()) > MAX_STATE:
+        raise ValueError("Replica snapshot too large")
+    state = snapshot["state"]
+    if not isinstance(state, dict) or set(state) != {"thesis", "blocks", "trash", "title"} or state["trash"] != [] or not isinstance(state["title"], str):
+        raise ValueError("Invalid replica state")
+    for space in ("thesis", "blocks"):
+        if not isinstance(state[space], list):
+            raise ValueError("Invalid replica nodes")
+        for node in state[space]:
+            if not isinstance(node, dict) or not isinstance(node.get("id"), str) or set(node) - FIELDS:
+                raise ValueError("Invalid replica node")
+            if node != node_projection(node, space):
+                raise ValueError("Nonportable node metadata")
+    value = copy.deepcopy(state)
+    if value.get("title") == "":
+        value.pop("title")
+    validator(value)
+    validate_annotation_locations(state)
+    if not paragraph_index_valid({**state, "paragraphs": snapshot["paragraphs"]}) or any(set(p) != {"id", "hash"} for seq in snapshot["paragraphs"].values() for p in seq):
+        raise ValueError("Invalid replica paragraph index")
+    images = snapshot["images"]
+    if not isinstance(images, dict) or set(images) != referenced_assets(state):
+        raise ValueError("Invalid replica image map")
+    for name, digest in images.items():
+        if not ASSET.fullmatch(name) or Path(name).suffix.lower() not in IMAGE_TYPES or not isinstance(digest, str) or not HASH.fullmatch(digest):
+            raise ValueError("Invalid replica image identity")
+    return snapshot
+
+
+def token(snapshot):
+    return revision(snapshot) if snapshot is not None else None
+
+
+def reconcile(base, local, remote, validator, choices=None):
+    for snapshot in (base, local, remote):
+        validate(snapshot, validator)
+    result = merge_content(base["state"], local["state"], remote["state"], choices or {})
+    state = result["state"]
+    state.setdefault("title", "")
+    conflicts = result["conflicts"]
+    images = {}
+    for key in referenced_assets(state):
+        a, b, o = (x["images"].get(key) for x in (local, remote, base))
+        # Preserve the immutable identity of resources in historical views.
+        if len({v for v in (a, b, o) if v is not None}) > 1:
+            conflicts.append({"key": "image:" + key, "label": "Image identity collision", "local": a, "remote": b, "base": o})
+        images[key] = a or b or o
+    if conflicts:
+        return None, conflicts
+    from collections import Counter
+    index = rebuild({**local["state"], "paragraphs": local["paragraphs"]}, state)
+    existing = {p["id"] for seq in local["paragraphs"].values() for p in seq}
+    used = {p["id"] for seq in index.values() for p in seq if p["id"] in existing}
+    for owner, records in index.items():
+        incoming = remote["paragraphs"].get(owner, [])
+        counts = Counter(p["hash"] for p in incoming)
+        own = Counter(p["hash"] for p in records)
+        by_hash = {p["hash"]: p["id"] for p in incoming if counts[p["hash"]] == 1}
+        for p in records:
+            candidate = by_hash.get(p["hash"])
+            if p["id"] not in existing and candidate and candidate not in used and own[p["hash"]] == 1:
+                p["id"] = candidate
+                used.add(candidate)
+    return validate({"state": state, "images": images, "paragraphs": index}, validator), []
+
+
+class StaleReplica(RuntimeError):
+    pass
+
+
+class Coordinator:
+    """CAS on both sides with a durable intent written before either write.
+
+    Endpoints implement read(), compare_and_swap(expected, snapshot, image),
+    and image(hash). They must validate and atomically apply the snapshot.
+    A partial transaction never advances the baseline until both sides
+    acknowledge it. Any intervening edit stops that document for review.
+    """
+    def __init__(self, directory, validator):
+        self.directory = Path(directory)
+        self.validator = validator
+        self.lock = threading.RLock()
+
+    def _path(self, ident):
+        if not isinstance(ident, str) or not ID.fullmatch(ident):
+            raise ValueError("Invalid replica document ID")
+        return self.directory / (ident + ".json")
+
+    def status(self, ident):
+        path = self._path(ident)
+        if not path.exists():
+            return {"status": "new"}
+        return json.loads(path.read_bytes())
+
+    def _save(self, ident, record):
+        write_json(self._path(ident), record)
+        return record
+
+    def _finish(self, ident, record, local, remote):
+        pending = record["pending"]
+        desired = pending["desired"]
+        desired_token = token(desired)
+        sides = ((local, pending["local"]), (remote, pending["remote"]))
+        observed = [token(endpoint.read()) for endpoint, _ in sides]
+        if any(current not in (previous, desired_token) for current, (_, previous) in zip(observed, sides)):
+            return self._save(ident, {**record, "status": "interrupted"})
+        def image(digest):
+            for endpoint, _ in sides:
+                data = endpoint.image(digest)
+                if data is not None:
+                    if len(data) > MAX_IMAGE or hashlib.sha256(data).hexdigest() != digest:
+                        raise ValueError("Invalid replica resource bytes")
+                    return data
+            raise ValueError("Missing replica image")
+        try:
+            for (endpoint, _), current in zip(sides, observed):
+                if current != desired_token:
+                    endpoint.compare_and_swap(current, desired, image)
+        except StaleReplica:
+            return self._save(ident, {**record, "status": "interrupted"})
+        return self._save(ident, {"status": "synced", "base": desired})
+
+    def sync(self, ident, local, remote, *, choices=None, expected=None):
+        with self.lock:
+            record = self.status(ident)
+            if record.get("pending"):
+                if record["status"] != "interrupted":
+                    return self._finish(ident, record, local, remote)
+                if choices is None:
+                    return record
+                if not record.get("base"):
+                    raise ValueError("Interrupted initial sync requires explicit rebuild")
+            a, b = local.read(), remote.read()
+            validate(a, self.validator)
+            if b is not None:
+                validate(b, self.validator)
+            versions = [token(a), token(b)]
+            if expected is not None and expected != versions:
+                raise StaleReplica("Document changed during conflict review")
+            if record["status"] == "paused" and choices is None:
+                return record
+            if choices is not None and expected is None:
+                raise ValueError("Conflict choices require both preview versions")
+            base = record.get("base")
+            if base is None:
+                if b is not None:
+                    return self._save(ident, {"status": "uninitialized", "versions": versions})
+                desired = a
+            elif b is None:
+                return self._save(ident, {**record, "status": "missing"})
+            elif token(a) == token(b):
+                if record["status"] == "synced" and token(base) == token(a):
+                    return record
+                return self._save(ident, {"status": "synced", "base": a})
+            else:
+                desired, conflicts = reconcile(base, a, b, self.validator, choices)
+                if conflicts:
+                    return self._save(ident, {"status": "paused", "base": base, "versions": versions, "conflicts": conflicts})
+            pending = {"local": versions[0], "remote": versions[1], "desired": desired}
+            record = self._save(ident, {"status": "applying", "base": base, "pending": pending})
+            return self._finish(ident, record, local, remote)
+
+    def preview(self, ident, local, remote):
+        with self.lock:
+            record = self.status(ident)
+            if record["status"] not in ("paused", "interrupted") or not record.get("base"):
+                raise ValueError("Document has no reviewable common baseline")
+            a, b = local.read(), remote.read()
+            desired, conflicts = reconcile(record["base"], a, b, self.validator)
+            return {"versions": [token(a), token(b)], "conflicts": conflicts, "automatic": desired}
+
+def image_bytes(data, digest, name):
+    """Validate bytes before materializing any remote resource on the host."""
+    from PIL import Image
+    if not isinstance(data, bytes) or len(data) > MAX_IMAGE or hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError("Invalid image bytes")
+    formats = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".gif": "GIF", ".webp": "WEBP"}
+    with Image.open(io.BytesIO(data)) as img:
+        if img.format != formats[Path(name).suffix.lower()] or img.width * img.height > 50_000_000:
+            raise ValueError("Invalid image format or dimensions")
+        img.verify()
+    return data
+
+
+def snapshot_document(doc, validator):
+    state = project(doc)
+    images = {}
+    for key in referenced_assets(state):
+        path = Path(doc["assets"][key])
+        if path.stat().st_size > MAX_IMAGE:
+            raise ValueError("Replica image too large")
+        # Current registrations are immutable; a changed external source is
+        # detected and rejected rather than silently changing historical images.
+        fingerprint = file_hash(path)
+        if doc.get("assetHashes", {}).get(key) not in (None, fingerprint):
+            raise ValueError("Registered image changed outside PaperEditer")
+        images[key] = fingerprint
+    index = {k: [{"id": p["id"], "hash": p["hash"]} for p in seq]
+             for k, seq in doc["paragraphs"].items()}
+    return validate({"state": state, "images": images, "paragraphs": index}, validator)
+
+
+class DocumentEndpoint:
+    """Adapter for a locally trusted Document object.
+
+    On the public side this adapter must run *inside* the untrusted sandbox.
+    The host must not construct a Document against the public filesystem.
+    """
+    def __init__(self, document, resource_dir, *, incoming_public=False):
+        self.document = document
+        self.resources = Path(resource_dir).resolve()
+        self.incoming_public = incoming_public
+
+    def read(self):
+        with self.document.transaction() as doc:
+            return snapshot_document(doc, self.document.validator)
+
+    def image(self, digest):
+        if not isinstance(digest, str) or not HASH.fullmatch(digest):
+            raise ValueError("Invalid resource hash")
+        with self.document.transaction() as doc:
+            for key, path in doc["assets"].items():
+                known = doc.get("assetHashes", {}).get(key)
+                if known is not None and known != digest:
+                    continue
+                path = Path(path)
+                if path.is_file() and path.stat().st_size <= MAX_IMAGE and file_hash(path) == digest:
+                    data = path.read_bytes()
+                    if hashlib.sha256(data).hexdigest() == digest:
+                        return data
+        return None
+
+    def compare_and_swap(self, expected, snapshot, image):
+        document = self.document
+        validate(snapshot, document.validator)
+        with document.transaction(True) as old:
+            current = snapshot_document(old, document.validator)
+            if token(current) != expected:
+                raise StaleReplica("Document changed during synchronization")
+            if current == snapshot:
+                return
+            state = copy.deepcopy(snapshot["state"])
+            next_doc = copy.deepcopy(old)
+            for space in ("thesis", "blocks"):
+                by_id = {n["id"]: n for n in old[space]}
+                for node in state[space]:
+                    prior = by_id.get(node["id"])
+                    if prior is not None:
+                        node["file"] = prior["file"]
+                        if "source" in prior:
+                            node["source"] = prior["source"]
+                next_doc[space] = state[space]
+            if state["title"]:
+                next_doc["title"] = state["title"]
+            else:
+                next_doc.pop("title", None)
+            # The sender cannot purge or replace the local recycle bin.
+            # Reviving a deleted annotation removes its obsolete trash entry.
+            active = {n["id"] for space in ("thesis", "blocks") for n in next_doc[space]}
+            next_doc["trash"] = [e for e in old["trash"] if not active.intersection(n["id"] for n in e["nodes"])]
+            next_doc["paragraphs"] = copy.deepcopy(snapshot["paragraphs"])
+            hashes = next_doc.setdefault("assetHashes", {})
+            for name, digest in snapshot["images"].items():
+                if name in old["assets"]:
+                    if file_hash(old["assets"][name]) != digest:
+                        raise ValueError("Image identity collision with local history")
+                    continue
+                data = image_bytes(image(digest), digest, name)
+                self.resources.mkdir(parents=True, exist_ok=True)
+                target = self.resources / (digest + Path(name).suffix.lower())
+                if target.exists():
+                    if file_hash(target) != digest:
+                        raise ValueError("Corrupted local replica resource")
+                else:
+                    try:
+                        with target.open("xb") as f:
+                            f.write(data)
+                            f.flush()
+                            os.fsync(f.fileno())
+                    except BaseException:
+                        target.unlink(missing_ok=True)
+                        raise
+                next_doc["assets"][name] = str(target)
+                hashes[name] = digest
+            validate_annotation_locations(next_doc)
+            reject_encoding_loss(old, next_doc)
+            if self.incoming_public:
+                # Do not accept a public claim to be a local administrator.
+                with collaboration.as_actor({"id": "public-sync", "name": "Public synchronization"}):
+                    collaboration.stamp_annotations(old, next_doc)
+                    check_document(next_doc, document.validator)
+                    document.replace(document.local.raw, next_doc)
+                    document.record(next_doc, "Merge public replica", "public-sync")
+            else:
+                collaboration.stamp_annotations(old, next_doc)
+                check_document(next_doc, document.validator)
+                document.replace(document.local.raw, next_doc)
+                document.record(next_doc, "Synchronize private master", "replica-sync")

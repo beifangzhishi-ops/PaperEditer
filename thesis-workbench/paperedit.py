@@ -392,7 +392,7 @@ def main():
     read_only = args.command in READ_COMMANDS
     # Explicit local read commands use the saved document directly, without
     # opening the user profile or discovering a service. History is lazy.
-    if args.url is None and args.workspace and args.command in SNAPSHOT_COMMANDS:
+    if args.url is None and ((args.workspace and args.command in SNAPSHOT_COMMANDS) or args.command in ('edit','tag','restore','import')):
         args.offline = True
     if args.url is None:
         if not read_only:

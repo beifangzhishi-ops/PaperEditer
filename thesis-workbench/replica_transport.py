@@ -1,0 +1,79 @@
+"""Bounded data-only loopback transport from the trusted host to its replica.
+
+Never follows redirects or accepts a peer-supplied path, URL or Git repository.
+The worker receives a separate host-delegated listener for control RPC.
+"""
+import base64
+import http.client
+import json
+from pathlib import Path
+
+from replica_sync import HASH, ID, MAX_IMAGE, MAX_STATE, StaleReplica, validate
+
+MAX_RPC = 48 * 1024 * 1024
+
+
+class ControlError(RuntimeError):
+    pass
+
+
+class ControlClient:
+    def __init__(self, port, secret):
+        self.port, self.secret = port, secret
+
+    def call(self, action, *, binary=False, missing=False, timeout=30, **values):
+        raw = json.dumps({"action": action, **values}, ensure_ascii=False).encode()
+        if len(raw) > MAX_RPC:
+            raise ValueError("Replica RPC request too large")
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+        try:
+            conn.request("POST", "/control", raw, {"Authorization": "Bearer " + self.secret,
+                                                     "Content-Type": "application/json", "Connection": "close"})
+            response = conn.getresponse()
+            limit = MAX_IMAGE if binary else MAX_RPC
+            if response.status == 404 and missing:
+                return None
+            if response.status == 409:
+                raise StaleReplica("Replica revision changed")
+            if response.status != 200:
+                # Remote error text is untrusted; avoid leaking it into logs
+                # or treating it as an instruction or path.
+                raise ControlError("Replica control HTTP " + str(response.status))
+            data = response.read(limit+1)
+            if len(data) > limit:
+                raise ControlError("Replica RPC response too large")
+            return data if binary else json.loads(data)
+        finally:
+            conn.close()
+
+
+class RemoteEndpoint:
+    def __init__(self, control, ident, name, validator):
+        if not ID.fullmatch(ident):
+            raise ValueError("Invalid replica ID")
+        self.control, self.ident, self.name, self.validator = control, ident, name, validator
+
+    def read(self):
+        value = self.control.call("read", id=self.ident)
+        if value is not None:
+            validate(value, self.validator)
+        return value
+
+    def image(self, digest):
+        if not HASH.fullmatch(digest):
+            raise ValueError("Invalid image digest")
+        return self.control.call("image", id=self.ident, digest=digest, binary=True, missing=True)
+
+    def compare_and_swap(self, expected, snapshot, image):
+        validate(snapshot, self.validator)
+        digests = set(snapshot["images"].values())
+        missing = self.control.call("missing-images", id=self.ident, digests=sorted(digests))
+        if not isinstance(missing, list) or any(not isinstance(h,str) or h not in digests for h in missing):
+            raise ControlError("Invalid missing image response")
+        from replica_sync import image_bytes
+        names = {h: n for n, h in snapshot["images"].items()}
+        for digest in set(missing):
+            data = image_bytes(image(digest), digest, names[digest])
+            self.control.call("put-image", id=self.ident, name=names[digest], digest=digest,
+                              data=base64.b64encode(data).decode("ascii"))
+        self.control.call("apply", id=self.ident, name=self.name, expected=expected, snapshot=snapshot)

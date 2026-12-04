@@ -128,3 +128,11 @@
 Use the dev source launcher for the owner's daily running instance. After a verified dev update, stop the current service with paperedit stop and launch the source checkout with python local_runtime.py --background (from thesis-workbench). Do not rebuild or install the distribution unless the user requests a formal release or installation. Both entry points use the same user profile, so a running release must be stopped before starting the new source code. Preserve the user's data and avoid forwarding-tool changes.
 
 - 网页以独立 `/?doc=ID` 寻址文档；无 ID 为文档选择入口。文档顶部分享入口复制公网文档链接，仅本地管理员可选择启用的协作账号并附上已保存登录信息；打开面板和复制均读取最新公网地址，不增加分享权限。服务级账号管理复制首页登录信息不变。本地和协作网页所有文档 API、历史、资源和导出均按请求的文档 ID 解析，不使用账号或服务端当前网页文档。文档列表使用原生链接支持浏览器标签页；阅读进度按账号与文档 ID 保存，最近的主动阅读操作更新进度，非激活页面不自动跳转。CLI 默认文档与网页分离，本地网页打开、新建和导入不修改 CLI 默认目标。
+
+## 公网副本隔离（开发分支验证要求）
+
+- 公网协作运行于独立低权限 Windows AppContainer，内网管理服务及 CLI 保持本体操作；CCM 继续使用自身沙箱，默认 CLI 文档修改直接调用本体核心。禁止把公网的失败操作回退至管理进程执行。
+- 独立 Runtime 只允许公网写入当前代数据目录，程序文件只读；无主动网络能力，仅委托指定公网及控制监听。宿主主动发起有界数据 RPC，不读取公网的数据库、历史仓库、任意路径或日志。新代启动需验证私有文件读取、写入及回环连接均被拒绝。
+- 宿主每 10 秒逐文档同步便携快照；以私有共同基线三方合并、两侧 revision 校验及持久事务意图保证并发安全。冲突暂停对应文档而非整个站点，双方仍可编辑；管理员处理最新版本差异。公网历史独立，不复制本体历史及回收站；来自公网的同步提交标为公网同步。
+- 重建更换隔离身份和公网账户库，废弃旧副本及同步基线，保留本体与历史。公网可修改内容不等同于可信内容，本体历史可用于管理员回滚。
+- 上线前必须通过真实 AppContainer 中的 Git 初始化、提交、登录、编辑、双向同步、冲突恢复及隔离探针。当前分支首次创建 Git 仓库遇到 Windows 拒绝访问，不能标记 Ready-for-merge，不得降低隔离级别或把正式文档用于调试。

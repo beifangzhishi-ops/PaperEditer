@@ -308,7 +308,7 @@ def register_example_resource(doc):
         doc["assets"][EXAMPLE_IMAGE] = str(EXAMPLE_IMAGE_PATH.resolve())
 
 
-def create_document(filename, validator, initial=None):
+def create_document(filename, validator, initial=None, *, record_id=None):
     filename = Path(filename)
     if not filename.is_absolute() or filename.suffix.lower() != ".json":
         raise ValueError("Specify an absolute .json file path")
@@ -343,7 +343,7 @@ def create_document(filename, validator, initial=None):
             f.flush()
             os.fsync(f.fileno())
         readonly(filename)
-    return Document(filename, validator, new_copy=True)
+    return Document(filename, validator, new_copy=True, record_id=record_id)
 
 
 def digest(data):
@@ -1112,7 +1112,7 @@ def index_versions(history):
     return result
 
 
-def resolve_history(filename, doc=None, attach_from=None, recover=False, new_copy=False):
+def resolve_history(filename, doc=None, attach_from=None, recover=False, new_copy=False, record_id=None):
     """Resolve identity under the registry lock; never rewrite old commits."""
     filename = Path(filename).resolve()
     root = history_root()
@@ -1154,6 +1154,10 @@ def resolve_history(filename, doc=None, attach_from=None, recover=False, new_cop
         # Keep the old internal identifier if unique so reading positions survive.
         old_id = doc.get("id") if doc else None
         rid = old_id if old_id and old_id not in index and not (root / (old_id + ".git")).exists() else uuid.uuid4().hex
+        if record_id is not None:
+            if not new_copy or not isinstance(record_id, str) or not re.fullmatch(r"[0-9a-f]{32}", record_id) or record_id in index or (root / (record_id + ".git")).exists():
+                raise ValueError("Invalid or occupied replica history ID")
+            rid = record_id
         target = root / (rid + ".git")
         row = {"path": str(filename), "versions": {}, "headHash": None}
         if legacy.exists():
@@ -1269,7 +1273,7 @@ def document_state(doc):
 
 
 class Document:
-    def __init__(self, filename, validator, attach_from=None, new_copy=False):
+    def __init__(self, filename, validator, attach_from=None, new_copy=False, record_id=None):
         self.filename = Path(filename).resolve()
         self.validator = validator
         self.lock = threading.RLock()
@@ -1289,7 +1293,7 @@ class Document:
             if not legacy_v2:
                 check_document(index, self.validator)
             self.id, self.historypath, self.previous_path = resolve_history(
-                self.filename, None if legacy_v2 or new_copy else index, attach_from, new_copy=new_copy)
+                self.filename, None if legacy_v2 or new_copy else index, attach_from, new_copy=new_copy, record_id=record_id)
             if legacy_v2:
                 self.migrate(raw)
             doc = self.read_doc()

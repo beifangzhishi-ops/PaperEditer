@@ -4403,6 +4403,61 @@ async function serviceSettingsDialog(){
         const apply=btn('保存并应用',async()=>{if(guest.checked&&!cfg.anonymousEnabled&&!confirm('开启后，所有已登记的文档（包括以后登记的文档）均可匿名查看及批注。继续？'))return;apply.disabled=true;try{const r=await api('/api/collaboration',{action:'config',config:{enabled:enable.checked,port:Number(publicPort.input.value),publicUrl:url.input.value.trim(),anonymousEnabled:guest.checked}});result.textContent=r.running?'协作服务运行中，设置已应用':'协作服务已关闭，设置已保存';url.input.value=r.config.publicUrl;updateExternal(r);Object.assign(cfg,r.config);if(r.running&&!r.config.publicUrl&&!r.observedUrl)alert('配置好反向代理后，建议手动访问一次外部登录页以自动识别网址，或手动输入外部访问地址。')}catch(e){result.textContent=e.message}finally{apply.disabled=false}});
         const remoteActions=el('div','networkActions');remoteActions.append(apply,result);
         section.append(line,publicPort.wrap,url.wrap,externalRow,guestLabel,guestInfo,remoteActions);panel.append(section);
+        if(remote.replica){
+            const syncPanel=el('section','networkSettingsSection'),info=el('div'),actions=el('div','networkActions');
+            syncPanel.append(el('h3','','公网副本同步'),el('p','small','本体保留在内网。公网副本每 10 秒同步；冲突仅暂停对应文档，不影响双方保存。'),actions,info);
+            panel.append(syncPanel);
+            const call=payload=>api('/api/collaboration',payload);
+            let syncState=remote;
+            async function refresh(payload){
+                try{syncState=payload?await call(payload):await api('/api/collaboration');if(info.isConnected)draw()}
+                catch(e){info.prepend(el('p','small',e.message))}
+            }
+            async function review(id){
+                try{
+                    const preview=await call({action:'sync-review',id});
+                    const d=showDialog('处理公网副本冲突'),choices={};
+                    const rows=el('div'),msg=el('p','small','请选择保留哪一侧的修改。无冲突修改将自动合并。');
+                    d.append(msg,rows);
+                    const save=btn('应用合并',async()=>{
+                        save.disabled=true;
+                        try{const result=await call({action:'sync-review',id,versions:preview.versions,choices});
+                            if(result.status!=='synced'){msg.textContent='仍有冲突或新修改，请重新检查。';return}
+                            dialog.close();showToast('文档同步已恢复');
+                        }catch(e){msg.textContent=e.message}finally{save.disabled=false}
+                    });
+                    d.append(save);
+                    for(const c of preview.conflicts){
+                        const item=el('div','conflictItem'),diff=conflictDiff(c);
+                        item.append(el('h4','',c.key),diff.grid);
+                        const select=el('select');select.append(new Option('请选择',''),new Option('保留内网','local'),new Option('保留公网','remote'));
+                        diff.views.local.panel.querySelector('h4').textContent='内网本体';
+                        diff.views.remote.panel.querySelector('h4').textContent='公网副本';
+                        select.onchange=()=>{choices[c.key]=select.value;save.disabled=preview.conflicts.some(c=>!choices[c.key])};
+                        item.append(select);rows.append(item);
+                    }
+                    save.disabled=preview.conflicts.length>0;
+                }catch(e){info.prepend(el('p','small',e.message))}
+            }
+            function draw(){
+                const r=syncState.replica;if(!r)return;
+                actions.replaceChildren(btn('刷新',()=>refresh()),btn('立即同步',()=>refresh({action:'sync-now'})),
+                    btn(r.paused?'恢复同步':'暂停同步',()=>refresh({action:r.paused?'sync-resume':'sync-pause'})),
+                    btn('重建公网副本',()=>{
+                        if(confirm('将放弃所有尚未同步的公网修改，重建隔离运行环境，并清空公网账户及登录凭据。内网本体和历史不受影响。继续？'))
+                            refresh({action:'sync-rebuild',confirm:true})
+                    }));
+                info.replaceChildren(el('p','small',r.error?'运行错误：'+r.error:r.paused?'同步已暂停':syncState.running?'自动同步已启用':'公网服务未启动'));
+                for(const doc of syncState.documents){
+                    const state=r.documents[doc.id],labels={synced:'已同步',paused:'待处理冲突',interrupted:'同步中断',missing:'副本缺失',uninitialized:'等待初始化',error:'同步失败'};
+                    const row=el('div','networkAddressRow');
+                    row.append(el('span','small',doc.name+' · '+(labels[state?.status]||'等待同步')));
+                    if(['paused','interrupted'].includes(state?.status))row.append(btn('处理',()=>review(doc.id)));
+                    info.append(row);
+                }
+            }
+            draw();
+        }
         const process=el('section','networkSettingsSection');process.append(exit);panel.append(process);
     }catch(e){message.textContent=e.message||'无法读取服务设置。'}
 }
