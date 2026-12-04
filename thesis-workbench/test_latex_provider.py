@@ -133,6 +133,42 @@ class LatexProviderTests(unittest.TestCase):
                     self.assertEqual(sum('compact caption' in line for line in entries),1,entries)
                     self.assertEqual(sum('tall caption' in line for line in entries),1,entries)
 
+    @unittest.skipUnless(all(shutil.which(x) for x in ('latexmk','xelatex','biber','xdvipdfmx','kpsewhich')),'TeX Live not installed')
+    def test_real_figures_prefer_text_pages(self):
+        import re
+        import subprocess
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            root=Path(tmp);s=self.fixture(root)
+            for ident in lp.IDS:
+                if ident=='sjtu-doctor' and subprocess.run(['kpsewhich','sjtuthesis.cls'],capture_output=True).returncode:
+                    continue
+                with self.subTest(template=ident):
+                    out=root/ident;out.mkdir()
+                    lp.generate(s,ident,self.mapping(ident),out)
+                    # Defer two medium figures from a partly occupied page. Together
+                    # they fill a float page, but individually leave room for prose.
+                    def figure(name,height):
+                        return (r'\PEfigure{'+name+r' caption}{\label{'+name+r'}}{'
+                                r'\PEfigurerow{\rule{.6\linewidth}{'+height+r'\textheight}}}')
+                    paragraphs=[r'\noindent\label{prose-'+str(i)+'}'+
+                                'The experiment is described in this paragraph. '*12+r'\par'
+                                for i in range(48)]
+                    body='\n'.join([
+                        r'\chapter{Layout test}' if ident=='sjtu-doctor' else r'\section{Layout test}',
+                        r'\vspace*{.65\textheight}\noindent Lead-in text.\par',
+                        figure('medium-one','.37'),figure('medium-two','.37'),
+                        *paragraphs[:24],figure('large','.86'),*paragraphs[24:]])
+                    (out/'body.tex').write_text(body,encoding='utf-8')
+                    lp.compile_pdf(out)
+                    aux=(out/'main.aux').read_text(encoding='utf-8',errors='replace')
+                    pages={m[1]:m[2] for m in re.finditer(r'\\newlabel\{([^}]+)\}\{\{[^}]*\}\{([^}]*)\}',aux)}
+                    prose_pages={page for name,page in pages.items() if name.startswith('prose-')}
+                    self.assertNotEqual(pages['medium-one'],pages['medium-two'],pages)
+                    self.assertIn(pages['medium-one'],prose_pages,pages)
+                    self.assertIn(pages['medium-two'],prose_pages,pages)
+                    self.assertNotIn(pages['large'],prose_pages,pages)
+                    self.assertLess(int(pages['large']),int(pages['prose-47']),pages)
+
     def test_background_zip_for_both_templates(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
             root=Path(tmp);s=self.fixture(root);doc=root/'fiction.json'

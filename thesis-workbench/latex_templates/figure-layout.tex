@@ -1,9 +1,10 @@
 % Shared figure layout: measure actual rows and captions at the template width.
 \makeatletter
-% Prefer text mixed with large floats, without stretching float-only pages.
-\renewcommand{\topfraction}{.9}
+% Reserve room for prose on normal float pages. Do not let ordinary figures
+% compete for a dedicated float page while text is still available.
+\renewcommand{\topfraction}{.8}
 \renewcommand{\bottomfraction}{.8}
-\renewcommand{\textfraction}{.08}
+\renewcommand{\textfraction}{.2}
 \renewcommand{\floatpagefraction}{.75}
 \setlength{\@fptop}{0pt}
 \setlength{\@fpsep}{12pt}
@@ -15,7 +16,7 @@
 \newcount\pe@savedsub
 \newcommand{\pe@boxheight}[1]{\dimexpr\ht#1+\dp#1\relax}
 \newcommand{\pe@startfigure}[3]{%
-  \begin{figure}[htbp]%
+  \begin{figure}[htb]%
   \centering
   #3%
   \captionsetup{position=bottom}%
@@ -26,6 +27,12 @@
   \pe@rowcount=0\relax
 }
 \newcommand{\pe@endfigure}{%
+  % A float too tall for the text-page budget must still be eligible for
+  % a dedicated page. LaTeX encodes the p placement flag as bit 8.
+  % The initial [htb] leaves this bit unset; enable it before queuing.
+  \ifdim\dimexpr\pe@usedheight+\textfloatsep\relax>\dimexpr\textheight*4/5\relax
+    \global\advance\count\@currbox by 8\relax
+  \fi
   \par\nointerlineskip\box\pe@captionbox
   \end{figure}%
 }
