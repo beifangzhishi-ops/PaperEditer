@@ -111,3 +111,6 @@
 !/thesis-workbench/replica_manager.py
 !/thesis-workbench/test_replica_integration.py
 !/thesis-workbench/replica_entry.py
+
+!/thesis-workbench/replica_history.py
+!/thesis-workbench/test_replica_history.py

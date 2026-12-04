@@ -90,3 +90,9 @@ Windows user data defaults to `%LOCALAPPDATA%/PaperEditer`, outside the checkout
 中文等输入法组词期间由浏览器维护候选文本，确认上屏后更新正文、标题和自动保存数据；Diff、高亮、行号和工具栏在组词结束后刷新。
 
 每篇文档具有独立网址 `/?doc=ID`，首页在登录或匿名进入后直接打开文档选择界面；访问文档链接则直接打开目标文档。顶部「分享」复制文档公网链接，管理员可选协作账号附上已保存的登录信息。自动公网地址随有效 HTTPS 访问更新，手动地址优先。在文档列表普通单击打开当前标签页，Ctrl+单击、中键和浏览器右键菜单支持新标签页。同一账号按文档同步章节、阅读位置、双页布局、历史与 Diff 模式，不同步打开的标签页。已打开的页面不跟随其他设备跳转，下次打开文档时恢复最近阅读进度。CLI 的默认文档由 `paperedit open` 独立设定，命令可通过 `--workspace` 显式指定文档路径。
+
+### Windows 公网协作隔离
+
+公网协作采用独立的低权限 Runtime，文档本体和本地历史仍由管理服务及本地 CLI 操作。公网用户沿用现有网址、文档 ID、账号及编辑界面；公网历史使用 Dulwich 保存为标准 Git 仓库，不迁移本地历史。内网服务默认每 10 秒同步有效修改，遇到冲突暂停对应文档的双向同步，两端仍可保存，管理员在网络服务设置中查看并处理。首次启动新版本须先安装更新后的 Python 依赖。详见 [安全说明](SECURITY.md)。
+
+本地 CLI 可使用 `paperedit service status` 查看同步状态，`paperedit service sync-now` 立即同步，`paperedit service sync-pause`／`sync-resume` 暂停或恢复，`paperedit service sync-review ID` 预览文档冲突。确认合并时提交预览返回的 versions 与 choices JSON 文件，防止覆盖之后的新编辑。

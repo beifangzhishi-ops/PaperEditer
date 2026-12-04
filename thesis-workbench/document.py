@@ -448,6 +448,9 @@ def file_lock(path, timeout=15):
                 fcntl.flock(f, fcntl.LOCK_UN)
 
 
+ISOLATED_HISTORY = False
+
+
 class History:
     """Private bare Git repository. Only the canonical document is committed."""
     ref = "refs/heads/main"
@@ -483,6 +486,9 @@ class History:
     def run(self, *args, data=None, bare=True, allowed=(0,), env=None):
         if self.read_only and args[0] not in ('rev-parse', 'remote', 'rev-list', 'show', 'cat-file', 'for-each-ref', 'log'):
             raise ValueError('Read-only history operation')
+        if ISOLATED_HISTORY:
+            from replica_history import run
+            return run(self.path, args, data, env or self.env, allowed)
         cmd = [git_executable() if self.read_only else ensure_git(), "-c", "core.hooksPath=" + os.devnull, "-c", "gc.auto=0",
                "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"]
         if bare:

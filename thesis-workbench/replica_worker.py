@@ -20,8 +20,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import collaboration
 import server
+import document
 from document import create_document
-from local_runtime import user_dir, ensure_git, write_json
+from local_runtime import user_dir, write_json
 from replica_sync import DocumentEndpoint, HASH, ID, MAX_IMAGE, StaleReplica, image_bytes, token, validate
 from replica_transport import MAX_RPC
 
@@ -261,7 +262,8 @@ def run():
             raise RuntimeError("Replica handshake timed out")
         time.sleep(.05)
     sockets = json.loads(handshake.read_bytes())
-    ensure_git()
+    import replica_history  # Verify the in-process dependency before listening.
+    document.ISOLATED_HISTORY = True
     control = delegated_server(sockets["control"], ControlHandler)
     public = delegated_server(sockets["public"], server.PublicHandler) if sockets.get("public") else None
     if public:

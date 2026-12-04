@@ -1,2 +1,3 @@
 Pillow==12.3.0
 cryptography==50.0.1
+dulwich==0.25.0

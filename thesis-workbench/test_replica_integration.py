@@ -14,6 +14,7 @@ import replica_manager
 import replica_sync
 from replica_transport import RemoteEndpoint
 from document import create_document
+from local_runtime import prepare_profile
 import server
 
 
@@ -23,7 +24,7 @@ class IntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="pe-replica-integration-") as tmp:
             root = Path(tmp)
             profile = root/"private-profile"
-            profile.mkdir()
+            prepare_profile(profile)
             with patch.dict(os.environ, {"PAPEREDITER_USER_DIR": str(profile), "PAPEREDITER_HISTORY_DIR": str(profile/"history")}):
                 with socket.socket() as s:
                     s.bind(("127.0.0.1", 0))
@@ -47,8 +48,8 @@ class IntegrationTests(unittest.TestCase):
                     self.assertEqual(coordinator.sync(master.id, local, remote)["status"], "synced")
                     self.assertEqual(local.read(), remote.read())
                     url = "http://127.0.0.1:"+str(port)
-                    def req(path, body=None, cookie=None):
-                        headers = {"Content-Type":"application/json"}
+                    def req(path, body=None, cookie=None, extra=None):
+                        headers = {"Content-Type":"application/json", **(extra or {})}
                         if cookie:
                             headers["Cookie"] = cookie
                         request = urllib.request.Request(url+path, data=json.dumps(body).encode() if body is not None else None, headers=headers)
@@ -67,6 +68,53 @@ class IntegrationTests(unittest.TestCase):
                     self.assertEqual(master.state()["thesis"][0]["body"], "First.\n\nSecond.\n")
                     self.assertEqual(coordinator.sync(master.id, local, remote)["status"], "synced")
                     self.assertEqual(master.state()["thesis"][0]["body"], "First.\n\nPublic.\n")
+                    # History is user-visible, and public MCP uses the same
+                    # backend. Exercise both while still inside AppContainer.
+                    ident=master.id
+                    hurl="/api/history?workspace="+ident+"&doc="+ident
+                    scope={"X-PaperEditer-Workspace":ident,"X-PaperEditer-Document":ident}
+                    def webstate():
+                        return json.loads(req("/api/state?doc="+ident,cookie=cookie)[0])
+                    def save_public(body):
+                        st=webstate();st["thesis"][0]["body"]=body
+                        return json.loads(req("/api/save",st,cookie,scope)[0])
+                    history=json.loads(req(hurl,cookie=cookie)[0])["items"]
+                    self.assertEqual(history[0]["authorId"],account)
+                    self.assertGreaterEqual(len(history),2)
+                    previous=history[-1]["id"]
+                    req("/api/history/tag",{"id":history[0]["id"],"name":"Reviewed"},cookie,scope)
+                    self.assertEqual(json.loads(req(hurl,cookie=cookie)[0])["items"][0]["tag"]["name"],"Reviewed")
+                    past=json.loads(req("/api/history/item?id="+previous+"&workspace="+ident+"&doc="+ident,cookie=cookie)[0])
+                    self.assertEqual(past["thesis"][0]["body"],"First.\n\nSecond.\n")
+                    key=json.loads(req("/api/account",cookie=cookie)[0])["key"]
+                    def mcp(name,arguments):
+                        body={"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}
+                        return json.loads(req("/mcp",body,extra={"Authorization":"Bearer "+key})[0])["result"]
+                    result=mcp("edit",{"document":ident,"revision":webstate()["revision"],"operations":[{"op":"update","id":"sec","body":"First.\n\nMCP.\n"}]})
+                    self.assertFalse(result.get("isError"),result)
+                    self.assertEqual(webstate()["thesis"][0]["body"],"First.\n\nMCP.\n")
+                    self.assertEqual(coordinator.sync(ident,local,remote)["status"],"synced")
+                    # Both sides can edit while the document is paused.
+                    a=master.state();a["thesis"][0]["body"]="Local.\n\nMCP.\n";self.assertEqual(master.save(a)[0],200)
+                    save_public("Remote.\n\nMCP.\n")
+                    self.assertEqual(coordinator.sync(ident,local,remote)["status"],"paused")
+                    save_public("Remote revised.\n\nMCP.\n")
+                    self.assertEqual(coordinator.sync(ident,local,remote)["status"],"paused")
+                    plan=coordinator.preview(ident,local,remote)
+                    self.assertEqual(coordinator.sync(ident,local,remote,choices={c["key"]:"remote" for c in plan["conflicts"]},expected=plan["versions"])["status"],"synced")
+                    self.assertEqual(master.state()["thesis"][0]["body"],"Remote revised.\n\nMCP.\n")
+                    # Restore inside the worker, then propagate restoration.
+                    req("/api/history/restore",{"id":previous,"revision":webstate()["revision"]},cookie,scope)
+                    self.assertEqual(webstate()["thesis"][0]["body"],"First.\n\nSecond.\n")
+                    self.assertEqual(coordinator.sync(ident,local,remote)["status"],"synced")
+                    a=master.state();a["thesis"][0]["body"]="Master changed.\n\nSecond.\n";self.assertEqual(master.save(a)[0],200)
+                    self.assertEqual(coordinator.sync(ident,local,remote)["status"],"synced")
+                    self.assertEqual(webstate()["thesis"][0]["body"],"Master changed.\n\nSecond.\n")
+                    # Restart same generation: account, document and history persist.
+                    supervisor.stop()
+                    control=supervisor.start(cfg)
+                    self.assertEqual(webstate()["thesis"][0]["body"],"Master changed.\n\nSecond.\n")
+                    self.assertGreaterEqual(len(json.loads(req(hurl,cookie=cookie)[0])["items"]),5)
                     with self.assertRaises(urllib.error.HTTPError) as exc:
                         req("/api/collaboration", cookie=cookie)
                     self.assertEqual(exc.exception.code, 404)

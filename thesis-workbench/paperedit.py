@@ -201,7 +201,9 @@ def emit(value):
 def add_management_commands(sub):
     service=sub.add_parser('service',help='Manage the local management and collaboration listeners')
     commands=service.add_subparsers(dest='action',required=True)
-    for action in ('status','start','stop','restart'):commands.add_parser(action)
+    for action in ('status','start','stop','restart','sync-now','sync-pause','sync-resume'):commands.add_parser(action)
+    p=commands.add_parser('sync-rebuild',help='Replace disposable public replica and rotate public credentials');p.add_argument('--confirm',action='store_true',required=True)
+    p=commands.add_parser('sync-review',help='Preview or resolve a paused document');p.add_argument('id');p.add_argument('--choices');p.add_argument('--versions')
     cfg=commands.add_parser('config',help='Read or update service settings')
     cfg.add_argument('--admin-port',type=int)
     cfg.add_argument('--port-mode',choices=['auto','fixed'])
@@ -248,6 +250,16 @@ def management_command(args):
             raise APIError(exc.code,message) from exc
     endpoint='/api/collaboration'
     if args.command=='service':
+        if action.startswith('sync-'):
+            payload={'action':action}
+            if action=='sync-rebuild':payload['confirm']=args.confirm
+            if action=='sync-review':
+                payload['id']=args.id
+                if args.choices:
+                    if not args.versions:raise ValueError('Resolution requires preview versions')
+                    payload['choices']=json.loads(Path(args.choices).read_bytes())
+                    payload['versions']=json.loads(Path(args.versions).read_bytes())
+            emit(request(endpoint,payload));return
         local=request('/api/settings/service');remote=request(endpoint)
         if action=='config':
             local_changes={}
@@ -266,7 +278,7 @@ def management_command(args):
             if local_changes:local=request('/api/settings/service',values)
             if args.restart:
                 stop();launch(True);record=discover();local=request('/api/settings/service');remote=request(endpoint)
-        emit({'running':True,'management':local,'collaboration':remote['config'],'collaborationRunning':remote['running'],'observedUrl':remote['observedUrl'],'shareUrl':remote['shareUrl'],'documents':remote['documents'],'restartRequired':local['service']['portMode']=='fixed' and local['service']['preferredPort']!=local['port']});return
+        emit({'running':True,'management':local,'collaboration':remote['config'],'collaborationRunning':remote['running'],'observedUrl':remote['observedUrl'],'shareUrl':remote['shareUrl'],'documents':remote['documents'],'replica':remote.get('replica'),'restartRequired':local['service']['portMode']=='fixed' and local['service']['preferredPort']!=local['port']});return
     state=request(endpoint)
     if action=='list':emit({'administrator':state['config']['adminName'],'accounts':state['accounts'],'shareUrl':state['shareUrl']});return
     if action=='credentials':

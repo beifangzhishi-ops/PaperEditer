@@ -7,6 +7,7 @@ import base64
 import contextlib
 import hashlib
 import importlib.util
+import importlib.metadata
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,7 @@ import threading
 import time
 
 import collaboration
-from local_runtime import FROZEN, git_executable, user_dir, write_json
+from local_runtime import FROZEN, user_dir, write_json
 from replica_sync import Coordinator, DocumentEndpoint, ID, StaleReplica, token
 from replica_transport import ControlClient, RemoteEndpoint
 import replica_sandbox as sandbox
@@ -29,7 +30,7 @@ ROOT = Path(__file__).resolve().parent
 PUBLIC_PY = ("server.py", "workspace.py", "document.py", "merge.py", "paragraphs.py",
              "local_runtime.py", "export_jobs.py", "export_process.py", "latex_provider.py",
              "bundles.py", "tables.py", "collaboration.py", "mcp_api.py",
-             "replica_sync.py", "replica_transport.py", "replica_worker.py", "replica_entry.py")
+             "replica_sync.py", "replica_transport.py", "replica_worker.py", "replica_entry.py", "replica_history.py")
 PUBLIC_STATIC = ("index.html", "app.js", "visual.js", "table.js", "review.js",
                  "style.css", "visual.css", "manifest.webmanifest",
                  "app-icon-192.png", "app-icon-512.png")
@@ -66,7 +67,9 @@ def _trusted_stage(root, sid_string):
         python_home = code
     else:
         base = Path(sys.base_prefix)
-        python_home = root / ("python-v2-" + fingerprint([base/"python.exe"]))
+        dependency_versions = "|".join(importlib.metadata.version(n) for n in ("Pillow", "cryptography", "dulwich", "urllib3"))
+        dependency_id = hashlib.sha256(dependency_versions.encode()).hexdigest()[:12]
+        python_home = root / ("python-v3-dulwich-" + fingerprint([base/"python.exe"]) + "-" + dependency_id)
         if not (python_home/".ready").is_file():
             python_home.mkdir(parents=True, exist_ok=True)
             for p in [base/"python.exe", *base.glob("*.dll")]:
@@ -78,9 +81,10 @@ def _trusted_stage(root, sid_string):
             # entire Python site-packages directory or arbitrary .pth files.
             dst = python_home/"Lib"/"site-packages"
             dst.mkdir(exist_ok=True)
-            for name in ("PIL", "cryptography", "cffi", "pycparser", "_cffi_backend"):
+            for name in ("PIL", "cryptography", "cffi", "pycparser", "_cffi_backend", "dulwich", "urllib3"):
                 spec = importlib.util.find_spec(name)
                 if spec is None:
+                    if name in ("dulwich", "urllib3"):raise RuntimeError("Install the pinned public history dependencies")
                     continue
                 origin = Path(spec.origin)
                 if spec.submodule_search_locations:
@@ -108,19 +112,7 @@ def _trusted_stage(root, sid_string):
             (code/".ready").write_text("ready")
         sandbox.grant(code, sid_string, False)
         command = [python_home/"python.exe", "-I", "-B", code/"replica_entry.py"]
-    git = Path(git_executable()).resolve()
-    source_git = git.parent.parent
-    git_root = root / ("git-" + fingerprint([git]))
-    if not (git_root/".ready").is_file():
-        git_root.mkdir(parents=True, exist_ok=True)
-        for name in ("cmd", "mingw64", "usr", "etc"):
-            if (source_git/name).is_dir():
-                _copy_tree(source_git/name, git_root/name, dirs_exist_ok=True)
-        if not (git_root/"cmd"/"git.exe").is_file():
-            raise RuntimeError("Unsupported Windows Git installation layout")
-        (git_root/".ready").write_text("ready")
-    sandbox.grant(git_root, sid_string, False)
-    return command, code, python_home, git_root
+    return command, code, python_home
 
 
 def _listener(port):
@@ -171,7 +163,7 @@ class Supervisor:
             program.mkdir(exist_ok=True)
             subprocess.run(["icacls", str(program), "/grant:r", "*" + sid_string + ":RX"],
                            check=True, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
-            command, code, python_home, git_root = _trusted_stage(program, sid_string)
+            command, code, python_home = _trusted_stage(program, sid_string)
             data = self.root/("data-" + ident)
             if fresh:
                 data.mkdir()
@@ -200,12 +192,11 @@ class Supervisor:
             handshake = launch_dir/"sockets.json"
             secret = secrets.token_hex(32)
             system = os.environ["SystemRoot"]
-            env = {"SystemRoot": system, "WINDIR": system, "PATH": os.pathsep.join(map(str, (python_home, git_root/"cmd", git_root/"mingw64"/"bin", git_root/"usr"/"bin", Path(system)/"System32"))),
+            env = {"SystemRoot": system, "WINDIR": system, "PATH": os.pathsep.join(map(str, (python_home, Path(system)/"System32"))),
                    "TEMP": str(data/"tmp"), "TMP": str(data/"tmp"), "HOME": str(data),
                    "USERPROFILE": str(data), "LOCALAPPDATA": str(data), "APPDATA": str(data),
                    "PAPEREDITER_USER_DIR": str(data), "PAPEREDITER_HISTORY_DIR": str(data/"history"),
                    "PAPEREDITER_DATA_DIR": str(data/"legacy-data"),
-                   "PAPEREDITER_GIT": str(git_root/"cmd"/"git.exe"),
                    "PAPEREDITER_REPLICA_CONTROL": secret, "PAPEREDITER_REPLICA_HANDSHAKE": str(handshake)}
             if FROZEN:env["PYINSTALLER_RESET_ENVIRONMENT"]="1"
             with contextlib.ExitStack() as stack:
