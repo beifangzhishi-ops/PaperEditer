@@ -34,6 +34,36 @@ function setMarkdownHTML(host,html){
     }
     host.replaceChildren(template.content);
 }
+// Markdown code spans escape inline HTML. Recover protected tokens from both
+// actual DOM slots and escaped text before constructing editor/reference nodes.
+function inlineTokenPattern(){return /(?<!\\)\$\$([\s\S]+?)\$\$|(?<!\\)\$([^\n$]+?)\$|(?<!\\)\\\[([\s\S]+?)\\\]|(?<!\\)\\\(([\s\S]+?)\\\)|\[\[(ref|eqref|embed|endembed|cite):([^\]\n]+)\]\]/g}
+function markdownSlots(host,raw,sanitizeOptions={}){
+    const tokens=[];
+    let prefix='wb-slot:';
+    while(raw.includes(prefix))prefix+=':';
+    const hold=(kind,value)=>'<span data-wb-token="'+prefix+(tokens.push({kind,value})-1)+'"></span>';
+    const src=raw.replace(inlineTokenPattern(),(m,dm,im,bd,bi,k,id)=>dm!=null?hold('display',dm):im!=null?hold('math',im):bd!=null?hold('display',bd):bi!=null?hold('math',bi):hold(k,id));
+    setMarkdownHTML(host,DOMPurify.sanitize(proseMarkdown.parse(src,{gfm:true,breaks:false}),{...sanitizeOptions,ADD_ATTR:['data-wb-token']}));
+    if(!tokens.length)return [];
+    const walker=document.createTreeWalker(host,NodeFilter.SHOW_TEXT),escaped=[];
+    while(walker.nextNode())if(walker.currentNode.data.includes(prefix))escaped.push(walker.currentNode);
+    const pattern=new RegExp('<span data-wb-token="'+prefix+'(\\d+)"></span>','g');
+    for(const node of escaped){
+        const fragment=document.createDocumentFragment();let pos=0;
+        for(const match of node.data.matchAll(pattern)){
+            if(!tokens[Number(match[1])])continue;
+            fragment.append(node.data.slice(pos,match.index));
+            const slot=el('span');slot.dataset.wbToken=prefix+match[1];fragment.append(slot);
+            pos=match.index+match[0].length
+        }
+        if(pos){fragment.append(node.data.slice(pos));node.replaceWith(fragment)}
+    }
+    return [...host.querySelectorAll('[data-wb-token]')].flatMap(marker=>{
+        const key=marker.dataset.wbToken;
+        const token=key.startsWith(prefix)&&tokens[Number(key.slice(prefix.length))];
+        return token?[[marker,token]]:[]
+    })
+}
 function annotationAttribution(id,doc=db){const a=doc?.annotationAuthors?.[id];return a?'\u521b\u5efa\uff1a'+a.created.name+' \u00b7 \u4fee\u6539\uff1a'+a.modified.name:''}
 const accountStoragePrefix=publicEditor?'user:'+collaborationSession.user.id+':':'';
 const objectPattern=()=>/^:::(equation|figure|table)\s+([^\s]+)(?:[ \t]+([^\n]*))?\r?\n([\s\S]*?)^:::[ \t]*$/gm;
@@ -886,14 +916,8 @@ function prepareLazyImage(img,src=img.getAttribute('src')){
 }
 function historyMarkdown(raw,host){
     if(!raw?.trim())return;
-    const tokens=[];
-    const hold=(kind,value)=>'<span data-history-token="'+(tokens.push({kind,value})-1)+'"></span>';
-    const src=raw.replace(/(?<!\\)\$\$([\s\S]+?)\$\$|(?<!\\)\$([^\n$]+?)\$|(?<!\\)\\\[([\s\S]+?)\\\]|(?<!\\)\\\(([^\n]+?)\\\)|\[\[(ref|eqref|embed|endembed|cite):([^\]\n]+)\]\]/g,(m,dm,im,bd,bi,k,id)=>dm!=null?hold('display',dm):im!=null?hold('math',im):bd!=null?hold('display',bd):bi!=null?hold('math',bi):hold(k,id));
     const fragment=el('div','historicalMarkdown');
-    setMarkdownHTML(fragment,DOMPurify.sanitize(proseMarkdown.parse(src,{gfm:true}),{ADD_ATTR:['data-history-token'],FORBID_TAGS:['input','textarea','button','select','form'],FORBID_ATTR:['contenteditable','autofocus','tabindex']}));
-    for(const marker of fragment.querySelectorAll('[data-history-token]')){
-        const t=tokens[Number(marker.dataset.historyToken)];
-        if(!t){marker.remove();continue}
+    for(const [marker,t] of markdownSlots(fragment,raw,{FORBID_TAGS:['input','textarea','button','select','form'],FORBID_ATTR:['contenteditable','autofocus','tabindex']})){
         if(t.kind==='math'||t.kind==='display'){const span=el(t.kind==='display'?'div':'span','historicalMath');span.dataset.tex=t.value;math(span,t.value,t.kind==='display');marker.replaceWith(span)}
         else if(t.kind==='embed')marker.replaceWith(historicalAnnotation(t.value));
         else if(t.kind==='endembed'){const end=el('span','historicalAnnotationEnd');end.hidden=true;end.dataset.noteId=t.value;marker.replaceWith(end)}
@@ -3529,13 +3553,8 @@ function showImagePreview(src,alt){
 }
 function markdown(raw,host,trail=[],onImageResize=null){
     if(!raw.trim())return;
-    const tokens=[];
-    const hold=(kind,value)=>{const i=tokens.push({kind,value})-1;return '<span data-wb-token="'+i+'"></span>'};
-    // Protect math and references before Markdown interprets underscores or pipes.
-    let s=raw.replace(/(?<!\\)\$\$([\s\S]+?)\$\$|(?<!\\)\$([^\n$]+?)\$|(?<!\\)\\\[([\s\S]+?)\\\]|(?<!\\)\\\(([\s\S]+?)\\\)|\[\[(ref|eqref|embed|endembed|cite):([^\]\n]+)\]\]/g,(m,dm,im,bd,bi,k,id)=>dm!=null?hold('display',dm):im!=null?hold('math',im):bd!=null?hold('display',bd):bi!=null?hold('math',bi):hold(k,id));
-    const fragment=el('div');setMarkdownHTML(fragment,DOMPurify.sanitize(proseMarkdown.parse(s,{gfm:true,breaks:false}),{ADD_ATTR:['data-wb-token']}));
-    for(const p of fragment.querySelectorAll('[data-wb-token]')){
-        const t=tokens[Number(p.dataset.wbToken)];if(!t){p.remove();continue}
+    const fragment=el('div');
+    for(const [p,t] of markdownSlots(fragment,raw)){
         if(t.kind==='math'||t.kind==='display'){const a=el(t.kind==='math'?'span':'div',t.kind==='display'?'mathscroll':'');math(a,t.value,t.kind==='display');p.replaceWith(a)}
         else if(t.kind==='endembed')p.remove();
         else if(t.kind==='embed'){

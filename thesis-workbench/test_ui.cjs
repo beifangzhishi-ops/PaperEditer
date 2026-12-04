@@ -879,6 +879,38 @@ async function checkRangeAnnotations(browser){
     await p.evaluate(()=>undo(false));assert.equal(await p.evaluate(()=>find('demo-start').body),raw);assert.equal(await p.evaluate(()=>db.blocks.length),4);
     assert.deepEqual(errors,[]);await context.close();
 }
+async function checkCodeAnnotationRedo(browser){
+    const {p,context,errors}=await fixture(browser);
+    try{
+        const raw='**Auxiliary:** `C > C_eq and precipitation`\n';
+        await p.evaluate(raw=>{find('demo-start').body=raw;reindex();select('demo-start')},raw);
+        const area=p.locator('.pane .part-text .richText').first();
+        await area.evaluate(a=>{
+            const t=a.querySelector('code').firstChild,r=document.createRange();
+            r.setStart(t,4);r.setEnd(t,t.length);const binding=a.closest('.visualDocument')._rangeAnnotationBinding(r);
+            const b=r.getBoundingClientRect();newAnnotation(binding,{clientX:b.left,clientY:b.bottom})
+        });
+        await p.locator('#dialog .richText').first().fill('Code range note');
+        await p.evaluate(()=>closeWorkbenchDialog());
+        const after=await p.evaluate(()=>find('demo-start').body);
+        assert.match(after,/\[\[embed:[^\]]+\]\]C_eq and precipitation\[\[endembed:[^\]]+\]\]/);
+        await p.evaluate(()=>undo(false));
+        await p.waitForFunction(raw=>find('demo-start').body===raw,raw);
+        await p.evaluate(()=>undo(true));
+        await p.waitForFunction(after=>find('demo-start').body===after,after);
+        await p.evaluate(()=>select('demo-start'));
+        await p.waitForFunction(()=>textAnnotationRanges.some(x=>x.chip.isConnected&&x.range.toString()==='C_eq and precipitation'));
+        const result=await area.evaluate((a,source)=>{
+            const historical=el('div'),preview=el('div');historyMarkdown(source,historical);markdown(source,preview);
+            return {source:richMarkdown(a),start:!!a.querySelector('code .inlineAnnotation'),end:!!a.querySelector('code .annotationEnd'),
+                highlighted:textAnnotationRanges.some(x=>x.chip.isConnected&&x.range.toString()==='C_eq and precipitation'),
+                historyStart:!!historical.querySelector('code .historicalAnnotation'),historyEnd:!!historical.querySelector('code .historicalAnnotationEnd'),
+                leaked:[a,historical,preview].some(h=>h.textContent.includes('data-wb-token')||h.querySelector('[data-wb-token]'))}
+        },after);
+        assert.deepEqual(result,{source:after.trim(),start:true,end:true,highlighted:true,historyStart:true,historyEnd:true,leaked:false});
+        assert.deepEqual(errors,[])
+    }finally{await context.close()}
+}
 async function checkLocalRangeAnnotations(browser){
     const {p,context,errors}=await fixture(browser);
     const raw='Alpha [[embed:demo-note]]marked words[[endembed:demo-note]] Omega\n';
@@ -5310,7 +5342,8 @@ async function run(){
             assert.equal(await p.evaluate(()=>editingEnabled),false);assert.deepEqual(errors,[]);await context.close();console.log('PASS: read-only mobile drag selection creates one annotation, highlights three paragraphs after reload, opens from middle paragraph');return
         }
         if(process.argv.includes('--newline-only')){await checkNewlineDeletion(browser,false);await checkNewlineDeletion(browser,true);console.log('PASS: paragraph joins, caret, undo, inline objects, desktop and mobile beforeinput');return}
-        if(process.argv.includes('--local-annotation-range-only')){await checkLocalRangeAnnotations(browser);console.log('PASS: native and cross-paragraph ranges exclude range annotations; copy, cut, delete and undo preserve notes');return}
+        if(process.argv.includes('--code-annotation-redo-only')){await checkCodeAnnotationRedo(browser);console.log('PASS: code span annotation creation, undo, redo, serialization and historical rendering');return}
+        if(process.argv.includes('--local-annotation-range-only')){await checkLocalRangeAnnotations(browser);await checkCodeAnnotationRedo(browser);console.log('PASS: native and cross-paragraph ranges exclude range annotations; copy, cut, delete and undo preserve notes');return}
         if(process.argv.includes('--inline-math-range-only')){await checkInlineMathRange(browser);await checkMixedRange(browser,false);await checkMixedRange(browser,true);console.log('PASS: inline math range highlight, reverse and shrink, native MathLive editing, desktop and mobile mixed ranges');return}
         if(process.argv.includes('--review-gesture-cache-only')){await checkReviewGestureCache(browser);console.log('PASS: cached Diff/additions gestures, local note opening and per-chapter invalidation');return}
         if(process.argv.includes('--drag-performance-only')){await checkDragSelectionPerformance(browser);console.log('PASS: long Diff document drag avoids serialization, review and toolbar rebuilds until release');return}

@@ -368,8 +368,6 @@ function visualRef(kind,id){
     else {const t=resolve(id),note=db.blocks.find(n=>n.id===id);chip.textContent=kind!=='cite'&&note?blockLabel(note.body):referenceLabel(kind,id);if(note)chip.classList.add('legacyNoteRef');else if(['ref','eqref'].includes(kind)&&texTarget(t)){chip.title=t.title;context(chip,()=>refMenu(t),()=>resolve(id)||t);chip.addEventListener('click',e=>{e.stopPropagation();jump(id,e.shiftKey)})}}
     return chip
 }
-// Share the inline token grammar between initial rendering and clipboard insertion.
-function inlineTokenPattern(){return /(?<!\\)\$\$([\s\S]+?)\$\$|(?<!\\)\$([^\n$]+?)\$|(?<!\\)\\\[([\s\S]+?)\\\]|(?<!\\)\\\(([\s\S]+?)\\\)|\[\[(ref|eqref|embed|endembed|cite):([^\]\n]+)\]\]/g}
 // The browser owns the provisional IME text and selection until compositionend.
 // Serialize only committed text, so model updates cannot disturb the native IME.
 function bindCommittedTextInput(host,changed){
@@ -389,13 +387,8 @@ function visualRich(raw,changed,compact=false,note=false){
     const host=el('div','richText'+(compact?' compact':''));host.contentEditable='true';host.spellcheck=false;host.setAttribute('role','textbox');host.setAttribute('aria-multiline','true');
     if(note){host._noteEditor=true;host.dataset.noteEditor=""}
     setEditorControlMode(host);
-    const tokens=[];
-    function token(kind,value){const i=tokens.push({kind,value})-1;return '<span data-wb-token="'+i+'"></span>'}
-    const src=raw.replace(inlineTokenPattern(),(m,dm,im,bd,bi,k,id)=>dm!=null?token('math',dm):im!=null?token('math',im):bd!=null?token('math',bd):bi!=null?token('math',bi):token(k,id));
-    setMarkdownHTML(host,DOMPurify.sanitize(proseMarkdown.parse(src,{gfm:true,breaks:false}),{ADD_ATTR:['data-wb-token']}));
-    for(const p of host.querySelectorAll('[data-wb-token]')){
-        const t=tokens[Number(p.dataset.wbToken)];if(!t){p.remove();continue}
-        if(t.kind==='math'){
+    for(const [p,t] of markdownSlots(host,raw)){
+        if(t.kind==='math'||t.kind==='display'){
             const f=visualMath(t.value,false,()=>changed(),note);p.replaceWith(inlineMathAtom(f));
         }else p.replaceWith(visualRef(t.kind,t.value))
     }
