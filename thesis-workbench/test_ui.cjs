@@ -155,7 +155,9 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             const req=r.request().postDataJSON();assert.equal(req.object,undefined);shared.restoreCalls=(shared.restoreCalls||0)+1;
             shared.state={...shared.versions[req.id],revision:'restore-'+shared.restoreCalls};return r.fulfill({json:{revision:shared.state.revision}});
         }
-        if(name==='/assets/demo.png')return r.fulfill({body:Buffer.from(data.image,'base64'),contentType:'image/png'});
+        if(name==='/api/upload'&&shared?.sectionCopy){(shared.imageUploads??=[]).push(r.request().headers()['x-paperediter-document']);return r.fulfill({json:{url:'/assets/copied.png'}})}
+        if(name==='/assets/demo.png'&&shared?.sectionCopy)(shared.assetReads??=[]).push(u.searchParams.get('doc'));
+        if(name==='/assets/demo.png'||name==='/assets/copied.png')return r.fulfill({body:Buffer.from(data.image,'base64'),contentType:'image/png'});
         if(name==='/workbench.js')return r.fulfill({body:['app.js','visual.js','table.js','review.js'].map(n=>fs.readFileSync(path.join(__dirname,n),'utf8')).join('\n;\n'),contentType:'text/javascript'});
         const file=name==='/'?'index.html':name.startsWith('/vendor/')?'node_modules/'+name.slice(8):name.slice(1);
         const resolved=path.resolve(__dirname,file);
@@ -173,9 +175,52 @@ async function headerControl(p,id,method='click'){
 }
 const menu=(p,name)=>p.locator('#menu').getByRole('button',{name,exact:true});
 async function contextAt(p,loc){await loc.click({button:'right'});await p.locator('#menu').waitFor({state:'visible'})}
+async function checkSectionCopy(p){
+    await p.evaluate(()=>{
+        const root=find('demo-start'),child=find('demo-method'),m=newTableData(1,1);
+        m.cells[0].text='[[ref:demo-method]]';
+        root.body='Root [[ref:demo-method]] [[eqref:copy-eq]] [[ref:copy-child-image]] [[embed:demo-note]]\n\n:::table copy-table\nCaption\n\n'+tablePrefix+JSON.stringify(m)+'\n:::\n';
+        child.body='Child [[ref:demo-start]] [[ref:copy-table]]\n\n:::equation copy-eq\nx=1\n:::\n\n:::figure copy-fig\nImage\n\n![image](/assets/demo.png "wb-id:copy-child-image wb-caption:'+encodeURIComponent('See [[eqref:copy-eq]]')+'")\n:::\n';
+        change(true);select(root.id)
+    });
+    const original=await p.evaluate(()=>({thesis:clone(db.thesis),notes:clone(db.blocks)}));
+    const row=p.locator('#nav .treeNavRow[data-node-id="demo-start"]');
+    await row.click();await p.keyboard.press('Control+c');
+    await p.waitForFunction(async()=> (await navigator.clipboard.readText()).startsWith('PaperEditer-section-v1:'));
+    const clip=await p.evaluate(()=>navigator.clipboard.readText());
+    await p.keyboard.press('Control+v');await p.waitForFunction(()=>db.thesis.length===4);
+    const verify=()=>p.evaluate(()=>{
+        const [root,child,newRoot,newChild]=db.thesis,eq=objectList(newChild).find(x=>x.kind==='equation'),fig=objectList(newChild).find(x=>x.kind==='figure'),table=objectList(newRoot).find(x=>x.kind==='table'),img=[...fig.body.matchAll(figureImagePattern())][0],imgId=figureImageId(img[3],fig.id,0),model=tableData(table.body);
+        return newRoot.parent===root.parent&&newChild.parent===newRoot.id&&numbers.get(newRoot.id)==='2'&&numbers.get(newChild.id)==='2.1'&&
+            newRoot.title===root.title&&newChild.title===child.title&&root.id!==newRoot.id&&child.id!==newChild.id&&eq.id!=='copy-eq'&&fig.id!=='copy-fig'&&table.id!=='copy-table'&&imgId!=='copy-child-image'&&
+            newRoot.body.includes('[[ref:'+newChild.id+']]')&&newRoot.body.includes('[[eqref:'+eq.id+']]')&&newRoot.body.includes('[[ref:'+imgId+']]')&&!newRoot.body.includes('[[embed:')&&
+            newChild.body.includes('[[ref:'+newRoot.id+']]')&&newChild.body.includes('[[ref:'+table.id+']]')&&model.cells[0].text==='[[ref:'+newChild.id+']]'&&model.cells[0].id!==tableData(objectList(root)[0].body).cells[0].id&&
+            subfigureCaption(img[3])==='See [[eqref:'+eq.id+']]'&&panes[active].id===newRoot.id
+    });
+    assert(await verify());
+    await p.keyboard.press('Control+z');await p.waitForFunction(()=>db.thesis.length===2);
+    assert.deepEqual(await p.evaluate(()=>db.thesis),original.thesis);
+    assert.deepEqual(await p.evaluate(()=>db.blocks),original.notes);
+    // Paste under a lower-level anchor, preserving the relative subtree.
+    await p.evaluate(()=>{open.add('demo-start');renderNav()});
+    await p.locator('#nav .treeNavRow[data-node-id="demo-method"]').click();
+    await contextAt(p,p.locator('#nav .treeNavRow.selected'));await menu(p,'粘贴章节').click();
+    await p.waitForFunction(()=>db.thesis.length===4);
+    assert(await p.evaluate(()=>{const [r,c,n,k]=db.thesis;return n.parent===r.id&&k.parent===n.id&&numbers.get(n.id)==='1.2'&&numbers.get(k.id)==='1.2.1'}));
+    await p.evaluate(()=>undo(false));await p.waitForFunction(()=>db.thesis.length===2);
+    // Copy from a true historical version (including the historical title).
+    await p.evaluate(()=>{const past=clone(db);past.thesis[0].title='Historical root';openTestHistory({id:'a'.repeat(40),time:'2026-12-01T10:00:00Z',message:'History fixture'},past,{entry:null,doc:{thesis:[],blocks:[]}},1)});
+    await p.locator('#nav .treeNavRow[data-node-id="demo-start"]').click();
+    await p.keyboard.press('Control+c');await p.waitForFunction(async()=> (await navigator.clipboard.readText()).includes('Historical root'));
+    await p.evaluate(()=>switchPane(0));
+    await p.locator('#nav .treeNavRow[data-node-id="demo-start"]').click();await p.keyboard.press('Control+v');await p.waitForFunction(()=>db.thesis.length===4);
+    assert(await p.evaluate(()=>db.thesis[2].title==='Historical root'));
+    await p.evaluate(()=>undo(false));await p.waitForFunction(()=>db.thesis.length===2);
+    return clip;
+}
 async function checkSectionMenu(p){
     await p.evaluate(()=>select('demo-start'));
-    const expected=['复制交叉引用','新建同级目录','新建子目录','删除'];
+    const expected=['复制交叉引用','复制章节','粘贴章节','新建同级目录','新建子目录','删除'];
     const heading=p.locator('.pane .editableHeading').first();
     const child=p.locator('details.child[data-section-id="demo-method"] > summary');
     const check=async()=>assert.deepEqual(await p.locator('#menu button').allTextContents(),expected);
@@ -230,7 +275,7 @@ async function checkTreeMenuDrag(p){
     await body.click();await p.keyboard.press('Control+Alt+r');
     assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),'body clipboard');
     await row.locator('button').last().click();
-    assert.deepEqual(await p.locator('#menu button').allTextContents(),['复制交叉引用','新建同级目录','新建子目录','删除']);
+    assert.deepEqual(await p.locator('#menu button').allTextContents(),['复制交叉引用','复制章节','粘贴章节','新建同级目录','新建子目录','删除']);
     await menu(p,'复制交叉引用').click();
     await p.waitForFunction(async()=>await navigator.clipboard.readText()==='[[ref:demo-start]]');
     await p.evaluate(()=>{if(editingEnabled)toggleEditMode()});
@@ -244,7 +289,7 @@ async function checkTreeMenuDrag(p){
     const sibling=await p.evaluate(()=>panes[active].id);
     assert(await p.evaluate(id=>find(id).title===''&&find(id).body===''&&find(id).parent===null&&!dialog.open&&children('thesis',null).at(-1).id===id,sibling));
     await contextAt(p,p.locator('#nav .navrow.selected'));
-    assert.deepEqual(await p.locator('#menu button').allTextContents(),['复制交叉引用','新建同级目录','新建子目录','删除']);
+    assert.deepEqual(await p.locator('#menu button').allTextContents(),['复制交叉引用','复制章节','粘贴章节','新建同级目录','新建子目录','删除']);
     await menu(p,'新建子目录').click();
     const child=await p.evaluate(()=>panes[active].id);
     assert(await p.evaluate(([id,parent])=>find(id).parent===parent&&find(id).title===''&&find(id).body===''&&!dialog.open,[child,sibling]));
@@ -5233,6 +5278,19 @@ async function run(){
             console.log('PASS: desktop/mobile default and explicit new paths, collision preserves current document, seeded creation and deleting recent records');return;
         }
         const {p,context,errors}=await fixture(browser);
+        if(process.argv.includes('--section-copy-only')){
+            const clip=await checkSectionCopy(p);assert.deepEqual(errors,[]);await context.close();
+            const shared={workspace:{id:'destination',name:'Destination'},state:structuredClone(data.state),reading:{},recent:[],sectionCopy:true};
+            const other=await fixture(browser,false,shared);
+            try{
+                await other.p.evaluate(text=>navigator.clipboard.writeText(text),clip);
+                await other.p.locator('#nav .treeNavRow[data-node-id="demo-start"]').click();await other.p.keyboard.press('Control+v');
+                await other.p.waitForFunction(()=>db.thesis.length===4);
+                assert(await other.p.evaluate(()=>db.thesis[3].body.includes('/assets/copied.png')));
+                assert(shared.assetReads.includes('test'));assert.deepEqual(shared.imageUploads,['destination']);assert.deepEqual(other.errors,[]);
+            }finally{await other.context.close()}
+            console.log('PASS: section clipboard, same-level placement, full subtree IDs and refs, undo, history and cross-document images');return
+        }
         if(process.argv.includes('--section-menu-only')){await checkSectionMenu(p);assert.deepEqual(errors,[]);await context.close();console.log('PASS: heading and collapsed child menus, blank creation and subtree deletion');return}
         if(process.argv.includes('--tree-menu-only')){await checkTreeMenuDrag(p);assert.deepEqual(errors,[]);await context.close();console.log('PASS: tree menu, blank creation, reorder, nesting delay/reset, subtree deletion and undo');return}
         if(process.argv.includes('--clean-body-only')){

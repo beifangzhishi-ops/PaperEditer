@@ -1344,6 +1344,7 @@ function renderHistoryDiff(host,h,pane=host.closest('.pane')){
             const side=!b?'old':!a?'new':'both',sectionKey=JSON.stringify([key,notes?side:'page']);
             const isNote=notes||oldDoc.blocks.some(n=>n.id===key)||newDoc.blocks.some(n=>n.id===key);
             section._viewportOwner=key;section._viewportNote=notes;section._diffTitle=isNote?'':b?.title||'';section._historySectionKey=sectionKey;
+            if(!isNote){const source=b?newDoc:oldDoc;context(title,()=>historicalSectionMenu(b||a,source),null,true)}
             if(!notes){let depth=0,parent=(b||a).parent;const seen=new Set();while(parent&&parent!==id&&!seen.has(parent)){seen.add(parent);parent=(after.get(parent)||before.get(parent))?.parent;depth++}section.style.marginInlineStart=Math.min(3,key===id?0:depth+1)*10+'px'}
             host.append(section);
             if(!a||!b){section.classList.add(a?'historyRemoved':'historyAdded');if(!isNote){title.textContent=(b||a).title||'未命名';section.append(title);}yield* historyDiffBodySteps(a?.body||'',b?.body||'',section,previousSections.get(sectionKey),notes?undefined:moved);changes=true}
@@ -2211,9 +2212,11 @@ async function writeEditorClipboard(value){
     localClipboard=value;
     try{await navigator.clipboard.writeText(value);localClipboardPreferred=false;return true}catch{localClipboardPreferred=true;showToast('已保存到编辑器剪贴板');return true}
 }
-async function readEditorClipboard(){
-    if(localClipboardPreferred)return localClipboard;
-    try{return await navigator.clipboard.readText()}catch{return localClipboard}
+async function readEditorClipboard(allowSection=false){
+    let value=localClipboard;
+    if(!localClipboardPreferred)try{value=await navigator.clipboard.readText()}catch{}
+    if(!allowSection&&value?.startsWith(SECTION_CLIPBOARD)){showToast('请在目录中选择粘贴位置');return null}
+    return value
 }
 // Historical panes are selectable rendered documents, not editable controls.
 let selectedHistoricalObject=null;
@@ -2251,6 +2254,12 @@ function historicalClipboardMenu(scope){
     const value=historicalSelection(scope)?.toString()||historicalObjectClipboard(scope);
     return [['复制',()=>writeEditorClipboard(value),!value]]
 }
+document.addEventListener('paste',e=>{
+    if(!e.clipboardData?.getData('text/plain').startsWith(SECTION_CLIPBOARD)||!editorEventContext(e))return;
+    const row=e.target.closest?.('.treeNavRow');
+    if(row&&nav.contains(row)&&!panes[active]?.history){e.preventDefault();e.stopImmediatePropagation();pasteSection(find(row.dataset.nodeId),e.clipboardData.getData('text/plain'));return}
+    if(e.target.closest?.('.visualDocument,.editableHeading,.treeNavRow')){e.preventDefault();e.stopImmediatePropagation();showToast('请在目录中选择粘贴位置')}
+},true);
 document.addEventListener('copy',e=>{
     if(!editorEventContext(e))return;
     const value=historicalSelection()?.toString()||historicalObjectClipboard(document);if(!value||!e.clipboardData)return;
@@ -2292,7 +2301,7 @@ let floatingToolsEnabled=(()=>{try{const stored=localStorage.getItem(FLOATING_TO
 let editingEnabled=!guestEditor&&!(matchMedia('(pointer:coarse)').matches||innerWidth<=760);
 const MODE_TOOL='切换查看/编辑模式';
 const MORE_TOOL='更多操作';
-const MORE_ACTIONS=new Set(['添加公式','添加独立公式','插入交叉引用','插入空行','删除空行','添加子图题','编辑子图题','仅显示子图编号','删除子图题']);
+const MORE_ACTIONS=new Set(['复制章节','粘贴章节','添加公式','添加独立公式','插入交叉引用','插入空行','删除空行','添加子图题','编辑子图题','仅显示子图编号','删除子图题']);
 const mobileMathQuery=matchMedia('(pointer:coarse), (max-width:760px)');
 let mobileMathKeyboardEnabled=false;
 function mathKeyboardPolicy(editable){return editable&&(!mobileMathQuery.matches||mobileMathKeyboardEnabled)?'auto':'manual'}
@@ -2313,7 +2322,7 @@ function toolbarMoreItems(items){
     if(mobileMathQuery.matches&&canEditControl(toolbarContext()?.event.target))result.push([mobileMathKeyboardEnabled?'关闭公式键盘':'开启公式键盘',toggleMobileMathKeyboard]);
     return result
 }
-const readOnlyActions=new Set(['复制','复制交叉引用','复制批注','复制正文（含公式源码）','复制对象源码','复制公式','高级：复制源码','当前页定位','另一页打开','定位批注','查看原图','打开批注','展开内容','折叠内容','展开下级','折叠下级','保存','查看差异','复制版本 ID','恢复版本','展开版本组','折叠版本组','设置版本名称','清除版本名称']);
+const readOnlyActions=new Set(['复制章节','复制','复制交叉引用','复制批注','复制正文（含公式源码）','复制对象源码','复制公式','高级：复制源码','当前页定位','另一页打开','定位批注','查看原图','打开批注','展开内容','折叠内容','展开下级','折叠下级','保存','查看差异','复制版本 ID','恢复版本','展开版本组','折叠版本组','设置版本名称','清除版本名称']);
 // Annotation editing is independent of the global thesis editing switch.
 function canEditControl(node){const root=node?.closest?.('.visualDocument');if(guestEditor)return !!(node?._noteEditor||root?._internalObjects)&&guestOwnsNote(root?._owner??dialog?._noteId);return editingEnabled||!!(node?._noteEditor||root?._internalObjects)}
 function modeMenuItems(items,target){
@@ -2813,7 +2822,105 @@ function createEmptyThesis(parent=null,after=null){
     if(after){const sibling=find(after),last=descendants('thesis',after).at(-1)||sibling;list.splice(list.indexOf(last)+1,0,n)}else list.push(n);
     normalizeOrder('thesis');change(false);select(id);
 }
-function treeNodeMenu(n){const t=resolve(n.id);return [...(texTarget(t)?[['复制交叉引用',()=>copy(refToken(t))]]:[]),['新建同级目录',()=>createEmptyThesis(n.parent||null,n.id)],['新建子目录',()=>createEmptyThesis(n.id)],['删除',()=>deleteNode(n)]]}
+const SECTION_CLIPBOARD='PaperEditer-section-v1:';
+function sectionClipboard(n,doc=db){
+    const nodes=historyPageNodes(doc,n.id);
+    if(!nodes.length)return '';
+    const index=documentIndex(doc),ids=new Set(nodes.flatMap(x=>[x.id,...objectIds(x)]));
+    const aliasMap=Object.fromEntries([...index.aliases].filter(([,t])=>ids.has(t.actualId)).map(([id,t])=>[id,t.actualId]));
+    return SECTION_CLIPBOARD+JSON.stringify({workspace:currentWorkspace?.id,origin:location.origin+appBasePath,nodes:nodes.map(x=>({id:x.id,parent:x.parent||null,title:x.title||'',body:x.body})),aliases:aliasMap});
+}
+function sectionClipboardValue(text){
+    if(typeof text!=='string'||!text.startsWith(SECTION_CLIPBOARD))return null;
+    try{
+        const p=JSON.parse(text.slice(SECTION_CLIPBOARD.length)),nodes=p.nodes;
+        if(!Array.isArray(nodes)||!nodes.length||nodes.length>4000||typeof p.workspace!=='string'||typeof p.origin!=='string')return null;
+        const ids=new Set();
+        for(const [i,n] of nodes.entries()){
+            if(!n||typeof n.id!=='string'||ids.has(n.id)||typeof n.title!=='string'||n.title.length>500||typeof n.body!=='string'||n.body.length>3000000||(i>0&&!ids.has(n.parent)))return null;
+            ids.add(n.id)
+        }
+        return p
+    }catch{return null}
+}
+function copySection(n,doc=db){const value=sectionClipboard(n,doc);if(value)return copy(value)}
+function copiedSectionNodes(payload,parent,assetMap=new Map()){
+    const map=new Map(),missing=new Set();
+    for(const n of payload.nodes){
+        map.set(n.id,'sec-'+uid());
+        for(const o of objectList(n)){
+            map.set(o.id,o.kind+'-'+uid());
+            if(o.kind==='figure')for(const [i,m] of [...o.body.matchAll(figureImagePattern())].entries())map.set(figureImageId(m[3],o.id,i),'subfig-'+uid());
+        }
+    }
+    for(const [alias,id] of Object.entries(payload.aliases||{}))if(map.has(id)&&!map.has(alias))map.set(alias,map.get(id));
+    const rewriteRefs=raw=>raw.replace(refPattern(),(m,k,id)=>{
+        if(k==='embed'||k==='endembed')return '';
+        if(k==='cite')return m;
+        if(map.has(id))return '[['+k+':'+map.get(id)+']]';
+        if(!resolve(id))missing.add(id);
+        return m
+    });
+    const nodes=payload.nodes.map((n,i)=>{
+        const id=map.get(n.id);
+        let body=n.body.replace(objectPattern(),(raw,k,old,flags,content)=>{
+            let updated=content;
+            if(k==='figure'){
+                let at=0;
+                updated=updated.replace(figureImagePattern(),(m,alt,url,title)=>{
+                    const caption=subfigureCaption(title);
+                    return subfigureCaptionMarkup(alt,assetMap.get(url)||url,title,map.get(figureImageId(title,old,at++)),caption===null?null:rewriteRefs(caption))
+                })
+            }else if(k==='table'){
+                const model=tableData(content);
+                if(model){for(const item of [...model.rows,...model.cols,...model.cells])item.id=uid();updated=tableSource(content.split('\n')[0],model)}
+            }
+            return ':::'+k+' '+map.get(old)+(flags?' '+flags:'')+'\n'+updated+(updated.endsWith('\n')?'':'\n')+':::'
+        });
+        body=body.replace(figureImagePattern(),(m,alt,url,title)=>assetMap.has(url)?'!['+alt+']('+assetMap.get(url)+(title?' "'+title+'"':'')+')':m);
+        body=rewriteRefs(body);
+        return {id,title:n.title,parent:i?map.get(n.parent):parent||null,level:1,number:'',file:'thesis/'+id+'.md',source:'',order:0,body}
+    });
+    return {nodes,missing}
+}
+let sectionPasting=false;
+async function pasteSection(after,text){
+    if(sectionPasting||!requireEditMode())return;
+    const workspace=currentWorkspace?.id,anchor=after?.id;
+    sectionPasting=true;
+    try{
+        const payload=sectionClipboardValue(text??await readEditorClipboard(true));
+        if(!payload){showToast('剪贴板中没有章节');return}
+        const cross=payload.workspace!==workspace||payload.origin!==location.origin+appBasePath,assets=new Map();
+        if(cross){
+            if(payload.origin!==location.origin+appBasePath)throw new Error('请在同一 PaperEditer 服务中复制和粘贴章节');
+            const urls=new Set(payload.nodes.flatMap(n=>[...n.body.matchAll(figureImagePattern())].map(m=>m[2])));
+            imageUploads++;
+            try{
+                for(const url of urls){
+                    if(!/^\/assets\/[\w.-]+$/.test(url))throw new Error('无效的图片资源地址');
+                    const r=await fetch(appURL(url,payload.workspace));
+                    if(!r.ok)throw new Error('无法读取图片：'+url);
+                    const upload=await visualImageUpload(await r.blob());
+                    if(!upload)throw new Error('无法复制图片：'+url);
+                    assets.set(url,upload.url)
+                }
+            }finally{imageUploads--;if(syncNeeded||syncSignalPending)scheduleSyncRetry(0)}
+        }
+        if(workspace!==currentWorkspace?.id||!editingEnabled||panes[active]?.history||!db.thesis.some(n=>n.id===anchor))throw new Error('粘贴位置已变化，请重新选择章节');
+        if(db.thesis.length+payload.nodes.length>4000)throw new Error('章节数量超过上限');
+        const n=find(anchor),{nodes,missing}=copiedSectionNodes(payload,n.parent,assets),last=descendants('thesis',n.id).at(-1)||n;
+        checkpoint(null,n.id);
+        db.thesis.splice(db.thesis.indexOf(last)+1,0,...nodes);
+        normalizeOrder('thesis');change(false);select(nodes[0].id);
+        nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true});
+        const cited=cross&&nodes.some(x=>[...x.body.matchAll(refPattern())].some(m=>m[1]==='cite'));
+        showToast('已粘贴 '+nodes.length+' 个章节'+(missing.size?'；'+missing.size+' 个外部引用需检查':'')+(cited?'；请检查目标文档的参考文献':''))
+    }catch(e){showToast('粘贴章节失败：'+e.message)}
+    finally{sectionPasting=false}
+}
+function treeNodeMenu(n){const t=resolve(n.id);return [...(texTarget(t)?[['复制交叉引用',()=>copy(refToken(t))]]:[]),['复制章节',()=>copySection(n)],['粘贴章节',()=>pasteSection(n)],['新建同级目录',()=>createEmptyThesis(n.parent||null,n.id)],['新建子目录',()=>createEmptyThesis(n.id)],['删除',()=>deleteNode(n)]]}
+function historicalSectionMenu(n,doc){return [['复制章节',()=>copySection(n,doc)]]}
 const TREE_NEST_DELAY=600;
 let treeDrop=null;
 function clearTreeDrop(){
@@ -2943,9 +3050,12 @@ function renderHistoricalNav(h){
     const title=n=>[current.numbers.get(n.id)||previous.numbers.get(n.id),n.title].filter(Boolean).join(' ');
     function add(n,depth,hit=false){
         const children=kids(n.id),row=el('div','navrow treeNavRow'+(panes[active].id===n.id?' selected':'')+(!targetIds.has(n.id)?' historyNavRemoved':''));
-        row.dataset.nodeId=n.id;row.style.paddingLeft=Math.min(depth,8)*12+'px';
+        row.dataset.nodeId=n.id;row.tabIndex=-1;row.style.paddingLeft=Math.min(depth,8)*12+'px';
         const toggle=btn(children.length?(open.has(n.id)?'▾':'▸'):'·',()=>{if(open.has(n.id))open.delete(n.id);else open.add(n.id);renderNav()},'navToggle');
-        row.append(toggle,el('span','navlabel',title(n)));row.addEventListener('click',()=>hit?openSearchHit(n.id,query):navigateSection(n.id));nav.append(row);
+        const source=targetIds.has(n.id)?doc:base,items=()=>historicalSectionMenu(n,source);
+        row.append(toggle,el('span','navlabel',title(n)),btn('⋯',e=>menuAt(e,items())));
+        row.addEventListener('click',()=>{if(hit)openSearchHit(n.id,query);else navigateSection(n.id);nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true})});
+        context(row,items,null,true);nav.append(row);
         if(!hit&&open.has(n.id))for(const c of children)add(c,depth+1);
     }
     if(query){
@@ -2990,7 +3100,7 @@ function renderNav(){
     }
     $('sideTools').replaceChildren();
     if(panes.length>1||h){const info=el('span','navVersion',`${panes.length>1?(active===0?'左页':'右页')+' · ':''}${versionText(panes[active])}`);info.title=info.textContent;$('sideTools').append(info)}
-    if(h){renderHistoricalNav(h);rememberPosition();return}
+    if(h){renderHistoricalNav(h);if(focusedTree===panes[active].id)nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true});rememberPosition();return}
     const branches=db[view].filter(n=>children(view,n.id).length).map(n=>n.id);
     const collapsed=branches.every(id=>!open.has(id));
     const foldButton=btn(collapsed?'全部展开':'全部折叠',()=>{
@@ -4256,6 +4366,14 @@ document.addEventListener('keydown',e=>{
         return
     }
     if(!editorEventContext(e))return;
+    const sectionRow=!dialog.open&&e.target.closest?.('.treeNavRow');
+    if(sectionRow&&nav.contains(sectionRow)&&['复制','粘贴'].includes(label)){
+        e.preventDefault();e.stopImmediatePropagation();if(e.repeat)return;
+        const h=panes[active]?.history,id=sectionRow.dataset.nodeId;
+        if(h){const target=historyTargetDoc(h),base=h.comparison?h.comparison.doc:h.past,source=target.thesis.some(n=>n.id===id)?target:base,n=source.thesis.find(n=>n.id===id);if(label==='复制'&&n)copySection(n,source);else showToast('历史版本只读')}
+        else {const n=find(id);if(n){if(label==='复制')copySection(n);else pasteSection(n)}}
+        return
+    }
     if(label==='复制'&&(historicalSelection()||historicalObjectClipboard(document))&&matches(defaultShortcuts[label]))return;
     if(label==='添加公式'){
         if(e.target.closest?.('input,textarea,select,math-field')||dialog.open&&!dialog.querySelector('.visualDocument')||(!dialog.open&&panes[active]?.history))return;
