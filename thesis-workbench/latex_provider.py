@@ -207,16 +207,14 @@ class Converter:
                 notes.append(line)
         require(rows,'Figure has no images: '+ident)
         count=sum(len(row) for row in rows)
-        result=[]; subcount=0; image_index=0
+        result=[]; aliases=[]; image_index=0
         for ri,row in enumerate(rows):
             widths=[]
             for mark in row:
                 m=re.search(r'(?:^|\s)wb-width:(\d+(?:\.\d+)?)(?:\s|$)',mark[2] or '')
                 widths.append(max(.001,min(100,float(m[1]))) if m and float(m[1]) else 100)
             total=max(100,sum(widths))
-            result.extend([r'\begin{figure}[htbp]',r'\centering'])
-            if ri:result.extend([r'\ContinuedFloat',r'\captionsetup{list=no}',r'\setcounter{subfigure}{'+str(subcount)+'}'])
-            items=[]; aliases=[]
+            items=[]
             for mark,width in zip(row,widths):
                 frac=width/total
                 dim=r'\dimexpr '+f'{frac:.8f}'+r'\linewidth-'+f'{frac*(len(row)-1)*7.5:.8f}'+r'bp\relax'
@@ -229,16 +227,13 @@ class Converter:
                 graphic=r'\includegraphics[width=\linewidth,height=.78\textheight,keepaspectratio]{'+self.image(mark[1])+'}'
                 if count>1 or cap:
                     items.append(r'\begin{subfigure}[c]{'+dim+r'}\centering'+graphic+r'\caption{'+escape(unquote(cap[1]) if cap else '')+'}'+label+r'\end{subfigure}')
-                    subcount+=1
                 else:
                     items.append(r'\begin{minipage}{'+dim+r'}\centering'+graphic+r'\end{minipage}')
                     aliases.append(label)
-            result.append(r'\noindent\makebox[\linewidth][c]{'+r'\hspace{7.5bp}'.join(items)+'}')
-            if ri==len(rows)-1 and notes:result.append(r'\par\small '+prose('\n'.join(notes)))
-            result.append(r'\caption{'+prose(caption)+(r' (continued)' if ri else '')+'}')
-            if not ri:result.append(r'\label{'+ident+'}'+''.join(aliases))
-            result.append(r'\end{figure}')
-        return '\n'.join(result)
+            row_tex=r'\noindent\makebox[\linewidth][c]{'+r'\hspace{7.5bp}'.join(items)+'}'
+            if ri==len(rows)-1 and notes:row_tex+=r'\par\small '+prose('\n'.join(notes))
+            result.append(r'\PEfigurerow{'+row_tex+'}')
+        return r'\PEfigure{'+prose(caption)+'}{'+r'\label{'+ident+'}'+''.join(aliases)+'}{'+'\n'+'\n'.join(result)+'\n}'
 
     def body(self, source):
         source=source.replace('\r\n','\n').replace('\r','\n')
@@ -292,7 +287,8 @@ def write_changed(path,data):
 def generate_document(snapshot, ident, mapping, out):
     nodes=sorted(snapshot['thesis'],key=lambda n:n['order'])
     template,metadata,placements,headings=validate_mapping(ident,mapping,nodes)
-    generated={'main.tex':(ROOT/ident/'main.tex').read_text(encoding='utf-8')}
+    generated={'main.tex':(ROOT/ident/'main.tex').read_text(encoding='utf-8'),
+               'figure-layout.tex':(ROOT/'figure-layout.tex').read_text(encoding='utf-8')}
     if ident=='article':
         meta='\n'.join('\\'+target+'{'+escape(metadata.get(key,''))+'}' for key,target in template['metadata'].items())
     else:

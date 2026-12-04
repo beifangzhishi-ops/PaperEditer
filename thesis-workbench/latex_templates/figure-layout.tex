@@ -1,0 +1,60 @@
+% Shared figure layout: measure actual rows and captions at the template width.
+\makeatletter
+% Prefer text mixed with large floats, without stretching float-only pages.
+\renewcommand{\topfraction}{.9}
+\renewcommand{\bottomfraction}{.8}
+\renewcommand{\textfraction}{.08}
+\renewcommand{\floatpagefraction}{.75}
+\setlength{\@fptop}{0pt}
+\setlength{\@fpsep}{12pt}
+\setlength{\@fpbot}{0pt plus 1fil}
+\newbox\pe@rowbox
+\newbox\pe@captionbox
+\newdimen\pe@usedheight
+\newcount\pe@rowcount
+\newcount\pe@savedsub
+\newcommand{\pe@boxheight}[1]{\dimexpr\ht#1+\dp#1\relax}
+\newcommand{\pe@startfigure}[3]{%
+  \begin{figure}[htbp]%
+  \centering
+  #3%
+  \captionsetup{position=bottom}%
+  \captionsetup[subfigure]{hypcap=true}%
+  % Typeset the real caption once, but place it below the rows.
+  \setbox\pe@captionbox=\vbox{\caption{#1}#2}%
+  \pe@usedheight=\pe@boxheight\pe@captionbox
+  \pe@rowcount=0\relax
+}
+\newcommand{\pe@endfigure}{%
+  \par\nointerlineskip\box\pe@captionbox
+  \end{figure}%
+}
+\newcommand{\PEfigurerow}[1]{%
+  % The pending row may move into the next float. Keep its actual caption
+  % counters, delayed label writes and unique hyperlink destinations intact.
+  \global\setbox\pe@rowbox=\vbox{\centering #1\par}%
+  \ifnum\pe@rowcount>0\relax
+    \ifdim\dimexpr\pe@usedheight+\pe@boxheight\pe@rowbox+6pt\relax>\textheight
+      \global\pe@savedsub=\value{subfigure}%
+      \pe@endfigure
+      \pe@startfigure{\pe@caption\space(continued)}{}{\ContinuedFloat\captionsetup{list=no}}%
+      \setcounter{subfigure}{\pe@savedsub}%
+    \fi
+  \fi
+  \ifnum\pe@rowcount>0\relax
+    \vskip6pt
+    \advance\pe@usedheight by 6pt
+  \fi
+  \advance\pe@usedheight by \pe@boxheight\pe@rowbox
+  \advance\pe@rowcount by 1
+  \nointerlineskip\box\pe@rowbox
+}
+\newcommand{\PEfigure}[3]{%
+  \par\begingroup
+  \def\pe@caption{#1}%
+  \pe@startfigure{#1}{#2}{}%
+  #3%
+  \pe@endfigure
+  \endgroup
+}
+\makeatother

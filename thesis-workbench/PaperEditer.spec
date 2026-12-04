@@ -14,6 +14,7 @@ for template in ("article", "sjtu-doctor"):
     for name in ("mapping.json", "main.tex"):
         resources.append((str(root / "latex_templates" / template / name), "latex_templates/" + template))
 resources.append((str(root / "latex_templates" / "README.md"), "latex_templates"))
+resources.append((str(root / "latex_templates" / "figure-layout.tex"), "latex_templates"))
 resources.append((str(root.parent / "LICENSE"), "licenses/PaperEditer"))
 python_license = Path(sys.base_prefix) / "LICENSE.txt"
 if python_license.is_file():

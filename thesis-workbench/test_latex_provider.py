@@ -76,6 +76,63 @@ class LatexProviderTests(unittest.TestCase):
             self.assertIn(r'\begin{nomenclature}',(out/'nomenclature.tex').read_text(encoding='utf-8'))
             self.assertIn('Example note',(out/'nomenclature.tex').read_text(encoding='utf-8'))
 
+    def test_multiline_figure_source(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            root=Path(tmp);s=self.fixture(root)
+            s['thesis'][1]['body']+=':::figure multi\nMulti row\n'+ '\n'.join(
+                ' '.join(f'![](/assets/demo.png "wb-id:multi-{i} wb-width:45 wb-caption:Subfigure")' for i in row)
+                for row in ((1,2),(3,4)))+'\n:::\n'
+            out=root/'generated';out.mkdir()
+            self.assertEqual(lp.generate(s,'article',self.mapping('article'),out),[])
+            body=(out/'body.tex').read_text(encoding='utf-8')
+            self.assertIn(r'\PEfigure{Multi row}{\label{multi}}{',body)
+            self.assertEqual(body.count(r'\PEfigurerow{'),3)
+            self.assertNotIn('continued',body)
+            self.assertTrue((out/'figure-layout.tex').is_file())
+
+    @unittest.skipUnless(all(shutil.which(x) for x in ('latexmk','xelatex','biber','xdvipdfmx','kpsewhich')),'TeX Live not installed')
+    def test_real_multiline_figure_layout(self):
+        import re
+        import subprocess
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            root=Path(tmp);s=self.fixture(root)
+            tall=root/'tall.png'
+            Image.new('RGB',(100,300),'white').save(tall)
+            s['assets']['tall.png']=str(tall)
+            def group(ident,key,rows,width):
+                return ':::figure '+ident+'\n'+ident+' caption\n'+'\n'.join(
+                    ' '.join(f'![](/assets/{key} "wb-id:{ident}-{i} wb-width:{width} wb-caption:Subfigure%20with%20a%20caption")' for i in row)
+                    for row in rows)+'\n:::\n\n'
+            s['thesis'][1]['body']=('Text before. [[ref:compact-4]] [[ref:tall-3]].\n\n'
+                +group('compact','demo.png',((1,2),(3,4)),45)
+                +'Paragraph after the compact figure. '*20+'\n\n'
+                +group('tall','tall.png',((1,),(2,),(3,)),90)
+                +group('next','demo.png',((1,),),45))
+            for ident in lp.IDS:
+                if ident=='sjtu-doctor' and subprocess.run(['kpsewhich','sjtuthesis.cls'],capture_output=True).returncode:
+                    continue
+                with self.subTest(template=ident):
+                    out=root/ident;out.mkdir()
+                    self.assertEqual(lp.generate(s,ident,self.mapping(ident),out),[])
+                    lp.compile_pdf(out)
+                    aux=(out/'main.aux').read_text(encoding='utf-8',errors='replace')
+                    labels={m[1]:(m[2],m[3]) for m in re.finditer(r'\\newlabel\{([^}]+)\}\{\{([^}]*)\}\{([^}]*)\}',aux)}
+                    self.assertEqual(len({labels[f'compact-{i}'][1] for i in range(1,5)}),1,labels)
+                    self.assertEqual(labels['compact'][1],labels['compact-4'][1])
+                    self.assertEqual(len({labels[f'tall-{i}'][1] for i in range(1,4)}),3,labels)
+                    for prefix,count in (('compact',4),('tall',3),('next',1)):
+                        for i in range(1,count+1):
+                            self.assertEqual(labels[f'{prefix}-{i}'][0],labels[prefix][0]+chr(96+i),labels)
+                    log=(out/'main.log').read_text(encoding='utf-8',errors='replace')
+                    self.assertNotIn('Float too large',log)
+                    self.assertNotIn('multiply defined',log)
+                    self.assertNotIn('There were undefined references',log)
+                    self.assertNotIn('destination with the same identifier',log)
+                    self.assertNotIn('Ambiguous sub-caption',log)
+                    entries=[line for line in aux.splitlines() if r'\@writefile{lof}' in line]
+                    self.assertEqual(sum('compact caption' in line for line in entries),1,entries)
+                    self.assertEqual(sum('tall caption' in line for line in entries),1,entries)
+
     def test_background_zip_for_both_templates(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
             root=Path(tmp);s=self.fixture(root);doc=root/'fiction.json'

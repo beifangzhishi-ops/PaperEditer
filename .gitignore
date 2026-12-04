@@ -41,6 +41,7 @@
 !/thesis-workbench/latex_templates/sjtu-doctor/main.tex
 !/thesis-workbench/latex_templates/sjtu-doctor/mapping.json
 !/thesis-workbench/latex_templates/README.md
+!/thesis-workbench/latex_templates/figure-layout.tex
 !/thesis-workbench/start.pyw
 !/thesis-workbench/import_thesis.py
 !/thesis-workbench/package.json
