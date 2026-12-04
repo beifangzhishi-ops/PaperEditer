@@ -202,7 +202,6 @@ def add_management_commands(sub):
     service=sub.add_parser('service',help='Manage the local management and collaboration listeners')
     commands=service.add_subparsers(dest='action',required=True)
     for action in ('status','start','stop','restart','sync-now','sync-pause','sync-resume'):commands.add_parser(action)
-    p=commands.add_parser('sync-rebuild',help='Replace disposable public replica and rotate public credentials');p.add_argument('--confirm',action='store_true',required=True)
     p=commands.add_parser('sync-review',help='Preview or resolve a paused document');p.add_argument('id');p.add_argument('--choices');p.add_argument('--versions')
     cfg=commands.add_parser('config',help='Read or update service settings')
     cfg.add_argument('--admin-port',type=int)
@@ -252,7 +251,6 @@ def management_command(args):
     if args.command=='service':
         if action.startswith('sync-'):
             payload={'action':action}
-            if action=='sync-rebuild':payload['confirm']=args.confirm
             if action=='sync-review':
                 payload['id']=args.id
                 if args.choices:

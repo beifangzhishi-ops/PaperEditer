@@ -4442,11 +4442,7 @@ async function serviceSettingsDialog(){
             function draw(){
                 const r=syncState.replica;if(!r)return;
                 actions.replaceChildren(btn('刷新',()=>refresh()),btn('立即同步',()=>refresh({action:'sync-now'})),
-                    btn(r.paused?'恢复同步':'暂停同步',()=>refresh({action:r.paused?'sync-resume':'sync-pause'})),
-                    btn('重建公网副本',()=>{
-                        if(confirm('将放弃所有尚未同步的公网修改，重建隔离运行环境，并清空公网账户及登录凭据。内网本体和历史不受影响。继续？'))
-                            refresh({action:'sync-rebuild',confirm:true})
-                    }));
+                    btn(r.paused?'恢复同步':'暂停同步',()=>refresh({action:r.paused?'sync-resume':'sync-pause'})));
                 info.replaceChildren(el('p','small',r.error?'运行错误：'+r.error:r.paused?'同步已暂停':syncState.running?'自动同步已启用':'公网服务未启动'));
                 for(const doc of syncState.documents){
                     const state=r.documents[doc.id],labels={synced:'已同步',paused:'待处理冲突',interrupted:'同步中断',missing:'副本缺失',uninitialized:'等待初始化',error:'同步失败'};

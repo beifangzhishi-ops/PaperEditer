@@ -1014,13 +1014,10 @@ def manage_collaboration(payload):
         apply_public_settings(value,save=True)
     elif manager is not None and action=='sync-review':
         return manager.review(payload['id'],payload.get('choices'),payload.get('versions'))
-    elif manager is not None and action in ('sync-now','sync-pause','sync-resume','sync-rebuild'):
+    elif manager is not None and action in ('sync-now','sync-pause','sync-resume'):
         with manager.lock:
             if action=='sync-pause':manager.paused=True
             elif action=='sync-resume':manager.paused=False
-            elif action=='sync-rebuild':
-                if payload.get('confirm') is not True:raise ValueError('Explicit rebuild confirmation required')
-                manager.rebuild()
             elif action=='sync-now':
                 if not manager.supervisor.running():raise RuntimeError('Public replica is offline')
                 manager.sync_once()
