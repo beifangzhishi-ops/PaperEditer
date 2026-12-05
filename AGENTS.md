@@ -127,6 +127,7 @@
 历史 Diff 的行内公式保持自然排版与可见溢出，不单独创建滚动容器；长独立公式保留横向滚动。
 
 - 正文及批注首个空段落无论是否已经独立挂载，均支持 Backspace / Delete 删除；章节允许零段正文，空正文的临时输入占位不保存、不占行号，未聚焦及查看模式不占正文行高；编辑模式可通过章节标题旁的 + 或标题内 Enter 激活输入，删除最后一个空段落或对临时占位再次删除时收起输入位置。
+- 编辑模式下章节标题 Enter 在正文首部建立输入位置；整图、独立公式或表格选中时 Enter 在对象后建立正文输入位置，↓ 优先进入紧邻正文。章节末尾块级对象下方空白可点击输入正文；未编辑的临时正文失焦移除，不写入源码或历史。子图选中时 Enter 保留图内换行，图题、子图题和表格单元格保持原有行为。连续空段落按实际点击行定位，回车在当前空段落后新增一行，保留原生拖选和输入法行为。
 
 Use the dev source launcher for the owner's daily running instance. After a verified dev update, stop the current service with paperedit stop and launch the source checkout with python local_runtime.py --background (from thesis-workbench). Do not rebuild or install the distribution unless the user requests a formal release or installation. Both entry points use the same user profile, so a running release must be stopped before starting the new source code. Preserve the user's data and avoid forwarding-tool changes.
 

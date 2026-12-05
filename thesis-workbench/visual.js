@@ -383,6 +383,12 @@ function bindCommittedTextInput(host,changed){
         changed(typingEdit(e,host));
     });
 }
+function emptyProseLine(block){
+    return !!block?.matches('p,div')&&!block.textContent.replace(/[\u200b\u00a0]/g,'').trim()&&!block.querySelector('math-field,[data-token],img,.reviewGhost')&&block.querySelectorAll('br').length<=1
+}
+function placeInProseLine(host,block){
+    host.focus({preventScroll:true});const s=getSelection();s.collapse(block,0)
+}
 function visualRich(raw,changed,compact=false,note=false){
     const host=el('div','richText'+(compact?' compact':''));host.contentEditable='true';host.spellcheck=false;host.setAttribute('role','textbox');host.setAttribute('aria-multiline','true');
     if(note){host._noteEditor=true;host.dataset.noteEditor=""}
@@ -398,11 +404,36 @@ function visualRich(raw,changed,compact=false,note=false){
         const p=el('p');br.replaceWith(p);p.append(br)
     }
     if(!host.childNodes.length){const p=el('p');p.append(el('br'));host.append(p)}
+    // Chromium may place a caret in a different empty paragraph when several
+    // identical blank blocks share an editing host. Resolve a plain tap by
+    // its actual line box, never by the nearest text node in another block.
+    if(!compact){
+        let down=null;
+        const lineAt=e=>[...host.children].find(block=>{if(!emptyProseLine(block))return false;const r=block.getBoundingClientRect();return e.clientY>=r.top&&e.clientY<r.bottom});
+        host.addEventListener('pointerdown',e=>{down=e.button===0?{x:e.clientX,y:e.clientY,line:lineAt(e)}:null});
+        const correctBlankCaret=e=>{
+            if(!canEditControl(host)||e.defaultPrevented||e.shiftKey||e.ctrlKey||e.metaKey||e.target.closest('math-field,[data-token],button,img,a,.reviewGhost'))return;
+            const line=lineAt(e),s=getSelection();
+            // A repeated tap on a blank row can be a double click; never let
+            // word selection in the neighbouring row win. Do not collapse a
+            // deliberate drag selection that started on another line.
+            if(!line||!down||down.line!==line||Math.hypot(e.clientX-down.x,e.clientY-down.y)>6)return;
+            if(!s?.isCollapsed||!line.contains(s.anchorNode)){e.preventDefault();placeInProseLine(host,line)}
+        };
+        host.addEventListener('click',correctBlankCaret);host.addEventListener('dblclick',correctBlankCaret)
+    }
     // Use the same persistent paragraph operation for soft-keyboard line
     // breaks and Shift+Enter. Compact object labels remain single-line.
     host.addEventListener('beforeinput',e=>{
         if(e.target!==host||e.defaultPrevented||!e.cancelable||e.isComposing||!canEditControl(host)||!['insertLineBreak','insertParagraph'].includes(e.inputType))return;
         if(compact){e.preventDefault();return}
+        const s=getSelection(),node=s?.anchorNode;
+        let line=node?.nodeType===Node.ELEMENT_NODE?node:node?.parentElement;
+        while(line&&line!==host&&line.parentElement!==host)line=line.parentElement;
+        if(s?.isCollapsed&&line?.parentElement===host&&emptyProseLine(line)){
+            e.preventDefault();const next=el('p');next.append(el('br'));line.after(next);placeInProseLine(host,next);
+            host.dispatchEvent(new InputEvent('input',{inputType:'insertParagraph',bubbles:true}));return
+        }
         if(e.inputType==='insertLineBreak'){e.preventDefault();document.execCommand('insertParagraph')}
     });
     host.addEventListener('keydown',e=>enterAdjacentInlineMath(e,host));
@@ -655,7 +686,8 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     const value=()=>parts.map(p=>p.raw).filter(x=>x.trim()).join('\n\n')+'\n';
     function syncEmptyBody(){
         const empty=!internal&&parts.length===1&&parts[0].kind==='text'&&!parts[0].raw.trim();
-        root.classList.toggle('emptySectionBody',empty);root._emptyBodyChanged?.(empty)
+        root.classList.toggle('emptySectionBody',empty);root._emptyBodyChanged?.(empty);
+        root.classList.toggle('trailingBlock',!internal&&['figure','equation','table'].includes(parts.at(-1)?.kind))
     }
     root._focusEmptyBody=()=>{
         if(!canEditControl(root)||!root.classList.contains('emptySectionBody'))return;
@@ -1371,6 +1403,41 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         }
         const s=getSelection();s.removeAllRanges();s.addRange(r)
     }
+    function refreshParagraphIndices(){
+        let index=0;
+        for(const card of body.querySelectorAll(':scope > .part-text')){
+            card.dataset.paragraphIndex=index;
+            index+=liveCardParts(card).filter(p=>p.kind==='text').length
+        }
+    }
+    // A block boundary is an editable prose position, not part of a figure,
+    // formula or table. Mount only the needed host and leave existing cards
+    // (including their selection and diff projection) in place.
+    function focusBoundary(index,insert=false){
+        if(!canEditControl(root))return false;
+        root._finishChapterLoading?.();
+        const next=parts[index],nextCard=next&&cards().find(c=>c._part===next);
+        let area;
+        if(next?.kind==='text'&&!nextCard?.hidden&&(!insert||!next.raw.trim()||next.raw.trim()==='<br>')){
+            nextCard?._setFolded?.(false);area=nextCard?.querySelector('.richText')
+        }
+        if(!area){
+            const p={kind:'text',raw:''};parts.splice(index,0,p);
+            const card=drawCards([p],nextCard||null).next().value;
+            area=card.querySelector('.richText');
+            area.addEventListener('focusout',()=>queueMicrotask(()=>{
+                if(!card.isConnected||card.contains(document.activeElement)||p.raw.trim()||!parts.includes(p))return;
+                parts.splice(parts.indexOf(p),1);card.remove();
+                if(selectedPart===p)selectedPart=parts[Math.min(index,parts.length-1)];
+                if(focused===area){focused=null;selection=null}
+                refreshParagraphIndices();syncEmptyBody();scheduleViewportLines()
+            }));
+            refreshParagraphIndices();syncEmptyBody()
+        }
+        clearMixed();clearObject();placeIn(area);remember();
+        area.scrollIntoView({block:'nearest',inline:'nearest'});scheduleViewportLines();scheduleToolbarUpdate();return true
+    }
+    root._focusBodyStart=()=>focusBoundary(0,true);
     function removePart(p,keepCaret=false){
         root._finishChapterLoading?.();
         const i=parts.indexOf(p);if(i<0)return;
@@ -1486,6 +1553,10 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         const area=e.target.closest?.('.richText'),inControl=e.target.closest?.('input,textarea,select,button');
         if(e.ctrlKey||e.metaKey||e.altKey||inMath||inControl)return;
         if(!area&&selectedObject&&cards().find(c=>c._part===selectedObject)?._imageKey?.(e)){e.preventDefault();return}
+        if(!area&&!e.shiftKey&&selectedObject&&['figure','equation','table'].includes(selectedObject.kind)&&['Enter','ArrowDown'].includes(e.key)){
+            const index=parts.indexOf(selectedObject)+1;
+            if(focusBoundary(index,e.key==='Enter'))e.preventDefault();return
+        }
         if(!['Backspace','Delete'].includes(e.key))return;
         if(area){if(deleteInRich(area,e.key==='Delete'))e.preventDefault();return}
         if(selectedObject){
@@ -1816,9 +1887,9 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         root._finishChapterLoading=()=>batch(true);
         chapterJob=chapterWork(progressivePane,chapterTail,()=>batch())
     }
-    function* drawCards(){
+    function* drawCards(items=parts,before=null){
         let paragraphIndex=0;
-            for(const p of parts){
+            for(const p of items){
             const card=el('section','visualCard');card._part=p;if(p.kind==='text'&&/^(?:\s*\[\[endembed:[^\]\n]+\]\]\s*)+$/.test(p.raw))card.hidden=true;card.addEventListener('pointerdown',e=>{if(e.pointerType==='touch'&&e.target.closest('.academicTableFrame'))return;selectedPart=p;if(e.button===0&&!e.target.closest('.richText,math-field,button,input,textarea,select,.resizeHandle,.visualRef,.figureEmptyRow')){selectObject(p,card);if(p.kind!=='text'&&!e.target.closest('summary'))root.focus({preventScroll:true})}else if(e.button===0&&!e.target.closest('.resizeHandle'))clearObject()});
             card._selectImage=wrap=>{clearInlineObject();selectedPart=selectedObject=p;for(const c of body.children)c.classList.remove('selectedObject');document.querySelectorAll('.selectedImage').forEach(x=>{if(x!==wrap)x.classList.remove('selectedImage')});getSelection()?.removeAllRanges();root.focus({preventScroll:true});wrap.classList.add('selectedImage')};
             card._selectWhole=()=>{selectedPart=p;selectObject(p,card);root.focus({preventScroll:true})};
@@ -1826,7 +1897,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             const head=el('div','visualCardHead'),handle=el('span','visualHandle','⠿');handle.draggable=true;handle.title='拖动调整顺序';
             const title=p.kind==='text'?'正文':p.kind==='embed'?'批注':p.kind==='equation'?'公式':p.kind==='figure'?'图片':'表格';
             if(p.id||p.ref)card.dataset.object=p.id||p.ref;card.classList.add('part-'+p.kind);
-            if(p.kind==='text')card.dataset.paragraphIndex=paragraphIndex++;
+            if(p.kind==='text'){card.dataset.paragraphIndex=paragraphIndex;paragraphIndex+=visualParts(p.raw).filter(part=>part.kind==='text').length}
             head.append(handle,el('span','small partLabel',p.kind==='text'?'':title),el('div','spacer'));
             if(p.id&&!internal){const t=resolve(p.id);head.append(el('span','visualNum small',t?.number||''))}
             const content=el('div','visualCardContent');
@@ -1847,7 +1918,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                 const n=find(p.ref),chip=visualRef('embed',p.ref);content.append(chip,el('span','small',' '+(n?blockLabel(n.body):'批注不存在')));
                 if(n){chip._detachNote=()=>annotationEdit(()=>{clearAnnotationPlacement(n);removePart(p)});extra=noteLabelMenu(chip)}
             }else if(p.kind==='text'){
-                const area=visualRich(p.raw,edit=>{p.raw=richMarkdown(area);flush(edit,true)},false,internal);bindRich(area,p);content.append(area)
+                const area=visualRich(p.raw,edit=>{const oldCount=liveCardParts(card).length;p.raw=richMarkdown(area);if(liveCardParts(card).length!==oldCount)refreshParagraphIndices();flush(edit,true)},false,internal);bindRich(area,p);content.append(area)
             }else if(p.kind==='equation'){
                 const field=visualMath(p.body.trim(),true,value=>{p.body=value;objectRaw(p)},internal);content.append(field);
                 field.addEventListener('focusin',()=>{clearMixed();clearObject();selectedPart=p});
@@ -2076,7 +2147,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                 function tableDraw(){table.replaceChildren();rows.forEach((row,i)=>{const tr=el('tr');row.forEach((value,j)=>{const td=el(i===0?'th':'td');const cell=visualRich(value,edit=>{rows[i][j]=richMarkdown(cell);commitTable(edit)},true,internal);bindRich(cell,p);td.append(cell);tr.append(td)});table.append(tr)})}
                 bindRich(cap,p);content.append(cap,wrap);extra=[['添加行',()=>{rows.push(rows[0].map(()=>''));tableDraw();commitTable()}],['添加列',()=>{rows.forEach(r=>r.push(''));tableDraw();commitTable()}]];tableDraw()
             }
-            body.append(card);yield card
+            body.insertBefore(card,before);yield card
         }
     }
     function shift(p,d){const i=parts.indexOf(p),j=i+d;if(j>=0&&j<parts.length){[parts[i],parts[j]]=[parts[j],parts[i]];draw();flush()}}
@@ -2171,6 +2242,10 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         const field=captionTapField;captionTapField=null;
         // Mobile focus can shift the caption before the compatibility click.
         if(field?.isConnected&&!field.readOnly&&field.closest('.resizeImage')?.contains(e.target)){if(document.activeElement!==field)field.focus({preventScroll:true});return}
+        if((e.target===root||e.target===body)&&root.classList.contains('trailingBlock')&&canEditControl(root)){
+            const last=cards().find(c=>c._part===parts.at(-1));
+            if(last&&e.clientY>=last.getBoundingClientRect().bottom&&focusBoundary(parts.length))return
+        }
         if(!e.target.closest('.richText,math-field,input,textarea,button,summary,a,img,.resizeHandle,.visualRef,.academicTableFrame')){selectedPart=e.target.closest('.visualCard')?._part||selectedPart;root.focus({preventScroll:true})}
     });
     root.tabIndex=0;draw(true);
@@ -2197,8 +2272,9 @@ function editor(n,host,pi,summary=null,progressivePane=null){
         doc.root._emptyBodyChanged=empty=>{addBody.hidden=!empty};
         doc.root._emptyBodyChanged(doc.root.classList.contains('emptySectionBody'));
         const deleteNumber=e=>{if(e.isComposing||!canEditControl(title)||title.selectionStart!==0||title.selectionEnd!==0||!numbers.get(n.id))return false;e.preventDefault();e.stopPropagation();return setSectionNumbered(n,false)};
-        title.addEventListener('keydown',e=>{if(e.key==='Backspace'&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.shiftKey&&deleteNumber(e))return;if(e.key==='Enter'&&!e.isComposing&&canEditControl(title)&&doc.root.classList.contains('emptySectionBody')){e.preventDefault();e.stopPropagation();doc.root._focusEmptyBody()}});
-        title.addEventListener('beforeinput',e=>{if(e.inputType==='deleteContentBackward'&&e.cancelable)deleteNumber(e)})
+        const enterBody=e=>{if(e.isComposing||!canEditControl(title)||e.ctrlKey||e.altKey||e.metaKey)return;e.preventDefault();e.stopPropagation();doc.root._focusBodyStart()};
+        title.addEventListener('keydown',e=>{if(e.key==='Backspace'&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.shiftKey&&deleteNumber(e))return;if(e.key==='Enter')enterBody(e)});
+        title.addEventListener('beforeinput',e=>{if(!e.cancelable)return;if(e.inputType==='deleteContentBackward')deleteNumber(e);else if(['insertParagraph','insertLineBreak'].includes(e.inputType))enterBody(e)})
     }
     bindCommittedTextInput(title,edit=>{if(!editingEnabled)return;const t=title.value.trim();if(t===n.title)return;checkpoint(edit,n.id);n.title=t;change(false);renderNav();if(summary)summary.querySelector('.childCollapsedTitle').textContent=label(n)});
     doc.root._sectionMenu=sectionMenu;

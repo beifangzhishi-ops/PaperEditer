@@ -2999,6 +2999,60 @@ async function run(){
             }finally{downloadServer.closeAllConnections();await new Promise(resolve=>downloadServer.close(resolve))}
             console.log('PASS: background export menu, progress, editing, download and refresh (desktop/mobile)');return;
         }
+        if(process.argv.includes('--block-boundaries-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    const reset=raw=>p.evaluate(raw=>{find('demo-start').body=raw;select('demo-start',0);renderPanes();if(!editingEnabled)toggleEditMode();undoStack=[];redoStack=[]},raw);
+                    const raw=()=>p.evaluate(()=>find('demo-start').body),doc=p.locator('.pane .visualDocument').first(),areas=doc.locator('.part-text .richText'),title=p.locator('.pane .editableHeading .editableTitle').first();
+                    const source=':::figure boundary-fig\nCaption\n\n![A](/assets/demo.png "wb-id:boundary-a")\n:::\n';
+                    await reset(source);await title.press('Enter');assert.equal(await raw(),source);
+                    assert(await areas.first().evaluate(a=>a===document.activeElement&&a.closest('.visualCard').nextElementSibling.dataset.object==='boundary-fig'));
+                    await p.keyboard.insertText('Intro');assert.equal(await raw(),'Intro\n\n'+source);
+                    const fig=doc.locator('[data-object="boundary-fig"]');
+                    await fig.locator('.visualCardHead')[mobile?'tap':'click']();await p.keyboard.press('Enter');
+                    assert.equal(await raw(),'Intro\n\n'+source);
+                    assert(await areas.last().evaluate(a=>a===document.activeElement&&a.closest('.visualCard').previousElementSibling.dataset.object==='boundary-fig'));
+                    await p.keyboard.insertText('After');assert.equal(await raw(),'Intro\n\n'+source.trim()+'\n\nAfter\n');
+                    await fig.locator('.visualCardHead')[mobile?'tap':'click']();await p.keyboard.press('ArrowDown');assert.equal(await areas.count(),2);assert(await areas.last().evaluate(a=>a===document.activeElement&&getSelection().isCollapsed));
+                    await reset(source);await fig.locator('.resizeImage img')[mobile?'tap':'click']();await p.keyboard.press('Enter');assert.equal(await fig.locator('.figureEmptyRow').count(),1);assert.equal(await areas.count(),0);
+                    await reset(source);const point=await doc.evaluate(d=>{const b=d.getBoundingClientRect();return {x:b.left+24,y:b.bottom-6}});
+                    if(mobile)await p.touchscreen.tap(point.x,point.y);else await p.mouse.click(point.x,point.y);
+                    assert.equal(await raw(),source);assert(await areas.first().evaluate(a=>a===document.activeElement));
+                    await title.focus();await p.waitForFunction(()=>!Array.from(document.querySelectorAll('.pane .visualDocument')).find(d=>d._owner==='demo-start').querySelector('.part-text'));assert.equal(await raw(),source);
+                    for(const object of [':::equation boundary-eq\nx+1\n:::\n',':::table boundary-table\nCaption\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n:::\n']){
+                        await reset(object);await doc.locator('.visualCardHead').first()[mobile?'tap':'click']();await p.keyboard.press('Enter');assert(await areas.first().evaluate(a=>a===document.activeElement));await p.keyboard.insertText('Following');assert.equal(await raw(),object.trim()+'\n\nFollowing\n')
+                    }
+                    await reset(source);await p.evaluate(()=>toggleEditMode());await title.press('Enter');assert.equal(await areas.count(),0);
+                    assert.deepEqual(errors,[])
+                }finally{await context.close()}
+            }
+            console.log('PASS: block boundaries, heading Enter, subfigure Enter, temporary prose and read mode on desktop/mobile');return
+        }
+        if(process.argv.includes('--blank-line-position-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    const reset=raw=>p.evaluate(raw=>{find('demo-start').body=raw;select('demo-start',0);renderPanes();if(!editingEnabled)toggleEditMode();undoStack=[];redoStack=[]},raw);
+                    const raw=()=>p.evaluate(()=>find('demo-start').body),doc=p.locator('.pane .visualDocument').first(),areas=doc.locator('.part-text .richText');
+                    const clickLine=async loc=>{const b=await loc.boundingBox(),x=b.x+Math.min(70,b.width/2),y=b.y+b.height/2;if(mobile)await p.touchscreen.tap(x,y);else await p.mouse.click(x,y)};
+                    for(const mounted of [true,false]){
+                        await reset(mounted?'<br>\n':Array(5).fill('<br>').join('\n\n')+'\n');
+                        if(mounted){await areas.first().focus();for(let i=0;i<4;i++)await p.keyboard.press('Enter')}
+                        assert.equal(await raw(),Array(5).fill('<br>').join('\n\n')+'\n');
+                        const lines=doc.locator('.part-text .richText > :is(p,div)');
+                        assert.equal(await lines.count(),5);await clickLine(lines.nth(1));
+                        assert(await lines.nth(1).evaluate(n=>n.contains(getSelection().anchorNode)));
+                        await p.keyboard.press('Enter');await p.keyboard.insertText('Third');
+                        assert.equal(await raw(),['<br>','<br>','Third','<br>','<br>','<br>'].join('\n\n')+'\n');
+                        await clickLine(lines.nth(1));assert(await lines.nth(1).evaluate(n=>n.contains(getSelection().anchorNode)),`second click missed row: mobile=${mobile}, mounted=${mounted}`);await p.keyboard.insertText('Second');
+                        assert.equal(await raw(),['<br>','Second','Third','<br>','<br>','<br>'].join('\n\n')+'\n');
+                    }
+                    assert.deepEqual(errors,[])
+                }finally{await context.close()}
+            }
+            console.log('PASS: precise insertion into adjacent blank lines before and after remount on desktop/mobile');return
+        }
         if(process.argv.includes('--blank-lines-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
