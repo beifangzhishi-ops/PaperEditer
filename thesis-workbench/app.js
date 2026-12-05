@@ -2250,6 +2250,69 @@ function editorEventContext(e){
     if(editorInteractionTarget(e.target)||isActionSurface(e.target))return true;
     return (e.target===document.body||e.target===document.documentElement)&&(editorPointerContext||editorInteractionTarget(getSelection()?.anchorNode));
 }
+// Keep the Markdown payload readable; only structured editor copies need provenance.
+const OBJECT_TRANSFER_TRAILER='\n\n<!-- PaperEditer-object-transfer-v1:';
+function objectTransferClipboard(raw){
+    if(!raw||!currentWorkspace?.id||!(/(^:::(?:figure|table|equation|subfigure)\s|!\[|\[\[cite:)/m.test(raw)||rangeNoteClipboardValue(raw)))return raw;
+    return raw+OBJECT_TRANSFER_TRAILER+encodeURIComponent(JSON.stringify({workspace:currentWorkspace.id,origin:location.origin+appBasePath}))+' -->'
+}
+function objectTransferValue(text){
+    text=text.replace(/\r\n/g,'\n');
+    const i=text.lastIndexOf(OBJECT_TRANSFER_TRAILER);
+    if(i<0||!text.endsWith(' -->'))return null;
+    try{
+        const p=JSON.parse(decodeURIComponent(text.slice(i+OBJECT_TRANSFER_TRAILER.length,-4)));
+        return typeof p.workspace==='string'&&typeof p.origin==='string'?{...p,raw:text.slice(0,i)}:null
+    }catch{return null}
+}
+function crossObjectTransfer(p){return p.workspace!==currentWorkspace?.id||p.origin!==location.origin+appBasePath}
+async function transferClipboardAssets(raw,source,valid){
+    if(source.origin!==location.origin+appBasePath)throw new Error('\u8bf7\u5728\u540c\u4e00 PaperEditer \u670d\u52a1\u5185\u590d\u5236\u7c98\u8d34');
+    const urls=new Set([...raw.matchAll(figureImagePattern())].map(m=>m[2])),assets=new Map();
+    imageUploads++;
+    try{
+        for(const url of urls){
+            if(!valid())throw new Error('\u7c98\u8d34\u4f4d\u7f6e\u5df2\u53d8\u5316');
+            if(!/^\/assets\/[\w.-]+(?:\?v=[\w.-]+)?$/.test(url))throw new Error('\u65e0\u6548\u56fe\u7247\u8d44\u6e90\u5730\u5740');
+            const r=await fetch(appURL(url,source.workspace));
+            if(!r.ok)throw new Error('\u65e0\u6cd5\u8bfb\u53d6\u6e90\u56fe\u7247');
+            const blob=await r.blob();
+            if(!valid())throw new Error('\u7c98\u8d34\u4f4d\u7f6e\u5df2\u53d8\u5316');
+            const upload=await visualImageUpload(blob);
+            if(!upload)throw new Error('\u65e0\u6cd5\u8fc1\u79fb\u56fe\u7247');
+            assets.set(url,upload.url)
+        }
+        return assets
+    }finally{imageUploads--;if(syncNeeded||syncSignalPending)scheduleSyncRetry(0)}
+}
+async function prepareObjectTransfer(p,valid){
+    const raw=(rangeNoteClipboardValue(p.raw)?.raw||p.raw).replace(refPattern(),(m,k)=>['embed','endembed'].includes(k)?'':m);
+    if(!raw.trim())throw new Error('\u526a\u8d34\u677f\u6ca1\u6709\u53ef\u7c98\u8d34\u7684\u6b63\u6587');
+    const assets=await transferClipboardAssets(raw,p,valid);
+    if(!valid())throw new Error('\u7c98\u8d34\u4f4d\u7f6e\u5df2\u53d8\u5316');
+    const {nodes,missing}=copiedSectionNodes({nodes:[{id:'clipboard-'+uid(),title:'',body:raw}],aliases:{}},null,assets);
+    let text=nodes[0].body;
+    if(/^:::subfigure\s*\n/.test(text)){
+        const m=[...text.matchAll(figureImagePattern())][0];
+        if(m){
+            const old=figureImageId(m[3],'clipboard',0),id='subfig-'+uid();
+            const rewrite=raw=>raw.replace(refPattern(),(full,k,target)=>{
+                if(k==='cite')return full;
+                if(target===old)return '[['+k+':'+id+']]';
+                if(!resolve(target))missing.add(target);
+                return full
+            });
+            const caption=subfigureCaption(m[3]);
+            text=rewrite(text.replace(m[0],subfigureCaptionMarkup(m[1],m[2],m[3],id,caption===null?null:rewrite(caption))));
+            missing.delete(old)
+        }
+    }
+    const captions=[...text.matchAll(figureImagePattern())].map(m=>subfigureCaption(m[3])||'');
+    return {text,missing:missing.size,cited:[text,...captions].some(raw=>[...raw.matchAll(refPattern())].some(m=>m[1]==='cite'))}
+}
+function reportObjectTransfer(result){
+    if(result.missing||result.cited)showToast((result.missing?'\u6709 '+result.missing+' \u5904\u5916\u90e8\u5f15\u7528\u9700\u68c0\u67e5':'')+(result.cited?(result.missing?'\uff1b':'')+'\u8bf7\u6838\u5bf9\u76ee\u6807\u6587\u6863\u7684\u53c2\u8003\u6587\u732e':''))
+}
 async function writeEditorClipboard(value){
     localClipboard=value;
     try{await navigator.clipboard.writeText(value);localClipboardPreferred=false;return true}catch{localClipboardPreferred=true;showToast('已保存到编辑器剪贴板');return true}
@@ -2293,7 +2356,7 @@ function historicalSelection(scope=document){
     return host&&scope.contains(host)&&host.contains(r.endContainer)&&host.getClientRects().length?s:null
 }
 function historicalClipboardMenu(scope){
-    const value=historicalSelection(scope)?.toString()||historicalObjectClipboard(scope);
+    const value=historicalSelection(scope)?.toString()||objectTransferClipboard(historicalObjectClipboard(scope));
     return [['复制',()=>writeEditorClipboard(value),!value]]
 }
 document.addEventListener('paste',e=>{
@@ -2304,7 +2367,7 @@ document.addEventListener('paste',e=>{
 },true);
 document.addEventListener('copy',e=>{
     if(!editorEventContext(e))return;
-    const value=historicalSelection()?.toString()||historicalObjectClipboard(document);if(!value||!e.clipboardData)return;
+    const value=historicalSelection()?.toString()||objectTransferClipboard(historicalObjectClipboard(document));if(!value||!e.clipboardData)return;
     e.clipboardData.setData('text/plain',value);
     localClipboard=value;localClipboardPreferred=false;e.preventDefault();e.stopImmediatePropagation()
 },true);
@@ -2947,22 +3010,8 @@ async function pasteSection(after,text){
     try{
         const payload=sectionClipboardValue(text??await readEditorClipboard(true));
         if(!payload){showToast('剪贴板中没有章节');return}
-        const cross=payload.workspace!==workspace||payload.origin!==location.origin+appBasePath,assets=new Map();
-        if(cross){
-            if(payload.origin!==location.origin+appBasePath)throw new Error('请在同一 PaperEditer 服务中复制和粘贴章节');
-            const urls=new Set(payload.nodes.flatMap(n=>[...n.body.matchAll(figureImagePattern())].map(m=>m[2])));
-            imageUploads++;
-            try{
-                for(const url of urls){
-                    if(!/^\/assets\/[\w.-]+$/.test(url))throw new Error('无效的图片资源地址');
-                    const r=await fetch(appURL(url,payload.workspace));
-                    if(!r.ok)throw new Error('无法读取图片：'+url);
-                    const upload=await visualImageUpload(await r.blob());
-                    if(!upload)throw new Error('无法复制图片：'+url);
-                    assets.set(url,upload.url)
-                }
-            }finally{imageUploads--;if(syncNeeded||syncSignalPending)scheduleSyncRetry(0)}
-        }
+        const cross=crossObjectTransfer(payload);
+        const assets=cross?await transferClipboardAssets(payload.nodes.map(n=>n.body).join('\n\n'),payload,()=>workspace===currentWorkspace?.id&&editingEnabled):new Map();
         if(workspace!==currentWorkspace?.id||!editingEnabled||panes[active]?.history||!db.thesis.some(n=>n.id===anchor))throw new Error('粘贴位置已变化，请重新选择章节');
         if(db.thesis.length+payload.nodes.length>4000)throw new Error('章节数量超过上限');
         const n=find(anchor),{nodes,missing}=copiedSectionNodes(payload,n.parent,assets),last=descendants('thesis',n.id).at(-1)||n;
@@ -3376,7 +3425,13 @@ function remapCopiedObjects(s,own=null,force=false,map=new Map()){
         }
         return map.has(id)?m.replace(':::'+k+' '+id,':::'+k+' '+map.get(id)):m
     });
-    return s.replace(refPattern(),(m,k,id)=>map.has(id)?'[['+k+':'+map.get(id)+']]':m)
+    for(const [alias,t] of aliases)if(map.has(t.actualId)&&!map.has(alias))map.set(alias,map.get(t.actualId));
+    const rewrite=raw=>raw.replace(refPattern(),(m,k,id)=>k!=='cite'&&map.has(id)?'[['+k+':'+map.get(id)+']]':m);
+    return rewrite(s.replace(figureImagePattern(),(m,alt,url,title)=>{
+        const caption=subfigureCaption(title);
+        if(caption===null)return m;
+        return subfigureCaptionMarkup(alt,url,title,figureImageId(title,'clipboard',0),rewrite(caption))
+    }))
 }
 // Locate the actual changed content in the restored snapshot, not the page
 // that happens to be visible when Undo or Redo is invoked.
@@ -3723,6 +3778,7 @@ function rangeNoteClipboard(raw,notes,cut,map){
     return raw+RANGE_NOTE_TRAILER+encodeURIComponent(JSON.stringify({workspace:currentWorkspace?.id,cut,notes:notes.map(({note,binding})=>({id:note.id,body:note.body,floatSize:note.floatSize,binding:binding?{...binding,targetId:map.get(binding.targetId)||binding.targetId}:null}))}))+' -->'
 }
 function rangeNoteClipboardValue(text){
+    text=objectTransferValue(text)?.raw||text.replace(/\r\n/g,'\n');
     const i=text.lastIndexOf(RANGE_NOTE_TRAILER);if(i<0||!text.endsWith(' -->'))return null;
     try{const payload=JSON.parse(decodeURIComponent(text.slice(i+RANGE_NOTE_TRAILER.length,-4)));if(!Array.isArray(payload.notes)||!payload.notes.every(n=>typeof n.id==='string'&&typeof n.body==='string'))return null;return {...payload,raw:text.slice(0,i)}}catch{return null}
 }

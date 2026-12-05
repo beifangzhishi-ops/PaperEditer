@@ -5436,6 +5436,47 @@ async function run(){
             console.log('PASS: desktop/mobile default and explicit new paths, collision preserves current document, seeded creation and deleting recent records');return;
         }
         const {p,context,errors}=await fixture(browser);
+        if(process.argv.includes('--object-transfer-only')){
+            await p.evaluate(()=>{
+                const m=newTableData(1,1);m.cells[0].text='[[ref:transfer-fig]]';
+                find('demo-start').body='Start [[eqref:transfer-eq]] [[ref:transfer-image]] [[cite:source-key]]\n\n:::equation transfer-eq\nx=1\n:::\n\n:::figure transfer-fig\nCaption\n\n![image](/assets/demo.png "wb-id:transfer-image wb-caption:'+encodeURIComponent('See [[eqref:transfer-eq]]')+'")\n:::\n\n:::table transfer-table\nTable\n\n'+tablePrefix+JSON.stringify(m)+'\n:::\n\nEnd';
+                change(true);select('demo-start',0)
+            });
+            const src=p.locator('.pane .visualDocument').first();
+            const oldCell=await p.evaluate(()=>tableData(objectList(find('demo-start')).find(o=>o.kind==='table').body).cells[0].id);
+            // Native single-image copy and mixed-range copy.
+            await src.locator('.resizeImage img').click();await p.keyboard.press('Control+c');
+            const imageClip=await p.evaluate(()=>navigator.clipboard.readText());
+            assert(imageClip.startsWith(':::subfigure'));assert(imageClip.includes('PaperEditer-object-transfer-v1'));
+            await src.locator('.richText').first().click();await p.keyboard.press('Control+a');await p.keyboard.press('Control+c');
+            const mix=await p.evaluate(()=>navigator.clipboard.readText());
+            assert(mix.includes(':::table')&&mix.includes('PaperEditer-object-transfer-v1'),mix);
+            const shared={workspace:{id:'destination',name:'Destination'},state:structuredClone(data.state),reading:{},recent:[],sectionCopy:true};
+            const other=await fixture(browser,false,shared);
+            try{
+                const d=other.p;
+                await d.evaluate(()=>{find('demo-start').body='Destination';change(true);select('demo-start',0)});
+                const before=await d.evaluate(()=>find('demo-start').body);
+                const area=d.locator('.pane .richText').first();
+                await area.click();await d.keyboard.press('End');await d.evaluate(text=>navigator.clipboard.writeText(text),imageClip);
+                await d.keyboard.press('Control+v');
+                await d.waitForFunction(()=>find('demo-start').body.includes('/assets/copied.png')).catch(async e=>{console.error('transfer failure',other.errors,shared.assetReads,shared.imageUploads,await d.evaluate(()=>({body:find('demo-start').body,toast:document.getElementById('toast')?.textContent,workspace:currentWorkspace?.id,active:document.activeElement?.className,clipboard:localClipboard})));throw e});
+                assert.deepEqual(shared.assetReads.filter(id=>id==='test'),['test']);assert.deepEqual(shared.imageUploads,['destination']);
+                await d.keyboard.press('Control+z');await d.waitForFunction(b=>find('demo-start').body===b,before);
+                await area.click();await d.keyboard.press('End');await d.evaluate(text=>navigator.clipboard.writeText(text),mix);await d.keyboard.press('Control+v');
+                await d.waitForFunction(()=>objectList(find('demo-start')).length===3);
+                const result=await d.evaluate(()=>{
+                    const n=find('demo-start'),eq=objectList(n).find(o=>o.kind==='equation'),fig=objectList(n).find(o=>o.kind==='figure'),table=objectList(n).find(o=>o.kind==='table'),img=[...fig.body.matchAll(figureImagePattern())][0],cell=tableData(table.body).cells[0];
+                    return {body:n.body,eq:eq.id,fig:fig.id,img:figureImageId(img[3],fig.id,0),caption:subfigureCaption(img[3]),cell:cell.id,cellText:cell.text}
+                });
+                assert(result.body.includes('[[eqref:'+result.eq+']]')&&result.body.includes('[[ref:'+result.img+']]')&&result.body.includes('[[cite:source-key]]'));
+                assert.equal(result.caption,'See [[eqref:'+result.eq+']]');assert.equal(result.cellText,'[[ref:'+result.fig+']]');assert.notEqual(result.cell,oldCell);
+                assert(!result.body.includes('PaperEditer-object-transfer-v1'));assert.deepEqual(shared.assetReads.filter(id=>id==='test'),['test','test']);assert.deepEqual(shared.imageUploads,['destination','destination']);
+                await d.keyboard.press('Control+z');await d.waitForFunction(b=>find('demo-start').body===b,before);
+                assert.deepEqual(other.errors,[]);assert.deepEqual(errors,[]);
+            }finally{await other.context.close();await context.close()}
+            console.log('PASS: cross-document image and mixed object clipboard, remapped references, table IDs and undo');return
+        }
         if(process.argv.includes('--section-copy-only')){
             const clip=await checkSectionCopy(p);assert.deepEqual(errors,[]);await context.close();
             const shared={workspace:{id:'destination',name:'Destination'},state:structuredClone(data.state),reading:{},recent:[],sectionCopy:true};
