@@ -287,6 +287,37 @@ class DocumentAdapterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             rs.validate(bad, server.validate_document_state)
 
+    def test_clipboard_absolute_paths_without_source_lookup(self):
+        image = io.BytesIO()
+        Image.new("RGB", (8, 8), "red").save(image, format="PNG")
+        source = self.root / "public-original.png"
+        source.write_bytes(image.getvalue())
+        alias = "pe-copy-" + "a"*32 + "--image.png"
+        missing = "pe-copy-" + "b"*32 + "--image.png"
+        missing_path = self.root / "not-present.png"
+        state = self.master.state()
+        state["thesis"] = [dict(id="sec", title="Chapter", parent=None, level=1, order=0, number="",
+                                file="thesis/sec.md", source="", body=f"![Copied](/assets/{alias})\n\n![Missing](/assets/{missing})\n")]
+        state["clipboardAssets"] = {alias: str(source), missing: str(missing_path)}
+        with patch.object(server, "copied_asset_registration") as lookup, patch.object(server, "current_package", return_value=self.master):
+            code, result = server.save(state)
+            self.assertEqual(code, 200)
+            lookup.assert_not_called()
+        self.assertEqual(result["assetPaths"], state["clipboardAssets"])
+        self.assertEqual(self.master.asset(alias), image.getvalue())
+        with self.assertRaises(FileNotFoundError):
+            self.master.asset(missing)
+        snapshot = self.local.read()
+        self.assertIn(alias, snapshot["images"])
+        self.assertNotIn(missing, snapshot["images"])
+        self.assertNotIn(str(source), str(snapshot))
+        self.assertNotIn(str(missing_path), str(snapshot))
+        # The unchanged sync protocol imports bytes, not a clipboard path.
+        self.remote.compare_and_swap(rs.token(self.remote.read()), snapshot, self.local.image)
+        with self.peer.transaction() as doc:
+            self.assertNotEqual(doc["assets"][alias], str(source))
+            self.assertNotIn(missing, doc["assets"])
+
     def test_portable_images_real_documents_and_history(self):
         state = self.master.state()
         state["title"] = "Example"

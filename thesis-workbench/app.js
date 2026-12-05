@@ -622,7 +622,7 @@ function openDraftDB(){
 async function draftAccess(key,value,read=false){const store=await openDraftDB();return new Promise((resolve,reject)=>{const tx=store.transaction('drafts',read?'readonly':'readwrite'),s=tx.objectStore('drafts');const r=read?s.get(key):value?s.put(value,key):s.delete(key);tx.oncomplete=()=>resolve(r.result);tx.onerror=tx.onabort=()=>reject(tx.error||r.error)})}
 function persistDraft(){
     if(!db||!syncBase)return;
-    const key=draftKey(),value=dirty?{base:syncBase,local:editableSnapshot(),revision:db.revision}:null;
+    const key=draftKey(),value=dirty?{base:syncBase,local:editableSnapshot(),revision:db.revision,clipboardAssets:db.clipboardAssets||{}}:null;
     draftPending.set(key,value);if(draftRunning)return;draftRunning=true;
     draftQueue=(async()=>{while(draftPending.size){const [key,value]=draftPending.entries().next().value;draftPending.delete(key);try{await draftAccess(key,value)}catch(e){console.warn(e);if(!draftWarning){draftWarning=true;showToast('浏览器无法保存本地草稿，请不要关闭页面。')}}}})().finally(()=>{draftRunning=false});
 }
@@ -635,6 +635,7 @@ function applySynced(remote,merged,preserveEditor=false){
     if(redraw&&preserveEditor){for(const space of ['thesis','blocks'])for(let i=0;i<db[space].length;i++){const n=db[space][i],next=local[space][i];if(!syncEqual(n,next)){for(const k of Object.keys(n))if(!Object.hasOwn(next,k))delete n[k];Object.assign(n,next)}}db.trash=local.trash}
     else if(redraw){Object.assign(db,local);if(!local.title)delete db.title;updateDocumentIdentity()}
     Object.assign(db,{revision:remote.revision,originalLabels:remote.originalLabels,importReport:remote.importReport,paragraphs:remote.paragraphs,annotationAuthors:remote.annotationAuthors||{}});
+    acceptAssetPaths(remote.assetPaths);
     dirty=!syncEqual(local,syncBase);conflict=false;syncConflict=null;syncNeeded=false;version++;
     if(redraw){undoStack=[];redoStack=[];panes.forEach(p=>{if(!p.history&&p.id&&p.id!==DOCUMENT_ROOT&&!find(p.id))p.id=null});reindex();renderNav();if(preserveEditor){refreshObjectLabels();refreshObjectAnnotations();refreshFreeNotes();refreshAnnotationLists()}else{renderPanes();restoreSyncCaret(caret)}}
     if(redraw&&preserveEditor)refreshHistoryDiff();if(redraw)reviewDocumentChanged('remote');persistDraft();syncStatus();if(dirty){clearTimeout(timer);timer=setTimeout(save,100)}
@@ -842,11 +843,11 @@ function change(structural=false,localTextDoc=null){dirty=true;version++;reindex
 async function save(){
     if(!dirty||saving||conflict||workspaceChanged||syncLoading||syncBusy)return;
     if(syncNeeded){await syncNow();return}
-    saving=true;const v=version, snapshot={...editableSnapshot(),revision:db.revision};
+    saving=true;const v=version, snapshot={...editableSnapshot(),revision:db.revision,clipboardAssets:{...db.clipboardAssets}};
     status('保存中');
     try{
         const r=await api('/api/save',{...snapshot,title:snapshot.title??null});
-        db.revision=r.revision;if(r.paragraphs)db.paragraphs=r.paragraphs;if(r.annotationAuthors)db.annotationAuthors=r.annotationAuthors;syncBase={thesis:snapshot.thesis,blocks:snapshot.blocks,trash:snapshot.trash,...(snapshot.title?{title:snapshot.title}:{})};if(view==='blocks'||r.annotationAuthors)refreshAnnotationLists();
+        acceptAssetPaths(r.assetPaths);db.revision=r.revision;if(r.paragraphs)db.paragraphs=r.paragraphs;if(r.annotationAuthors)db.annotationAuthors=r.annotationAuthors;syncBase={thesis:snapshot.thesis,blocks:snapshot.blocks,trash:snapshot.trash,...(snapshot.title?{title:snapshot.title}:{})};if(view==='blocks'||r.annotationAuthors)refreshAnnotationLists();
         dirty=v!==version;persistDraft();status(dirty?'待保存':'已保存');
     }catch(e){if(e.temporary){waitForReconnect()}else if(e.status===409){syncNeeded=true;status('等待同步 · 请结束当前输入');persistDraft()}else{status('保存失败 · 草稿保留');showToast(e.message);console.warn(e)}}
     finally{saving=false;if(!dirty&&reviewWritePending)flushReviewWrite();if(reconnecting)return;if(syncNeeded||syncSignalPending)syncNow();else if(dirty&&!conflict&&v!==version){clearTimeout(timer);timer=setTimeout(save,850)}}
@@ -2046,7 +2047,7 @@ async function load(force=false,renderReady=null){
         status('已加载');renderNav();renderPanes();readingReady=true;revealInitialHeader();
         // Migrate a previously stored local position only if the server has none.
         if(!result.readingPosition&&r){readingInteracted=true;rememberPosition();readingInteracted=false}
-        try{const draft=await draftAccess(draftKey(),null,true);if(draft?.base&&draft?.local){stripAnnotationTitles(draft.base);stripAnnotationTitles(draft.local);Object.assign(db,clone(draft.local),{revision:draft.revision});if(!draft.local.title)delete db.title;updateDocumentIdentity();syncBase=draft.base;dirty=true;reindex();renderNav();renderPanes();await reconcile(result,draft.base,draft.local);if(conflict)showSyncConflict();else showToast('已恢复本地未保存草稿。')}}catch(e){console.warn(e);showToast('无法读取本地草稿。')}
+        try{const draft=await draftAccess(draftKey(),null,true);if(draft?.base&&draft?.local){stripAnnotationTitles(draft.base);stripAnnotationTitles(draft.local);Object.assign(db,clone(draft.local),{revision:draft.revision,clipboardAssets:draft.clipboardAssets||{}});if(!draft.local.title)delete db.title;updateDocumentIdentity();syncBase=draft.base;dirty=true;reindex();renderNav();renderPanes();await reconcile(result,draft.base,draft.local);if(conflict)showSyncConflict();else showToast('已恢复本地未保存草稿。')}}catch(e){console.warn(e);showToast('无法读取本地草稿。')}
     }catch(e){detachHistoryRender();historyRenderCache.clear();readingReady=false;db=null;currentWorkspace=null;resetNavigationHistory();updateHistoryControls();bootstrapExports(null,null);readingRestored=false;nav.replaceChildren();$('sideTools').replaceChildren();$('workspaceName').textContent='PaperEditer';for(const id of ['treeTab','blockTab','dual','newNode','search'])$(id).disabled=true;status('未打开文件');paneBox.replaceChildren(el('p','empty',e.message));console.error(e)}
     finally{revealInitialHeader();syncLoading=false;if(dirty&&!conflict&&!workspaceChanged){clearTimeout(timer);timer=setTimeout(save,100)}}
 }
@@ -2252,9 +2253,9 @@ function editorEventContext(e){
 }
 // Keep the Markdown payload readable; only structured editor copies need provenance.
 const OBJECT_TRANSFER_TRAILER='\n\n<!-- PaperEditer-object-transfer-v1:';
-function objectTransferClipboard(raw){
+function objectTransferClipboard(raw,doc=db){
     if(!raw||!currentWorkspace?.id||!(/(^:::(?:figure|table|equation|subfigure)\s|!\[|\[\[cite:)/m.test(raw)||rangeNoteClipboardValue(raw)))return raw;
-    return raw+OBJECT_TRANSFER_TRAILER+encodeURIComponent(JSON.stringify({workspace:currentWorkspace.id,origin:location.origin+appBasePath}))+' -->'
+    return raw+OBJECT_TRANSFER_TRAILER+encodeURIComponent(JSON.stringify({workspace:currentWorkspace.id,origin:location.origin+appBasePath,assets:clipboardAssetPaths(raw,doc)}))+' -->'
 }
 function objectTransferValue(text){
     text=text.replace(/\r\n/g,'\n');
@@ -2266,15 +2267,50 @@ function objectTransferValue(text){
     }catch{return null}
 }
 function crossObjectTransfer(p){return p.workspace!==currentWorkspace?.id||p.origin!==location.origin+appBasePath}
-// Resource aliases carry only a registered document ID and an asset key.
-// The destination service resolves them locally, not via a browser upload.
+// Keep absolute paths in the clipboard metadata and the document resource
+// registry. Markdown still uses the normal /assets/NAME syntax.
+function clipboardAssetPaths(raw,doc=db){
+    const paths={...db?.assetPaths,...doc?.assets,...doc?.assetPaths,...doc?.clipboardAssets},result={};
+    for(const m of (rangeNoteClipboardValue(raw)?.raw||raw).matchAll(figureImagePattern())){
+        const name=m[2].slice('/assets/'.length).split('?')[0];
+        if(Object.hasOwn(paths,name)&&typeof paths[name]==='string')result[name]=paths[name]
+    }
+    return result
+}
+function acceptAssetPaths(paths){
+    if(!db||!paths)return;
+    const pending=db.clipboardAssets||{};
+    const added=Object.keys(pending).filter(name=>Object.hasOwn(paths,name));
+    db.assetPaths={...db.assetPaths,...paths};
+    for(const name of added)delete pending[name];
+    if(added.length){
+        // The image may have been rendered before the debounced save registered
+        // its new alias. Retry just those images, not the whole editor.
+        const ready=new Set(added);
+        for(const img of paneBox.querySelectorAll('img')){
+            const name=assetSource(img).slice('/assets/'.length).split('?')[0];
+            if(ready.has(name))img.setAttribute('src',img.getAttribute('src'))
+        }
+    }
+}
 function transferClipboardAssets(raw,source){
-    const assets=new Map();
-    if(!/^[\w.-]{1,80}$/.test(source.workspace))return assets;
+    const assets=new Map(),known={...db.assetPaths,...db.clipboardAssets};
     for(const m of raw.matchAll(figureImagePattern())){
         const url=m[2],name=url.slice('/assets/'.length).split('?')[0];
         if(!/^[\p{L}\p{N}_.-]+\.(?:png|jpe?g|gif|webp)$/iu.test(name))continue;
-        assets.set(url,'/assets/pe-copy-'+source.workspace+'--'+name)
+        const path=source.assets?.[name];
+        if(typeof path==='string'&&path){
+            let key=Object.keys(known).find(k=>known[k]===path);
+            if(!key){
+                const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
+                key='pe-copy-'+id+'--image.'+name.split('.').at(-1).toLowerCase();
+                (db.clipboardAssets??={})[key]=known[key]=path
+            }
+            assets.set(url,'/assets/'+key)
+        }else if(/^[\w.-]{1,80}$/.test(source.workspace)){
+            // Compatibility with older clipboard contents and unresolved images.
+            assets.set(url,'/assets/pe-copy-'+source.workspace+'--'+name)
+        }
     }
     return assets
 }
@@ -2939,7 +2975,7 @@ function sectionClipboard(n,doc=db){
     if(!nodes.length)return '';
     const index=documentIndex(doc),ids=new Set(nodes.flatMap(x=>[x.id,...objectIds(x)]));
     const aliasMap=Object.fromEntries([...index.aliases].filter(([,t])=>ids.has(t.actualId)).map(([id,t])=>[id,t.actualId]));
-    return SECTION_CLIPBOARD+JSON.stringify({workspace:currentWorkspace?.id,origin:location.origin+appBasePath,nodes:nodes.map(x=>({id:x.id,parent:x.parent||null,title:x.title||'',numbered:sectionNumbered(x),body:x.body})),aliases:aliasMap});
+    return SECTION_CLIPBOARD+JSON.stringify({workspace:currentWorkspace?.id,origin:location.origin+appBasePath,nodes:nodes.map(x=>({id:x.id,parent:x.parent||null,title:x.title||'',numbered:sectionNumbered(x),body:x.body})),aliases:aliasMap,assets:clipboardAssetPaths(nodes.map(x=>x.body).join('\n\n'),doc)});
 }
 function sectionClipboardValue(text){
     if(typeof text!=='string'||!text.startsWith(SECTION_CLIPBOARD))return null;

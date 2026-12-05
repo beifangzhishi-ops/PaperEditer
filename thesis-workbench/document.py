@@ -1536,13 +1536,20 @@ class Document:
             strip_legacy_annotation_ranges(next_doc)
             register_example_resource(next_doc)
             self.register_staged_images(next_doc)
-            if asset_resolver:
+            clipboard = payload.get("clipboardAssets", {})
+            if not isinstance(clipboard, dict):
+                raise ValueError("Invalid clipboard resources")
+            if asset_resolver or clipboard:
                 # Only resources newly inserted by this explicit editor save.
                 # A public replica's unresolved aliases must not trigger private
                 # resource registration merely because the master later saves.
                 added = copied_asset_names(next_doc) - copied_asset_names(doc) - next_doc["assets"].keys()
                 for name in sorted(added):
-                    entry = asset_resolver(name)
+                    path = clipboard.get(name)
+                    if isinstance(path, str) and len(path) <= 4096 and "\x00" not in path and Path(path).is_absolute() and Path(path).suffix.lower() in IMAGE_TYPES:
+                        entry = (path, None)
+                    else:
+                        entry = asset_resolver(name) if asset_resolver else None
                     if entry is not None:
                         path, fingerprint = entry
                         next_doc["assets"][name] = path
@@ -1557,7 +1564,7 @@ class Document:
                 # If Git fails, the durable current file remains and the next
                 # transaction records it before accepting any other writes.
                 self.record(next_doc, message, source)
-            result = {"revision": revision(next_doc), "paragraphs": next_doc["paragraphs"], 'annotationAuthors':next_doc.get('annotationAuthors',{})}
+            result = {"revision": revision(next_doc), "paragraphs": next_doc["paragraphs"], 'annotationAuthors':next_doc.get('annotationAuthors',{}), "assetPaths": next_doc["assets"]}
             if source == "review":
                 result["reviewDocument"] = content(next_doc)
             return 200, result

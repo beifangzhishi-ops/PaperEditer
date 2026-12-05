@@ -631,6 +631,7 @@ function visualImageUpload(file,done){
     return (async()=>{try{
         const r=await fetch(appURL('/api/upload'),{method:'POST',headers:{'Content-Type':'application/octet-stream',...documentHeaders()},body:file});
         const result=await r.json();if(!r.ok)throw new Error(result.error||'HTTP '+r.status);
+        if(result.path&&db)(db.assetPaths??={})[result.url.slice('/assets/'.length)]=result.path;
         done?.(result.url,file.name||'图片');return {url:result.url,name:file.name||'图片'}
     }catch(e){showToast(e.message)}})()
 }

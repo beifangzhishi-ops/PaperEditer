@@ -112,8 +112,10 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             const payload=r.request().postDataJSON(),state=currentState(r.request().headers()['x-paperediter-workspace']);
             if(payload.revision!==state.revision||r.request().headers()['x-paperediter-workspace']!==state.workspace.id)return r.fulfill({status:409,json:{error:'版本冲突'}});
             const revision='mock-'+(shared?(shared.rev=(shared.rev||0)+1):++rev),next={...state,...payload,revision};
+            next.assetPaths={...state.assetPaths,...payload.clipboardAssets};delete next.clipboardAssets;
+            if(shared?.sectionCopy)shared.lastClipboardAssets=payload.clipboardAssets;
             if(shared)shared.state=next;else ownState=next;
-            return r.fulfill({json:{revision}});
+            return r.fulfill({json:{revision,assetPaths:next.assetPaths}});
         }
         if(shared?.bundleTest&&name==='/api/bundle/upload'){
             shared.uploads=(shared.uploads||0)+1;
@@ -157,7 +159,8 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
         }
         if(name==='/api/upload'&&shared?.sectionCopy){(shared.imageUploads??=[]).push(r.request().headers()['x-paperediter-document']);return r.fulfill({status:500,json:{error:'Clipboard must not upload images'}})}
         if(name.startsWith('/assets/')&&shared?.sectionCopy)(shared.assetReads??=[]).push({name,doc:u.searchParams.get('doc')});
-        if(name==='/assets/demo.png'||name==='/assets/pe-copy-test--demo.png')return r.fulfill({body:Buffer.from(data.image,'base64'),contentType:'image/png'});
+        if(name==='/assets/demo.png'||name==='/assets/pe-copy-test--demo.png'||(shared?.sectionCopy&&currentState().assetPaths?.[name.slice('/assets/'.length)]==='C:/source/original.png'))return r.fulfill({body:Buffer.from(data.image,'base64'),contentType:'image/png'});
+        if(name.startsWith('/assets/pe-copy-'))return r.fulfill({status:404,body:'Missing image'});
         if(name==='/workbench.js')return r.fulfill({body:['app.js','visual.js','table.js','review.js'].map(n=>fs.readFileSync(path.join(__dirname,n),'utf8')).join('\n;\n'),contentType:'text/javascript'});
         const file=name==='/'?'index.html':name.startsWith('/vendor/')?'node_modules/'+name.slice(8):name.slice(1);
         const resolved=path.resolve(__dirname,file);
@@ -5438,6 +5441,7 @@ async function run(){
         const {p,context,errors}=await fixture(browser);
         if(process.argv.includes('--object-transfer-only')){
             await p.evaluate(()=>{
+                db.assetPaths={'demo.png':'C:/source/original.png'};
                 const m=newTableData(1,1);m.cells[0].text='[[ref:transfer-fig]]';
                 find('demo-start').body='Start [[eqref:transfer-eq]] [[ref:transfer-image]] [[cite:source-key]]\n\n:::equation transfer-eq\nx=1\n:::\n\n:::figure transfer-fig\nCaption\n\n![image](/assets/demo.png "wb-id:transfer-image wb-caption:'+encodeURIComponent('See [[eqref:transfer-eq]]')+'")\n:::\n\n:::table transfer-table\nTable\n\n'+tablePrefix+JSON.stringify(m)+'\n:::\n\nEnd';
                 change(true);select('demo-start',0)
@@ -5447,7 +5451,7 @@ async function run(){
             // Native single-image copy and mixed-range copy.
             await src.locator('.resizeImage img').click();await p.keyboard.press('Control+c');
             const imageClip=await p.evaluate(()=>navigator.clipboard.readText());
-            assert(imageClip.startsWith(':::subfigure'));assert(imageClip.includes('PaperEditer-object-transfer-v1'));
+            assert(imageClip.startsWith(':::subfigure'));assert(imageClip.includes('PaperEditer-object-transfer-v1'));assert(decodeURIComponent(imageClip).includes('C:/source/original.png'));
             await src.locator('.richText').first().click();await p.keyboard.press('Control+a');await p.keyboard.press('Control+c');
             const mix=await p.evaluate(()=>navigator.clipboard.readText());
             assert(mix.includes(':::table')&&mix.includes('PaperEditer-object-transfer-v1'),mix);
@@ -5460,7 +5464,13 @@ async function run(){
                 const area=d.locator('.pane .richText').first();
                 await area.click();await d.keyboard.press('End');await d.evaluate(text=>navigator.clipboard.writeText(text),imageClip);
                 await d.keyboard.press('Control+v');
-                await d.waitForFunction(()=>find('demo-start').body.includes('/assets/pe-copy-test--demo.png')).catch(async e=>{console.error('transfer failure',other.errors,shared.assetReads,shared.imageUploads,await d.evaluate(()=>({body:find('demo-start').body,toast:document.getElementById('toast')?.textContent,workspace:currentWorkspace?.id,active:document.activeElement?.className,clipboard:localClipboard})));throw e});
+                await d.waitForFunction(()=>/\/assets\/pe-copy-[0-9a-f]{32}--image\.png/.test(find('demo-start').body));
+                await d.waitForFunction(()=>!dirty);
+                assert(Object.values(shared.state.assetPaths||{}).includes('C:/source/original.png'));
+                await d.waitForFunction(()=>{const img=document.querySelector('img[src*="pe-copy-"]');return img?.complete&&img.naturalWidth>0});
+                const roundtrip=await d.evaluate(()=>objectTransferClipboard(find('demo-start').body));
+                assert(decodeURIComponent(roundtrip).includes('C:/source/original.png'));
+
                 assert(!shared.assetReads?.some(x=>x.doc==='test'));assert.deepEqual(shared.imageUploads||[],[]);
                 await d.keyboard.press('Control+z');await d.waitForFunction(b=>find('demo-start').body===b,before);
                 await area.click();await d.keyboard.press('End');await d.evaluate(text=>navigator.clipboard.writeText(text),mix);await d.keyboard.press('Control+v');
@@ -5489,6 +5499,7 @@ async function run(){
             console.log('PASS: cross-document image and mixed object clipboard, remapped references, table IDs and undo');return
         }
         if(process.argv.includes('--section-copy-only')){
+            await p.evaluate(()=>{db.assetPaths={'demo.png':'C:/source/original.png'}});
             const clip=await checkSectionCopy(p);assert.deepEqual(errors,[]);await context.close();
             const shared={workspace:{id:'destination',name:'Destination'},state:structuredClone(data.state),reading:{},recent:[],sectionCopy:true};
             const other=await fixture(browser,false,shared);
@@ -5496,7 +5507,8 @@ async function run(){
                 await other.p.evaluate(text=>navigator.clipboard.writeText(text),clip);
                 await other.p.locator('#nav .treeNavRow[data-node-id="demo-start"]').click();await other.p.keyboard.press('Control+v');
                 await other.p.waitForFunction(()=>db.thesis.length===4);
-                assert(await other.p.evaluate(()=>db.thesis[3].body.includes('/assets/pe-copy-test--demo.png')));
+                assert(await other.p.evaluate(()=>/\/assets\/pe-copy-[0-9a-f]{32}--image\.png/.test(db.thesis[3].body)));
+                await other.p.waitForFunction(()=>!dirty);assert(Object.values(shared.state.assetPaths||{}).includes('C:/source/original.png'));
                 assert(!shared.assetReads?.some(x=>x.doc==='test'));assert.deepEqual(shared.imageUploads||[],[]);assert.deepEqual(other.errors,[]);
             }finally{await other.context.close()}
             console.log('PASS: section clipboard, same-level placement, full subtree IDs and refs, undo, history and cross-document images');return

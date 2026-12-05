@@ -585,7 +585,7 @@ class Handler(BaseHTTPRequestHandler):
                     if q.get('since')==[s['revision']] and q.get('workspace')==[workspace_info()['id']]:
                         return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':workspace_info(),'reviewState':review_state()})
                     if isinstance(current_package(),Document):
-                        s['originalLabels']=current_package().local.doc['originalLabels'];s['importReport']={} if collaboration.ACTOR.get() is not None else current_package().local.doc['importReport']
+                        s['assetPaths']=current_package().local.doc['assets'];s['originalLabels']=current_package().local.doc['originalLabels'];s['importReport']={} if collaboration.ACTOR.get() is not None else current_package().local.doc['importReport']
                     else:
                         s['originalLabels']=load(DATA/'original_labels.json');s['importReport']=load(DATA/'import-report.json')
                     s['workspace']=workspace_info()
@@ -618,7 +618,7 @@ class Handler(BaseHTTPRequestHandler):
                     if isinstance(current_package(),Document):
                         if parse_qs(u.query).get('workspace')!=[workspace_info()['id']]:return self.respond(409,{'error':'工作区已切换'})
                         past=current_package().history_item(key)
-                        if collaboration.ACTOR.get() is not None:past={**content(past),'paragraphs':past.get('paragraphs',{}),'originalLabels':past.get('originalLabels',{}),'annotationAuthors':past.get('annotationAuthors',{})}
+                        if collaboration.ACTOR.get() is not None:past={**content(past),'paragraphs':past.get('paragraphs',{}),'originalLabels':past.get('originalLabels',{}),'annotationAuthors':past.get('annotationAuthors',{}),'assetPaths':past.get('assets',{})}
                         return self.respond(200,past)
                     return self.respond(200,load(DATA/'history'/(key+'.json')))
             if p.startswith('/assets/'):
@@ -679,7 +679,11 @@ class Handler(BaseHTTPRequestHandler):
                 if current_package() is not None:current_package().write(package_name(target),data)
                 else:
                     temp=target.with_suffix('.tmp');temp.write_bytes(data);os.replace(temp,target)
-        return self.respond(200,{'url':'/assets/'+name})
+            resource_path=None
+            if isinstance(current_package(),Document):
+                doc=current_package().local.doc
+                resource_path=doc['assets'].get(name) or str(Path(doc['uploadDirectory'])/name)
+        return self.respond(200,{'url':'/assets/'+name,**({'path':resource_path} if resource_path else {})})
     def do_POST(self):
         global ACTIVE_POSTS
         if self.path=='/api/settings/stop':return self.dispatch_post()
