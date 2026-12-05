@@ -106,6 +106,12 @@ function visualMath(tex,display,onInput,note=false){
     customElements.whenDefined('math-field').then(()=>requestAnimationFrame(configure));
     f.addEventListener('focusin',()=>{configure();if(canEditControl(f))showMathPalette(f)});
     f.addEventListener('keydown',e=>{
+        if(display&&f.mode!=='latex'&&!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.shiftKey&&canEditControl(f)&&!f.readOnly&&f.selectionIsCollapsed){
+            const backwards=e.key==='ArrowLeft';
+            if((backwards&&f.position===0||e.key==='ArrowRight'&&f.position===f.lastOffset)&&leaveMathField(f,backwards?'backward':'forward',false)){
+                e.preventDefault();e.stopImmediatePropagation();return
+            }
+        }
         if(e.key==='Backspace'&&!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&removeEmptyObject()){
             e.preventDefault();e.stopImmediatePropagation();return
         }
@@ -243,10 +249,7 @@ function leaveMathField(field,direction,selectWhole){
         const s=getSelection();s.removeAllRanges();s.addRange(r);hideMathPalette();return true
     }
     if(!card)return false;
-    if(!selectWhole){
-        const next=backwards?card.previousElementSibling:card.nextElementSibling,target=next?.querySelector('.richText');
-        if(target){target.focus({preventScroll:true});const r=document.createRange();r.selectNodeContents(target);r.collapse(!backwards);const s=getSelection();s.removeAllRanges();s.addRange(r);hideMathPalette();return true}
-    }
+    if(!selectWhole&&card._leaveDisplayMath)return card._leaveDisplayMath(backwards);
     card._selectWhole?.();hideMathPalette();return true
 }
 // Enter belongs to the surrounding prose, never to an inline math array.
@@ -1438,6 +1441,46 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         area.scrollIntoView({block:'nearest',inline:'nearest'});scheduleViewportLines();scheduleToolbarUpdate();return true
     }
     root._focusBodyStart=()=>focusBoundary(0,true);
+    function neighboringPart(p,backwards){
+        let i=parts.indexOf(p)+(backwards?-1:1);
+        while(i>=0&&i<parts.length){
+            const card=cards().find(c=>c._part===parts[i]);
+            if(card&&!card.hidden)return {index:i,card};
+            i+=backwards?-1:1
+        }
+        return {index:backwards?0:parts.length,card:null}
+    }
+    function enterDisplayMath(card,backwards){
+        const field=card?.querySelector('math-field.displayMath');
+        if(!field||field.readOnly||card.classList.contains('folded')||typeof field.lastOffset!=='number')return false;
+        field.focus({preventScroll:true});field.position=backwards?field.lastOffset:0;
+        field.scrollIntoView({block:'nearest',inline:'nearest'});return true
+    }
+    function leaveDisplayMath(p,backwards){
+        root._finishChapterLoading?.();
+        const {index,card}=neighboringPart(p,backwards);
+        hideMathPalette();
+        if(!card)return focusBoundary(index);
+        if(card._part.kind==='text'){
+            clearMixed();clearObject();const area=card.querySelector('.richText');
+            card._setFolded?.(false);placeIn(area,backwards);remember();
+            area.scrollIntoView({block:'nearest',inline:'nearest'});return true
+        }
+        if(card._part.kind==='equation'&&enterDisplayMath(card,backwards))return true;
+        card._selectWhole();card.scrollIntoView({block:'nearest',inline:'nearest'});return true
+    }
+    function enterNeighboringDisplayMath(area,backwards){
+        const p=area.closest('.visualCard')?._part,s=getSelection();
+        if(p?.kind!=='text'||!s?.rangeCount||!s.isCollapsed||!area.contains(s.anchorNode))return false;
+        const caret=s.getRangeAt(0),gap=document.createRange();gap.selectNodeContents(area);
+        if(backwards)gap.setEnd(caret.startContainer,caret.startOffset);else gap.setStart(caret.startContainer,caret.startOffset);
+        const content=gap.cloneContents();
+        if(content.textContent.replace(/[\u200b\r\n]/g,'')||content.querySelector('math-field,[data-token],img')||
+            content.querySelector('br')&&area.textContent.trim())return false;
+        root._finishChapterLoading?.();
+        const {card}=neighboringPart(p,backwards);
+        return card?._part.kind==='equation'&&enterDisplayMath(card,backwards)
+    }
     function removePart(p,keepCaret=false){
         root._finishChapterLoading?.();
         const i=parts.indexOf(p);if(i<0)return;
@@ -1552,6 +1595,9 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         const inMath=e.composedPath().some(x=>x.tagName==='MATH-FIELD');
         const area=e.target.closest?.('.richText'),inControl=e.target.closest?.('input,textarea,select,button');
         if(e.ctrlKey||e.metaKey||e.altKey||inMath||inControl)return;
+        if(area&&!e.shiftKey&&['ArrowLeft','ArrowRight'].includes(e.key)&&enterNeighboringDisplayMath(area,e.key==='ArrowLeft')){
+            e.preventDefault();e.stopPropagation();return
+        }
         if(!area&&selectedObject&&cards().find(c=>c._part===selectedObject)?._imageKey?.(e)){e.preventDefault();return}
         if(!area&&!e.shiftKey&&selectedObject&&['figure','equation','table'].includes(selectedObject.kind)&&['Enter','ArrowDown'].includes(e.key)){
             const index=parts.indexOf(selectedObject)+1;
@@ -1922,6 +1968,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             }else if(p.kind==='equation'){
                 const field=visualMath(p.body.trim(),true,value=>{p.body=value;objectRaw(p)},internal);content.append(field);
                 field.addEventListener('focusin',()=>{clearMixed();clearObject();selectedPart=p});
+                card._leaveDisplayMath=backwards=>leaveDisplayMath(p,backwards);
                 extra=[['公式输入工具',()=>{field.focus();showMathPalette(field)}],...(!mobileMathQuery.matches?[['数学键盘',()=>{field.focus();window.mathVirtualKeyboard?.show()}]]:[]),['复制公式',()=>copy(p.body)]]
             }else if(p.kind==='figure'){
                 const lines=p.body.split('\n'),caption=lines.shift()||'',rest=lines.join('\n').trim();

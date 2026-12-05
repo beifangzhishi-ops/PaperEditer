@@ -673,6 +673,30 @@ async function checkInlineMathCaret(browser,mobile){
     assert.equal(await p.evaluate(()=>find('demo-start').body),raw);
     assert.deepEqual(errors,[]);await context.close()
 }
+async function checkDisplayMathCaret(browser,mobile){
+    const {p,context,errors}=await fixture(browser,mobile);
+    const raw='Before\n\n:::equation eq-one\na+b\n:::\n\n:::equation eq-two\nx+y\n:::\n\nAfter';
+    await p.evaluate(raw=>{find('demo-start').body=raw;clearAnnotationPlacement(find('demo-free'));reindex();select('demo-start');if(!editingEnabled)toggleEditMode()},raw);
+    const areas=p.locator('.pane .part-text .richText'),one=p.locator('[data-object="eq-one"] math-field'),two=p.locator('[data-object="eq-two"] math-field');
+    await p.waitForFunction(()=>document.querySelector('[data-object="eq-one"] math-field')?.lastOffset===3);
+    const textAt=async(text,end)=>{await p.waitForFunction(([text,end])=>{const a=document.activeElement,s=getSelection();if(!a?.classList.contains('richText')||a.innerText.trim()!==text||!s.rangeCount||!s.isCollapsed||!a.contains(s.anchorNode))return false;
+        const r=s.getRangeAt(0).cloneRange();if(end)r.setEndAfter(a.lastChild);else r.setStartBefore(a.firstChild);
+        return !r.toString().replace(/[\r\n]/g,'')},[text,end])};
+    const mathAt=async(loc,offset)=>{const id=await loc.evaluate(f=>f.closest('.visualCard').dataset.object);await p.waitForFunction(([id,o])=>document.activeElement?.closest('.visualCard')?.dataset.object===id&&document.activeElement?.position===o,[id,offset])};
+    await areas.first().evaluate(a=>{a.focus();const n=a.querySelector('p').firstChild;getSelection().collapse(n,n.length)});
+    await p.keyboard.press('ArrowRight');await mathAt(one,0);
+    for(let i=1;i<=3;i++){await p.keyboard.press('ArrowRight');await mathAt(one,i)}
+    await p.keyboard.press('ArrowRight');await mathAt(two,0);
+    for(let i=1;i<=3;i++){await p.keyboard.press('ArrowRight');await mathAt(two,i)}
+    await p.keyboard.press('ArrowRight');await textAt('After',false);
+    await p.keyboard.press('ArrowLeft');await mathAt(two,3);
+    for(let i=2;i>=0;i--){await p.keyboard.press('ArrowLeft');await mathAt(two,i)}
+    await p.keyboard.press('ArrowLeft');await mathAt(one,3);
+    for(let i=2;i>=0;i--){await p.keyboard.press('ArrowLeft');await mathAt(one,i)}
+    await p.keyboard.press('ArrowLeft');await textAt('Before',true);
+    await p.keyboard.type('!');assert.match(await p.evaluate(()=>find('demo-start').body),/^Before!\n/);
+    assert.deepEqual(errors,[]);await context.close()
+}
 async function checkInlineMathRange(browser){
     const {p,context,errors}=await fixture(browser);
     const raw='Alpha $a+b$ middle $c^2$ Omega\n\n:::equation range-math\nx^2\n:::\n\nLast paragraph\n';
@@ -3459,6 +3483,10 @@ async function run(){
                 }finally{await context.close()}
             }
             console.log('PASS: tree label alignment, wrapped titles, nested indentation and toggle behavior on desktop/mobile');return
+        }
+        if(process.argv.includes('--display-math-caret-only')){
+            await checkDisplayMathCaret(browser,false);await checkDisplayMathCaret(browser,true);
+            console.log('PASS: display math caret entry/exit, adjacent formulas and prose editing on desktop/mobile');return
         }
         if(process.argv.includes('--inline-math-caret-only')){
             await checkInlineMathCaret(browser,false);await checkInlineMathCaret(browser,true);

@@ -33,6 +33,8 @@ jobs:
       - run: python -m unittest test_local_runtime
       - name: Browser regression tests
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs
+      - name: Display math caret regression tests
+        run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --display-math-caret-only
       - name: Background export UI regression tests
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --exports-only
       - name: Portable document bundle UI
