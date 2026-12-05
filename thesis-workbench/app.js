@@ -2655,6 +2655,7 @@ function toolbarContext(){
     else if(mixedDoc&&usable(mixedDoc))target=localRangeArea(mixedDoc._mixedRange())||mixedDoc;
     else if(selected&&usable(selected))target=selected;
     else if(usable(focus)&&focus.matches('.figureEmptyRow,.figureRowBreak,.figureImageGap'))target=focus;
+    else if(usable(focus)&&focus.matches('math-field'))target=focus;
     else if(usable(rangeTarget)&&(!target||target.closest('.richText')===rangeTarget||focus===rangeTarget))target=rangeTarget;
     else if(usable(focus)&&focus.matches('input,textarea,math-field,.richText'))target=focus;
     else if(!target||target.closest('.toolbar,button:not(.objectNoteMarker,.freeNoteMarker,.figureRowBreak,.figureImageGap),.noteResizeHandle'))target=[...scope.querySelectorAll('.richText,.visualDocument,.page')].find(t=>usable(t)&&t.matches('.richText'))||scope.querySelector('.visualDocument,.page')||scope;
@@ -2839,6 +2840,10 @@ document.addEventListener('pointerdown',e=>{
 },true);
 function annotationBinding(e,pane){
     if(!pane)return null;
+    // MathLive owns its caret inside the formula. A point annotation belongs
+    // immediately after the atomic inline formula, not to a stale DOM selection.
+    const atom=e.target.closest('.inlineMathAtom');
+    if(atom&&pane.contains(atom))return atom.closest('.visualDocument')?._rangeAnnotationBinding(inlineMathEdge(atom,true))||null;
     const near=(r,pad)=>r&&(r.height||r.width)&&e.clientX>=r.left-pad&&e.clientX<=r.right+pad&&e.clientY>=r.top-pad&&e.clientY<=r.bottom+pad;
     const s=window.getSelection(),prior=e.useCurrentSelection?null:previousContextSelection;
     const logical=e.target.closest('.visualDocument')?._mixedRange?.();

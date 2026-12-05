@@ -3168,6 +3168,36 @@ async function run(){
             }
             console.log('PASS: prose blank lines, point annotations, inline Enter, display rows and figure blank rows on desktop/mobile');return
         }
+        if(process.argv.includes('--formula-annotation-binding-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    const original='Before $a+b$ between $c+d$ after.\n\n:::equation binding-eq\nx+y\n:::';
+                    await p.evaluate(original=>{find('demo-start').body=original;reindex();select('demo-start');if(!editingEnabled)toggleEditMode();if(!floatingToolsEnabled)toggleFloatingTools()},original);
+                    const inline=p.locator('.pane .inlineMathAtom math-field').nth(1),display=p.locator('[data-object="binding-eq"] math-field');
+                    for(const [field,method,label] of [[inline,'shortcut','Inline shortcut'],[inline,mobile?'toolbar':'context','Inline menu'],[display,'shortcut','Display shortcut'],[display,mobile?'toolbar':'context','Display menu']]){
+                        await p.evaluate(()=>{closeWorkbenchDialog();clearNoteLabel()});
+                        await field[mobile?'tap':'click']();
+                        await field.focus();
+                        await field.evaluate(f=>{f.position=1});
+                        if(method==='shortcut')await p.keyboard.press('Control+f');
+                        else if(method==='context'){await contextAt(p,field);await menu(p,'新建批注').click()}
+                        else await p.locator('#floatingTools [data-tool="新建批注"]').tap();
+                        const note=p.locator('#dialog .richText').first();await note.waitFor();await note.fill(label);
+                        await p.evaluate(()=>closeWorkbenchDialog());
+                        const result=await p.evaluate(label=>{const n=db.blocks.find(n=>n.body.trim()===label);return {n,body:find('demo-start').body}},label);
+                        assert(result.n,label);assert(!result.n.freePlacements?.length,label);
+                        if(field===inline){
+                            assert.equal(result.n.annotation?.owner,'demo-start');
+                            assert(result.body.includes('$c+d$[[embed:'+result.n.id+']]')||result.body.match(/\$c\+d\$(?:\[\[embed:[^\]]+\]\])+ after/)&&result.body.includes('[[embed:'+result.n.id+']]'),result.body);
+                            assert(!result.body.includes('$a+b$[[embed:'+result.n.id+']]'));
+                        }else assert.equal(result.n.objectBindings?.[0]?.targetId,'binding-eq');
+                    }
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: formula caret annotations bind inline formula edge or display equation via shortcut, context menu and mobile toolbar');return
+        }
         if(process.argv.includes('--annotation-toolbar-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
