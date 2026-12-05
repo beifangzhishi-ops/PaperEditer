@@ -7,7 +7,7 @@ from document import Document, content, object_value, create_document, EXAMPLE_I
 from merge import merge_content, strip_annotation_titles
 from local_runtime import user_dir, service_settings, validate_port_settings, bind_server, write_json, runtime_path, ensure_git, check_profile, prepare_profile, FROZEN
 import secrets, hmac, socket
-from document import file_lock
+from document import file_lock, COPY_ASSET, IMAGE_TYPES
 import export_jobs
 import bundles
 import tables
@@ -405,9 +405,22 @@ def validate_document_state(payload):
             bindings=entry.get('bindings',[])
             if not isinstance(bindings,list) or any(not isinstance(b,dict) or not isinstance(b.get('owner'),str) or b.get('field') not in ('annotation','objectBindings','freePlacements') or not isinstance(b.get('values'),list) or not b['values'] or any(not isinstance(v,dict) for v in b['values']) or (b['field']=='annotation' and len(b['values'])!=1) for b in bindings):raise ValueError('Invalid trash bindings')
 
+def copied_asset_registration(name):
+    match=COPY_ASSET.fullmatch(name)
+    if not match or len(name)>512 or Path(name).suffix.lower() not in IMAGE_TYPES:return None
+    ident, asset=match.groups()
+    # The public worker can only resolve its own registered replica catalog.
+    # The private server never opens public JSON or accepts client paths.
+    try:
+        source=public_document(ident) if collaboration.ACTOR.get() is not None else registered_document(ident,local=True)
+        return source.asset_registration(asset)
+    except (ValueError, OSError, TimeoutError):
+        return None
+
+
 def save(payload):
     with LOCK:
-        if isinstance(current_package(),Document):return current_package().save(payload,message='审阅：拒绝修改' if payload.get('reviewAction')=='reject' else 'Automatic save',source='review' if payload.get('reviewAction')=='reject' else 'editor')
+        if isinstance(current_package(),Document):return current_package().save(payload,message='审阅：拒绝修改' if payload.get('reviewAction')=='reject' else 'Automatic save',source='review' if payload.get('reviewAction')=='reject' else 'editor',asset_resolver=copied_asset_registration)
         return save_legacy(payload)
 
 def save_legacy(payload):
@@ -615,7 +628,13 @@ class Handler(BaseHTTPRequestHandler):
                         if isinstance(current_package(),Document):
                             if not re.fullmatch(r'[\w.-]+',name):return self.respond(404,{'error':'Not found'})
                             try:data=current_package().asset(name)
-                            except FileNotFoundError:return self.respond(404,{'error':'Not found'})
+                            except (FileNotFoundError,PermissionError):
+                                # The editor renders immediately, before the debounced save
+                                # registers the alias. Only resolve through this service's catalog.
+                                entry=copied_asset_registration(name)
+                                if entry is None:return self.respond(404,{'error':'Not found'})
+                                try:data=Path(entry[0]).read_bytes()
+                                except (FileNotFoundError,PermissionError):return self.respond(404,{'error':'Not found'})
                         else:
                             if not re.fullmatch(r'[\w.-]+',name) or not current_package().exists('assets/'+name):return self.respond(404,{'error':'Not found'})
                             data=current_package().read('assets/'+name)

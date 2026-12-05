@@ -12,7 +12,7 @@ import re
 import threading
 from pathlib import Path
 
-from document import (ASSET, IMAGE_TYPES, content, revision, validate_annotation_locations,
+from document import (ASSET, COPY_ASSET, IMAGE_TYPES, content, revision, validate_annotation_locations,
                       check_document, reject_encoding_loss)
 from merge import merge_content
 from local_runtime import write_json
@@ -70,7 +70,10 @@ def validate(snapshot, validator):
     if not paragraph_index_valid({**state, "paragraphs": snapshot["paragraphs"]}) or any(set(p) != {"id", "hash"} for seq in snapshot["paragraphs"].values() for p in seq):
         raise ValueError("Invalid replica paragraph index")
     images = snapshot["images"]
-    if not isinstance(images, dict) or set(images) != referenced_assets(state):
+    refs = referenced_assets(state)
+    # A pasted but inaccessible resource is an ordinary broken image. Its
+    # body reference is portable, but there is no byte identity to transfer.
+    if not isinstance(images, dict) or set(images) - refs or any(not COPY_ASSET.fullmatch(key) for key in refs - set(images)):
         raise ValueError("Invalid replica image map")
     for name, digest in images.items():
         if not ASSET.fullmatch(name) or Path(name).suffix.lower() not in IMAGE_TYPES or not isinstance(digest, str) or not HASH.fullmatch(digest):
@@ -95,7 +98,7 @@ def reconcile(base, local, remote, validator, choices=None):
         # Preserve the immutable identity of resources in historical views.
         if len({v for v in (a, b, o) if v is not None}) > 1:
             conflicts.append({"key": "image:" + key, "label": "Image identity collision", "local": a, "remote": b, "base": o})
-        images[key] = a or b or o
+        if a or b:images[key] = a or b
     if conflicts:
         return None, conflicts
     from collections import Counter
@@ -239,12 +242,23 @@ def snapshot_document(doc, validator):
     state = project(doc)
     images = {}
     for key in referenced_assets(state):
-        path = Path(doc["assets"][key])
-        if path.stat().st_size > MAX_IMAGE:
+        try:
+            path = Path(doc["assets"][key])
+            size = path.stat().st_size
+        except (KeyError, FileNotFoundError, PermissionError):
+            if COPY_ASSET.fullmatch(key):
+                continue
+            raise
+        if size > MAX_IMAGE:
             raise ValueError("Replica image too large")
         # Current registrations are immutable; a changed external source is
         # detected and rejected rather than silently changing historical images.
-        fingerprint = file_hash(path)
+        try:
+            fingerprint = file_hash(path)
+        except (FileNotFoundError, PermissionError):
+            if COPY_ASSET.fullmatch(key):
+                continue
+            raise
         if doc.get("assetHashes", {}).get(key) not in (None, fingerprint):
             raise ValueError("Registered image changed outside PaperEditer")
         images[key] = fingerprint
@@ -315,9 +329,15 @@ class DocumentEndpoint:
             hashes = next_doc.setdefault("assetHashes", {})
             for name, digest in snapshot["images"].items():
                 if name in old["assets"]:
-                    if file_hash(old["assets"][name]) != digest:
-                        raise ValueError("Image identity collision with local history")
-                    continue
+                    try:
+                        existing = file_hash(old["assets"][name])
+                    except (FileNotFoundError, PermissionError):
+                        if not COPY_ASSET.fullmatch(name):
+                            raise
+                    else:
+                        if existing != digest:
+                            raise ValueError("Image identity collision with local history")
+                        continue
                 data = image_bytes(image(digest), digest, name)
                 self.resources.mkdir(parents=True, exist_ok=True)
                 target = self.resources / (digest + Path(name).suffix.lower())

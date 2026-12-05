@@ -1216,18 +1216,14 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         if(!cut)for(const {note} of notes)if(find(note.id))deleteNode(find(note.id));
         if(root.isConnected){const card=cards().find(c=>c._part===selectedPart),dest=card?.querySelector('.part-text .richText');if(dest){placeIn(dest,!equationTail&&(!!pastedEnd||!!caretPart&&!last.after?.trim()));if(caret){getSelection().removeAllRanges();getSelection().addRange(caret)}remember()}else{root.focus({preventScroll:true})}}})
     }
-    let transferringObjects=false;
     function pasteTransferred(text,apply){
         const payload=objectTransferValue(text);if(!payload)return false;
         if(!crossObjectTransfer(payload)){apply(payload.raw);return true}
-        if(transferringObjects||!canEditControl(root))return true;
-        const workspace=currentWorkspace?.id,original=value(),anchor=selectedPart;
-        const valid=()=>root.isConnected&&canEditControl(root)&&workspace===currentWorkspace?.id&&value()===original&&selectedPart===anchor;
-        transferringObjects=true;
-        prepareObjectTransfer(payload,valid).then(result=>{
-            if(!valid())throw new Error('\u7c98\u8d34\u4f4d\u7f6e\u5df2\u53d8\u5316');
+        if(!canEditControl(root)||!root.isConnected)return true;
+        try{
+            const result=prepareObjectTransfer(payload);
             preserveClipboardViewport(root);apply(result.text,true);reportObjectTransfer(result)
-        }).catch(e=>showToast(e.message)).finally(()=>{transferringObjects=false});
+        }catch(e){showToast(e.message)}
         return true
     }
     // Native and synthetic context-menu pastes use the same destination logic.

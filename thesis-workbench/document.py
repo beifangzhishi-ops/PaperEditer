@@ -26,6 +26,15 @@ SPACES = ("thesis", "blocks")
 IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 OID = re.compile(r"[0-9a-f]{40,64}")
 ASSET = re.compile(r"[\w.-]+")
+# A copied resource is a local alias, not a filesystem path supplied by a client.
+COPY_ASSET = re.compile(r"pe-copy-([0-9a-f]{32})--([\w.-]+)")
+COPY_REF = re.compile(r'!\[[^\]\n]*\]\(/assets/(pe-copy-[0-9a-f]{32}--[\w.-]+)(?=[\s)])')
+
+
+def copied_asset_names(doc):
+    nodes = doc["thesis"] + doc["blocks"] + [n for entry in doc.get("trash", []) for n in entry["nodes"]]
+    return {name for node in nodes for name in COPY_REF.findall(node["body"])}
+
 UPLOADED_ASSET = re.compile(r"[0-9a-f]{24}\.(?:png|jpg|webp|gif)")
 UPLOADED_REF = re.compile(r'!\[[^\]\n]*\]\(/assets/([0-9a-f]{24}\.(?:png|jpg|webp|gif))(?=[\s)])')
 TAG = re.compile(r"[0-9a-f]{32}")
@@ -1496,7 +1505,7 @@ class Document:
         with self.transaction() as doc:
             return document_state(doc)
 
-    def save(self, payload, message="Automatic save", source="editor"):
+    def save(self, payload, message="Automatic save", source="editor", asset_resolver=None):
         with self.transaction(True) as doc:
             if payload.get("revision") != revision(doc):
                 return 409, {"error": "Document revision changed"}
@@ -1527,6 +1536,18 @@ class Document:
             strip_legacy_annotation_ranges(next_doc)
             register_example_resource(next_doc)
             self.register_staged_images(next_doc)
+            if asset_resolver:
+                # Only resources newly inserted by this explicit editor save.
+                # A public replica's unresolved aliases must not trigger private
+                # resource registration merely because the master later saves.
+                added = copied_asset_names(next_doc) - copied_asset_names(doc) - next_doc["assets"].keys()
+                for name in sorted(added):
+                    entry = asset_resolver(name)
+                    if entry is not None:
+                        path, fingerprint = entry
+                        next_doc["assets"][name] = path
+                        if fingerprint:
+                            next_doc.setdefault("assetHashes", {})[name] = fingerprint
             collaboration.stamp_annotations(doc,next_doc)
             check_document(next_doc, self.validator)
             validate_annotation_locations(next_doc)
@@ -1692,6 +1713,25 @@ class Document:
                 continue  # Preserve existing behavior for unresolved references.
             doc['assets'][name] = str(target.resolve())
             doc['assetHashes'][name] = h
+
+    def asset_registration(self, name):
+        """Resolve a registered image without reading or copying its bytes."""
+        if not ASSET.fullmatch(name) or Path(name).suffix.lower() not in IMAGE_TYPES:
+            return None
+        with self.transaction() as doc:
+            path = doc["assets"].get(name)
+            if path:
+                return path, doc.get("assetHashes", {}).get(name)
+            if name == EXAMPLE_IMAGE:
+                return str(EXAMPLE_IMAGE_PATH.resolve()), None
+            # A just-uploaded source image may still be waiting for autosave.
+            if UPLOADED_ASSET.fullmatch(name):
+                try:
+                    target, _, fingerprint = self.staged_image(doc, name)
+                    return str(target.resolve()), fingerprint
+                except (FileNotFoundError, PermissionError):
+                    pass
+            return None
 
     def asset(self, name):
         with self.transaction() as doc:

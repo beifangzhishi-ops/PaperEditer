@@ -237,6 +237,56 @@ class DocumentAdapterTests(unittest.TestCase):
         self.remote = rs.DocumentEndpoint(self.peer, self.root/"peer-resources")
         self.coordinator = rs.Coordinator(self.root/"journal", server.validate_document_state)
 
+    def test_copied_assets_reuse_registered_paths_and_missing_refs_sync(self):
+        import collaboration
+        image = io.BytesIO()
+        Image.new("RGB", (8, 8), "red").save(image, format="PNG")
+        self.peer.upload("figure.png", image.getvalue())
+        alias = "pe-copy-" + self.peer.id + "--figure.png"
+        missing = "pe-copy-" + "f"*32 + "--missing.png"
+        state = self.master.state()
+        state["thesis"] = [dict(id="sec", title="Chapter", parent=None, level=1, order=0, number="",
+                                file="thesis/sec.md", source="", body=f"![Copied](/assets/{alias})\n\n![Missing](/assets/{missing})\n")]
+        def lookup(ident, local=False):
+            if ident != self.peer.id:raise ValueError("Unknown registered document")
+            self.assertTrue(local)
+            return self.peer
+        with patch.object(server, "registered_document", side_effect=lookup), patch.object(server, "current_package", return_value=self.master):
+            self.assertEqual(server.save(state)[0], 200)
+        with self.peer.transaction() as peer, self.master.transaction() as master:
+            self.assertEqual(master["assets"][alias], peer["assets"]["figure.png"])
+            self.assertEqual(master["assetHashes"][alias], peer["assetHashes"]["figure.png"])
+            self.assertNotIn(missing, master["assets"])
+        self.assertEqual(self.master.asset(alias), image.getvalue())
+        with self.assertRaises(FileNotFoundError):
+            self.master.asset(missing)
+        # A public paste cannot resolve an unshared private document.
+        with collaboration.as_actor({"id": "public-test", "name": "Public test"}), patch.object(server, "public_document", side_effect=ValueError("Unknown")), patch.object(server, "registered_document") as private:
+            self.assertIsNone(server.copied_asset_registration(alias))
+            private.assert_not_called()
+        # An unresolved alias travels as ordinary body content, not a path or
+        # an invalid image transfer. Known bytes still travel over safe RPC.
+        snapshot = self.local.read()
+        self.assertIn(alias, snapshot["images"])
+        self.assertNotIn(missing, snapshot["images"])
+        self.remote.compare_and_swap(rs.token(self.remote.read()), snapshot, self.local.image)
+        self.assertEqual(self.remote.read(), snapshot)
+        self.assertEqual(self.peer.asset(alias), image.getvalue())
+        with self.assertRaises(FileNotFoundError):
+            self.peer.asset(missing)
+        # An alias imported from public sync cannot later resolve a private
+        # resource just because the trusted master performs a normal save.
+        with patch.object(server, "copied_asset_registration") as resolver, patch.object(server, "current_package", return_value=self.master):
+            state = self.master.state()
+            state["thesis"][0]["body"] += "\nEdit.\n"
+            self.assertEqual(server.save(state)[0], 200)
+            resolver.assert_not_called()
+        bad = copy.deepcopy(snapshot)
+        bad["state"]["thesis"][0]["body"] += "\n![Unknown](/assets/unknown.png)\n"
+        bad["paragraphs"] = rebuild(None,bad["state"])
+        with self.assertRaises(ValueError):
+            rs.validate(bad, server.validate_document_state)
+
     def test_portable_images_real_documents_and_history(self):
         state = self.master.state()
         state["title"] = "Example"

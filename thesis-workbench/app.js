@@ -2266,30 +2266,22 @@ function objectTransferValue(text){
     }catch{return null}
 }
 function crossObjectTransfer(p){return p.workspace!==currentWorkspace?.id||p.origin!==location.origin+appBasePath}
-async function transferClipboardAssets(raw,source,valid){
-    if(source.origin!==location.origin+appBasePath)throw new Error('\u8bf7\u5728\u540c\u4e00 PaperEditer \u670d\u52a1\u5185\u590d\u5236\u7c98\u8d34');
-    const urls=new Set([...raw.matchAll(figureImagePattern())].map(m=>m[2])),assets=new Map();
-    imageUploads++;
-    try{
-        for(const url of urls){
-            if(!valid())throw new Error('\u7c98\u8d34\u4f4d\u7f6e\u5df2\u53d8\u5316');
-            if(!/^\/assets\/[\w.-]+(?:\?v=[\w.-]+)?$/.test(url))throw new Error('\u65e0\u6548\u56fe\u7247\u8d44\u6e90\u5730\u5740');
-            const r=await fetch(appURL(url,source.workspace));
-            if(!r.ok)throw new Error('\u65e0\u6cd5\u8bfb\u53d6\u6e90\u56fe\u7247');
-            const blob=await r.blob();
-            if(!valid())throw new Error('\u7c98\u8d34\u4f4d\u7f6e\u5df2\u53d8\u5316');
-            const upload=await visualImageUpload(blob);
-            if(!upload)throw new Error('\u65e0\u6cd5\u8fc1\u79fb\u56fe\u7247');
-            assets.set(url,upload.url)
-        }
-        return assets
-    }finally{imageUploads--;if(syncNeeded||syncSignalPending)scheduleSyncRetry(0)}
+// Resource aliases carry only a registered document ID and an asset key.
+// The destination service resolves them locally, not via a browser upload.
+function transferClipboardAssets(raw,source){
+    const assets=new Map();
+    if(!/^[\w.-]{1,80}$/.test(source.workspace))return assets;
+    for(const m of raw.matchAll(figureImagePattern())){
+        const url=m[2],name=url.slice('/assets/'.length).split('?')[0];
+        if(!/^[\p{L}\p{N}_.-]+\.(?:png|jpe?g|gif|webp)$/iu.test(name))continue;
+        assets.set(url,'/assets/pe-copy-'+source.workspace+'--'+name)
+    }
+    return assets
 }
-async function prepareObjectTransfer(p,valid){
+function prepareObjectTransfer(p){
     const raw=(rangeNoteClipboardValue(p.raw)?.raw||p.raw).replace(refPattern(),(m,k)=>['embed','endembed'].includes(k)?'':m);
     if(!raw.trim())throw new Error('\u526a\u8d34\u677f\u6ca1\u6709\u53ef\u7c98\u8d34\u7684\u6b63\u6587');
-    const assets=await transferClipboardAssets(raw,p,valid);
-    if(!valid())throw new Error('\u7c98\u8d34\u4f4d\u7f6e\u5df2\u53d8\u5316');
+    const assets=transferClipboardAssets(raw,p);
     const {nodes,missing}=copiedSectionNodes({nodes:[{id:'clipboard-'+uid(),title:'',body:raw}],aliases:{}},null,assets);
     let text=nodes[0].body;
     if(/^:::subfigure\s*\n/.test(text)){
@@ -3011,7 +3003,7 @@ async function pasteSection(after,text){
         const payload=sectionClipboardValue(text??await readEditorClipboard(true));
         if(!payload){showToast('剪贴板中没有章节');return}
         const cross=crossObjectTransfer(payload);
-        const assets=cross?await transferClipboardAssets(payload.nodes.map(n=>n.body).join('\n\n'),payload,()=>workspace===currentWorkspace?.id&&editingEnabled):new Map();
+        const assets=cross?transferClipboardAssets(payload.nodes.map(n=>n.body).join('\n\n'),payload):new Map();
         if(workspace!==currentWorkspace?.id||!editingEnabled||panes[active]?.history||!db.thesis.some(n=>n.id===anchor))throw new Error('粘贴位置已变化，请重新选择章节');
         if(db.thesis.length+payload.nodes.length>4000)throw new Error('章节数量超过上限');
         const n=find(anchor),{nodes,missing}=copiedSectionNodes(payload,n.parent,assets),last=descendants('thesis',n.id).at(-1)||n;

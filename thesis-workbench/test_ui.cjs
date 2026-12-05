@@ -155,9 +155,9 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             const req=r.request().postDataJSON();assert.equal(req.object,undefined);shared.restoreCalls=(shared.restoreCalls||0)+1;
             shared.state={...shared.versions[req.id],revision:'restore-'+shared.restoreCalls};return r.fulfill({json:{revision:shared.state.revision}});
         }
-        if(name==='/api/upload'&&shared?.sectionCopy){(shared.imageUploads??=[]).push(r.request().headers()['x-paperediter-document']);return r.fulfill({json:{url:'/assets/copied.png'}})}
-        if(name==='/assets/demo.png'&&shared?.sectionCopy)(shared.assetReads??=[]).push(u.searchParams.get('doc'));
-        if(name==='/assets/demo.png'||name==='/assets/copied.png')return r.fulfill({body:Buffer.from(data.image,'base64'),contentType:'image/png'});
+        if(name==='/api/upload'&&shared?.sectionCopy){(shared.imageUploads??=[]).push(r.request().headers()['x-paperediter-document']);return r.fulfill({status:500,json:{error:'Clipboard must not upload images'}})}
+        if(name.startsWith('/assets/')&&shared?.sectionCopy)(shared.assetReads??=[]).push({name,doc:u.searchParams.get('doc')});
+        if(name==='/assets/demo.png'||name==='/assets/pe-copy-test--demo.png')return r.fulfill({body:Buffer.from(data.image,'base64'),contentType:'image/png'});
         if(name==='/workbench.js')return r.fulfill({body:['app.js','visual.js','table.js','review.js'].map(n=>fs.readFileSync(path.join(__dirname,n),'utf8')).join('\n;\n'),contentType:'text/javascript'});
         const file=name==='/'?'index.html':name.startsWith('/vendor/')?'node_modules/'+name.slice(8):name.slice(1);
         const resolved=path.resolve(__dirname,file);
@@ -5460,8 +5460,8 @@ async function run(){
                 const area=d.locator('.pane .richText').first();
                 await area.click();await d.keyboard.press('End');await d.evaluate(text=>navigator.clipboard.writeText(text),imageClip);
                 await d.keyboard.press('Control+v');
-                await d.waitForFunction(()=>find('demo-start').body.includes('/assets/copied.png')).catch(async e=>{console.error('transfer failure',other.errors,shared.assetReads,shared.imageUploads,await d.evaluate(()=>({body:find('demo-start').body,toast:document.getElementById('toast')?.textContent,workspace:currentWorkspace?.id,active:document.activeElement?.className,clipboard:localClipboard})));throw e});
-                assert.deepEqual(shared.assetReads.filter(id=>id==='test'),['test']);assert.deepEqual(shared.imageUploads,['destination']);
+                await d.waitForFunction(()=>find('demo-start').body.includes('/assets/pe-copy-test--demo.png')).catch(async e=>{console.error('transfer failure',other.errors,shared.assetReads,shared.imageUploads,await d.evaluate(()=>({body:find('demo-start').body,toast:document.getElementById('toast')?.textContent,workspace:currentWorkspace?.id,active:document.activeElement?.className,clipboard:localClipboard})));throw e});
+                assert(!shared.assetReads?.some(x=>x.doc==='test'));assert.deepEqual(shared.imageUploads||[],[]);
                 await d.keyboard.press('Control+z');await d.waitForFunction(b=>find('demo-start').body===b,before);
                 await area.click();await d.keyboard.press('End');await d.evaluate(text=>navigator.clipboard.writeText(text),mix);await d.keyboard.press('Control+v');
                 await d.waitForFunction(()=>objectList(find('demo-start')).length===3);
@@ -5471,7 +5471,18 @@ async function run(){
                 });
                 assert(result.body.includes('[[eqref:'+result.eq+']]')&&result.body.includes('[[ref:'+result.img+']]')&&result.body.includes('[[cite:source-key]]'));
                 assert.equal(result.caption,'See [[eqref:'+result.eq+']]');assert.equal(result.cellText,'[[ref:'+result.fig+']]');assert.notEqual(result.cell,oldCell);
-                assert(!result.body.includes('PaperEditer-object-transfer-v1'));assert.deepEqual(shared.assetReads.filter(id=>id==='test'),['test','test']);assert.deepEqual(shared.imageUploads,['destination','destination']);
+                assert(!result.body.includes('PaperEditer-object-transfer-v1'));assert(!shared.assetReads?.some(x=>x.doc==='test'));assert.deepEqual(shared.imageUploads||[],[]);
+                await d.keyboard.press('Control+z');await d.waitForFunction(b=>find('demo-start').body===b,before);
+                // A different service may not have access to the source.
+                // The body still inserts, and normal image loading may fail.
+                const broken=await d.evaluate(()=>{
+                    const raw=':::figure missing-fig\nMissing\n\n![missing](/assets/demo.png "wb-id:missing-child")\n:::';
+                    return raw+OBJECT_TRANSFER_TRAILER+encodeURIComponent(JSON.stringify({workspace:'missing',origin:'https://other.example'}))+' -->'
+                });
+                await area.click();await d.keyboard.press('End');await d.evaluate(text=>navigator.clipboard.writeText(text),broken);await d.keyboard.press('Control+v');
+                assert(await d.evaluate(()=>find('demo-start').body.includes('/assets/pe-copy-missing--demo.png')));
+                await d.waitForFunction(()=>{const img=document.querySelector('img[src*="pe-copy-missing--demo.png"]');return img?.complete&&img.naturalWidth===0});
+                assert.deepEqual(shared.imageUploads||[],[]);assert(!shared.assetReads?.some(x=>x.doc==='missing'));
                 await d.keyboard.press('Control+z');await d.waitForFunction(b=>find('demo-start').body===b,before);
                 assert.deepEqual(other.errors,[]);assert.deepEqual(errors,[]);
             }finally{await other.context.close();await context.close()}
@@ -5485,8 +5496,8 @@ async function run(){
                 await other.p.evaluate(text=>navigator.clipboard.writeText(text),clip);
                 await other.p.locator('#nav .treeNavRow[data-node-id="demo-start"]').click();await other.p.keyboard.press('Control+v');
                 await other.p.waitForFunction(()=>db.thesis.length===4);
-                assert(await other.p.evaluate(()=>db.thesis[3].body.includes('/assets/copied.png')));
-                assert(shared.assetReads.includes('test'));assert.deepEqual(shared.imageUploads,['destination']);assert.deepEqual(other.errors,[]);
+                assert(await other.p.evaluate(()=>db.thesis[3].body.includes('/assets/pe-copy-test--demo.png')));
+                assert(!shared.assetReads?.some(x=>x.doc==='test'));assert.deepEqual(shared.imageUploads||[],[]);assert.deepEqual(other.errors,[]);
             }finally{await other.context.close()}
             console.log('PASS: section clipboard, same-level placement, full subtree IDs and refs, undo, history and cross-document images');return
         }
