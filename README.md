@@ -99,3 +99,5 @@ Windows user data defaults to `%LOCALAPPDATA%/PaperEditer`, outside the checkout
 公网协作采用独立的低权限 Runtime，文档本体和本地历史仍由管理服务及本地 CLI 操作。公网用户沿用现有网址、文档 ID、账号及编辑界面；公网历史使用 Dulwich 保存为标准 Git 仓库，不迁移本地历史。内网服务默认每 10 秒同步有效修改，遇到冲突暂停对应文档的双向同步，两端仍可保存，管理员在网络服务设置中查看并处理。首次启动新版本须先安装更新后的 Python 依赖。详见 [安全说明](SECURITY.md)。
 
 本地 CLI 可使用 `paperedit service status` 查看同步状态，`paperedit service sync-now` 立即同步，`paperedit service sync-pause`／`sync-resume` 暂停或恢复，`paperedit service sync-review ID` 预览文档冲突。确认合并时提交预览返回的 versions 与 choices JSON 文件，防止覆盖之后的新编辑。
+
+同步图片范围为文档所在目录及该文档专用的公网回传资源目录；其他绝对路径仍可在内网使用，公网仅保留正文图片引用。

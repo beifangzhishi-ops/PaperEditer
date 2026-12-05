@@ -41,6 +41,9 @@ class MemoryEndpoint:
     def image(self, digest):
         return self.images.get(digest)
 
+    def blocked_images(self):
+        return set()
+
 
 def snapshot(body="First.\n\nSecond.\n"):
     state = {"title": "Example", "thesis": [
@@ -282,10 +285,64 @@ class DocumentAdapterTests(unittest.TestCase):
             self.assertEqual(server.save(state)[0], 200)
             resolver.assert_not_called()
         bad = copy.deepcopy(snapshot)
-        bad["state"]["thesis"][0]["body"] += "\n![Unknown](/assets/unknown.png)\n"
+        bad["state"]["thesis"][0]["body"] += "\n![Invalid](/assets/../unknown.png)\n"
         bad["paragraphs"] = rebuild(None,bad["state"])
         with self.assertRaises(ValueError):
             rs.validate(bad, server.validate_document_state)
+
+    def test_private_sync_reads_only_document_and_managed_resource_roots(self):
+        directory = self.root / "sandbox"
+        directory.mkdir()
+        master = create_document(directory / "master.json", server.validate_document_state)
+        local = rs.DocumentEndpoint(master, self.root / "managed-incoming", incoming_public=True)
+        remote = MemoryEndpoint()
+        outside = self.root / "outside.png"
+        inside = directory / "inside.png"
+        for path, color in ((outside, "red"), (inside, "blue")):
+            Image.new("RGB", (8, 8), color).save(path)
+        outside_digest = hashlib.sha256(outside.read_bytes()).hexdigest()
+        inside_digest = hashlib.sha256(inside.read_bytes()).hexdigest()
+        outside_name = "pe-copy-" + "a" * 32 + "--outside.png"
+        inside_name = "pe-copy-" + "b" * 32 + "--inside.png"
+        state = master.state()
+        state["thesis"] = [dict(id="sec", title="Chapter", parent=None, level=1, order=0, number="",
+                                file="thesis/sec.md", source="", body=f"![Outside](/assets/{outside_name})\n![Inside](/assets/{inside_name})\n")]
+        state["clipboardAssets"] = {outside_name: str(outside), inside_name: str(inside)}
+        self.assertEqual(master.save(state)[0], 200)
+        original_hash = rs.file_hash
+        def checked_hash(path):
+            self.assertNotEqual(Path(path).resolve(), outside.resolve())
+            return original_hash(path)
+        with patch.object(rs, "file_hash", side_effect=checked_hash):
+            self.assertEqual(local.read()["images"], {inside_name: inside_digest})
+            self.assertIsNone(local.image(outside_digest))
+            self.assertEqual(local.image(inside_digest), inside.read_bytes())
+            self.assertEqual(self.coordinator.sync(master.id, local, remote)["status"], "synced")
+            self.assertNotIn(outside_name, remote.read()["images"])
+            # Even a matching remote hash cannot activate a blocked local path.
+            remote.value["images"][outside_name] = outside_digest
+            remote.images[outside_digest] = outside.read_bytes()
+            self.assertEqual(self.coordinator.sync(master.id, local, remote)["status"], "synced")
+            self.assertNotIn(outside_name, remote.read()["images"])
+            # A real public document drops the active registration but retains
+            # its independently stored historical bytes.
+            real_remote = rs.DocumentEndpoint(self.peer, self.root / "peer-resources")
+            real_remote.compare_and_swap(rs.token(real_remote.read()), local.read(), local.image)
+        self.peer.upload(outside_name, outside.read_bytes())
+        with self.peer.transaction() as peer:
+            published_path = Path(peer["assets"][outside_name])
+        self.assertEqual(self.coordinator.sync(master.id, local, real_remote)["status"], "synced")
+        self.assertNotIn(outside_name, real_remote.read()["images"])
+        self.assertTrue(published_path.is_file())
+        self.assertEqual(master.asset(outside_name), outside.read_bytes())
+        self.assertIsNone(local.resource_path(directory / ".." / "outside.png"))
+        # Exercise resolved-path rejection without requiring Windows symlink privilege.
+        link = directory / "link.png"
+        resolve = Path.resolve
+        def resolve_link(path, *args, **kwargs):
+            return outside if path == link else resolve(path, *args, **kwargs)
+        with patch.object(type(link), "resolve", resolve_link):
+            self.assertIsNone(local.resource_path(link))
 
     def test_clipboard_absolute_paths_without_source_lookup(self):
         image = io.BytesIO()

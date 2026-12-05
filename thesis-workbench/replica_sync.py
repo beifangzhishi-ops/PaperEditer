@@ -71,9 +71,9 @@ def validate(snapshot, validator):
         raise ValueError("Invalid replica paragraph index")
     images = snapshot["images"]
     refs = referenced_assets(state)
-    # A pasted but inaccessible resource is an ordinary broken image. Its
-    # body reference is portable, but there is no byte identity to transfer.
-    if not isinstance(images, dict) or set(images) - refs or any(not COPY_ASSET.fullmatch(key) for key in refs - set(images)):
+    # Unavailable or out-of-sandbox resources keep their body references,
+    # without a transferable byte identity.
+    if not isinstance(images, dict) or set(images) - refs or any(not ASSET.fullmatch(key) or Path(key).suffix.lower() not in IMAGE_TYPES for key in refs):
         raise ValueError("Invalid replica image map")
     for name, digest in images.items():
         if not ASSET.fullmatch(name) or Path(name).suffix.lower() not in IMAGE_TYPES or not isinstance(digest, str) or not HASH.fullmatch(digest):
@@ -85,7 +85,7 @@ def token(snapshot):
     return revision(snapshot) if snapshot is not None else None
 
 
-def reconcile(base, local, remote, validator, choices=None):
+def reconcile(base, local, remote, validator, choices=None, *, blocked_images=()):
     for snapshot in (base, local, remote):
         validate(snapshot, validator)
     result = merge_content(base["state"], local["state"], remote["state"], choices or {})
@@ -94,6 +94,8 @@ def reconcile(base, local, remote, validator, choices=None):
     conflicts = result["conflicts"]
     images = {}
     for key in referenced_assets(state):
+        if key in blocked_images:
+            continue
         a, b, o = (x["images"].get(key) for x in (local, remote, base))
         # Preserve the immutable identity of resources in historical views.
         if len({v for v in (a, b, o) if v is not None}) > 1:
@@ -153,6 +155,8 @@ class Coordinator:
     def _finish(self, ident, record, local, remote):
         pending = record["pending"]
         desired = pending["desired"]
+        if set(desired["images"]) & local.blocked_images():
+            return self._save(ident, {**record, "status": "interrupted"})
         desired_token = token(desired)
         sides = ((local, pending["local"]), (remote, pending["remote"]))
         observed = [token(endpoint.read()) for endpoint, _ in sides]
@@ -207,7 +211,7 @@ class Coordinator:
                     return record
                 return self._save(ident, {"status": "synced", "base": a})
             else:
-                desired, conflicts = reconcile(base, a, b, self.validator, choices)
+                desired, conflicts = reconcile(base, a, b, self.validator, choices, blocked_images=local.blocked_images())
                 if conflicts:
                     return self._save(ident, {"status": "paused", "base": base, "versions": versions, "conflicts": conflicts})
             pending = {"local": versions[0], "remote": versions[1], "desired": desired}
@@ -220,7 +224,7 @@ class Coordinator:
             if record["status"] not in ("paused", "interrupted") or not record.get("base"):
                 raise ValueError("Document has no reviewable common baseline")
             a, b = local.read(), remote.read()
-            desired, conflicts = reconcile(record["base"], a, b, self.validator)
+            desired, conflicts = reconcile(record["base"], a, b, self.validator, blocked_images=local.blocked_images())
             return {"versions": [token(a), token(b)], "conflicts": conflicts, "automatic": desired}
 
 def image_bytes(data, digest, name):
@@ -238,17 +242,17 @@ def image_bytes(data, digest, name):
     return data
 
 
-def snapshot_document(doc, validator):
+def snapshot_document(doc, validator, resource_path=Path):
     state = project(doc)
     images = {}
     for key in referenced_assets(state):
         try:
-            path = Path(doc["assets"][key])
+            path = resource_path(doc["assets"][key])
+            if path is None:
+                continue
             size = path.stat().st_size
         except (KeyError, FileNotFoundError, PermissionError):
-            if COPY_ASSET.fullmatch(key):
-                continue
-            raise
+            continue
         if size > MAX_IMAGE:
             raise ValueError("Replica image too large")
         # Current registrations are immutable; a changed external source is
@@ -256,9 +260,7 @@ def snapshot_document(doc, validator):
         try:
             fingerprint = file_hash(path)
         except (FileNotFoundError, PermissionError):
-            if COPY_ASSET.fullmatch(key):
-                continue
-            raise
+            continue
         if doc.get("assetHashes", {}).get(key) not in (None, fingerprint):
             raise ValueError("Registered image changed outside PaperEditer")
         images[key] = fingerprint
@@ -277,10 +279,31 @@ class DocumentEndpoint:
         self.document = document
         self.resources = Path(resource_dir).resolve()
         self.incoming_public = incoming_public
+        self.resource_roots = (document.filename.parent.resolve(), self.resources)
+
+    def resource_path(self, value):
+        path = Path(value)
+        if not self.incoming_public:
+            return path
+        # Check lexical containment before resolving, so unrelated UNC paths
+        # and files outside the trusted roots are never opened by sync.
+        if not path.is_absolute() or not any(path.is_relative_to(root) for root in self.resource_roots):
+            return None
+        try:
+            path = path.resolve()
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return path if any(path.is_relative_to(root) for root in self.resource_roots) else None
+
+    def blocked_images(self):
+        if not self.incoming_public:
+            return set()
+        with self.document.transaction() as doc:
+            return {name for name, path in doc["assets"].items() if self.resource_path(path) is None}
 
     def read(self):
         with self.document.transaction() as doc:
-            return snapshot_document(doc, self.document.validator)
+            return snapshot_document(doc, self.document.validator, self.resource_path)
 
     def image(self, digest):
         if not isinstance(digest, str) or not HASH.fullmatch(digest):
@@ -290,8 +313,8 @@ class DocumentEndpoint:
                 known = doc.get("assetHashes", {}).get(key)
                 if known is not None and known != digest:
                     continue
-                path = Path(path)
-                if path.is_file() and path.stat().st_size <= MAX_IMAGE and file_hash(path) == digest:
+                path = self.resource_path(path)
+                if path is not None and path.is_file() and path.stat().st_size <= MAX_IMAGE and file_hash(path) == digest:
                     data = path.read_bytes()
                     if hashlib.sha256(data).hexdigest() == digest:
                         return data
@@ -301,7 +324,7 @@ class DocumentEndpoint:
         document = self.document
         validate(snapshot, document.validator)
         with document.transaction(True) as old:
-            current = snapshot_document(old, document.validator)
+            current = snapshot_document(old, document.validator, self.resource_path)
             if token(current) != expected:
                 raise StaleReplica("Document changed during synchronization")
             if current == snapshot:
@@ -327,10 +350,19 @@ class DocumentEndpoint:
             next_doc["trash"] = [e for e in old["trash"] if not active.intersection(n["id"] for n in e["nodes"])]
             next_doc["paragraphs"] = copy.deepcopy(snapshot["paragraphs"])
             hashes = next_doc.setdefault("assetHashes", {})
+            if not self.incoming_public:
+                # A private-side exclusion must not be reintroduced by an
+                # already registered public copy. Keep historical bytes.
+                for name in referenced_assets(state) - snapshot["images"].keys():
+                    next_doc["assets"].pop(name, None)
+                    hashes.pop(name, None)
             for name, digest in snapshot["images"].items():
                 if name in old["assets"]:
+                    existing_path = self.resource_path(old["assets"][name])
+                    if existing_path is None:
+                        raise StaleReplica("Local resource is outside synchronization roots")
                     try:
-                        existing = file_hash(old["assets"][name])
+                        existing = file_hash(existing_path)
                     except (FileNotFoundError, PermissionError):
                         if not COPY_ASSET.fullmatch(name):
                             raise
@@ -341,6 +373,8 @@ class DocumentEndpoint:
                 data = image_bytes(image(digest), digest, name)
                 self.resources.mkdir(parents=True, exist_ok=True)
                 target = self.resources / (digest + Path(name).suffix.lower())
+                if self.incoming_public and self.resource_path(target) != target:
+                    raise ValueError("Invalid managed replica resource path")
                 if target.exists():
                     if file_hash(target) != digest:
                         raise ValueError("Corrupted local replica resource")

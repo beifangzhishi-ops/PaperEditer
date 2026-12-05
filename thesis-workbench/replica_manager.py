@@ -352,7 +352,7 @@ class Manager:
             if dirty and decision is None:
                 conflicts=[]
                 if base is not None:
-                    _,conflicts=reconcile(base,a,b,self.validator)
+                    _,conflicts=reconcile(base,a,b,self.validator,blocked_images=local.blocked_images())
                 self.closing.add(ident)
                 return {"shared":True,"requiresDecision":True,"versions":observed,"conflicts":conflicts,"canMerge":base is not None}
             expected=observed[1]
