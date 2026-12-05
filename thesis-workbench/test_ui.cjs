@@ -694,6 +694,16 @@ async function checkDisplayMathCaret(browser,mobile){
     await p.keyboard.press('ArrowLeft');await mathAt(one,3);
     for(let i=2;i>=0;i--){await p.keyboard.press('ArrowLeft');await mathAt(one,i)}
     await p.keyboard.press('ArrowLeft');await textAt('Before',true);
+    // Vertical entry must use the adjacent display formula, not skip to the
+    // next prose card; a single-line formula exits in both directions.
+    await areas.first().evaluate(a=>{a.focus();const n=a.querySelector('p').firstChild;getSelection().collapse(n,2)});
+    await p.keyboard.press('ArrowDown');await mathAt(one,0);
+    await p.keyboard.press('ArrowDown');await mathAt(two,0);
+    await p.keyboard.press('ArrowDown');await textAt('After',false);
+    await p.keyboard.press('ArrowUp');await mathAt(two,3);
+    await p.keyboard.press('ArrowUp');await mathAt(one,3);
+    await p.keyboard.press('ArrowUp');await textAt('Before',true);
+    assert.equal(await p.evaluate(()=>find('demo-start').body),raw);
     await p.keyboard.type('!');assert.match(await p.evaluate(()=>find('demo-start').body),/^Before!\n/);
     assert.deepEqual(errors,[]);await context.close()
 }
@@ -3486,7 +3496,7 @@ async function run(){
         }
         if(process.argv.includes('--display-math-caret-only')){
             await checkDisplayMathCaret(browser,false);await checkDisplayMathCaret(browser,true);
-            console.log('PASS: display math caret entry/exit, adjacent formulas and prose editing on desktop/mobile');return
+            console.log('PASS: display math horizontal/vertical caret entry/exit, adjacent formulas and prose editing on desktop/mobile');return
         }
         if(process.argv.includes('--inline-math-caret-only')){
             await checkInlineMathCaret(browser,false);await checkInlineMathCaret(browser,true);

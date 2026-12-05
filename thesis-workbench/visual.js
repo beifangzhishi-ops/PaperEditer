@@ -616,6 +616,12 @@ function proseEdge(area,down){
     const lh=parseFloat(getComputedStyle(area).lineHeight)||26;
     return {y,rects:rects.filter(r=>Math.abs(center(r)-y)<lh*.55)}
 }
+function enterDisplayMath(card,backwards){
+    const field=card?.querySelector('math-field.displayMath');
+    if(!field||field.readOnly||card.classList.contains('folded')||typeof field.lastOffset!=='number')return false;
+    field.focus({preventScroll:true});field.position=backwards?field.lastOffset:0;
+    field.scrollIntoView({block:'nearest',inline:'nearest'});return true
+}
 function crossParagraphArrow(e){
     if(!canEditControl(e.target))return;
     if(e.key!=='ArrowUp'&&e.key!=='ArrowDown'){verticalCaretX=null;return}
@@ -633,9 +639,16 @@ function crossParagraphArrow(e){
     if(Math.abs(cy-edge.y)>lh*.58)return;
     const scope=area.closest('.pane')||area.closest('.blankNoteDialog')||area.closest('.visualDocument');
     if(!scope)return;
-    const fields=[...scope.querySelectorAll('.part-text .richText')].filter(a=>a.isContentEditable&&a.getClientRects().length&&!a.closest('[hidden]'));
+    // Display equations are editable lines in the same navigation order as prose.
+    // Only cross into them from the outermost visual line of the current paragraph.
+    const fields=[...scope.querySelectorAll('.part-text .richText,.part-equation math-field.displayMath')].filter(a=>
+        a.getClientRects().length&&!a.closest('[hidden]')&&(a.matches('math-field')?!a.readOnly&&canEditControl(a):a.isContentEditable));
     const next=fields[fields.indexOf(area)+(down?1:-1)];
     if(!next)return;
+    if(next.matches('math-field')){
+        if(enterDisplayMath(next.closest('.visualCard'),!down))e.preventDefault();
+        return
+    }
     e.preventDefault();
     const scrollHost=next.closest('.pane')||next.closest('.blankNoteDialog .visualDocument');
     let dest=proseEdge(next,down);
@@ -1449,12 +1462,6 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             i+=backwards?-1:1
         }
         return {index:backwards?0:parts.length,card:null}
-    }
-    function enterDisplayMath(card,backwards){
-        const field=card?.querySelector('math-field.displayMath');
-        if(!field||field.readOnly||card.classList.contains('folded')||typeof field.lastOffset!=='number')return false;
-        field.focus({preventScroll:true});field.position=backwards?field.lastOffset:0;
-        field.scrollIntoView({block:'nearest',inline:'nearest'});return true
     }
     function leaveDisplayMath(p,backwards){
         root._finishChapterLoading?.();
