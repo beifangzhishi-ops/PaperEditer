@@ -50,6 +50,7 @@ IMAGE_GUIDANCE = (
     "For displayed images use registered asset names and unique figure/subfigure IDs. "
     r'Figure body syntax (\n denotes a newline): `:::figure FIGURE_ID\nCaption\n![Alt](/assets/NAME "wb-id:SUBFIGURE_ID wb-width:80")\n:::`.'
 )
+MATH_GUIDANCE = r"Use \mathrm{...} instead of \rm for upright text in LaTeX formulas."
 
 
 def annotation_locations(doc):

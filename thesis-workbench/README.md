@@ -159,7 +159,7 @@ paperedit tag --name "初稿"
 paperedit restore COMMIT --revision REVISION
 ~~~
 
-Agent 读写约定见 [AGENTS.md](AGENTS.md)。CLI 的 `edit --help` 与 MCP 的 `edit` 工具说明提供主动插图和子图引用规则；CLI 的编辑帮助另提供本地图片资源登记示例。MCP 初始化仅说明基本操作流程。
+Agent 读写约定见 [AGENTS.md](AGENTS.md)。CLI 的 `edit --help` 与 MCP 的 `edit` 工具说明提供主动插图、子图引用和公式正体写法提示；CLI 的编辑帮助另提供本地图片资源登记示例。MCP 初始化仅说明基本操作流程。
 
 批量编辑文件示例：
 
