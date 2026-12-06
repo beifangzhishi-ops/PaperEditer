@@ -159,7 +159,7 @@ paperedit tag --name "初稿"
 paperedit restore COMMIT --revision REVISION
 ~~~
 
-Agent 读写约定见 [AGENTS.md](AGENTS.md)。CLI 的 `edit --help` 与 MCP 的 `edit` 工具说明提供主动插图、子图引用和公式正体写法提示；CLI 的编辑帮助另提供本地图片资源登记示例。MCP 初始化仅说明基本操作流程。
+Agent 读写约定见 [AGENTS.md](AGENTS.md)。CLI 的 `edit --help` 与 MCP 的 `edit` 工具说明提供主动插图、子图引用和公式正体写法提示；CLI 的编辑帮助另提供本地图片资源登记示例。MCP 初始化仅说明基本操作流程。CLI 的 `read --help`、`edit --help` 与 MCP 的 `read`、`edit` 工具说明均提示 AI 批注反馈规范：有实质性判断或处理结果时在原批注开头以“AI：”回复，最新回复置顶，保留原文与既往讨论；依据批注修改正文时与回复原子提交。
 
 批量编辑文件示例：
 
