@@ -37,4 +37,4 @@ Windows 使用原生 `paperedit.exe`，Python 可直接 `subprocess.run(["papere
 
 `read` 返回的 `annotations` 包含当前阅读范围内批注的完整正文和锚点信息。编辑正文时仅使用 `value` 中的正文源码，批注修改使用各自 ID。
 
-开始文档工作前运行 `paperedit rules`（公网 MCP 使用 `get_rules`），读取并遵循管理员配置的全局 AI 规则；同一会话读取一次。具体文档的术语和写作要求由其所属项目规则承担。
+具体文档的术语和写作要求由其所属项目规则承担。

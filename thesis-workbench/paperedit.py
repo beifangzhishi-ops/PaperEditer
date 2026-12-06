@@ -311,7 +311,7 @@ def main():
     parser.add_argument("--offline", action="store_true", help="Use the shared locked document core directly")
     sub = parser.add_subparsers(dest="command", required=True)
     add_management_commands(sub)
-    p = sub.add_parser("rules", help="Read global AI rules before document work; administrator can update them with --file")
+    p = sub.add_parser("rules", help="Read or update global AI rules")
     p.add_argument("--file", help="Replace global rules from a UTF-8 text file; - for stdin")
     p.add_argument("--reset", action="store_true", help="Restore default global AI rules")
     p = sub.add_parser("launch", help="Start or reuse the local service and open the browser")
@@ -333,15 +333,13 @@ def main():
     p = sub.add_parser("search", help="Search document content")
     p.add_argument("query")
     p.add_argument("--space", choices=["thesis", "blocks"])
-    p = sub.add_parser("read", help="Read an object by ID with its anchored annotations (full bodies), optionally at a history commit",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=textwrap.fill(RULES_GUIDANCE+" Run paperedit rules.", width=78))
+    p = sub.add_parser("read", help="Read an object by ID with its anchored annotations (full bodies), optionally at a history commit")
     p.add_argument("id")
     p.add_argument("--version")
     p = sub.add_parser("edit", help="Apply an atomic revision-checked JSON batch",
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog="\n\n".join(
             textwrap.fill(paragraph, width=78, break_on_hyphens=False, break_long_words=False)
-            for paragraph in (REFERENCE_GUIDANCE, IMAGE_GUIDANCE, RULES_GUIDANCE+" Run paperedit rules.",
+            for paragraph in (REFERENCE_GUIDANCE, IMAGE_GUIDANCE, "Before editing, read paperedit rules once per session.",
                 'For local images not yet registered in the target document, include a resource operation in the same edit batch: '
                 '{"op":"resource","name":"example.png","path":"C:/absolute/path/example.png"}. '
                 'Use the registered name in /assets/example.png.',

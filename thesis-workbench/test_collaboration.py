@@ -85,7 +85,14 @@ class CollaborationTests(unittest.TestCase):
         a=self.login('Alice');key=self.req('/api/account',cookie=a)[1]['key']
         self.assertEqual(self.req(endpoint,local=True)[1]['rules'],collaboration.DEFAULT_AI_RULES)
         self.assertEqual(self.tool(key,'get_rules',{}),(False,{'rules':collaboration.DEFAULT_AI_RULES}))
-        self.assertIn('get_rules',self.rpc(key,'initialize')[1]['result']['instructions'])
+        self.assertNotIn('get_rules',self.rpc(key,'initialize')[1]['result']['instructions'])
+        descriptions={t['name']:t['description'] for t in self.rpc(key,'tools/list')[1]['result']['tools']}
+        self.assertIn('get_rules',descriptions['edit'])
+        self.assertNotIn('get_rules',descriptions['read'])
+        self.assertIn('once per session',descriptions['get_rules'])
+        for args,expected in ((['--help'],True),(['read','--help'],False),(['edit','--help'],True)):
+            help_text=subprocess.check_output([sys.executable,'paperedit.py',*args],cwd=Path(__file__).resolve().parent).decode('utf-8')
+            self.assertEqual('paperedit rules' in ' '.join(help_text.split()),expected)
         self.assertEqual(self.req(endpoint,cookie=a)[0],404)
         self.assertEqual(self.req(endpoint,{'rules':'untrusted'},cookie=a)[0],404)
         self.assertEqual(self.rpc(None,'tools/call',{'name':'get_rules','arguments':{}})[0],401)
