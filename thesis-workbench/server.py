@@ -545,6 +545,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200,{'instance':RUNTIME['instance'],'proof':proof})
             if STOPPING and p.startswith('/api/'):
                 return self.respond(503,{'error':'Service is stopping'})
+            if p=='/api/settings/ai-rules':
+                if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
+                return self.respond(200,{**collaboration.ai_rules(),'default':collaboration.DEFAULT_AI_RULES})
             if p=='/api/settings/service':
                 with LOCK:return self.respond(200,service_status(self))
             if p=='/api/share':
@@ -825,6 +828,13 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     if first:threading.Thread(target=self.server.shutdown,daemon=True).start()
                 return
+            if self.path=='/api/settings/ai-rules':
+                if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
+                if not isinstance(payload,dict) or set(payload)!={'rules'}:raise ValueError('Invalid AI rules payload')
+                with (PUBLIC_MANAGER.lock if PUBLIC_MANAGER is not None else collaboration.LOCK):
+                    value=collaboration.validate_config({**collaboration.config(),'aiRules':payload['rules']})
+                    apply_public_settings(value,save=True)
+                return self.respond(200,{**collaboration.ai_rules(),'default':collaboration.DEFAULT_AI_RULES})
             if self.path=='/api/settings/service':
                 if not self.is_admin():return self.respond(403,{'error':'Management service required'})
                 with LOCK:
@@ -1073,13 +1083,14 @@ def manage_collaboration(payload):
     if action=='create':managed_accounts('account-create',name=payload['name'],password=payload['password'])
     elif action=='update':managed_accounts('account-update',id=payload['id'],**{k:payload[k] for k in ('name','password','enabled') if k in payload})
     elif action=='config':
-        changes=payload['config']
-        if not isinstance(changes,dict) or not changes or set(changes)-set(collaboration.DEFAULTS):raise ValueError('Invalid collaboration settings')
-        value=collaboration.validate_config({**collaboration.config(),**changes})
-        local=service_settings(settings_load())
-        if value['enabled'] and local['portMode']=='fixed' and value['port']==local['preferredPort']:raise ValueError('Management and collaboration ports must differ')
-        if any(x['name'].casefold()==value['adminName'].casefold() for x in managed_accounts('accounts')):raise ValueError('Administrator name is already in use')
-        apply_public_settings(value,save=True)
+        with (manager.lock if manager is not None else collaboration.LOCK):
+            changes=payload['config']
+            if not isinstance(changes,dict) or not changes or set(changes)-set(collaboration.DEFAULTS):raise ValueError('Invalid collaboration settings')
+            value=collaboration.validate_config({**collaboration.config(),**changes})
+            local=service_settings(settings_load())
+            if value['enabled'] and local['portMode']=='fixed' and value['port']==local['preferredPort']:raise ValueError('Management and collaboration ports must differ')
+            if any(x['name'].casefold()==value['adminName'].casefold() for x in managed_accounts('accounts')):raise ValueError('Administrator name is already in use')
+            apply_public_settings(value,save=True)
     elif manager is not None and action=='sync-review':
         return manager.review(payload['id'],payload.get('choices'),payload.get('versions'))
     elif manager is not None and action in ('sync-now','sync-pause','sync-resume'):

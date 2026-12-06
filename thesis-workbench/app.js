@@ -4291,7 +4291,25 @@ function settingsTabs(d,active){
     if(!publicEditor){const service=btn('网络服务',serviceSettingsDialog);service.disabled=active==='service';row.append(service)}
     const account=btn(guestEditor?'登录':publicEditor?'个人账号':'账号管理',guestEditor?guestLoginDialog:collaborationDialog);account.disabled=active==='collaboration';row.append(account);
     const shortcut=btn('快捷键',shortcutSettings);shortcut.disabled=active==='shortcuts';row.append(shortcut);
+    if(!publicEditor){const rules=btn('AI 规则',aiRulesDialog);rules.disabled=active==='ai-rules';row.append(rules)}
     d.append(row);
+}
+async function aiRulesDialog(){
+    const d=showDialog('设置');settingsTabs(d,'ai-rules');
+    const desc=el('p','small','全局 AI 行为规则，适用于所有文档。登录的协作 Agent 也能读取，请勿填写私密信息。');
+    const input=el('textarea','editor');input.setAttribute('aria-label','AI 规则');input.spellcheck=false;input.disabled=true;
+    const msg=el('p','small'),row=el('div','edittools');
+    let defaults='';
+    const reset=btn('恢复默认',()=>{input.value=defaults;msg.textContent='保存后生效。'});
+    const save=btn('保存',async()=>{
+        input.disabled=reset.disabled=save.disabled=true;
+        try{const result=await api('/api/settings/ai-rules',{rules:input.value});input.value=result.rules;defaults=result.default;msg.textContent='已保存。'}
+        catch(e){msg.textContent=e.message}
+        finally{input.disabled=reset.disabled=save.disabled=false}
+    });
+    reset.disabled=save.disabled=true;row.append(reset,save);d.append(desc,input,row,msg);
+    try{const result=await api('/api/settings/ai-rules');input.value=result.rules;defaults=result.default;input.disabled=reset.disabled=save.disabled=false}
+    catch(e){msg.textContent=e.message}
 }
 function accountField(label,type='text',value=''){
     const wrap=el('label','accountField'),input=el('input');input.type=type;input.value=value;input.autocomplete='off';wrap.append(el('span','small',label),input);return {wrap,input}
@@ -4322,7 +4340,8 @@ function agentInvitationGuide(base,id,title){
         'initialize：'+JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'agent',version:'1.0'}}}),
         '通知：'+JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'（HTTP 202，无正文）。后续请求携带协商后的 MCP-Protocol-Version。',
         '发现工具：'+JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/list',params:{}}),
-        '工具调用示例：'+JSON.stringify({jsonrpc:'2.0',id:3,method:'tools/call',params:id?{name:'status',arguments:{document:id}}:{name:'documents',arguments:{}}}),
+        '先读取全局 AI 规则：'+JSON.stringify({jsonrpc:'2.0',id:3,method:'tools/call',params:{name:'get_rules',arguments:{}}}),
+        '工具调用示例：'+JSON.stringify({jsonrpc:'2.0',id:4,method:'tools/call',params:id?{name:'status',arguments:{document:id}}:{name:'documents',arguments:{}}}),
         '检查 HTTP 状态、JSON-RPC error 和 result.isError；工具结果为 result.content[0].text 中的 JSON。先 list/search/read 获取对象 ID 和 revision，再按用户要求调用 edit；冲突时重新读取并合并，保存后复读验证。',
         '账号可访问全部已共享文档，本次仅操作用户指定文档。邀请仅供受信任的协作者使用，请勿公开或提交凭据。'
     ].join('\n');

@@ -3,7 +3,8 @@ import difflib
 import json
 from pathlib import Path
 
-from document import content, objects, object_value, read_object, REFERENCE_GUIDANCE, IMAGE_GUIDANCE, MATH_GUIDANCE, ANNOTATION_GUIDANCE
+from document import content, objects, object_value, read_object, REFERENCE_GUIDANCE, IMAGE_GUIDANCE, RULES_GUIDANCE
+from collaboration import ai_rules
 
 PROTOCOLS = ('2025-11-25', '2025-06-18', '2025-03-26')
 TEXT = {'type': 'string'}
@@ -20,12 +21,13 @@ def tool(name, description, properties=None, required=(), scoped=True):
 
 
 TOOLS = [
+    tool('get_rules', 'Read global administrator-configured AI rules before document work; once per session.', scoped=False),
     tool('documents', 'List registered shared documents and their opaque IDs.', scoped=False),
     tool('status', 'Read current document revision and latest commit.', {}),
     tool('list', 'List stable object IDs. Use the returned revision for edits.', {'space': {'type':'string','enum':['thesis','blocks']}}),
     tool('search', 'Search document objects for text.', {'query':TEXT,'space':{'type':'string','enum':['thesis','blocks']}}, ('query',)),
-    tool('read', 'Read an object by stable ID with its anchored annotations (full bodies); optionally from a historical commit. Read annotations alongside the source. '+ANNOTATION_GUIDANCE, {'id':TEXT,'version':TEXT}, ('id',)),
-    tool('edit', 'Apply an atomic batch of content operations. Read the revision first. Supported operations: create, update, move, bind, delete, rename-document (title). Section create/update accepts boolean numbered (false omits numbering for the section and its descendants). '+REFERENCE_GUIDANCE+' '+IMAGE_GUIDANCE+' '+MATH_GUIDANCE+' '+ANNOTATION_GUIDANCE, {'revision':TEXT,'operations':{'type':'array','items':{'type':'object'},'minItems':1,'maxItems':1000},'message':TEXT}, ('revision','operations')),
+    tool('read', 'Read an object by stable ID with its anchored annotations (full bodies); optionally from a historical commit. '+RULES_GUIDANCE+' Use get_rules.', {'id':TEXT,'version':TEXT}, ('id',)),
+    tool('edit', 'Apply an atomic batch of content operations. Read the revision first. Supported operations: create, update, move, bind, delete, rename-document (title). Section create/update accepts boolean numbered (false omits numbering for the section and its descendants). '+REFERENCE_GUIDANCE+' '+IMAGE_GUIDANCE+' '+RULES_GUIDANCE+' Use get_rules.', {'revision':TEXT,'operations':{'type':'array','items':{'type':'object'},'minItems':1,'maxItems':1000},'message':TEXT}, ('revision','operations')),
     tool('history', 'List commits with author, timestamp, and optional object filter.', {'id':TEXT,'offset':NUMBER,'limit':NUMBER}),
     tool('diff', 'Compare a commit against current or another commit.', {'version':TEXT,'other':TEXT,'object':TEXT}, ('version',)),
     tool('tag', 'Name or clear a historical version tag.', {'version':TEXT,'name':TEXT,'clear':BOOL,'revision':TEXT}),
@@ -69,6 +71,7 @@ def call(name,args,catalog,get_doc,lock,notify):
         rule=schema['properties'][k]
         if type(v) is not types[rule['type']] or ('enum' in rule and v not in rule['enum']):raise ValueError('Invalid argument: '+k)
     with lock:
+        if name=='get_rules':return ai_rules()
         if name=='documents':return {'items':[{'id':i,'name':Path(p).name} for i,p in catalog().items()]}
         doc=get_doc(args['document'])
         if name=='status':
@@ -104,7 +107,7 @@ def dispatch(payload,catalog,get_doc,lock,notify):
     if not isinstance(params,dict):return response(error={'code':-32602,'message':'Invalid params'})
     if method=='initialize':
         requested=params.get('protocolVersion')
-        return response({'protocolVersion':requested if requested in PROTOCOLS else PROTOCOLS[0],'capabilities':{'tools':{'listChanged':False}},'serverInfo':{'name':'PaperEditer','version':'1.0.0'},'instructions':'Use documents, then list/search/read to obtain document IDs and revisions. Edits are atomic and attributed to your account.'})
+        return response({'protocolVersion':requested if requested in PROTOCOLS else PROTOCOLS[0],'capabilities':{'tools':{'listChanged':False}},'serverInfo':{'name':'PaperEditer','version':'1.0.0'},'instructions':RULES_GUIDANCE+' Call get_rules first, then documents and list/search/read to obtain document IDs and revisions. Edits are atomic and attributed to your account.'})
     if method=='ping':return response({})
     if method=='tools/list':return response({'tools':TOOLS})
     if method=='tools/call':

@@ -14,6 +14,20 @@ async function main(){
         for(const p of [alice,bob])p.on('request',r=>{const u=new URL(r.url());if(u.origin===new URL(remote).origin&&u.pathname!==new URL(remote).pathname&&!u.pathname.startsWith(new URL(remote).pathname+'/'))outside.push(u.pathname)});
         async function ready(p){await p.waitForFunction(()=>typeof db!=='undefined'&&db&&document.querySelector('header')&&!document.querySelector('header').hasAttribute('inert'))}
         await owner.goto(local+'/?doc='+second);await ready(owner);
+        await owner.locator('#shortcutSettings').click();await owner.getByRole('button',{name:'AI 规则',exact:true}).click();
+        const rules=owner.getByRole('textbox',{name:'AI 规则'});
+        await rules.waitFor();await owner.waitForFunction(()=>!document.querySelector('textarea[aria-label="AI 规则"]').disabled);
+        const defaults=await rules.inputValue();assert(defaults.includes('AI：'));
+        await rules.fill('custom global rule');
+        await owner.locator('#dialogBody').getByRole('button',{name:'保存',exact:true}).click();
+        await owner.getByText('已保存。',{exact:true}).waitFor();
+        await owner.evaluate(()=>dialog.close());
+        await owner.locator('#shortcutSettings').click();await owner.getByRole('button',{name:'AI 规则',exact:true}).click();
+        await owner.waitForFunction(()=>document.querySelector('textarea[aria-label="AI 规则"]')?.value==='custom global rule');
+        await owner.getByRole('button',{name:'恢复默认',exact:true}).click();assert.equal(await rules.inputValue(),defaults);
+        await owner.locator('#dialogBody').getByRole('button',{name:'保存',exact:true}).click();
+        await owner.getByText('已保存。',{exact:true}).waitFor();
+        await owner.evaluate(()=>dialog.close());
         await owner.locator('#shortcutSettings').click();await owner.getByRole('button',{name:'账号管理',exact:true}).click();
         const cards=owner.locator('.accountCards .collaborationAccountRow');await cards.first().waitFor();
         assert(await owner.locator('.collaborationSettings').getByText('协作账号',{exact:true}).isVisible());
@@ -82,7 +96,7 @@ async function main(){
         await owner.setViewportSize({width:1440,height:900});
         assert(await owner.getByRole('button',{name:'停止服务',exact:true}).isEnabled());assert(await owner.getByRole('button',{name:'保存管理服务设置',exact:true}).isEnabled());
         assert.equal(await owner.locator('.collaborationSettings input[type=checkbox]').count(),2);
-        await anon.check();await owner.getByText('开启后访客无需登录即可查看所有已登记文档及添加批注。',{exact:true}).waitFor();
+        await anon.check();await owner.getByText('开启后访客无需登录即可查看所有已共享文档及添加批注。',{exact:true}).waitFor();
         assert(!await owner.getByText('配置文件：',{exact:false}).count());assert(!await owner.getByRole('button',{name:'复制转发目标',exact:true}).count());
         owner.once('dialog',d=>d.accept());await owner.getByRole('button',{name:'保存并应用',exact:true}).click();
         await owner.waitForFunction(async ()=>(await api('/api/collaboration')).config.anonymousEnabled);

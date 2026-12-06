@@ -45,20 +45,10 @@ REFERENCE_GUIDANCE = (
     "Never hard-code figure numbers or append manual panel letters, e.g. [[ref:FIGURE_ID]](a)."
 )
 IMAGE_GUIDANCE = (
-    "When existing images help communicate the content, including plans and proposals, "
-    "proactively insert actual figures instead of only listing image names, paths or IDs. "
     "For displayed images use registered asset names and unique figure/subfigure IDs. "
     r'Figure body syntax (\n denotes a newline): `:::figure FIGURE_ID\nCaption\n![Alt](/assets/NAME "wb-id:SUBFIGURE_ID wb-width:80")\n:::`.'
 )
-MATH_GUIDANCE = r"Use \mathrm{...} instead of \rm for upright text in LaTeX formulas."
-ANNOTATION_GUIDANCE = (
-    "When you have substantive analysis, suggestions, decisions or results for an annotation, "
-    "prepend a concise reply starting with 'AI\uFF1A' to that annotation's body, separated by a blank line. "
-    "Keep the latest reply first and preserve all original text and earlier replies; do not duplicate replies. "
-    "Reading alone needs no reply. If you edit the document in response to an annotation, "
-    "update the annotation by its ID and the affected content in the same revision-checked atomic edit batch. "
-    "Report actual changes, remaining issues or blockers accurately; do not delete annotations unless requested by the user."
-)
+RULES_GUIDANCE = "Read and follow the global AI rules once at the start of each document work session."
 
 
 def annotation_locations(doc):

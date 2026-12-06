@@ -80,6 +80,30 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(code,200,result)
         return result['result']['isError'],json.loads(result['result']['content'][0]['text'])
 
+    def test_global_ai_rules(self):
+        endpoint='/api/settings/ai-rules'
+        a=self.login('Alice');key=self.req('/api/account',cookie=a)[1]['key']
+        self.assertEqual(self.req(endpoint,local=True)[1]['rules'],collaboration.DEFAULT_AI_RULES)
+        self.assertEqual(self.tool(key,'get_rules',{}),(False,{'rules':collaboration.DEFAULT_AI_RULES}))
+        self.assertIn('get_rules',self.rpc(key,'initialize')[1]['result']['instructions'])
+        self.assertEqual(self.req(endpoint,cookie=a)[0],404)
+        self.assertEqual(self.req(endpoint,{'rules':'untrusted'},cookie=a)[0],404)
+        self.assertEqual(self.rpc(None,'tools/call',{'name':'get_rules','arguments':{}})[0],401)
+        self.assertTrue(self.tool(key,'get_rules',{'rules':'untrusted'})[0])
+        self.assertEqual(self.req(endpoint,{'rules':'x'*32769},local=True)[0],400)
+        self.assertEqual(self.req(endpoint,{'rules':'custom'},local=True)[0],200)
+        self.assertEqual(self.tool(key,'get_rules',{}),(False,{'rules':'custom'}))
+        def cli(*args,raw=None):
+            r=subprocess.run([sys.executable,'paperedit.py',*args],cwd=Path(__file__).resolve().parent,input=raw,capture_output=True,timeout=25)
+            self.assertEqual(r.returncode,0,r.stderr.decode('utf-8','replace'))
+            return json.loads(r.stdout)
+        self.assertEqual(cli('rules')['rules'],'custom')
+        self.assertEqual(cli('rules','--file','-',raw='新规则'.encode('utf-8'))['rules'],'新规则')
+        self.assertEqual(cli('rules','--file','-',raw=b'')['rules'],'')
+        self.assertEqual(self.tool(key,'get_rules',{}),(False,{'rules':''}))
+        self.assertEqual(cli('rules','--reset')['rules'],collaboration.DEFAULT_AI_RULES)
+        self.assertEqual(collaboration.config()['aiRules'],collaboration.DEFAULT_AI_RULES)
+
     def test_public_routes_and_account_management(self):
         self.assertIn(b'id="login"',self.req('/')[1]);self.assertEqual(self.req('/api/state')[0],401)
         with urllib.request.urlopen(self.public_root+'/another-mount/',timeout=10) as response:

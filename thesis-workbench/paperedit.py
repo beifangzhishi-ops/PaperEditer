@@ -17,7 +17,7 @@ from pathlib import Path
 
 import server
 from local_runtime import discover, launch, stop, check_profile, prepare_profile, user_dir
-from document import Document, SnapshotDocument, objects, object_value, read_object, revision, recover_document, REFERENCE_GUIDANCE, IMAGE_GUIDANCE, MATH_GUIDANCE, ANNOTATION_GUIDANCE
+from document import Document, SnapshotDocument, objects, object_value, read_object, revision, recover_document, REFERENCE_GUIDANCE, IMAGE_GUIDANCE, RULES_GUIDANCE
 
 
 READ_COMMANDS = frozenset(('status', 'list', 'search', 'read', 'history', 'diff', 'export-status'))
@@ -305,12 +305,15 @@ def management_command(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="paperedit", description=__doc__)
+    parser = argparse.ArgumentParser(prog="paperedit", description=__doc__+" "+RULES_GUIDANCE+" Run paperedit rules.")
     parser.add_argument("--workspace", help="Absolute server-side path; independent of browser tabs")
     parser.add_argument("--url", default=os.environ.get("PAPEREDITER_URL"))
     parser.add_argument("--offline", action="store_true", help="Use the shared locked document core directly")
     sub = parser.add_subparsers(dest="command", required=True)
     add_management_commands(sub)
+    p = sub.add_parser("rules", help="Read global AI rules before document work; administrator can update them with --file")
+    p.add_argument("--file", help="Replace global rules from a UTF-8 text file; - for stdin")
+    p.add_argument("--reset", action="store_true", help="Restore default global AI rules")
     p = sub.add_parser("launch", help="Start or reuse the local service and open the browser")
     p.add_argument("--background", action="store_true", help="Start without opening a browser")
     sub.add_parser("stop", help="Stop the local service after saving open documents")
@@ -332,13 +335,13 @@ def main():
     p.add_argument("--space", choices=["thesis", "blocks"])
     p = sub.add_parser("read", help="Read an object by ID with its anchored annotations (full bodies), optionally at a history commit",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=textwrap.fill(ANNOTATION_GUIDANCE, width=78, break_on_hyphens=False, break_long_words=False))
+        epilog=textwrap.fill(RULES_GUIDANCE+" Run paperedit rules.", width=78))
     p.add_argument("id")
     p.add_argument("--version")
     p = sub.add_parser("edit", help="Apply an atomic revision-checked JSON batch",
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog="\n\n".join(
             textwrap.fill(paragraph, width=78, break_on_hyphens=False, break_long_words=False)
-            for paragraph in (REFERENCE_GUIDANCE, IMAGE_GUIDANCE, MATH_GUIDANCE, ANNOTATION_GUIDANCE,
+            for paragraph in (REFERENCE_GUIDANCE, IMAGE_GUIDANCE, RULES_GUIDANCE+" Run paperedit rules.",
                 'For local images not yet registered in the target document, include a resource operation in the same edit batch: '
                 '{"op":"resource","name":"example.png","path":"C:/absolute/path/example.png"}. '
                 'Use the registered name in /assets/example.png.',
@@ -393,6 +396,26 @@ def main():
         parser.print_help()
         return
     args = parser.parse_args()
+    if args.command == 'rules':
+        if args.file is not None and args.reset:
+            parser.error('--file and --reset are mutually exclusive')
+        if args.file is None and not args.reset:
+            if args.url:
+                raise ValueError('Use the public MCP get_rules tool for remote rules')
+            emit(server.collaboration.ai_rules())
+        else:
+            if args.url or args.offline:
+                raise ValueError('Rule updates require the discovered local management service')
+            record = discover()
+            if not record:
+                raise ValueError('Start the local service first with paperedit service start')
+            value = server.collaboration.DEFAULT_AI_RULES if args.reset else (
+                sys.stdin.buffer.read().decode('utf-8') if args.file == '-' else Path(args.file).read_text(encoding='utf-8'))
+            req = urllib.request.Request(record['url']+'/api/settings/ai-rules',
+                data=json.dumps({'rules':value}).encode('utf-8'), headers={'Content-Type':'application/json'})
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=60) as response:
+                emit(json.load(response))
+        return
     if args.command in ('service','account'):
         management_command(args);return
     if args.command == "launch":

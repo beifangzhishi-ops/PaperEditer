@@ -24,7 +24,9 @@ ADMIN_ID = 'admin'
 SESSION_COOKIE = 'paperediter_session'
 SESSION_SECONDS = 365 * 86400
 ITERATIONS = 600000
-DEFAULTS = {'enabled': False, 'port': 8766, 'publicUrl': '', 'adminName': '管理员', 'anonymousEnabled': False}
+DEFAULT_AI_RULES = '阅读正文时同时查看关联批注。仅阅读无需回复；形成实质性分析、建议、决定或处理结果时，在原批注正文开头以“AI：”添加简洁回复，最新回复置顶，以空行分隔并完整保留原文及此前讨论，不重复回复。依据批注修改正文时，将正文修改与原批注回复放在同一 revision 校验的原子 edit 批次中。回复如实说明实际修改、未采纳理由、剩余问题或阻碍。未经用户要求不删除批注。\n\n当已有图片有助于表达正文、方案或提案时，主动插入实际图片，而不是仅列出图片名称、路径或 ID。\n\nLaTeX 公式中的正体文字使用 \\mathrm{...}，不用 \\rm。'
+MAX_AI_RULES = 32768
+DEFAULTS = {'enabled': False, 'port': 8766, 'publicUrl': '', 'adminName': '管理员', 'anonymousEnabled': False, 'aiRules': DEFAULT_AI_RULES}
 LOCK = threading.RLock()
 
 
@@ -62,6 +64,9 @@ def validate_config(value):
     url = validate_url(value['publicUrl'])
     if type(value['anonymousEnabled']) is not bool:
         raise ValueError('Invalid anonymous access setting')
+    rules = value['aiRules']
+    if not isinstance(rules, str) or len(rules.encode('utf-8')) > MAX_AI_RULES or '\x00' in rules:
+        raise ValueError('Invalid AI rules (maximum 32768 UTF-8 bytes)')
     return {**value, 'publicUrl': url, 'adminName': username(value['adminName'])}
 
 
@@ -78,6 +83,10 @@ def save_config(value):
     value = validate_config(value)
     write_json(config_path(), value)
     return value
+
+
+def ai_rules():
+    return {'rules': config()['aiRules']}
 
 
 def observed_url():

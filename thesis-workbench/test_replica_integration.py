@@ -94,6 +94,10 @@ class IntegrationTests(unittest.TestCase):
                     def mcp(name,arguments):
                         body={"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}
                         return json.loads(req("/mcp",body,extra={"Authorization":"Bearer "+key})[0])["result"]
+                    self.assertEqual(json.loads(mcp("get_rules",{})["content"][0]["text"])["rules"],collaboration.DEFAULT_AI_RULES)
+                    cfg={**cfg,"aiRules":"Updated global rules"}
+                    supervisor.configure(cfg)
+                    self.assertEqual(json.loads(mcp("get_rules",{})["content"][0]["text"])["rules"],"Updated global rules")
                     result=mcp("edit",{"document":ident,"revision":webstate()["revision"],"operations":[{"op":"update","id":"sec","body":"First.\n\nMCP.\n"}]})
                     self.assertFalse(result.get("isError"),result)
                     self.assertEqual(webstate()["thesis"][0]["body"],"First.\n\nMCP.\n")
