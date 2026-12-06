@@ -49,6 +49,22 @@ function formulaClipboardLatex(data,text=data?.getData('text/plain')||''){
     return null
 }
 function formulaClipboardText(tex){return '$$ '+tex+' $$'}
+function formulaMathML(tex,display=false){
+    const markup=katex.renderToString(tex,{output:'mathml',displayMode:display,throwOnError:true,strict:'ignore',trust:false,macros:{'\\textmu':'\\mu'}});
+    const source=markup.match(/<math\b[\s\S]*?<\/math>/)?.[0];
+    if(!source)throw Error('MathML conversion failed');
+    const doc=new DOMParser().parseFromString(source,'application/xml'),math=doc.documentElement;
+    if(math.localName!=='math'||math.namespaceURI!=='http://www.w3.org/1998/Math/MathML')throw Error('Invalid MathML');
+    math.querySelectorAll('annotation,annotation-xml').forEach(n=>n.remove());
+    return new XMLSerializer().serializeToString(math)
+}
+async function copyFormulaMathML(tex,display=false){
+    let value;
+    try{value=formulaMathML(tex,display)}catch{showToast('公式无法转换为 MathML');return}
+    try{await navigator.clipboard.writeText(value);localClipboard=value;localClipboardPreferred=false;showToast('已复制 MathML')}
+    catch{showToast('无法写入系统剪贴板')}
+}
+function mathMLMenuItem(tex,display=false){return ['复制为 MathML',()=>copyFormulaMathML(tex,display),!tex?.trim()]}
 function inlineFormulaSource(tex){
     tex=(tex||' ').replace(/\r?\n/g,' ');
     return tex.includes('$')?'\\('+tex+'\\)':'$'+tex+'$'
@@ -2240,7 +2256,11 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                 ['复制',()=>writeEditorClipboard(field.value.slice(a,b)),a===b],
                 ['粘贴',async()=>{const value=await readEditorClipboard();if(value!=null)put(value)}]]
         }
-        const inline=inlineObjectClipboard();if(inline&&e.target.closest('.selectedInlineObject')===selectedInline)return [['复制',()=>writeEditorClipboard(inline)]];
+        const inline=inlineObjectClipboard();if(inline&&e.target.closest('.selectedInlineObject')===selectedInline){
+            const field=selectedInline.querySelector('math-field'),items=[['复制',()=>writeEditorClipboard(inline)]];
+            if(field)items.push(mathMLMenuItem(field.dataset.tex??field.value));
+            return items
+        }
         const multi=clipboardRange();if(multi)return mixedMenu(multi,localRangeArea(multi)?null:e);
         const card=e.target.closest('.visualCard'),p=card?._part||(e.target===root&&Number.isFinite(e.clientY)?cards().filter(c=>c.getBoundingClientRect().top<=e.clientY).at(-1)?._part||parts[0]:selectedPart);
         const area=e.target.closest('.richText'),math=e.target.closest('math-field');
@@ -2285,7 +2305,10 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             const apply=(raw,cross)=>{const formula=cross?null:formulaClipboardLatex(null,raw);if(formula){pasteFormula(null,formula,p,raw);return}if(!pasteSubfigure(raw,p))insertPaste(raw,p)};
             if(!pasteTransferred(value,apply))apply(value)
         };
-        return [['剪切',()=>copyOrCut(true),!object&&!selected&&!(math&&!math.selectionIsCollapsed)],['复制',()=>copyOrCut(false),!object&&!selected&&!math],['粘贴',paste]]
+        const items=[['剪切',()=>copyOrCut(true),!object&&!selected&&!(math&&!math.selectionIsCollapsed)],['复制',()=>copyOrCut(false),!object&&!selected&&!math],['粘贴',paste]];
+        if(math)items.push(mathMLMenuItem(math.selectionIsCollapsed?(math.dataset.tex??math.value):math.getValue(math.selection,'latex'),math.classList.contains('displayMath')));
+        else if(object&&p.kind==='equation')items.push(mathMLMenuItem(p.body.trim(),true));
+        return items
     };
     root.addEventListener('copy',e=>objectClipboard(e,false));
     root.addEventListener('cut',e=>objectClipboard(e,true));

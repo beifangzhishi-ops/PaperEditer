@@ -2384,8 +2384,15 @@ function historicalSelection(scope=document){
     return host&&scope.contains(host)&&host.contains(r.endContainer)&&host.getClientRects().length?s:null
 }
 function historicalClipboardMenu(scope){
-    const value=historicalSelection(scope)?.toString()||objectTransferClipboard(historicalObjectClipboard(scope));
-    return [['复制',()=>writeEditorClipboard(value),!value]]
+    const selection=historicalSelection(scope),raw=historicalObjectClipboard(scope);
+    const value=selection?.toString()||objectTransferClipboard(raw);
+    const items=[['复制',()=>writeEditorClipboard(value),!value]];
+    if(!selection&&raw){
+        const node=selectedHistoricalObject,equation=formulaClipboardObject(raw);
+        const tex=node.matches('.historicalMath[data-tex]')?node.dataset.tex:equation?.[4].trim();
+        if(tex)items.push(mathMLMenuItem(tex,!!equation||node.tagName==='DIV'))
+    }
+    return items
 }
 document.addEventListener('paste',e=>{
     if(!e.clipboardData?.getData('text/plain').startsWith(SECTION_CLIPBOARD)||!editorEventContext(e))return;
@@ -2434,7 +2441,7 @@ let floatingToolsEnabled=(()=>{try{const stored=localStorage.getItem(FLOATING_TO
 let editingEnabled=!guestEditor&&!(matchMedia('(pointer:coarse)').matches||innerWidth<=760);
 const MODE_TOOL='切换查看/编辑模式';
 const MORE_TOOL='更多操作';
-const MORE_ACTIONS=new Set(['复制章节','粘贴章节','添加公式','添加独立公式','插入交叉引用','插入空行','删除空行','添加子图题','编辑子图题','仅显示子图编号','删除子图题']);
+const MORE_ACTIONS=new Set(['复制为 MathML','复制章节','粘贴章节','添加公式','添加独立公式','插入交叉引用','插入空行','删除空行','添加子图题','编辑子图题','仅显示子图编号','删除子图题']);
 const mobileMathQuery=matchMedia('(pointer:coarse), (max-width:760px)');
 let mobileMathKeyboardEnabled=false;
 function mathKeyboardPolicy(editable){return editable&&(!mobileMathQuery.matches||mobileMathKeyboardEnabled)?'auto':'manual'}
@@ -2455,7 +2462,7 @@ function toolbarMoreItems(items){
     if(mobileMathQuery.matches&&canEditControl(toolbarContext()?.event.target))result.push([mobileMathKeyboardEnabled?'关闭公式键盘':'开启公式键盘',toggleMobileMathKeyboard]);
     return result
 }
-const readOnlyActions=new Set(['复制章节','复制','复制交叉引用','复制批注','复制正文（含公式源码）','复制对象源码','复制公式','高级：复制源码','当前页定位','另一页打开','定位批注','查看原图','打开批注','展开内容','折叠内容','展开下级','折叠下级','保存','查看差异','复制版本 ID','恢复版本','展开版本组','折叠版本组','设置版本名称','清除版本名称']);
+const readOnlyActions=new Set(['复制为 MathML','复制章节','复制','复制交叉引用','复制批注','复制正文（含公式源码）','复制对象源码','复制公式','高级：复制源码','当前页定位','另一页打开','定位批注','查看原图','打开批注','展开内容','折叠内容','展开下级','折叠下级','保存','查看差异','复制版本 ID','恢复版本','展开版本组','折叠版本组','设置版本名称','清除版本名称']);
 // Annotation editing is independent of the global thesis editing switch.
 function canEditControl(node){const root=node?.closest?.('.visualDocument');if(guestEditor)return !!(node?._noteEditor||root?._internalObjects)&&guestOwnsNote(root?._owner??dialog?._noteId);return editingEnabled||!!(node?._noteEditor||root?._internalObjects)}
 function modeMenuItems(items,target){

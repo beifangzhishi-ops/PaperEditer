@@ -4685,6 +4685,29 @@ async function run(){
             }
             console.log('PASS: paste formula then continue typing at the exact prose boundary, inline and standalone, desktop/mobile');return
         }
+        if(process.argv.includes('--mathml-export-only')){
+            const {p,context,errors}=await fixture(browser);
+            await p.evaluate(()=>select('demo-start'));
+            const field=p.locator('[data-object="demo-eq"] math-field');
+            await field.waitFor();
+            const tex='\\overline{\\boldsymbol{u}}_r=\\frac{1}{N}\\sum_{i=1}^{N}\\boldsymbol{u}_{r,i}';
+            await field.evaluate((f,t)=>{f.value=t;f.dispatchEvent(new Event('input',{bubbles:true}));f.focus();f.selection={ranges:[[0,0]],direction:'forward'}},tex);
+            await contextAt(p,field);await menu(p,'复制为 MathML').click();
+            const xml=await p.evaluate(()=>navigator.clipboard.readText());
+            assert.match(xml,/^<math xmlns="http:\/\/www\.w3\.org\/1998\/Math\/MathML"/);
+            assert.match(xml,/<mover accent="true"><mi mathvariant="bold-italic">u<\/mi>/);
+            assert.match(xml,/<mfrac>/);assert.match(xml,/<munderover>/);assert.doesNotMatch(xml,/<annotation/);
+            assert.equal(await field.evaluate(f=>f.value),tex);
+            const more=await p.evaluate(()=>[formulaMathML('\\begin{aligned}a&=b\\\\c&=d\\end{aligned}',true),formulaMathML('\\begin{pmatrix}a&b\\\\c&d\\end{pmatrix}'),formulaMathML('\\mathrm{Re}')]);
+            assert.match(more[0],/<mtable/);assert.match(more[1],/<mtable/);assert.match(more[2],/mathvariant="normal"/);
+            await contextAt(p,field);await menu(p,'复制').click();
+            assert.match(await p.evaluate(()=>navigator.clipboard.readText()),/^\$\$/);
+            await p.evaluate(()=>{const past=clone(db);openTestHistory({id:'a'.repeat(40),time:'2026-12-01T10:00:00Z',message:'MathML fixture'},past,{entry:null,doc:{thesis:[],blocks:[]}},1)});
+            const historical=p.locator('.historyPreview .historicalObject:has(.mathscroll.historicalMath)').first();
+            await historical.waitFor();await contextAt(p,historical);await menu(p,'复制为 MathML').click();
+            assert.match(await p.evaluate(()=>navigator.clipboard.readText()),/<mover accent="true">/);
+            assert.deepEqual(errors,[]);await context.close();console.log('PASS: MathML menu, math structure, system clipboard and native copy isolation');return
+        }
         if(process.argv.includes('--math-clipboard-only')){
             const {p,context,errors}=await fixture(browser);
             await p.evaluate(()=>select('demo-start'));

@@ -376,3 +376,5 @@ trial installer may trigger Windows SmartScreen.
 文档标题与文件路径独立，CLI 通过 `paperedit edit --file changes.json` 提交 `{ "op": "rename-document", "title": "新标题" }` 操作（同样需要 revision）；`paperedit status` 返回标题。未设置标题时显示文件名去掉 .json。
 
 `read` 默认在 `value` 之外返回 `annotations` 数组，按正文位置排列，含批注 ID、类型、完整 Markdown 正文和定位信息。段落返回相交的范围批注及段内位置批注；对象返回范围批注和对象绑定批注（图组含子图绑定）；章节及批注正文返回自身范围内的批注，包含标题绑定和自由放置批注。文字批注的 `start`、`end` 是所属节点原始正文中包含锚点的 Unicode 字符偏移（左闭右开），`anchor` 为范围内文字。历史读取使用所选快照。无批注返回空数组。CLI 与 MCP 行为一致。
+
+公式右键菜单提供「复制为 MathML」，将完整公式或公式内选区转换为带 MathML 命名空间的 XML，写入系统剪贴板；普通复制仍采用 PE 公式格式。
