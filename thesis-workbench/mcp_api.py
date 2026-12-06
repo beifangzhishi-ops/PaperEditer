@@ -3,7 +3,7 @@ import difflib
 import json
 from pathlib import Path
 
-from document import content, objects, object_value, revision, REFERENCE_GUIDANCE, IMAGE_GUIDANCE, MATH_GUIDANCE
+from document import content, objects, object_value, read_object, REFERENCE_GUIDANCE, IMAGE_GUIDANCE, MATH_GUIDANCE
 
 PROTOCOLS = ('2025-11-25', '2025-06-18', '2025-03-26')
 TEXT = {'type': 'string'}
@@ -24,7 +24,7 @@ TOOLS = [
     tool('status', 'Read current document revision and latest commit.', {}),
     tool('list', 'List stable object IDs. Use the returned revision for edits.', {'space': {'type':'string','enum':['thesis','blocks']}}),
     tool('search', 'Search document objects for text.', {'query':TEXT,'space':{'type':'string','enum':['thesis','blocks']}}, ('query',)),
-    tool('read', 'Read an object by stable ID; optionally from a historical commit.', {'id':TEXT,'version':TEXT}, ('id',)),
+    tool('read', 'Read an object by stable ID with its anchored annotations (full bodies); optionally from a historical commit. Read annotations alongside the source.', {'id':TEXT,'version':TEXT}, ('id',)),
     tool('edit', 'Apply an atomic batch of content operations. Read the revision first. Supported operations: create, update, move, bind, delete, rename-document (title). Section create/update accepts boolean numbered (false omits numbering for the section and its descendants). '+REFERENCE_GUIDANCE+' '+IMAGE_GUIDANCE+' '+MATH_GUIDANCE, {'revision':TEXT,'operations':{'type':'array','items':{'type':'object'},'minItems':1,'maxItems':1000},'message':TEXT}, ('revision','operations')),
     tool('history', 'List commits with author, timestamp, and optional object filter.', {'id':TEXT,'offset':NUMBER,'limit':NUMBER}),
     tool('diff', 'Compare a commit against current or another commit.', {'version':TEXT,'other':TEXT,'object':TEXT}, ('version',)),
@@ -78,9 +78,7 @@ def call(name,args,catalog,get_doc,lock,notify):
         if name in ('list','search'):return listing(doc.state(),args.get('space'),args.get('query'))
         if name=='read':
             past=args.get('version');state=doc.history_item(past) if past else doc.state()
-            value=object_value(state,args['id'])
-            if value is None:raise ValueError('Object not found')
-            return {'revision':revision(state) if past else state['revision'],'value':value}
+            return read_object(state,args['id'],historical=bool(past))
         if name=='history':return doc.history_list(max(0,args.get('offset',0)),min(200,max(1,args.get('limit',100))),args.get('id'))
         if name=='diff':return difference(doc.history_item(args['version']),doc.history_item(args['other']) if args.get('other') else doc.state(),args['version'],args.get('other'),args.get('object'))
         if name=='tag':return {'tag':doc.tag(args.get('version'),args.get('name'),args.get('clear',False),args.get('revision') or (None if args.get('version') else doc.state()['revision']))}

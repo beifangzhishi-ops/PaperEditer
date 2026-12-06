@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 
 from local_runtime import user_dir, ensure_git, git_executable
-from workspace import Package, json_bytes, replace_bytes, OBJECT
+from workspace import Package, json_bytes, replace_bytes, OBJECT, IMAGE
 from merge import merge_content, block_label, strip_annotation_titles
 from paragraphs import paragraph_index_valid, rebuild, paragraph_value
 import collaboration
@@ -835,6 +835,71 @@ def object_value(doc, object_id):
                 if m[2] == object_id:
                     return {"space": space, "owner": node["id"], "raw": m[0], "kind": m[1]}
     return None
+
+
+def read_object(doc, object_id, historical=False):
+    """Read an object and the full annotations visible in its reading scope."""
+    value = object_value(doc, object_id)
+    if value is None:
+        raise ValueError("Object not found")
+    paragraph = paragraph_value(doc, object_id) if value.get("kind") == "paragraph" else None
+    owner_id = value.get("owner", object_id)
+    owner = next(n for space in SPACES for n in doc[space] if n["id"] == owner_id)
+    body = owner["body"]
+    whole = "node" in value
+    start, end = 0, len(body)
+    if paragraph:
+        start, end = paragraph["start"], paragraph["end"]
+    elif not whole:
+        obj = next(m for m in OBJECT.finditer(body) if m[2] == object_id)
+        start, end = obj.span()
+    targets = {owner_id: -1} if whole else {}
+    for obj in OBJECT.finditer(body):
+        if start <= obj.start() and obj.end() <= end:
+            targets[obj[2]] = obj.start()
+            if obj[1] == "figure":
+                for img in IMAGE.finditer(obj[0]):
+                    subfigure = re.search(r'(?:^|\s)wb-id:([^\s"]+)', img[3] or "")
+                    if subfigure:
+                        targets[subfigure[1]] = obj.start() + img.start()
+    notes = {n["id"]: n for n in doc["blocks"]}
+    entries = []
+    markers = list(REF.finditer(body))
+    ends = {m[2]: m for m in markers if m[1] == "endembed"}
+    for m in markers:
+        if m[1] != "embed" or m[2] not in notes:
+            continue
+        closing = ends.get(m[2])
+        ranged = closing is not None and closing.start() >= m.end()
+        stop = closing.end() if ranged else m.end()
+        if not whole and not (m.start() < end and stop > start):
+            continue
+        anchor = body[m.end():closing.start()] if ranged else ""
+        anchor = re.sub(r'\[\[(?:endembed|embed):[^\]\n]+\]\]', '', anchor)
+        entries.append((m.start(), 0, {
+            "id": m[2], "type": "range" if ranged else "position",
+            "owner": owner_id, "start": m.start(), "end": stop, "anchor": anchor,
+            "body": notes[m[2]]["body"],
+        }))
+    for note in notes.values():
+        for binding in note.get("objectBindings") or []:
+            target = binding.get("targetId")
+            if target in targets:
+                entries.append((targets[target], 1, {
+                    "id": note["id"], "type": "object", "owner": owner_id,
+                    "targetId": target, "body": note["body"],
+                }))
+        if whole:
+            for placement in note.get("freePlacements") or []:
+                if placement.get("pageId") == owner_id:
+                    entries.append((len(body), 2, {
+                        "id": note["id"], "type": "free", "owner": owner_id,
+                        "placement": copy.deepcopy(placement), "body": note["body"],
+                    }))
+    entries.sort(key=lambda item: (item[0], item[1],
+        item[2].get("placement", {}).get("y", 0)))
+    return {"revision": revision(doc) if historical else doc["revision"],
+            "value": value, "annotations": [entry[2] for entry in entries]}
 
 
 def section_numbered(node):

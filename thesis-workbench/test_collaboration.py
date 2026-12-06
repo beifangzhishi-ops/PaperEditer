@@ -123,6 +123,13 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(self.rpc(key,'initialize',{'protocolVersion':'2025-11-25'})[1]['result']['protocolVersion'],'2025-11-25')
         self.assertEqual(self.rpc(key,'notifications/initialized',ident=None)[0],202)
         self.assertIn('edit',[t['name'] for t in self.rpc(key,'tools/list')[1]['result']['tools']])
+        failed,read=self.tool(key,'read',{'document':self.first['id'],'id':state['thesis'][0]['id']})
+        self.assertFalse(failed,read)
+        self.assertIn('annotations',read)
+        for note in read['annotations']:
+            failed,full=self.tool(key,'read',{'document':self.first['id'],'id':note['id']})
+            self.assertFalse(failed,full)
+            self.assertEqual(note['body'],full['value']['node']['body'])
         failed,result=self.tool(key,'edit',{'document':self.first['id'],'revision':old,'operations':[{'op':'update','id':state['thesis'][1]['id'],'body':state['thesis'][1]['body']+'\nBob addition.'}]})
         self.assertFalse(failed,result)
         latest=self.req('/api/state?doc='+self.first['id'],cookie=a)[1]

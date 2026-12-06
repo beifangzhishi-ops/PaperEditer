@@ -17,7 +17,7 @@ from pathlib import Path
 
 import server
 from local_runtime import discover, launch, stop, check_profile, prepare_profile, user_dir
-from document import Document, SnapshotDocument, objects, object_value, revision, recover_document, REFERENCE_GUIDANCE, IMAGE_GUIDANCE, MATH_GUIDANCE
+from document import Document, SnapshotDocument, objects, object_value, read_object, revision, recover_document, REFERENCE_GUIDANCE, IMAGE_GUIDANCE, MATH_GUIDANCE
 
 
 READ_COMMANDS = frozenset(('status', 'list', 'search', 'read', 'history', 'diff', 'export-status'))
@@ -330,7 +330,7 @@ def main():
     p = sub.add_parser("search", help="Search document content")
     p.add_argument("query")
     p.add_argument("--space", choices=["thesis", "blocks"])
-    p = sub.add_parser("read", help="Read an object by ID, optionally at a history commit")
+    p = sub.add_parser("read", help="Read an object by ID with its anchored annotations (full bodies), optionally at a history commit")
     p.add_argument("id")
     p.add_argument("--version")
     p = sub.add_parser("edit", help="Apply an atomic revision-checked JSON batch",
@@ -506,10 +506,7 @@ def main():
         emit(dict(revision=state["revision"], items=rows))
     elif cmd == "read":
         state = c.item(args.version) if args.version else c.state()
-        value = object_value(state, args.id)
-        if value is None:
-            raise ValueError("Object not found")
-        emit(dict(revision=revision(state) if args.version else state["revision"], value=value))
+        emit(read_object(state, args.id, historical=bool(args.version)))
     elif cmd == "edit":
         # Decode the byte stream as JSON (UTF-8/16/32 with optional BOM),
         # independently of the Windows console's legacy text encoding.

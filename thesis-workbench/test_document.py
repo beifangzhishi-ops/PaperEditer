@@ -13,6 +13,8 @@ from unittest.mock import patch
 import server
 from document import Document, History, readonly, revision, content, recover_document, annotation_locations, migrate_current_annotation_ranges, strip_legacy_annotation_ranges, validate_annotation_locations, preserve_range_anchors, collapse_empty_annotation_ranges
 from workspace import pack
+from document import read_object
+from paragraphs import rebuild
 
 
 class CLIHelpTests(unittest.TestCase):
@@ -27,6 +29,45 @@ class CLIHelpTests(unittest.TestCase):
 
 
 class AnnotationAnchorTests(unittest.TestCase):
+    def test_read_annotations_scope(self):
+        body = ("First [[embed:range]]selected [[embed:point]]words\n\n"
+                "Second[[endembed:range]] text\n\n"
+                ":::equation eq-test\nx=1\n:::\n\n"
+                ':::figure fig-test\nCaption\n![A](/assets/a.png "wb-id:sub-test")\n:::\n\n'
+                "Unrelated")
+        notes = [
+            {"id": "free", "body": "Free note", "freePlacements": [{"pageId": "sec", "y": 10}]},
+            {"id": "sub", "body": "Subfigure note", "objectBindings": [{"targetId": "sub-test"}]},
+            {"id": "eq", "body": "Equation note", "objectBindings": [{"targetId": "eq-test"}]},
+            {"id": "heading", "body": "Heading note", "objectBindings": [{"targetId": "sec"}]},
+            {"id": "point", "body": "Position note"},
+            {"id": "range", "body": "Full note\n\n$$x=1$$\n[[embed:nested]]"},
+            {"id": "nested", "body": "Nested note"},
+            {"id": "unplaced", "body": "Unplaced note"},
+        ]
+        doc = {"thesis": [{"id": "sec", "body": body}, {"id": "other", "body": "Other"}],
+               "blocks": notes, "revision": "current"}
+        doc["paragraphs"] = rebuild(None, doc)
+        first, second, last = [r["id"] for r in doc["paragraphs"]["sec"]]
+        def ids(id):
+            return [n["id"] for n in read_object(doc, id)["annotations"]]
+        self.assertEqual(ids("sec"), ["heading", "range", "point", "eq", "sub", "free"])
+        self.assertEqual(ids(first), ["range", "point"])
+        self.assertEqual(ids(second), ["range"])
+        self.assertEqual(ids(last), [])
+        self.assertEqual(ids("eq-test"), ["eq"])
+        self.assertEqual(ids("fig-test"), ["sub"])
+        self.assertEqual(ids("range"), ["nested"])
+        self.assertEqual(ids("other"), [])
+        result = read_object(doc, second)
+        note = result["annotations"][0]
+        self.assertEqual(note["body"], notes[5]["body"])
+        self.assertEqual(note["anchor"], "selected words\n\nSecond")
+        self.assertEqual(body[note["start"]:note["end"]], "[[embed:range]]selected [[embed:point]]words\n\nSecond[[endembed:range]]")
+        self.assertEqual(result["revision"], "current")
+        self.assertEqual(result["value"]["raw"], "Second[[endembed:range]] text")
+        self.assertRaisesRegex(ValueError, "Object not found", read_object, doc, "missing")
+
     def test_trash_anchor_token_validation(self):
         for token in ('[[ref:note]][[eqref:eq]][[embed:note]][[endembed:note]]', '[[endembed:note]]'):
             self.assertTrue(server.valid_trash_token(token), token)

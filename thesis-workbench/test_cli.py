@@ -160,10 +160,17 @@ class CLITests(unittest.TestCase):
         self.assertEqual(self.run_cli("read", "child")["value"]["node"]["title"], title)
         self.assertTrue(self.run_cli("search", title)["items"])
         self.assertEqual(self.run_cli("read", "note")["value"]["node"]["objectBindings"], [{"targetId":"eq-test"}])
+        annotations = self.run_cli("read", "child")["annotations"]
+        self.assertEqual([n["id"] for n in annotations], ["note"])
+        self.assertEqual(annotations[0]["targetId"], "eq-test")
+        self.assertEqual(annotations[0]["body"], self.run_cli("read", "note")["value"]["node"]["body"])
+        self.assertEqual(self.run_cli("read", "eq-test", offline=True)["annotations"], annotations)
         items = self.run_cli("list", "--space", "thesis")["items"]
         para = next(x["id"] for x in items if x["kind"] == "paragraph" and x.get("owner") == "child")
         self.assertIn("第一段", self.run_cli("read", para)["value"]["raw"])
         saved = self.run_cli("status")["head"]["id"]
+        self.assertEqual(self.run_cli("read", "child", "--version", saved)["annotations"], annotations)
+        self.assertEqual(self.run_cli("read", para)["annotations"], [])
         second = self.batch(rev, [{"op":"update","id":"eq-test","body":"x=2"}], stdin=True)
         # A second writer with an older revision, editing a disjoint object.
         merged = self.batch(rev, [{"op":"update","id":para,"body":"修订段落😀。"}], stdin=True)
