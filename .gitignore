@@ -120,6 +120,7 @@
 !/thesis-workbench/test_replica_history.py
 
 !/thesis-workbench/tex_document.py
+!/thesis-workbench/pe_tex_parser.py
 !/thesis-workbench/tex_snapshot.py
 !/thesis-workbench/test_tex_snapshot.py
 !/thesis-workbench/test_tex_document.py

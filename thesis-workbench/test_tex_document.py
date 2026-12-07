@@ -32,6 +32,24 @@ class CodecTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             tex.decode_body(r"\unknown{test}")
 
+    def test_pe_parser_opaque_math_and_boundaries(self):
+        raw = ("Inline $\\frac{a_{i}}{b}$ and \\(\\text{\\$}\\).\n\n"
+               ":::equation eq:aligned\n"
+               "\\begin{aligned} a &= \\frac{1}{2} \\\\\n"
+               "b &= \\left\\{x\\right\\} \\end{aligned}\n"
+               ":::\n")
+        source=tex.encode_body(raw)
+        self.assertIn(r"\begin{equation}",source)
+        self.assertEqual(tex.decode_body(source), raw)
+        # Formula commands do not become semantic PE nodes.
+        self.assertEqual(tex.decode_body(r"$\custommath{a}$"),r"$\custommath{a}$")
+        for bad in (r"\unknown{test}", r"\textbf{unclosed", r"$\frac{a}{b$",
+                    r"\begin{equation}"+"\n"+r"\label{eq:x}"+"\n"+r"\begin{aligned}x\end{cases}"+"\n"+r"\end{equation}",
+                    r"\begin{itemize}\item Text\end{itemize}",
+                    r"\PEanchor{note}"+ "% non-PE comment"):
+            with self.subTest(source=bad),self.assertRaises(ValueError):
+                tex.decode_body(bad)
+
     def test_native_project_and_edit(self):
         sections = [
             dict(id="chapter-one",title="Methods",parent=None,level=1,body="First.\n\nSecond.\n"),
@@ -170,7 +188,7 @@ class CodecTests(unittest.TestCase):
             p.write_bytes(p.read_bytes().replace(b"Valid.",b"\\unsupported{"))
             snapshot = tex.ProjectReader(root).snapshot()
             self.assertEqual(snapshot.outline()["thesis"][0]["title"],"A")
-            with self.assertRaises((ValueError, tex.LatexWalkerParseError)):
+            with self.assertRaises((ValueError, tex.ParseError)):
                 snapshot.section("a")
 
     def test_figure_table_roundtrip_and_compile(self):

@@ -13,11 +13,9 @@ from pathlib import Path
 import re
 import subprocess
 
-from pylatexenc.latexwalker import (
-    LatexWalker, LatexCharsNode, LatexMacroNode, LatexMathNode,
-    LatexEnvironmentNode, LatexGroupNode, LatexWalkerParseError,
+from pe_tex_parser import (
+    parse, Text, Macro, Math, Environment, Group, ParseError,
 )
-from pylatexenc.macrospec import LatexContextDb, MacroSpec, EnvironmentSpec
 
 from latex_provider import HEADINGS, ESC, OBJECT, IMAGE, ROOT, Converter, escape, prose, math_tex, safe_id
 import tables
@@ -34,40 +32,12 @@ def section_path(ident):
     return "sections/sec-" + name + ".tex"
 
 
-CONTEXT = LatexContextDb()
-CONTEXT.add_context_category("pe", macros=[
-    *(MacroSpec(h, "*{") for h in HEADINGS),
-    *(MacroSpec(m, "{") for m in (
-        "label", "textbf", "emph", "ref", "eqref", "cite", "PEid",
-        "PEanchor", "PEendanchor", "PEhidden", "title", "textbackslash",
-        "textasciitilde", "textasciicircum",
-    )),
-    MacroSpec("PEfigure", "{{{"), MacroSpec("PEfigurerow", "{"),
-    MacroSpec("PEfigshape", "{"), MacroSpec("PEimage", "{{{{"),
-    MacroSpec("PEsubcaption", "{"), MacroSpec("PEfignote", "{"),
-    MacroSpec("includegraphics", "[{"), MacroSpec("caption", "{"),
-    MacroSpec("PEtablemeta", "{{{{"), MacroSpec("PElegacygrid", "{"), MacroSpec("PErow", "{{"),
-    MacroSpec("PEcol", "{{"), MacroSpec("PEcell", "{{{{{{{{{"),
-    MacroSpec("PEtablenote", "{"), MacroSpec("PEcellbreak", "{"),
-    MacroSpec("PEcellhtmlbreak", "{"), MacroSpec("PEcellpipe", "{"),
-    MacroSpec("PEannotation", "{{{{"),
-    MacroSpec("PEauthor", "{{{"), MacroSpec("PElegacyfield", "{{"),
-    MacroSpec("PEtextplacement", "{{{"), MacroSpec("PEobjectplacement", "{{{"),
-    MacroSpec("PEfreeplacement", "{{{{{{"), MacroSpec("PEemptyplacement", "{"),
-    MacroSpec("PEbody", "{"),
-], environments=[EnvironmentSpec("equation"), EnvironmentSpec("equation*"), EnvironmentSpec("PEtable")])
-
 ANCHOR = re.compile(r"\[\[(embed|endembed):([A-Za-z0-9_.:-]+)\]\]|<!--.*?-->", re.S)
 ESCAPED = {v: k for k, v in ESC.items()}
 
 
 def nodes(source, *, first_only=False):
-    result, pos, length = LatexWalker(
-        source, latex_context=CONTEXT, tolerant_parsing=False
-    ).get_latex_nodes(read_max_nodes=1 if first_only else None)
-    if pos != 0 or (not first_only and length != len(source)):
-        raise ValueError("Incomplete TeX parse")
-    return result
+    return parse(source, first_only=first_only)
 
 
 def raw(source, node):
@@ -76,7 +46,7 @@ def raw(source, node):
 
 def argument(source, node, i=0):
     arg = node.nodeargd.argnlist[i]
-    if not isinstance(arg, LatexGroupNode):
+    if not isinstance(arg, Group):
         raise ValueError("Expected braced argument")
     return source[arg.pos + 1:arg.pos + arg.len - 1]
 
@@ -99,11 +69,11 @@ def decode_nodes(source, items, *, body=False):
     parts = []
     for node in items:
         value = raw(source, node)
-        if isinstance(node, LatexCharsNode):
+        if isinstance(node, Text):
             parts.append(value)
-        elif isinstance(node, LatexMathNode):
+        elif isinstance(node, Math):
             parts.append(value)
-        elif isinstance(node, LatexMacroNode):
+        elif isinstance(node, Macro):
             name = node.macroname
             if body and name == "PEfigure":
                 parts.append(decode_figure(source, node))
@@ -121,9 +91,9 @@ def decode_nodes(source, items, *, body=False):
                 parts.append("[[" + kind + ":" + argument(source, node) + "]]")
             else:
                 raise ValueError("Unsupported prose macro: " + name)
-        elif body and isinstance(node, LatexEnvironmentNode) and node.environmentname == "PEtable":
+        elif body and isinstance(node, Environment) and node.environmentname == "PEtable":
             parts.append(decode_table(source,node))
-        elif body and isinstance(node, LatexEnvironmentNode) and node.environmentname in ("equation", "equation*"):
+        elif body and isinstance(node, Environment) and node.environmentname in ("equation", "equation*"):
             unnumbered = node.environmentname.endswith("*")
             env = node.environmentname
             marker = "PEid" if unnumbered else "label"
@@ -173,7 +143,7 @@ def decode_prose(source):
 
 def decode_arg(source,node,i=0):
     arg=node.nodeargd.argnlist[i]
-    if not isinstance(arg,LatexGroupNode):
+    if not isinstance(arg,Group):
         raise ValueError("Expected braced argument")
     return decode_nodes(source,arg.nodelist)
 
@@ -192,14 +162,14 @@ def command(name, *args):
 def macros(items, name):
     """Find semantic markers inside real layout groups, not inside math."""
     for n in items:
-        if isinstance(n, LatexMacroNode):
+        if isinstance(n, Macro):
             if n.macroname == name:
                 yield n
                 continue
             for a in getattr(n.nodeargd, "argnlist", ()) or ():
-                if isinstance(a,LatexGroupNode):
+                if isinstance(a,Group):
                     yield from macros(a.nodelist,name)
-        elif isinstance(n,(LatexEnvironmentNode,LatexGroupNode)):
+        elif isinstance(n,(Environment,Group)):
             yield from macros(n.nodelist,name)
 
 
@@ -471,7 +441,7 @@ def encode_section(node):
 def decode_header(source):
     # Parse only the heading, never traverse the section body.
     items = nodes(source, first_only=True)
-    if not items or not isinstance(items[0], LatexMacroNode) or items[0].macroname not in HEADINGS:
+    if not items or not isinstance(items[0], Macro) or items[0].macroname not in HEADINGS:
         raise ValueError("Expected PE section heading")
     heading = items[0]
     title = decode_prose(argument(source, heading, 1))
@@ -538,13 +508,16 @@ def read_offset(x,y):
 
 def encode_annotation(note, author=None, *, _body_tex=None):
     fields={"id","parent","order","level","body","annotation","objectBindings",
-            "freePlacements","number","file","source"}
+            "freePlacements","number","file","source","deletedAt"}
     if set(note)-fields:
         raise ValueError("Unsupported annotation fields")
     if type(note["order"]) is not int or note["order"]<0 or type(note["level"]) is not int or note["level"]<1:
         raise ValueError("Invalid annotation order or level")
     lines=[command("PEannotation",safe_id(note["id"]),safe_id(note["parent"]) if note["parent"] is not None else "",
                    note["order"],note["level"])]
+    if "deletedAt" in note:
+        if not note["deletedAt"]:raise ValueError("Invalid deletion timestamp")
+        lines.insert(0,command("PEdeleted",meta_text(note["deletedAt"])))
     for k in ("number","file","source"):
         if k in note:lines.append(command("PElegacyfield",k,meta_text(note[k])))
     if author is not None:
@@ -584,7 +557,7 @@ class AnnotationHeader:
     body_tex: str
 
 
-ANNOTATION_ARITY = {"PEannotation":4,"PEbody":1,"PElegacyfield":2,
+ANNOTATION_ARITY = {"PEdeleted":1,"PEannotation":4,"PEbody":1,"PElegacyfield":2,
                     "PEauthor":3,"PEtextplacement":3,"PEemptyplacement":1,
                     "PEobjectplacement":3,"PEfreeplacement":6}
 ANNOTATION_ARG = r"\{((?:[^\\{}$%\r\n]|"+ESCAPE_ALTERNATION+r")*)\}"
@@ -599,7 +572,7 @@ def annotation_record(line):
     record=pattern.fullmatch(line) if pattern else None
     if record:return match[1],list(record.groups())
     items=nodes(line)
-    if len(items)!=1 or not isinstance(items[0],LatexMacroNode):
+    if len(items)!=1 or not isinstance(items[0],Macro):
         raise ValueError("Invalid annotation metadata line")
     n=items[0]
     return n.macroname,args(line,n)
@@ -610,16 +583,22 @@ def decode_annotation_header(source):
     note=None
     author={}
     empty=set()
+    deleted_at=None
     while at<len(source):
         end=source.find("\n",at)
         if end<0:break
         line=source[at:end]
         macro,v=annotation_record(line)
         at=end+1
+        if macro=="PEdeleted" and note is None and deleted_at is None:
+            deleted_at=decode_prose(v[0])
+            if not deleted_at:raise ValueError("Invalid deletion timestamp")
+            continue
         if macro=="PEannotation" and note is None:
             ident,parent,order,level=v
             note=dict(id=safe_id(ident),parent=safe_id(parent) if parent else None,order=int(order),level=int(level))
             if note["order"]<0 or note["level"]<1:raise ValueError("Invalid annotation hierarchy")
+            if deleted_at is not None:note["deletedAt"]=deleted_at
             continue
         if note is None:raise ValueError("Missing annotation identity")
         if macro=="PEbody" and v==[""]:
@@ -826,7 +805,7 @@ class ProjectReader:
             raise ValueError("Not a PE TeX v1 project")
         rest = main[len(PREAMBLE):-len(END)]
         items = nodes(rest, first_only=True)
-        if not items or not isinstance(items[0], LatexMacroNode) or items[0].macroname != "title":
+        if not items or not isinstance(items[0], Macro) or items[0].macroname != "title":
             raise ValueError("Missing document title")
         first = items[0]
         title = decode_prose(argument(rest, first))
@@ -879,9 +858,8 @@ class ProjectReader:
             for path in sorted(directory.glob("*.tex")):
                 name="annotations/"+path.name
                 source=self._source(name)
-                # Full snapshot codec owns legacy trash projection; deleted
-                # notes remain versioned but do not enter the active reader.
-                if source.startswith(r"\PEdeleted{"):
+                # Only pre-soft-delete trash is separate from blocks.
+                if source.startswith(r"\PElegacydeleted{"):
                     digest.update(name.encode("ascii")+b"\0"+source.encode("utf-8"))
                     continue
                 p=self._cache.get(name)

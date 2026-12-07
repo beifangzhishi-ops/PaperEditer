@@ -20,16 +20,11 @@ ARITY = {
     "PEreportstring":2,"PEreportint":2,"PEreportlist":1,"PEreportitem":2,
     "PEasset":2,"PEsource":2,"PEassethash":2,"PEsourcehash":2,
     "PEresourcegroup":1,"PEupload":1,"PEremoteedited":1,
-    "PEattribution":5,"PEdeleted":4,"PElegacyanchor":5,"PElegacybindings":0,
+    "PEattribution":5,"PEdeleted":1,"PElegacydeleted":4,"PElegacyanchor":5,"PElegacybindings":0,
     "PElegacybinding":2,"PElegacyvalue":2,"PElegacyoffset":3,
     "PElegacytext":2,"PElegacysegment":2,"PElegacysize":2,
     "PElegacybody":1,"PElegacyemptysegments":0,
 }
-from pylatexenc.macrospec import MacroSpec
-t.CONTEXT.add_context_category("pe-snapshot",macros=[
-    MacroSpec(k,"{"*v) for k,v in ARITY.items()
-]+[MacroSpec("PEnewline","{"),MacroSpec("PEreturn","{"),MacroSpec("PEtab","{")])
-
 # Metadata strings are literal, not editor prose. Decode only known escapes
 # and our three whitespace escapes; do not interpret arbitrary macros.
 def literal(value):
@@ -89,7 +84,7 @@ def encode_placement(owner,field,values):
 def encode_deleted(note,author,entry,index,entry_order):
     """Deleted notes keep their identity/path; only legacy imports need extra recovery metadata."""
     source=copy.deepcopy(note)
-    prefix=rec("PEdeleted",entry["id"],entry["deletedAt"],entry_order,index)
+    prefix=rec("PElegacydeleted",entry["id"],entry["deletedAt"],entry_order,index)
     if index==0:
         if "bindings" in entry:prefix+=rec("PElegacybindings")
         for a in entry["anchors"]:
@@ -114,7 +109,7 @@ def encode_deleted(note,author,entry,index,entry_order):
                 prefix+=rec("PElegacysegment",seg["partOffset"],seg["quote"])
     try:
         body=t.encode_body(source["body"])
-    except (ValueError,t.LatexWalkerParseError,KeyError,StopIteration):
+    except (ValueError,KeyError,StopIteration):
         # Preserve unsupported historical editor syntax as escaped literal,
         # never silently drop it. It remains deleted and must be normalized
         # before being made an active, compilable annotation.
@@ -126,7 +121,7 @@ def encode_deleted(note,author,entry,index,entry_order):
 
 def split_note(source):
     """The deleted header is separate from the regular annotation header/body."""
-    if not source.startswith(r"\PEdeleted{"):
+    if not source.startswith(r"\PElegacydeleted{"):
         h=t.decode_annotation_header(source)
         return dict(h.metadata,body=t.decode_body(h.body_tex)),h.author,None
     at=source.find("\n"+r"\PEannotation{")
@@ -135,7 +130,7 @@ def split_note(source):
     note=dict(h.metadata,body=t.decode_body(h.body_tex))
     entry=None; index=None; order=None; binding=None; value=None
     for name,a in records(source[:at+1]):
-        if name=="PEdeleted" and entry is None:
+        if name=="PElegacydeleted" and entry is None:
             ident,date,order,index=a
             order,index=int(order),int(index)
             entry=dict(id=ident,deletedAt=date,nodes=[],anchors=[])
@@ -167,20 +162,22 @@ def split_note(source):
     return note,h.author,(entry,order,index)
 
 
-def mark_deleted(source,entry_id,deleted_at,order=0):
-    """Soft-delete a canonical active note without touching the owner source."""
+def mark_deleted(source,deleted_at):
+    """New JSON soft deletion: only the timestamp changes."""
     if not source.startswith(r"\PEannotation{"):raise ValueError("Not an active note")
-    return rec("PEdeleted",entry_id,deleted_at,order,0)+source
+    return rec("PEdeleted",deleted_at)+source
 
 
 def unmark_deleted(source):
-    note,author,deleted=split_note(source)
-    if deleted is None:raise ValueError("Not a deleted note")
-    entry,_,_=deleted
-    if entry["anchors"] or entry.get("bindings") or "floatSize" in note or set(note.get("annotation",{}))-{"owner","floatOffset"}:
-        raise ValueError("Legacy deletion needs explicit anchor restoration")
-    result=t.encode_annotation(note,author)
-    return result
+    if not source.startswith(r"\PEdeleted{"):
+        raise ValueError("Not a soft-deleted note; legacy recovery is separate")
+    line,sep,rest=source.partition("\n")
+    if not sep or not rest.startswith(r"\PEannotation{"):
+        raise ValueError("Invalid soft deletion")
+    # Validate the one marker, not the entire annotation body.
+    parsed=list(records(line))
+    if len(parsed)!=1 or not parsed[0][1][0]:raise ValueError("Invalid deletion timestamp")
+    return rest
 
 
 def encode_snapshot(doc):

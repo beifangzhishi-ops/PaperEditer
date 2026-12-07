@@ -34,7 +34,7 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(codec.decode_snapshot(files,local),original)
         self.assertEqual(codec.encode_snapshot(original),(files,local))
         self.assertNotIn("private", "\n".join(files.values()))
-        self.assertIn(r"\PEdeleted{", files[tex.annotation_path("b")])
+        self.assertIn(r"\PElegacydeleted{", files[tex.annotation_path("b")])
         self.assertNotIn("annotations/",files["main.tex"])
         self.assertIn(r"\PElegacyanchor",files[tex.annotation_path("b")])
 
@@ -43,17 +43,18 @@ class SnapshotTests(unittest.TestCase):
         files,local=codec.encode_snapshot(original)
         path=tex.annotation_path("a")
         active=files[path]
-        files[path]=codec.mark_deleted(active,"new-deletion","2026-02-01T00:00:00Z")
+        files[path]=codec.mark_deleted(active,"2026-02-01T00:00:00Z")
         self.assertEqual(files[path].split("\n",1)[1],active)
         projected=codec.decode_snapshot(files,local)
         self.assertEqual(projected["thesis"],original["thesis"])
-        self.assertEqual(projected["blocks"],[])
-        self.assertTrue(any(e["id"]=="new-deletion" for e in projected["trash"]))
+        self.assertEqual(projected["blocks"],[dict(original["blocks"][0],deletedAt="2026-02-01T00:00:00Z")])
+        self.assertEqual(projected["trash"],original["trash"])
+        self.assertEqual(codec.encode_snapshot(projected),(files,local))
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             for name,value in files.items():
                 p=root/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(value.encode("utf-8"))
-            self.assertEqual(tex.ProjectReader(root).snapshot().state()["blocks"],[])
+            self.assertEqual(tex.ProjectReader(root).snapshot().state()["blocks"],projected["blocks"])
         files[path]=codec.unmark_deleted(files[path])
         self.assertEqual(files[path],active)
         self.assertEqual(codec.decode_snapshot(files,local),original)
