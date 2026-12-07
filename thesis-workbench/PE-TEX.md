@@ -356,3 +356,10 @@ background history scan took 2.614 s and produced one Git commit. The save
 path reuses bounded body codec caches (encoding is keyed by math policy), the
 validated source projection, and unchanged asset registrations. Opening and
 history-index initialization were not redesigned in this change.
+
+Browser save indicators report source persistence, not Git completion.
+The history dialog explicitly checks/flushes current saved changes on its
+first page (or refresh), reports complete, pending, or error, and continues
+to list existing versions if a commit is blocked. Ordinary history pagination
+does not force a commit. Completeness concerns the latest saved source,
+not every intermediate autosave or unsaved browser draft.

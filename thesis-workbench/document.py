@@ -2346,13 +2346,25 @@ class Document:
             if expected and hashlib.sha256(data).hexdigest()!=expected:raise FileNotFoundError(name)
             return data
 
-    def history_list(self, offset=0, limit=100, object_id=None, partial=False, list_head=None):
+    def history_list(self, offset=0, limit=100, object_id=None, partial=False, list_head=None, refresh_history=False):
+        history_status=None
         with self.transaction() as doc:
             node_scope = bool(object_id and any(n["id"] == object_id for space in SPACES for n in doc[space]))
             history=self.history
+            if self._tex is not None and refresh_history:
+                # Only an explicit history-view request forces a commit.
+                # A busy or failed Git operation must not hide old versions.
+                try:
+                    complete=self.flush_native_history(doc,force=True)
+                    history_status={"state":"complete" if complete else "pending",
+                                    "reason":None if complete else history.pending_reason}
+                except (OSError, ValueError, RuntimeError) as exc:
+                    history_status={"state":"error","reason":str(exc)}
         # Git snapshots are immutable; the potentially expensive index scan
         # must not retain the document write lock.
-        return history.list(offset, limit, object_id, node_scope, partial, list_head)
+        result=history.list(offset, limit, object_id, node_scope, partial, list_head)
+        if history_status is not None:result["historyStatus"]=history_status
+        return result
 
     def history_item(self, oid):
         with self.transaction():

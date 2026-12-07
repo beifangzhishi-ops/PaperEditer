@@ -707,7 +707,7 @@ function refreshNativeImages(tree){
         url.searchParams.set('peVersion',tree);img.src=url.pathname+url.search;
     }
 }
-function syncStatus(){status(workspaceChanged?'工作区已切换 · 请刷新':conflict?'保存冲突 · 点击刷新处理':reconnecting?(dirty?'等待重连 · 草稿保留':'等待重连'):dirty?'待保存':db?.historyPending?'\u5df2\u4fdd\u5b58 \u00b7 Git \u5386\u53f2\u5f85\u8bb0\u5f55':db?.collaborationBranch?'已保存 · 独立版本':'已同步')}
+function syncStatus(){status(workspaceChanged?'工作区已切换 · 请刷新':conflict?'保存冲突 · 点击刷新处理':reconnecting?(dirty?'等待重连 · 草稿保留':'等待重连'):dirty?'待保存':currentWorkspace?.native?'\u5df2\u4fdd\u5b58':db?.collaborationBranch?'已保存 · 独立版本':'已同步')}
 function waitForReconnect(){reconnecting=true;syncNeeded=true;persistDraft();syncStatus()}
 function applySynced(remote,merged,preserveEditor=false){
     const before=editableSnapshot();syncBase=clone({thesis:remote.thesis,blocks:remote.blocks,trash:[],...(remote.title?{title:remote.title}:{})});
@@ -965,7 +965,7 @@ function acceptSaveResult(r,snapshot,v){
     dirty=v!==version;
     if(r.savedState&&db.revision!==r.revision){syncNeeded=true;scheduleSyncRetry()}
     persistDraft();
-    if(!dirty&&!db.collaborationBranch&&!db.historyPending&&!syncNeeded)status('\u5df2\u4fdd\u5b58');else syncStatus();
+    if(!dirty&&!db.collaborationBranch&&!syncNeeded)status('\u5df2\u4fdd\u5b58');else syncStatus();
 }
 async function save(){
     if(!dirty||saving||conflict||workspaceChanged||syncLoading||syncBusy)return;
@@ -2045,6 +2045,33 @@ async function showHistory(){
     const heading=el('div','historyControls');
     const expand=btn('全部展开',()=>{const groups=[...list.querySelectorAll('details.historyGroup')];const opened=groups.every(x=>x.open);groups.forEach(x=>x.open=!opened);expand.textContent=opened?'全部展开':'全部折叠'});
     const authorFilter=el('select');authorFilter.setAttribute('aria-label','\u4fee\u6539\u8005');authorFilter.append(el('option','','\u5168\u90e8\u4fee\u6539\u8005'));authorFilter.firstChild.value='';authorFilter.onchange=()=>draw();heading.append(authorFilter,expand);d.append(heading);
+    const native=!!currentWorkspace.native;
+    let historyNotice=null,historyRefresh=null;
+    if(native){
+        const stateRow=el('div','historyControls');
+        historyNotice=el('span','small','\u6b63\u5728\u68c0\u67e5\u5df2\u4fdd\u5b58\u5185\u5bb9\u7684 Git \u5386\u53f2\u2026');
+        historyNotice.setAttribute('role','status');
+        historyRefresh=btn('\u5237\u65b0\u5386\u53f2',()=>showHistory());
+        stateRow.append(historyNotice,historyRefresh);d.append(stateRow);
+    }
+    function showHistoryStatus(result){
+        if(!historyNotice)return;
+        const h=result?.historyStatus;
+        const reasons={
+            'staged-changes':'Agent \u5df2\u6709\u6682\u5b58\u53d8\u66f4',
+            'index-locked':'Git \u7d22\u5f15\u88ab\u5360\u7528',
+            'git-operation':'Git \u6b63\u5728\u5408\u5e76\u6216\u6267\u884c\u5176\u4ed6\u64cd\u4f5c',
+            'detached-head':'Git HEAD \u672a\u6307\u5411\u5206\u652f',
+            'head-changed':'Git \u7248\u672c\u5df2\u53d8\u5316'
+        };
+        historyNotice.textContent=h?.state==='complete'
+            ?'\u5386\u53f2\u5df2\u66f4\u65b0 \u00b7 \u672c\u6b21\u68c0\u67e5\u7684\u5df2\u4fdd\u5b58\u5185\u5bb9\u5747\u5df2\u8bb0\u5f55'
+            :h?.state==='pending'
+            ?'\u6700\u65b0\u5df2\u4fdd\u5b58\u5185\u5bb9\u5c1a\u672a\u5b8c\u6574\u8bb0\u5f55'+(reasons[h.reason]?'\uff08'+reasons[h.reason]+'\uff09':'')
+            :h?.state==='error'
+            ?'\u5386\u53f2\u8bb0\u5f55\u5f02\u5e38\uff1a'+h.reason
+            :'\u6682\u65f6\u65e0\u6cd5\u786e\u8ba4\u5386\u53f2\u662f\u5426\u5b8c\u6574';
+    }
     const list=el('div','historyList');d.append(list);
     let entries=[],more=true,loading=null,loadError='',viewSequence=0,listHead=null;
     const valid=()=>dialog.open&&d.contains(list)&&list.isConnected&&workspace===currentWorkspace?.id;
@@ -2143,11 +2170,13 @@ async function showHistory(){
     async function fetchMore(){
         if(!valid())return false;if(loading)return loading;
         loadError='';
+        if(historyRefresh)historyRefresh.disabled=true;
         const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),45000);
         loading=(async()=>{
             try{
-                const result=await api(historyURL('/api/history',{offset:entries.length,limit:100,partial:1,...(listHead?{head:listHead}:{})}),undefined,controller.signal);
+                const result=await api(historyURL('/api/history',{offset:entries.length,limit:100,partial:1,...(native&&!listHead&&!entries.length?{refreshHistory:1}:{}),...(listHead?{head:listHead}:{})}),undefined,controller.signal);
                 if(!valid())return false;
+                if(result.historyStatus)showHistoryStatus(result);
                 listHead=result.head||listHead;entries.push(...result.items);more=!!result.more&&result.items.length>0;
                 return true;
             }
@@ -2156,7 +2185,7 @@ async function showHistory(){
         draw();
         try{return await loading}finally{
             clearTimeout(timeout);loading=null;
-            if(valid())draw();
+            if(valid()){if(historyRefresh)historyRefresh.disabled=false;if(loadError&&!entries.length)showHistoryStatus(null);draw()}
         }
     }
     await fetchMore();

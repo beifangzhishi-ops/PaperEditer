@@ -235,6 +235,36 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(reopened.save(state,defer_history=True)[0],409)
 
 
+    def test_history_view_reports_completeness(self):
+        entry=self.root/"history-view"/"main.tex"
+        doc=create_document(entry,server.validate_document_state,server.example_content())
+        h=doc.history
+        first=h.head()
+        state=doc.state()
+        state["thesis"][0]["body"]+="\n\nSaved before history view.\n"
+        code,saved=doc.save(state,defer_history=True)
+        self.assertEqual(code,200)
+        self.assertEqual(saved["historyPending"],"queued")
+        self.assertEqual(doc.history_list()["items"][0]["id"],first)
+        lock=h.path/"index.lock"
+        lock.write_bytes(b"agent lock")
+        try:
+            result=doc.history_list(refresh_history=True)
+            self.assertEqual(result["historyStatus"],{"state":"pending","reason":"index-locked"})
+            self.assertEqual(result["items"][0]["id"],first)
+            self.assertEqual(doc.state()["revision"],saved["revision"])
+            self.assertEqual(lock.read_bytes(),b"agent lock")
+        finally:lock.unlink()
+        with patch.object(h,"append",side_effect=RuntimeError("Git test failure")):
+            result=doc.history_list(refresh_history=True)
+            self.assertEqual(result["historyStatus"],{"state":"error","reason":"Git test failure"})
+            self.assertEqual(result["items"][0]["id"],first)
+        result=doc.history_list(refresh_history=True)
+        self.assertEqual(result["historyStatus"],{"state":"complete","reason":None})
+        self.assertNotEqual(result["items"][0]["id"],first)
+        self.assertEqual(doc.state()["revision"],saved["revision"])
+        self.assertEqual(result["total"],2)
+
     def test_incremental_git_agent_coordination(self):
         import subprocess
         entry=self.root/"shared-git"/"main.tex"

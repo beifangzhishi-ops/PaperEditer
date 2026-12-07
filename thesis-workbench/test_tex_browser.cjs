@@ -25,6 +25,14 @@ const {chromium}=require(path.join(modules,'playwright-core'));
         await editor.waitFor({timeout:15000});
         await editor.fill('Native browser edit.');
         await page.waitForFunction(()=>db.thesis[0].body.includes('Native browser edit.')&&!dirty&&!saving,{},{timeout:30000});
+        // A durable save is shown as saved even before history is recorded.
+        assert.equal(await page.evaluate(()=>savedStatus),'\u5df2\u4fdd\u5b58');
+        assert.equal(await page.evaluate(()=>db.historyPending),'queued');
+        await page.evaluate(()=>showHistory());
+        const historyStatus=page.locator('#dialogBody .historyControls [role="status"]');
+        await historyStatus.waitFor();
+        assert.match(await historyStatus.textContent(),/\u5386\u53f2\u5df2\u66f4\u65b0/);
+        assert.equal(await page.evaluate(()=>savedStatus),'\u5df2\u4fdd\u5b58');
         await page.reload();
         await page.waitForFunction(()=>typeof db!=='undefined'&&db?.thesis?.[0]?.body?.includes('Native browser edit.'));
         assert.deepEqual(errors,[]);
