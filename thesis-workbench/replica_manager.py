@@ -38,6 +38,23 @@ VENDORS = ("diff", "dompurify", "katex", "marked", "mathlive")
 INTERVAL = 10
 
 
+def migration_freeze():
+    path=user_dir()/"native-migration-freeze.json"
+    if not path.exists():return None
+    value=json.loads(path.read_bytes())
+    if value.get("version")!=1 or not isinstance(value.get("publicSource"),str):
+        raise ValueError("Invalid native migration freeze; refusing synchronization")
+    return value
+
+
+def public_source():
+    frozen=migration_freeze()
+    root=Path(frozen["publicSource"]).resolve() if frozen else ROOT
+    if not root.is_dir():raise RuntimeError("Pinned stable public source is unavailable")
+    return root
+
+
+
 def _copy_tree(source, target, **kwargs):
     if not source.is_dir():
         raise RuntimeError("Missing sandbox runtime dependency")
@@ -97,18 +114,19 @@ def _trusted_stage(root, sid_string):
                         _copy_tree(site/lib, dst/lib, dirs_exist_ok=True)
             (python_home/".ready").write_text("ready")
         sandbox.grant(python_home, sid_string, False)
-        version = fingerprint([ROOT/name for name in PUBLIC_PY+PUBLIC_STATIC]+[ROOT/"node_modules"/n/"package.json" for n in VENDORS])
+        source=public_source()
+        version = fingerprint([source/name for name in PUBLIC_PY+PUBLIC_STATIC]+[source/"node_modules"/n/"package.json" for n in VENDORS])
         code = root / ("app-" + version)
         if not (code/".ready").is_file():
             code.mkdir(parents=True, exist_ok=True)
             for name in PUBLIC_PY+PUBLIC_STATIC:
-                shutil.copy2(ROOT/name, code/name)
+                shutil.copy2(source/name, code/name)
             (code/"node_modules").mkdir(exist_ok=True)
             for name in VENDORS:
-                _copy_tree(ROOT/"node_modules"/name, code/"node_modules"/name, dirs_exist_ok=True)
+                _copy_tree(source/"node_modules"/name, code/"node_modules"/name, dirs_exist_ok=True)
             # Only the one built-in demo image is used by document.py.
             (code/"example-data"/"assets").mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT/"example-data"/"assets"/"demo.png", code/"example-data"/"assets"/"demo.png")
+            shutil.copy2(source/"example-data"/"assets"/"demo.png", code/"example-data"/"assets"/"demo.png")
             (code/".ready").write_text("ready")
         sandbox.grant(code, sid_string, False)
         command = [python_home/"python.exe", "-I", "-B", code/"replica_entry.py"]
@@ -260,9 +278,19 @@ class Manager:
         self.stop_event = threading.Event()
         self.statuses = {}
         self.visibility = visibility if visibility is not None else catalog
-        self.paused = False
+        self._paused = False
         self.error = None
         self.thread = None
+
+    @property
+    def paused(self):
+        return self._paused or migration_freeze() is not None
+
+    @paused.setter
+    def paused(self,value):
+        if not value and migration_freeze() is not None:
+            raise RuntimeError("Native migration freeze is active; content merge is required before resuming")
+        self._paused=bool(value)
 
     def configure(self, config):
         with self.lock:
@@ -308,6 +336,7 @@ class Manager:
                 self.supervisor.control.call('visibility',ids=sorted(self.visibility()))
 
     def sync_once(self):
+        if self.paused:return
         control = self.supervisor.control
         catalog = self.catalog()
         remote_ids = control.call("status")["documents"]
@@ -340,6 +369,7 @@ class Manager:
             if ident in self.supervisor.control.call('status')['documents']:
                 self.update_visibility()
                 return
+            if self.paused:raise RuntimeError("Synchronization paused; cannot provision a new replica")
             record=self.coordinator.sync(ident,*self.endpoints(ident))
             self.statuses[ident]={"status":record["status"],"conflicts":len(record.get("conflicts",[])),**({'history':record['history']} if 'history' in record else {})}
             if record["status"] not in ("synced","paused","interrupted"):
@@ -365,6 +395,7 @@ class Manager:
 
     def review(self, ident, choices=None, versions=None):
         with self.lock:
+            if self.paused and choices is not None:raise RuntimeError("Synchronization paused")
             endpoints = self.endpoints(ident)
             if choices is None:
                 return self.coordinator.preview(ident, *endpoints)
@@ -375,6 +406,7 @@ class Manager:
 
     def rebuild(self):
         with self.lock:
+            if migration_freeze() is not None:raise RuntimeError("Cannot rebuild the public replica during native migration")
             # Rotate the isolation identity and use fresh account storage.
             # Never reuse untrusted executable files, history, or credentials.
             self.paused = True
