@@ -17,6 +17,8 @@ import collab_branches
 import contextvars
 from http.cookies import SimpleCookie
 ROOT=Path(__file__).resolve().parent
+VENDOR_ROOT=Path(os.environ.get('PAPEREDITER_VENDOR_DIR',str(ROOT/'node_modules'))).resolve()
+NATIVE_LOCAL_ONLY=os.environ.get('PAPEREDITER_NATIVE_LOCAL_ONLY')=='1'
 DEFAULT_WORKSPACE_DIR=user_dir()/'workspaces'
 DATA=Path(os.environ.get('PAPEREDITER_DATA_DIR',str(user_dir()/'data'))).expanduser().resolve()
 PACKAGE=None
@@ -663,7 +665,7 @@ class Handler(BaseHTTPRequestHandler):
                         if not target.is_relative_to((DATA/'assets').resolve()) or not target.is_file():return self.respond(404,{'error':'Not found'})
                         data=target.read_bytes()
                 return self.image_response(data,name)
-            if p.startswith('/vendor/'):return self.file(ROOT/'node_modules'/p[len('/vendor/'):],ROOT/'node_modules')
+            if p.startswith('/vendor/'):return self.file(VENDOR_ROOT/p[len('/vendor/'):],VENDOR_ROOT)
             if p=='/workbench.js':
                 return self.respond(200,('\n;\n'.join(read(ROOT/name) for name in ('app.js','visual.js','table.js','review.js'))).encode('utf-8'),'text/javascript; charset=utf-8')
             if p=='/manifest.webmanifest':return self.respond(200,(ROOT/'manifest.webmanifest').read_bytes(),'application/manifest+json')
@@ -1417,6 +1419,8 @@ class PublicHandler(Handler):
 
 def apply_public_settings(value,save=False):
     global PUBLIC_HTTP
+    if NATIVE_LOCAL_ONLY and value['enabled']:
+        raise RuntimeError("This native development profile is local-only")
     if PUBLIC_MANAGER is not None:
         with PUBLIC_MANAGER.lock:
             PUBLIC_MANAGER.configure(value)
@@ -1508,8 +1512,9 @@ def run_service():
                 return replica_documents()
             def replica_document(ident):
                 with LOCK:return registered_document(ident,local=True)
-            PUBLIC_MANAGER=Manager(replica_catalog,replica_document,validate_document_state,notify_change,visibility=shared_documents)
-            PUBLIC_MANAGER.start_background()
+            if not NATIVE_LOCAL_ONLY:
+                PUBLIC_MANAGER=Manager(replica_catalog,replica_document,validate_document_state,notify_change,visibility=shared_documents)
+                PUBLIC_MANAGER.start_background()
             threading.Thread(target=scan_workspaces,daemon=True).start()
             threading.Thread(target=warm_history_indexes,daemon=True).start()
             http.serve_forever()

@@ -191,16 +191,43 @@ storage test scenarios passed. The isolated browser reported two missing
 MathLive font requests during shutdown; the edit/reload passed, but this
 is not exhaustive formula-rendering or GUI coverage.
 
+## Native Git and migration freeze
+
+Native documents now use their own non-bare .git, starting at their
+initial PE-TeX source tree. No old JSON commits are imported and no
+parallel JSON history repository is created for native documents.
+Commits track managed TeX files, registered figures and Git ignore/
+attribute configuration; local-only metadata is retained under
+.git/pe-private/<commit>.tex, not in the commit tree. PE's existing
+history/list/tag/restore API reads these source trees back through the
+codec. The PE-managed index is not yet intended for concurrent external
+Git staging or branch switching. Historical image reads use Git blobs;
+restoring historical resources whose logical names collide with newer
+bytes still requires explicit validation.
+
+For the migration period, the private native-migration-freeze.json
+records the stable public source inventory and archived common
+portable snapshots plus local JSON snapshots. Both stable and
+development management code honor the freeze, blocking replica sync,
+new provisioning, conflict publication and destructive replica rebuild.
+The stable public worker code remains the original stable source,
+verified by its file hashes. Never resume old sync against the native
+projects; collect public user branches and merge their content against
+the archived common base. The existing worker is not restarted as part
+of establishing the freeze.
+
+A separate local development profile can use
+PAPEREDITER_NATIVE_LOCAL_ONLY=1 and PAPEREDITER_VENDOR_DIR pointing to
+the already installed trusted frontend dependencies. It must use its
+own PAPEREDITER_USER_DIR and PAPEREDITER_HISTORY_DIR so the stable
+management/public service and native editor can run independently.
+
 ## Remaining integration
 
-This remains a local development backend. History still uses the existing
-private JSON snapshot repository as a transitional implementation, not
-the working source. Native project-local Git history, historical assets,
-version restores, full diff and history migration are the next stage.
-Native projects are excluded from public sharing and replica catalogs;
-remote and multi-user editing are intentionally disabled for these
-projects until the collaboration layer is replaced. No existing user
-document or service has been switched. Native compile-ready image
-derivatives, bibliography, document templates, comprehensive GUI
-regressions, native historical assets, source/metadata merge validation
-and replica synchronization remain future integration work.
+New native projects are local-only. The public shared and personal
+branches stay on the stable JSON backend; content integration after
+migration is an explicit Agent task. Native project Git branch
+collaboration, generic LaTeX import, complete compiler-ready image
+derivatives, bibliography/templates, historical resource restore with
+changed bytes and comprehensive GUI regressions remain future work.
+No migration of old Git history is required.

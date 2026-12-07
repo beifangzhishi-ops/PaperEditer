@@ -506,7 +506,7 @@ class History:
     """Private bare Git repository. Only the canonical document is committed."""
     ref = "refs/heads/main"
 
-    def __init__(self, path, *, read_only=False):
+    def __init__(self, path, *, read_only=False, native_project=None):
         self.path = path
         self.read_only = read_only
         self._log_head = None
@@ -528,14 +528,16 @@ class History:
             if not path.is_dir():
                 raise FileNotFoundError('Document history repository is missing')
         elif not path.exists():
-            self.run("init", "--bare", "--initial-branch=main", str(path), bare=False)
-        if self.run("rev-parse", "--is-bare-repository").strip() != b"true":
-            raise ValueError("History is not a bare Git repository")
+            if native_project is None:self.run("init", "--bare", "--initial-branch=main", str(path), bare=False)
+            else:self.run("init","--initial-branch=main",str(native_project),bare=False)
+        expected=b"true" if native_project is None else b"false"
+        if self.run("rev-parse", "--is-bare-repository").strip() != expected:
+            raise ValueError("Unexpected history repository type")
         if self.run("remote").strip():
             raise ValueError("PaperEditer history must not have remote repositories")
 
     def run(self, *args, data=None, bare=True, allowed=(0,), env=None):
-        if self.read_only and args[0] not in ('rev-parse', 'remote', 'rev-list', 'show', 'cat-file', 'for-each-ref', 'log'):
+        if self.read_only and args[0] not in ('rev-parse', 'remote', 'rev-list', 'show', 'cat-file', 'for-each-ref', 'log', 'ls-tree'):
             raise ValueError('Read-only history operation')
         if ISOLATED_HISTORY:
             from replica_history import run
@@ -1385,6 +1387,23 @@ def resolve_history(filename, doc=None, attach_from=None, recover=False, new_cop
     return rid, target, str(filename)
 
 
+
+def resolve_native_history(filename,*,new_copy=False):
+    """Register a native project under its own ID, independent of JSON history."""
+    filename=Path(filename).resolve()
+    target=filename.parent/".git"
+    with history_index() as index:
+        found=next(((rid,row) for rid,row in index.items() if path_key(row["path"])==path_key(filename)),None)
+        if found:
+            rid,row=found
+            if new_copy:raise ValueError("Native project already registered")
+            if row.get("versions") and not target.is_dir():raise ValueError("Native Git history is missing")
+        else:
+            rid=uuid.uuid4().hex
+            index[rid]={"path":str(filename),"versions":{},"headHash":None}
+        return rid,target,str(filename)
+
+
 def update_history_index(rid, filename, history, doc, oid):
     with history_index() as index:
         row = index[rid]
@@ -1481,8 +1500,12 @@ class SnapshotDocument:
             self.id=self._registered_id()
             if not self.id:
                 raise ValueError('No registered history for this document; open it in PaperEditer first')
-            store=self._recovery_store()
-            self._history=History(store.history_path() if store else root/(self.id+'.git'),read_only=True)
+            if self.filename.suffix.lower()==".tex":
+                from tex_history import NativeHistory
+                self._history=NativeHistory(self.filename,read_only=True)
+            else:
+                store=self._recovery_store()
+                self._history=History(store.history_path() if store else root/(self.id+'.git'),read_only=True)
         return self._history
 
     def history_list(self, offset=0, limit=100, object_id=None):
@@ -1528,12 +1551,17 @@ class Document:
             legacy_v2 = index.get("format") == "paperediter" and index.get("version") == 2
             if not legacy_v2:
                 check_document(index, self.validator)
-            self.id, self.historypath, self.previous_path = resolve_history(
-                self.filename, None if legacy_v2 or new_copy else index, attach_from, new_copy=new_copy, record_id=record_id)
-            if legacy_v2:
-                self.migrate(raw)
+            if self._tex is not None:
+                if attach_from or record_id:raise ValueError("Native project history is independent")
+                self.id,self.historypath,self.previous_path=resolve_native_history(self.filename,new_copy=new_copy)
+                from tex_history import NativeHistory
+                self._main_history=NativeHistory(self.filename)
+            else:
+                self.id, self.historypath, self.previous_path = resolve_history(
+                    self.filename, None if legacy_v2 or new_copy else index, attach_from, new_copy=new_copy, record_id=record_id)
+                if legacy_v2:self.migrate(raw)
+                self._main_history = History(self.historypath)
             doc = self.read_doc()
-            self._main_history = History(self.historypath)
             self.branches = collab_branches.Store(self.historypath,self.id)
             self._branch_histories = {}
             self.legacy_id = doc.get("id")
@@ -1543,7 +1571,7 @@ class Document:
                 doc.pop("id")
                 self.replace(self._primary_read(), doc)
                 self.record(doc, "Remove document UUID", "migration")
-            cleanup_legacy(self.filename, self.history)
+            if self._tex is None:cleanup_legacy(self.filename, self.history)
             if not paragraph_index_valid(doc):
                 old = self.history.current()
                 doc["paragraphs"] = rebuild(old, doc)
@@ -2214,6 +2242,7 @@ class Document:
 
     def historical_asset(self, oid, name):
         with self.transaction():
+            if self._tex is not None:return self.history.historical_image(oid,name)
             past=self.history.item(oid)
             path=past['assets'].get(name)
             if not path:raise FileNotFoundError(name)

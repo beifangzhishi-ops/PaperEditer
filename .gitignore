@@ -123,6 +123,7 @@
 !/thesis-workbench/pe_tex_parser.py
 !/thesis-workbench/tex_snapshot.py
 !/thesis-workbench/tex_storage.py
+!/thesis-workbench/tex_history.py
 !/thesis-workbench/test_tex_storage.py
 !/thesis-workbench/test_tex_browser.cjs
 !/thesis-workbench/test_tex_snapshot.py

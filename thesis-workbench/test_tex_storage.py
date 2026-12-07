@@ -80,6 +80,36 @@ class NativeStorageTests(unittest.TestCase):
         self.assertIn("Native browser edit.",Document(entry,server.validate_document_state).state()["thesis"][0]["body"])
 
 
+    def test_project_git_history(self):
+        entry=self.root/"native"/"main.tex"
+        doc=create_document(entry,server.validate_document_state,server.example_content())
+        history=doc.history
+        first=history.head()
+        self.assertEqual(history.path,entry.parent/".git")
+        self.assertFalse((self.root/"history"/(doc.id+".git")).exists())
+        names=history.run("ls-tree","-r","--name-only",first).decode().splitlines()
+        self.assertIn("main.tex",names)
+        self.assertIn("figures/"+EXAMPLE_IMAGE,names)
+        self.assertNotIn("document.json",names)
+        self.assertFalse(any(n.startswith(".pe-local/") for n in names))
+        self.assertEqual(doc.historical_asset(first,EXAMPLE_IMAGE),EXAMPLE_IMAGE_PATH.read_bytes())
+        state=doc.state()
+        first_body=state["thesis"][0]["body"]
+        owner=state["thesis"][0]["id"]
+        state["thesis"][0]["body"]+="\n\nNew Git edit.\n"
+        self.assertEqual(doc.save(state)[0],200)
+        second=history.head()
+        self.assertNotEqual(first,second)
+        self.assertEqual(history.item(first)["thesis"][0]["body"],first_body)
+        self.assertEqual(doc.history_list()["total"],2)
+        self.assertEqual(doc.tag(second,"Native version")["name"],"Native version")
+        self.assertEqual(SnapshotDocument(entry,server.validate_document_state).history_item(first)["thesis"][0]["body"],first_body)
+        self.assertEqual(doc.restore(first,doc.state()["revision"])[0],200)
+        self.assertEqual(doc.state()["thesis"][0]["body"],first_body)
+        self.assertEqual(doc.history_list()["total"],3)
+        self.assertEqual(Document(entry,server.validate_document_state).history_list()["total"],3)
+
+
     def test_rollback_and_external_edit(self):
         entry=self.root/"native"/"main.tex"
         doc=create_document(entry,server.validate_document_state,server.example_content())
