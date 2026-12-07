@@ -92,7 +92,7 @@ def edge(model, cell, side):
     return .5 if model['style'] == 'horizontal' or at == model['header'] else 0
 
 
-def latex(model, caption, label, prose):
+def latex(model, caption, label, prose, *, codec=None):
     """Editable cells -> real LaTeX longtable; widths are relative to text width.
 
     Uses array, booktabs, multirow and longtable. The caller supplies the
@@ -133,6 +133,8 @@ def latex(model, caption, label, prose):
             i=j
         return result
     def cell_prose(text):
+        if codec is not None:
+            return codec.text(text)
         return r'\newline{} '.join(prose(s.replace(r'\|','|')) or r'\strut' for s in re.split(r'\n+',text.replace('<br>','\n')))
     def row(r):
         values=[];c=0
@@ -142,6 +144,8 @@ def latex(model, caption, label, prose):
             box={'top':'p','middle':'m','bottom':'b'}[cell['valign']]
             spec=(vertical(cell,'left') if c==0 else '')+r'>{'+align+r'\arraybackslash}'+box+'{'+w+'}'+vertical(cell,'right')
             text=cell_prose(cell['text']) if r==cell['r'] else ''
+            if codec is not None and r==cell['r']:
+                text=codec.cell(cell,text)
             if r==cell['r'] and cell['rs']>1:
                 pos={'top':'t','middle':'c','bottom':'b'}[cell['valign']]
                 text=r'\multirow['+pos+']{'+str(cell['rs'])+'}{=}{'+text+'}'
@@ -159,9 +163,9 @@ def latex(model, caption, label, prose):
     if header and header<nr:
         head=[]
         for r in range(header):head.extend([row(r),*line(r+1)])
-        out.extend(head+[r'\endfirsthead']+line(0)+head+[r'\endhead'])
+        out.extend(head+[r'\endhead'] if codec is not None else head+[r'\endfirsthead']+line(0)+head+[r'\endhead'])
     else:header=0
     for r in range(header,nr):out.extend([row(r),*line(r+1)])
-    if model['note'].strip():out.append(r'\multicolumn{'+str(nc)+r'}{@{}p{'+width(0,nc)+r'}@{}}{\footnotesize '+cell_prose(model['note'])+r'}\\')
+    if model['note'].strip() or (codec is not None and model['note']):out.append(r'\multicolumn{'+str(nc)+r'}{@{}p{'+width(0,nc)+r'}@{}}{\footnotesize '+(codec.note(cell_prose(model['note'])) if codec is not None else cell_prose(model['note']))+r'}\\')
     out.extend([r'\end{longtable}',r'\endgroup'])
     return '\n'.join(out)

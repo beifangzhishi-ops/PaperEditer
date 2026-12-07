@@ -3,19 +3,22 @@
 The existing editor's body syntax is an in-memory projection only. The
 project contains compilable TeX, never a serialized editor document.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
+import json
+from urllib.parse import quote, unquote
 from pathlib import Path
 import re
 import subprocess
 
 from pylatexenc.latexwalker import (
     LatexWalker, LatexCharsNode, LatexMacroNode, LatexMathNode,
-    LatexEnvironmentNode, LatexGroupNode,
+    LatexEnvironmentNode, LatexGroupNode, LatexWalkerParseError,
 )
 from pylatexenc.macrospec import LatexContextDb, MacroSpec, EnvironmentSpec
 
-from latex_provider import HEADINGS, ESC, OBJECT, prose, math_tex, safe_id
+from latex_provider import HEADINGS, ESC, OBJECT, IMAGE, ROOT, Converter, escape, prose, math_tex, safe_id
+import tables
 from workspace import replace_bytes
 
 VERSION = 1
@@ -34,20 +37,28 @@ CONTEXT.add_context_category("pe", macros=[
     *(MacroSpec(h, "*{") for h in HEADINGS),
     *(MacroSpec(m, "{") for m in (
         "label", "textbf", "emph", "ref", "eqref", "cite", "PEid",
-        "PEanchor", "PEendanchor", "title", "textbackslash",
+        "PEanchor", "PEendanchor", "PEhidden", "title", "textbackslash",
         "textasciitilde", "textasciicircum",
     )),
-], environments=[EnvironmentSpec("equation"), EnvironmentSpec("equation*")])
+    MacroSpec("PEfigure", "{{{"), MacroSpec("PEfigurerow", "{"),
+    MacroSpec("PEfigshape", "{"), MacroSpec("PEimage", "{{{{"),
+    MacroSpec("PEsubcaption", "{"), MacroSpec("PEfignote", "{"),
+    MacroSpec("includegraphics", "[{"), MacroSpec("caption", "{"),
+    MacroSpec("PEtablemeta", "{{{{"), MacroSpec("PErow", "{{"),
+    MacroSpec("PEcol", "{{"), MacroSpec("PEcell", "{{{{{{{{{"),
+    MacroSpec("PEtablenote", "{"), MacroSpec("PEcellbreak", "{"),
+    MacroSpec("PEcellhtmlbreak", "{"), MacroSpec("PEcellpipe", "{"),
+], environments=[EnvironmentSpec("equation"), EnvironmentSpec("equation*"), EnvironmentSpec("PEtable")])
 
-ANCHOR = re.compile(r"\[\[(embed|endembed):([A-Za-z0-9_.:-]+)\]\]")
+ANCHOR = re.compile(r"\[\[(embed|endembed):([A-Za-z0-9_.:-]+)\]\]|<!--.*?-->", re.S)
 ESCAPED = {v: k for k, v in ESC.items()}
 
 
-def nodes(source):
+def nodes(source, *, first_only=False):
     result, pos, length = LatexWalker(
         source, latex_context=CONTEXT, tolerant_parsing=False
-    ).get_latex_nodes()
-    if pos != 0 or length != len(source):
+    ).get_latex_nodes(read_max_nodes=1 if first_only else None)
+    if pos != 0 or (not first_only and length != len(source)):
         raise ValueError("Incomplete TeX parse")
     return result
 
@@ -67,8 +78,11 @@ def encode_prose(source):
     parts, at = [], 0
     for match in ANCHOR.finditer(source):
         parts.append(prose(source[at:match.start()]))
-        name = "PEanchor" if match[1] == "embed" else "PEendanchor"
-        parts.append("\\" + name + "{" + safe_id(match[2]) + "}")
+        if match[1] is None:
+            parts.append(command("PEhidden",escape(match[0][4:-3])))
+        else:
+            name = "PEanchor" if match[1] == "embed" else "PEendanchor"
+            parts.append("\\" + name + "{" + safe_id(match[2]) + "}")
         at = match.end()
     parts.append(prose(source[at:]))
     return "".join(parts)
@@ -84,16 +98,24 @@ def decode_nodes(source, items, *, body=False):
             parts.append(value)
         elif isinstance(node, LatexMacroNode):
             name = node.macroname
-            if value in ESCAPED:
+            if body and name == "PEfigure":
+                parts.append(decode_figure(source, node))
+            elif name in ("PEcellbreak", "PEcellhtmlbreak", "PEcellpipe"):
+                parts.append({"PEcellbreak":"\n", "PEcellhtmlbreak":"<br>", "PEcellpipe":r"\|"}[name])
+            elif value in ESCAPED:
                 parts.append(ESCAPED[value])
             elif name in ("textbf", "emph"):
                 mark = "**" if name == "textbf" else "*"
                 parts.append(mark + decode_prose(argument(source, node)) + mark)
+            elif name == "PEhidden":
+                parts.append("<!--"+decode_prose(argument(source,node))+"-->")
             elif name in ("ref", "eqref", "cite", "PEanchor", "PEendanchor"):
                 kind = {"PEanchor": "embed", "PEendanchor": "endembed"}.get(name, name)
                 parts.append("[[" + kind + ":" + argument(source, node) + "]]")
             else:
                 raise ValueError("Unsupported prose macro: " + name)
+        elif body and isinstance(node, LatexEnvironmentNode) and node.environmentname == "PEtable":
+            parts.append(decode_table(source,node))
         elif body and isinstance(node, LatexEnvironmentNode) and node.environmentname in ("equation", "equation*"):
             unnumbered = node.environmentname.endswith("*")
             env = node.environmentname
@@ -120,11 +142,195 @@ def decode_body(source):
     return decode_nodes(source, nodes(source), body=True)
 
 
+
+def command(name, *args):
+    return "\\" + name + "".join("{" + str(a) + "}" for a in args)
+
+
+def macros(items, name):
+    """Find semantic markers inside real layout groups, not inside math."""
+    for n in items:
+        if isinstance(n, LatexMacroNode):
+            if n.macroname == name:
+                yield n
+                continue
+            for a in getattr(n.nodeargd, "argnlist", ()) or ():
+                if isinstance(a,LatexGroupNode):
+                    yield from macros(a.nodelist,name)
+        elif isinstance(n,(LatexEnvironmentNode,LatexGroupNode)):
+            yield from macros(n.nodelist,name)
+
+
+def one(items, name):
+    found=list(macros(items,name))
+    if len(found)!=1:
+        raise ValueError("Expected one "+name)
+    return found[0]
+
+
+def args(source,node):
+    return [argument(source,node,i) for i in range(len(node.nodeargd.argnlist))]
+
+
+class FigureCodec(Converter):
+    def __init__(self):
+        pass
+
+    def image(self, mark, graphic=None):
+        # Converter.figure calls image(key) to produce the actual graphics path,
+        # then codec.image(mark, graphic) to add only editor-specific metadata.
+        if graphic is None:
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+", mark) or mark in (".",".."):
+                raise ValueError("Unsupported asset name")
+            return "figures/"+mark
+        alt=mark[0][2:mark[0].index("]")]
+        metadata=mark[2] or ""
+        # The visible subcaption is written exactly once, as native LaTeX.
+        metadata=re.sub(r"(?<=wb-caption:)[^\s\"]*","",metadata)
+        return command("PEimage",escape(alt),escape(metadata),"1" if mark[2] is not None else "0",graphic)
+
+    def caption(self, value):
+        return encode_prose(value)
+
+    def subcaption(self, value):
+        return command("PEsubcaption",escape(unquote(value)))
+
+    def note(self,value):
+        return command("PEfignote",encode_prose(value))
+
+
+def encode_figure(ident, body):
+    cap, sep, rest=body.partition("\n")
+    if not sep or not rest.endswith("\n"):
+        raise ValueError("Invalid figure body")
+    shape="".join("I" if IMAGE.search(line) else "N" if line.strip() else "B"
+                  for line in rest.splitlines())
+    codec=FigureCodec()
+    rendered=codec.figure(safe_id(ident),cap,rest,codec=codec)
+    # Preserve editor blank rows without a second copy of the figure.
+    return rendered[:-1]+command("PEfigshape",shape)+"\n}"
+
+
+def decode_figure(source,node):
+    cap, labels, content=args(source,node)
+    ident=argument(labels,next(macros(nodes(labels),"label")))
+    inside=nodes(content)
+    shape=argument(content,one(inside,"PEfigshape"))
+    image_rows=[]
+    for row in macros(inside,"PEfigurerow"):
+        data=argument(content,row)
+        row_nodes=nodes(data)
+        image_nodes=list(macros(row_nodes,"PEimage"))
+        caption_nodes=list(macros(row_nodes,"PEsubcaption"))
+        caps=iter(caption_nodes)
+        marks=[]
+        for im in image_nodes:
+            alt,meta,present,graphic=args(data,im)
+            alt,meta=decode_prose(alt),decode_prose(meta)
+            g=one(nodes(graphic),"includegraphics")
+            path=argument(graphic,g,1)
+            if not path.startswith("figures/"):
+                raise ValueError("Invalid figure asset path")
+            key=path[len("figures/"):]
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+",key) or key in (".",".."):
+                raise ValueError("Invalid asset name")
+            if "wb-caption:" in meta:
+                caption=decode_prose(argument(data,next(caps)))
+                encoded=quote(caption,safe="~!*'()-._")
+                meta=meta.replace("wb-caption:","wb-caption:"+encoded,1)
+            marks.append("!["+alt+"](/assets/"+key+(' "'+meta+'"' if present=="1" else "")+")")
+        if next(caps,None) is not None:
+            raise ValueError("Unexpected subcaption")
+        image_rows.append(" ".join(marks))
+    note_nodes=list(macros(inside,"PEfignote"))
+    notes=decode_prose(argument(content,note_nodes[0])).split("\n") if note_nodes else []
+    if len(note_nodes)>1:
+        raise ValueError("Duplicate figure note")
+    im_iter, note_iter=iter(image_rows),iter(notes)
+    lines=[]
+    for token in shape:
+        if token=="I":lines.append(next(im_iter))
+        elif token=="N":lines.append(next(note_iter))
+        elif token=="B":lines.append("")
+        else:raise ValueError("Invalid figure row shape")
+    if next(im_iter,None) is not None or next(note_iter,None) is not None:
+        raise ValueError("Incomplete figure row shape")
+    return ":::figure "+ident+"\n"+decode_prose(cap)+"\n"+"\n".join(lines)+"\n:::"
+
+
+class TableCodec:
+    def text(self,value):
+        parts=re.split(r"(\n|<br>|\\\|)",value)
+        tokens={"\n":r"\PEcellbreak{}","<br>":r"\PEcellhtmlbreak{}",r"\|":r"\PEcellpipe{}"}
+        return "".join(tokens[p] if p in tokens else encode_prose(p) for p in parts)
+
+    def cell(self,cell,text):
+        edges=cell.get("edges")
+        e="-" if edges is None else "+"+",".join(k+"="+str(v) for k,v in edges.items())
+        return command("PEcell",safe_id(cell["id"]),cell["r"],cell["c"],cell["rs"],cell["cs"],
+                       cell["align"],cell["valign"],e,text)
+
+    def note(self,text):
+        return command("PEtablenote",text)
+
+
+def encode_table(ident,body):
+    parsed=tables.parse(body)
+    if parsed is None:
+        raise ValueError("Expected structured table")
+    cap,model=parsed
+    if model["v"]!=1:
+        raise ValueError("Unsupported table version")
+    meta=command("PEtablemeta",model["header"],model["width"],model["style"],
+                 ",".join(safe_id(c["id"]) for c in model["cells"]))
+    lines=[r"\begin{PEtable}",meta]
+    lines.extend(command("PErow",safe_id(r["id"]),r["height"]) for r in model["rows"])
+    lines.extend(command("PEcol",safe_id(c["id"]),c["width"]) for c in model["cols"])
+    lines.append(tables.latex(model,cap,safe_id(ident),encode_prose,codec=TableCodec()))
+    lines.append(r"\end{PEtable}")
+    return "\n".join(lines)
+
+
+def number(value):
+    return int(value) if re.fullmatch(r"-?[0-9]+",value) else float(value)
+
+
+def decode_table(source,node):
+    items=node.nodelist
+    header,width,style,order=args(source,one(items,"PEtablemeta"))
+    rows=[dict(id=i,height=number(h)) for i,h in (args(source,n) for n in macros(items,"PErow"))]
+    cols=[dict(id=i,width=number(w)) for i,w in (args(source,n) for n in macros(items,"PEcol"))]
+    cells={}
+    for n in macros(items,"PEcell"):
+        i,r,c,rs,cs,a,v,e,text=args(source,n)
+        cell=dict(id=i,r=int(r),c=int(c),rs=int(rs),cs=int(cs),text=decode_prose(text),align=a,valign=v)
+        if e.startswith("+"):
+            cell["edges"]={k:number(w) for k,w in (x.split("=") for x in e[1:].split(",") if x)}
+        elif e!="-":raise ValueError("Invalid cell edges")
+        if i in cells:raise ValueError("Duplicate cell ID")
+        cells[i]=cell
+    cell_ids=order.split(",")
+    if len(cell_ids)!=len(cells) or set(cell_ids)!=set(cells):
+        raise ValueError("Invalid table cell order")
+    note_nodes=list(macros(items,"PEtablenote"))
+    if len(note_nodes)>1:raise ValueError("Duplicate table note")
+    note=decode_prose(argument(source,note_nodes[0])) if note_nodes else ""
+    model=dict(v=1,rows=rows,cols=cols,header=int(header),width=number(width),style=style,
+               note=note,cells=[cells[i] for i in cell_ids])
+    tables.validate(model)
+    cap=decode_prose(argument(source,one(items,"caption")))
+    ident=argument(source,one(items,"label"))
+    return ":::table "+ident+"\n"+cap+"\n\n"+tables.PREFIX+json.dumps(model,ensure_ascii=False,separators=(",",":"))+"\n:::"
+
 def encode_body(source):
     parts, at = [], 0
     for match in OBJECT.finditer(source):
         parts.append(encode_prose(source[at:match.start()]))
         kind, ident, options, expression = match.groups()
+        if kind in ("figure","table") and not options:
+            parts.append(encode_figure(ident,expression) if kind=="figure" else encode_table(ident,expression))
+            at=match.end()
+            continue
         if kind != "equation" or options not in (None, "", "unnumbered"):
             raise ValueError("Unsupported PE object in first codec: " + kind)
         safe_id(ident)
@@ -172,8 +378,9 @@ def encode_section(node):
     return header + encode_body(node["body"])
 
 
-def decode_section(source):
-    items = nodes(source)
+def decode_header(source):
+    # Parse only the heading, never traverse the section body.
+    items = nodes(source, first_only=True)
     if not items or not isinstance(items[0], LatexMacroNode) or items[0].macroname not in HEADINGS:
         raise ValueError("Expected PE section heading")
     heading = items[0]
@@ -185,17 +392,48 @@ def decode_section(source):
         raise ValueError("Section requires a stable label")
     end = start + match.end()
     tex = source[end:]
-    return Section(match[1], title, HEADINGS.index(heading.macroname)+1, numbered,
-                   decode_body(tex), source[:end], tex)
+    return SectionHeader(match[1], title, HEADINGS.index(heading.macroname)+1,
+                         numbered, source[:end], tex)
+
+
+@dataclass(frozen=True)
+class SectionHeader:
+    id: str
+    title: str
+    level: int
+    numbered: bool
+    header: str
+    body_tex: str
+
+
+def decode_section(source):
+    h = decode_header(source)
+    return Section(h.id, h.title, h.level, h.numbered, decode_body(h.body_tex),
+                   h.header, h.body_tex)
 
 
 PREAMBLE = r"""% PaperEditer TeX v1
 \documentclass{ctexbook}
-\usepackage{amsmath}
+\usepackage{amsmath,graphicx,subcaption,booktabs,longtable,multirow,array}
 \usepackage{hyperref}
 \newcommand{\PEid}[1]{}
 \newcommand{\PEanchor}[1]{}
 \newcommand{\PEendanchor}[1]{}
+\newcommand{\PEhidden}[1]{}
+\newcommand{\PEfigshape}[1]{}
+\newcommand{\PEimage}[4]{#4}
+\newcommand{\PEsubcaption}[1]{#1}
+\newcommand{\PEfignote}[1]{#1}
+\newenvironment{PEtable}{}{}
+\newcommand{\PEtablemeta}[4]{}
+\newcommand{\PErow}[2]{}
+\newcommand{\PEcol}[2]{}
+\newcommand{\PEcell}[9]{#9}
+\newcommand{\PEtablenote}[1]{#1}
+\newcommand{\PEcellbreak}[1]{\newline{}}
+\newcommand{\PEcellhtmlbreak}[1]{\newline{}}
+\newcommand{\PEcellpipe}[1]{|}
+\input{figure-layout.tex}
 \begin{document}
 """
 END = "\\end{document}\n"
@@ -218,7 +456,7 @@ def project_sources(title, sections):
         files[path] = encode_section(node)
     main = PREAMBLE + "\\title{" + encode_title(title) + "}\n\\maketitle\n"
     main += "".join("\\input{" + path + "}\n" for path in paths) + END
-    return {"main.tex": main, **files}
+    return {"main.tex": main, "figure-layout.tex": read_text(ROOT / "figure-layout.tex").replace("\r\n","\n"), **files}
 
 
 def read_text(path):
@@ -244,60 +482,157 @@ def create_project(root, title, sections, *, git=True):
     return read_project(root)
 
 
-def read_project(root):
-    root = Path(root).resolve()
-    main = read_text(root / "main.tex")
-    if not main.startswith(PREAMBLE) or not main.endswith(END):
-        raise ValueError("Not a PE TeX v1 project")
-    rest = main[len(PREAMBLE):-len(END)]
-    first = nodes(rest)[0]
-    if not isinstance(first, LatexMacroNode) or first.macroname != "title":
-        raise ValueError("Missing document title")
-    title = decode_prose(argument(rest, first))
-    rest = rest[first.pos+first.len:]
-    if not rest.startswith("\n\\maketitle\n"):
-        raise ValueError("Invalid document entry")
-    rest = rest[len("\n\\maketitle\n"):]
-    result, stack, seen = [], [], set()
-    digest = hashlib.sha256(main.encode("utf-8"))
-    at = 0
-    for match in INCLUDE.finditer(rest):
-        if match.start() != at or match[1] in seen:
+@dataclass
+class SectionProjection:
+    """Cache only projections of exact source bytes, never mutable editor state."""
+    source: str
+    header: SectionHeader
+    _body: str | None = field(default=None, init=False, repr=False)
+
+    def body(self):
+        if self._body is None:
+            self._body = decode_body(self.header.body_tex)
+        return self._body
+
+
+class ProjectSnapshot:
+    """One content-addressed read. Outline and selected bodies share a revision.
+
+    Reading an outline does not decode any body. Requesting a body never
+    substitutes an empty placeholder for unloaded content.
+    """
+    def __init__(self, title, revision, entries):
+        self.title, self.revision = title, revision
+        self._entries = tuple(entries)
+        self._by_id = {row["id"]: (row, projection) for row, projection in entries}
+
+    def outline(self):
+        return dict(title=self.title, revision=self.revision,
+                    thesis=[dict(row) for row, _ in self._entries])
+
+    def section(self, ident):
+        row, projection = self._by_id[ident]
+        return dict(row, body=projection.body())
+
+    def read(self, ids):
+        """Return a revision-tagged batch, in requested priority order."""
+        return dict(revision=self.revision, sections=[self.section(ident) for ident in ids])
+
+    def state(self):
+        return dict(title=self.title, revision=self.revision,
+                    thesis=[dict(row, body=p.body()) for row, p in self._entries])
+
+
+class ProjectReader:
+    """Document-scoped in-memory cache; no generated JSON on disk.
+
+    Scan exact source bytes to detect external edits even if timestamps
+    are preserved. Only changed files need header/body conversion. Keep
+    this reader per open document, not globally across user projects.
+    """
+    def __init__(self, root):
+        self.root = Path(root).resolve()
+        self._cache = {}
+        self._main = None
+        self._snapshot = None
+
+    def _source(self, name):
+        path = self.root / name
+        if not path.resolve().is_relative_to(self.root):
+            raise ValueError("Source escapes project directory")
+        return read_text(path)
+
+    def _entry(self, main):
+        if not main.startswith(PREAMBLE) or not main.endswith(END):
+            raise ValueError("Not a PE TeX v1 project")
+        rest = main[len(PREAMBLE):-len(END)]
+        items = nodes(rest, first_only=True)
+        if not items or not isinstance(items[0], LatexMacroNode) or items[0].macroname != "title":
+            raise ValueError("Missing document title")
+        first = items[0]
+        title = decode_prose(argument(rest, first))
+        rest = rest[first.pos+first.len:]
+        if not rest.startswith("\n\\maketitle\n"):
+            raise ValueError("Invalid document entry")
+        rest = rest[len("\n\\maketitle\n"):]
+        paths, seen, at = [], set(), 0
+        for match in INCLUDE.finditer(rest):
+            if match.start() != at or match[1] in seen:
+                raise ValueError("Invalid section list")
+            at = match.end()
+            paths.append(match[1])
+            seen.add(match[1])
+        if at != len(rest):
             raise ValueError("Invalid section list")
-        at = match.end()
-        seen.add(match[1])
-        path = root / match[1]
-        if not path.resolve().is_relative_to(root):
-            raise ValueError("Section escapes project directory")
-        source = read_text(path)
-        sec = decode_section(source)
-        if section_path(sec.id) != match[1] or sec.level > len(stack)+1:
-            raise ValueError("Invalid section path or level")
-        stack = stack[:sec.level-1]
-        result.append(dict(id=sec.id,title=sec.title,level=sec.level,numbered=sec.numbered,
-                           parent=stack[-1] if stack else None,order=len(result),body=sec.body))
-        stack.append(sec.id)
-        digest.update(match[1].encode("ascii") + b"\0" + source.encode("utf-8"))
-    if at != len(rest):
-        raise ValueError("Invalid section list")
-    return dict(title=title, thesis=result, revision=digest.hexdigest())
+        return title, paths
+
+    def snapshot(self):
+        main = self._source("main.tex")
+        title, paths = self._entry(main) if self._main != main else self._entry_cache
+        result, stack, cache = [], [], {}
+        digest = hashlib.sha256(main.encode("utf-8"))
+        digest.update(self._source("figure-layout.tex").encode("utf-8"))
+        for name in paths:
+            source = self._source(name)
+            p = self._cache.get(name)
+            if p is None or p.source != source:
+                header = decode_header(source)
+                new = SectionProjection(source, header)
+                # A heading-only edit need not decode the unchanged body again.
+                if p is not None and p.header.body_tex == header.body_tex:
+                    new._body = p._body
+                p = new
+            sec = p.header
+            if section_path(sec.id) != name or sec.level > len(stack)+1:
+                raise ValueError("Invalid section path or level")
+            stack = stack[:sec.level-1]
+            row = dict(id=sec.id,title=sec.title,level=sec.level,numbered=sec.numbered,
+                       parent=stack[-1] if stack else None,order=len(result))
+            result.append((row,p))
+            stack.append(sec.id)
+            cache[name] = p
+            digest.update(name.encode("ascii") + b"\0" + source.encode("utf-8"))
+        revision = digest.hexdigest()
+        if self._snapshot is not None and self._snapshot.revision == revision:
+            return self._snapshot
+        self._cache, self._main, self._entry_cache = cache, main, (title, paths)
+        self._snapshot = ProjectSnapshot(title, revision, result)
+        return self._snapshot
+
+    def update_body(self, ident, body, expected, *, full=False):
+        """Write one changed section; optionally project the legacy full state.
+
+        The caller must use the future Document transaction lock to serialize
+        cooperating writes. The revision check is not an OS-wide file lock.
+        """
+        snapshot = self.snapshot()
+        if snapshot.revision != expected:
+            raise ValueError("Project revision changed")
+        row, p = snapshot._by_id[ident]
+        old_body = p.body()
+        if old_body != body:
+            # Reject noncanonical source instead of silently normalizing it.
+            if encode_body(old_body) != p.header.body_tex:
+                raise ValueError("Noncanonical body requires source-preserving edit")
+            encoded = encode_body(body)
+            if self.snapshot().revision != expected:
+                raise ValueError("Project revision changed")
+            path = self.root / section_path(ident)
+            replace_bytes(path, (p.header.header + encoded).encode("utf-8"))
+            snapshot = self.snapshot()
+            # encode_body already proved the round trip. Cache only the exact
+            # bytes just written, not a speculative or unconfirmed editor value.
+            current = snapshot._by_id[ident][1]
+            if current.source == p.header.header + encoded:
+                current._body = body
+        return snapshot.state() if full else snapshot.read([ident])
+
+
+def read_project(root):
+    """Legacy full-state adapter."""
+    return ProjectReader(root).snapshot().state()
 
 
 def update_body(root, ident, body, expected):
-    """Replace one canonical section body; leave all other files untouched."""
-    root = Path(root).resolve()
-    state = read_project(root)
-    if state["revision"] != expected:
-        raise ValueError("Project revision changed")
-    if not any(n["id"] == ident for n in state["thesis"]):
-        raise KeyError(ident)
-    path = root / section_path(ident)
-    source = read_text(path)
-    sec = decode_section(source)
-    if sec.body == body:
-        return state
-    # Do not rewrite noncanonical source or lose external formatting.
-    if encode_body(sec.body) != sec.body_tex:
-        raise ValueError("Noncanonical body requires source-preserving edit")
-    replace_bytes(path, (sec.header + encode_body(body)).encode("utf-8"))
-    return read_project(root)
+    """Legacy full-state adapter; new consumers should reuse ProjectReader."""
+    return ProjectReader(root).update_body(ident, body, expected, full=True)

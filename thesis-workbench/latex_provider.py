@@ -196,7 +196,7 @@ class Converter:
             with ThreadPoolExecutor(max_workers=min(4,len(keys))) as pool:
                 self.images=dict(zip(keys,pool.map(self.convert_image,keys)))
 
-    def figure(self, ident, caption, content):
+    def figure(self, ident, caption, content, *, codec=None):
         from urllib.parse import unquote
         rows=[]; notes=[]
         for line in content.splitlines():
@@ -226,15 +226,16 @@ class Converter:
                 subid=sub[1] if sub else f'subfig-{ident}-{image_index}'
                 label=r'\label{'+safe_id(subid)+'}'
                 graphic=r'\includegraphics[width=\linewidth,height=.78\textheight,keepaspectratio]{'+self.image(mark[1])+'}'
+                if codec is not None:graphic=codec.image(mark,graphic)
                 if count>1 or cap:
-                    items.append(r'\begin{subfigure}[c]{'+dim+r'}\centering'+graphic+r'\caption{'+escape(unquote(cap[1]) if cap else '')+'}'+label+r'\end{subfigure}')
+                    items.append(r'\begin{subfigure}[c]{'+dim+r'}\centering'+graphic+r'\caption{'+(codec.subcaption(cap[1]) if codec is not None and cap else escape(unquote(cap[1]) if cap else ''))+'}'+label+r'\end{subfigure}')
                 else:
                     items.append(r'\begin{minipage}{'+dim+r'}\centering'+graphic+r'\end{minipage}')
                     aliases.append(label)
             row_tex=r'\noindent\makebox[\linewidth][c]{'+r'\hspace{7.5bp}'.join(items)+'}'
-            if ri==len(rows)-1 and notes:row_tex+=r'\par\small '+prose('\n'.join(notes))
+            if ri==len(rows)-1 and notes:row_tex+=r'\par\small '+(codec.note('\n'.join(notes)) if codec is not None else prose('\n'.join(notes)))
             result.append(r'\PEfigurerow{'+row_tex+'}')
-        return r'\PEfigure{'+prose(caption)+'}{'+r'\label{'+ident+'}'+''.join(aliases)+'}{'+'\n'+'\n'.join(result)+'\n}'
+        return r'\PEfigure{'+(codec.caption(caption) if codec is not None else prose(caption))+'}{'+r'\label{'+ident+'}'+''.join(aliases)+'}{'+'\n'+'\n'.join(result)+'\n}'
 
     def body(self, source):
         source=source.replace('\r\n','\n').replace('\r','\n')

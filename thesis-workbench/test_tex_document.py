@@ -3,6 +3,7 @@ import subprocess
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import tex_document as tex
@@ -26,8 +27,8 @@ class CodecTests(unittest.TestCase):
     def test_unsupported_does_not_silently_drop(self):
         with self.assertRaises(ValueError):
             tex.encode_body(":::figure fig:one\nCaption\n:::\n")
-        with self.assertRaises(ValueError):
-            tex.encode_body("before <!-- hidden --> after")
+        self.assertEqual(tex.decode_body(tex.encode_body("before <!-- hidden --> after")),
+                         "before <!-- hidden --> after")
         with self.assertRaises(ValueError):
             tex.decode_body(r"\unknown{test}")
 
@@ -104,6 +105,107 @@ class CodecTests(unittest.TestCase):
                                    timeout=60)
             self.assertEqual(result.returncode,0,result.stdout.decode(errors="replace")[-4000:])
             self.assertTrue((root/"main.pdf").exists())
+
+    def test_demand_and_invalidation(self):
+        sections = [dict(id=ident,title=ident,level=1,parent=None,body=ident+" body.\n")
+                    for ident in ("a","b","c")]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "project"
+            tex.create_project(root,"Example",sections,git=False)
+            reader = tex.ProjectReader(root)
+            with patch.object(tex,"decode_body",wraps=tex.decode_body) as decode:
+                first = reader.snapshot()
+                self.assertEqual(decode.call_count,0)
+                self.assertNotIn("body",first.outline()["thesis"][0])
+                self.assertEqual([n["id"] for n in first.read(["c","a"])["sections"]],["c","a"])
+                self.assertEqual(decode.call_count,2)
+                self.assertIs(reader.snapshot(),first)
+                first.section("a")
+                self.assertEqual(decode.call_count,2)
+                p = root / tex.section_path("b")
+                p.write_bytes(p.read_bytes().replace(b"b body.",b"b changed."))
+                second = reader.snapshot()
+                self.assertNotEqual(first.revision,second.revision)
+                self.assertEqual(decode.call_count,2)
+                self.assertEqual(second.section("b")["body"],"b changed.\n")
+                self.assertEqual(first.section("b")["body"],"b body.\n")
+                self.assertEqual(decode.call_count,4)
+                second.section("c")
+                self.assertEqual(decode.call_count,4)
+                p = root / tex.section_path("a")
+                p.write_bytes(p.read_bytes().replace(b"\\chapter{a}",b"\\chapter{A}"))
+                third = reader.snapshot()
+                self.assertEqual(third.section("a")["title"],"A")
+                self.assertEqual(decode.call_count,4)
+                third.state()
+                self.assertEqual(decode.call_count,4)
+
+    def test_partial_save_only_decodes_target(self):
+        sections = [dict(id=ident,title=ident,level=1,parent=None,body=ident+" body.\n")
+                    for ident in ("a","b","c")]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "project"
+            tex.create_project(root,"Example",sections,git=False)
+            reader = tex.ProjectReader(root)
+            snapshot = reader.snapshot()
+            with patch.object(tex,"decode_body",wraps=tex.decode_body) as decode:
+                result = reader.update_body("b","New body.\n",snapshot.revision)
+                self.assertEqual([n["id"] for n in result["sections"]],["b"])
+                self.assertEqual(result["sections"][0]["body"],"New body.\n")
+                self.assertTrue(all("a body." not in c.args[0] and "c body." not in c.args[0]
+                                    for c in decode.call_args_list))
+                count = decode.call_count
+                reader.snapshot().section("b")
+                self.assertEqual(decode.call_count,count)
+                reader.snapshot().state()
+                self.assertEqual(decode.call_count,count+2)
+
+    def test_outline_without_parsing_unsupported_body(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "project"
+            tex.create_project(root,"Example",[
+                dict(id="a",title="A",level=1,parent=None,body="Valid.")
+            ],git=False)
+            p = root / tex.section_path("a")
+            p.write_bytes(p.read_bytes().replace(b"Valid.",b"\\unsupported{"))
+            snapshot = tex.ProjectReader(root).snapshot()
+            self.assertEqual(snapshot.outline()["thesis"][0]["title"],"A")
+            with self.assertRaises((ValueError, tex.LatexWalkerParseError)):
+                snapshot.section("a")
+
+    def test_figure_table_roundtrip_and_compile(self):
+        import tables
+        from PIL import Image
+        cap, model = tables.parse(tables.from_markdown("Table caption\n| A | B |\n| --- | --- |\n| value | $x^2$ |"))
+        model["cells"][2]["text"]="one\nsecond<br>third"
+        model["cells"][2]["edges"]={"bottom":1.5}
+        model["note"]="A note."
+        model["rows"][1]["height"]=25
+        model["cols"][1]["width"]=1.5
+        import json
+        table=cap+"\n\n"+tables.PREFIX+json.dumps(model,ensure_ascii=False,separators=(",",":"))+"\n"
+        figure=(':::figure fig:one\nFigure caption\n\n'
+                '![Image A](/assets/a.png "wb-width:42 wb-id:sub-a wb-caption:First") '
+                '![Image B](/assets/b.png "wb-caption:Second wb-width:42 wb-id:sub-b")\n\n'
+                '![Image A](/assets/a.png "wb-id:sub-c")\n:::\n')
+        body=figure+"\n:::table table:one\n"+table+":::\n"
+        encoded=tex.encode_body(body)
+        self.assertIn(r"\includegraphics",encoded)
+        self.assertIn(r"\begin{longtable}",encoded)
+        self.assertNotIn(tables.PREFIX,encoded)
+        self.assertEqual(tex.decode_body(encoded),body)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)/"project"
+            tex.create_project(root,"Example",[dict(id="ch",title="Test",level=1,parent=None,body=body)],git=False)
+            self.assertEqual(tex.read_project(root)["thesis"][0]["body"],body)
+            (root/"figures").mkdir()
+            for name in ("a.png","b.png"):
+                Image.new("RGB",(40,20),"white").save(root/"figures"/name)
+            if shutil.which("xelatex"):
+                result=subprocess.run(["xelatex","-no-shell-escape","-interaction=nonstopmode",
+                    "-halt-on-error","main.tex"],cwd=root,capture_output=True,timeout=60)
+                self.assertEqual(result.returncode,0,result.stdout.decode(errors="replace")[-5000:])
+                self.assertTrue((root/"main.pdf").exists())
 
     def test_invalid_tree_does_not_create_project(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,4 +1,4 @@
-﻿# PE TeX document backend (development milestone)
+# PE TeX document backend (development milestone)
 
 ## Architecture
 
@@ -20,7 +20,7 @@ the user's source, rather than regenerate an entire project after each edit.
 `tex_document.py` implements the first independent, bidirectional codec:
 document title, section hierarchy, section labels and numbering flags,
 paragraphs, inline and display math, bold/italic, references, citations,
-and text annotation anchors. It uses pylatexenc for syntax and reuses
+text annotation anchors, hidden editor metadata, figures/subfigures and structured tables. It uses pylatexenc for syntax and reuses
 the existing converter's prose and math semantics. The codec verifies
 round trips and rejects unsupported constructs rather than dropping them.
 It creates an independent local Git repository; compilation products are
@@ -31,10 +31,40 @@ API. Body updates check the project revision, leave unrelated files
 untouched and reject noncanonical bodies requiring a source-preserving
 edit. No-op updates leave source bytes untouched.
 
+## Incremental conversion
+
+The existing GUI still receives a complete in-memory state. It already
+renders the selected section first and defers off-screen content. Do not
+change the GUI loading contract merely to replace persistent storage.
+
+ProjectReader provides an optional per-project, exact-source cache.
+Its outline projection parses only the title and section headings.
+Body projections are lazy, cached and invalidated by changes to source
+bytes. Full-state consumers can use the same reader and reuse unchanged
+projections; writes convert only changed section bodies. The revision
+check is not a substitute for the eventual Document transaction lock.
+
+Figures reuse the native figure layout, subfigure labels and includegraphics
+commands. Tables reuse the existing longtable renderer. PE macros preserve
+identities and editor-only layout metadata; text is not stored again as
+JSON. Canonical source is required for writes, which reject unrepresented
+external formatting changes. Resource copying/registration is not yet
+implemented, so a project with figures must currently have its graphics
+provided separately.
+
+Local development verification on the current thesis snapshot: 104 thesis
+and 39 annotation bodies passed exact encode/decode round trips, including
+94 figure objects, 15 tables and 159 display equations. In-memory full
+encoding (including round-trip validation) and decoding each took about
+one second; single-body encoding median was 2.83 ms. These are local
+measurements, not end-to-end save or open timings. Synthetic tests include
+native Git merges, cache invalidation, figure/table compilation and
+existing table-renderer regressions.
+
 ## Remaining integration
 
-Figures, structured tables, independent annotation documents and their
-attribution/placement, paragraph identities, resource registration,
+Independent annotation documents and their attribution/placement,
+paragraph identities, resource registration,
 template selection and deletion records need reversible native encodings.
 Then the Document transaction layer, history, branch publication, replica
 transport and GUI/agent interfaces can be connected to this backend.
