@@ -101,6 +101,11 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             return r.fulfill({json:next})
         }
         if(shared&&name==='/api/workspaces')return r.fulfill({json:{files:shared.recent.map(x=>({...x,active:x.id===shared.workspace.id})),current:shared.workspace}});
+        if(shared&&name==='/api/workspaces/reorder'){
+            const {paths}=r.request().postDataJSON();
+            shared.recent=[...paths.map(p=>shared.recent.find(x=>x.path===p)),...shared.recent.filter(x=>!x.favorite)];
+            return r.fulfill({json:{files:shared.recent,current:shared.workspace}});
+        }
         if(shared&&name==='/api/workspaces/new'){
             const requested=r.request().postDataJSON().path;shared.requestedNew=requested;
             const filename=requested||'C:/PaperEditer/workspaces/Untitled-test.json';
@@ -5591,6 +5596,45 @@ async function run(){
         if(process.argv.includes('--mouse-range-only')){await checkMouseRange(browser);await checkRangeAnnotations(browser);await checkLocalRangeAnnotations(browser);console.log('PASS: mouse drag across paragraphs, objects and annotations, reverse, copy, cut, delete and undo');return}
         if(process.argv.includes('--select-all-range-only')){await checkSelectAllRange(browser);console.log('PASS: full document range, copy, cut, delete, undo, single paragraph and native controls');return}
         if(process.argv.includes('--mixed-range-only')){await checkMixedRange(browser,false);await checkMixedRange(browser,true);console.log('PASS: desktop Shift and mobile long-press cross-object selection, copy, cut and undo');return}
+        if(process.argv.includes('--recent-selection-only')){
+            const workspace={id:'current',name:'Current',path:'C:/Projects/current/main.tex',favorite:true};
+            const favorite={id:'favorite',name:'Favorite',path:'C:/Projects/favorite/main.tex',favorite:true};
+            const recent={id:'recent',name:'Recent',path:'C:/Projects/recent/main.tex'};
+            const shared={workspace,recent:[workspace,favorite,recent],reading:{}};
+            const {p,context,errors}=await fixture(browser,false,shared);
+            await headerControl(p,'openWorkspace','click');
+            const rows=p.locator('.workspaceRecentRow');
+            await rows.nth(2).waitFor();
+            for(let i=0;i<3;i++){
+                const row=rows.nth(i),link=row.locator('.workspaceRecent'),label=link.locator('span.small');
+                assert.equal(await row.evaluate(n=>n.draggable),false);
+                assert.equal(await link.evaluate(n=>n.draggable),false);
+                assert.equal(await label.evaluate(n=>getComputedStyle(n).userSelect),'text');
+                await label.scrollIntoViewIfNeeded();
+                const points=await label.evaluate(n=>{
+                    const r=document.createRange(),t=n.firstChild;
+                    r.setStart(t,0);r.collapse(true);const a=r.getBoundingClientRect();
+                    r.setStart(t,t.length);r.collapse(true);const b=r.getBoundingClientRect();
+                    return [{x:a.x+.1,y:a.y+a.height/2},{x:b.x-.1,y:b.y+b.height/2}];
+                });
+                await p.mouse.move(points[0].x,points[0].y);await p.mouse.down();
+                await p.mouse.move(points[1].x,points[1].y,{steps:15});await p.mouse.up();
+                assert.equal(await p.evaluate(()=>getSelection().toString()),shared.recent[i].path);
+                await p.keyboard.press('Control+c');
+                assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),shared.recent[i].path);
+                assert(await p.evaluate(()=>dialog.open));
+            }
+            await rows.nth(0).locator('button[title="\u5411\u4e0b\u79fb\u52a8\u6536\u85cf"]').click();
+            await p.waitForFunction(()=>document.querySelector('.workspaceRecentRow .workspaceRecent span.small').textContent==='C:/Projects/favorite/main.tex');
+            const link=rows.nth(1).locator('a.workspaceRecent');
+            assert.equal(await link.evaluate(n=>new URL(n.href).searchParams.get('doc')),'current');
+            await context.route(origin+'/**',r=>r.fulfill({contentType:'text/html',body:'<title>New tab</title>'}));
+            const [popup]=await Promise.all([context.waitForEvent('page',{timeout:5000}),link.locator('strong').click({modifiers:['Control']})]);
+            await popup.close();
+            await link.locator('strong').click();assert.equal(await p.evaluate(()=>dialog.open),false);
+            assert.deepEqual(errors,[]);await context.close();
+            console.log('PASS: favorite and recent paths select and copy, favorite reorder, modified and normal link clicks');return;
+        }
         if(process.argv.includes('--recent-layout-only')){
             const initial='C:\\Projects\\'+('LongDirectory\\'.repeat(8))+'example.json';
             const network='\\\\server\\share\\'+('LongDirectory\\'.repeat(8))+'network.json';

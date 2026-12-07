@@ -4259,7 +4259,7 @@ async function openWorkspaceDialog(){
     const message=el('p','small');d.append(message);
     const filter=el('input','workspacePath');filter.type='search';filter.placeholder='\u641c\u7d22\u6587\u4ef6\u540d\u6216\u8def\u5f84';filter.setAttribute('aria-label','\u641c\u7d22\u6587\u4ef6');d.append(filter);
     const list=el('div','workspaceRecentList');d.append(list);
-    let catalogData=null,dragPath=null;
+    let catalogData=null;
     filter.oninput=()=>{if(catalogData)renderRecent(catalogData)};
     async function openPath(path,mode='open',extra={}){
         if((mode!=='new'&&!path.trim())||submit.disabled)return;
@@ -4305,12 +4305,18 @@ async function openWorkspaceDialog(){
             for(const f of group){
                 const row=el('div','workspaceRecentRow');
                 const available=f.id&&(!f.availability||f.availability==='present');
-                const b=available?el('a','workspaceRecent'):btn('',()=>openPath(f.path),'workspaceRecent');
+                const b=available?el('a','workspaceRecent'):el('button','workspaceRecent');
+                b.draggable=false;
+                const selectingText=e=>{
+                    const s=getSelection();
+                    return e.detail!==0&&s&&!s.isCollapsed&&b.contains(s.anchorNode);
+                };
                 if(available){
                     b.href=documentURL(f.id);
                     b.onclick=async e=>{
                         if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||e.button!==0)return;
                         e.preventDefault();
+                        if(selectingText(e))return;
                         if(submit.disabled)return;
                         if(f.id===documentId){dialog.close();return}
                         submit.disabled=true;
@@ -4321,6 +4327,9 @@ async function openWorkspaceDialog(){
                         }catch(err){message.textContent=err.message}
                         finally{submit.disabled=false}
                     };
+                }else{
+                    b.type='button';
+                    b.onclick=e=>{if(!selectingText(e))openPath(f.path)};
                 }
                 const recordTitle=el('strong','',(f.id===documentId&&db?documentTitle():f.title||f.name)+(f.id===documentId?'\uff08\u5f53\u524d\uff09':''));
                 if(!publicEditor&&f.shared){const mark=el('span','workspaceSharedMark',' ↗');mark.title='已共享';mark.setAttribute('aria-label','已共享');recordTitle.append(mark)}
@@ -4335,10 +4344,6 @@ async function openWorkspaceDialog(){
                     const up=btn('\u2191',()=>reorder(f.path,favorites[i-1]?.path),'workspaceRecordAction');up.disabled=i===0;up.title='\u5411\u4e0a\u79fb\u52a8\u6536\u85cf';
                     const down=btn('\u2193',()=>reorder(f.path,favorites[i+1]?.path),'workspaceRecordAction');down.disabled=i===favorites.length-1;down.title='\u5411\u4e0b\u79fb\u52a8\u6536\u85cf';
                     controls.append(up,down);
-                    row.draggable=true;row.ondragstart=e=>{dragPath=f.path;e.dataTransfer.setData('text/plain',f.path)};
-                    row.ondragover=e=>{if(dragPath)e.preventDefault()};
-                    row.ondrop=e=>{e.preventDefault();reorder(dragPath,f.path);dragPath=null};
-                    row.ondragend=()=>{dragPath=null};
                 }
                 if(!publicEditor&&f.availability&&f.availability!=='present'){
                     const locate=btn('\u91cd\u65b0\u5b9a\u4f4d',()=>{
