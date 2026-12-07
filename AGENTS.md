@@ -156,3 +156,5 @@ Use the dev source launcher for the owner's daily running instance. After a veri
 - 正文、批注及历史公式菜单提供「复制为 MathML」，使用 KaTeX 生成独立 MathML XML，公式内部有选区时导出选区；仅写入系统剪贴板，不改变普通公式复制、文档模型或历史。
 
 - Browser document API requests: GET and native download links carry the document ID in the query string; POST uses document/workspace headers and the mounted route without appended query parameters.
+
+- 关键词为摘要正文末尾的普通段落，使用「关键词：」或「Keywords:」，参与正文历史和协作；导出器仅从已映射的摘要段落提取关键词，按模板排版且不重复输出，不再从导出元数据设置读取。

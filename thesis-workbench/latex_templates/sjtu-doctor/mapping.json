@@ -22,9 +22,7 @@
     "department": "zh / department",
     "department_en": "en / department",
     "degree": "zh / degree",
-    "degree_en": "en / degree",
-    "keywords": "zh / keywords",
-    "keywords_en": "en / keywords"
+    "degree_en": "en / degree"
   },
   "slots": {
     "abstract_zh": "abstract_zh",

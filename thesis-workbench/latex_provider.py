@@ -285,17 +285,44 @@ def write_changed(path,data):
     if not path.is_file() or path.read_bytes()!=data:path.write_bytes(data)
 
 
+KEYWORD_LINE = re.compile(r'^(?:\*\*)?(?P<label>\u5173\u952e\u8bcd|keywords)(?:\*\*)?\s*[:\uff1a](?:\*\*)?[ \t]*(?P<value>.*)$', re.I)
+
+def split_keywords(source):
+    # A final plain-text paragraph in a mapped abstract is the source of truth.
+    lines=source.rstrip().splitlines()
+    if not lines:return source,None
+    match=KEYWORD_LINE.fullmatch(EMBED.sub('',lines[-1]).strip())
+    if not match:return source,None
+    return '\n'.join(lines[:-1]),(match['label'],match['value'].strip())
+
+
 def generate_document(snapshot, ident, mapping, out):
     nodes=sorted(snapshot['thesis'],key=lambda n:n['order'])
     template,metadata,placements,headings=validate_mapping(ident,mapping,nodes)
     generated={'main.tex':(ROOT/ident/'main.tex').read_text(encoding='utf-8'),
                'figure-layout.tex':(ROOT/'figure-layout.tex').read_text(encoding='utf-8')}
+    assigned={member:slot for slot,members in placements.items() for member in members}
+    metadata=dict(metadata)
+    abstract_sources={}
+    keyword_values={}
+    for node in nodes:
+        slot=assigned.get(node['id'])
+        if slot not in ('abstract','abstract_zh','abstract_en'):continue
+        source,keywords=split_keywords(node['body'])
+        if keywords is None:continue
+        require(slot not in keyword_values,'Duplicate keywords in '+slot)
+        abstract_sources[node['id']]=source
+        keyword_values[slot]=keywords
     if ident=='article':
         meta='\n'.join('\\'+target+'{'+escape(metadata.get(key,''))+'}' for key,target in template['metadata'].items())
     else:
-        meta=r'\sjtusetup{info={'+',\n'.join(target+'={'+escape(metadata[key])+'}' for key,target in template['metadata'].items() if key in metadata)+'}}\n'
+        info=dict(template['metadata'])
+        for slot,key,target in [('abstract_zh','keywords','zh / keywords'),('abstract_en','keywords_en','en / keywords')]:
+            if slot in keyword_values:
+                metadata[key]=re.sub(r'[\u3001\uff0c\uff1b;]\s*',', ',keyword_values[slot][1])
+                info[key]=target
+        meta=r'\sjtusetup{info={'+',\n'.join(target+'={'+escape(metadata[key])+'}' for key,target in info.items() if key in metadata)+'}}\n'
     generated['metadata.tex']=meta
-    assigned={member:slot for slot,members in placements.items() for member in members}
     contents={slot:[] for slot in template['slots']}
     c=Converter(out,snapshot)
     c.prepare_images(nodes)
@@ -325,7 +352,7 @@ def generate_document(snapshot, ident, mapping, out):
         level=node['level']
         require(type(level)==int and 1<=level<=len(headings),'Unsupported heading level: '+node['id'])
         label=r'\label{'+safe_id(node['id'])+'}'
-        body=c.body(node['body'])
+        body=c.body(abstract_sources.get(node['id'],node['body']))
         if slot=='body':
             root=roots[node['id']]
             next_group=root if headings[0]=='chapter' and not effective[root] else None
@@ -357,6 +384,9 @@ def generate_document(snapshot, ident, mapping, out):
                                      r'\toprule',rows[0],r'\midrule',r'\endfirsthead',r'\toprule',rows[0],r'\midrule',r'\endhead',
                                      *rows[1:],r'\bottomrule',r'\end{longtable}'])
             if symbols.get('note'):value+='\n'+prose(symbols['note'])
+        if ident=='article' and slot=='abstract' and slot in keyword_values:
+            label,keywords=keyword_values[slot]
+            if keywords:value+='\n'+r'\par\noindent\textbf{'+escape(label)+':} '+escape(keywords)
         if value and slot!='body':
             if slot.startswith('abstract'):
                 begin=r'\begin{abstract}'+('[en]' if slot=='abstract_en' else '[zh]' if slot=='abstract_zh' else '')

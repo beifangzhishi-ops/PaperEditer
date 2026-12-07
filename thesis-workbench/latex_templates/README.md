@@ -66,9 +66,7 @@ Article 示例：
     "department": "示例学院",
     "department_en": "Example Department",
     "degree": "工学博士",
-    "degree_en": "Doctor of Engineering",
-    "keywords": "示例, 研究",
-    "keywords_en": "example, research"
+    "degree_en": "Doctor of Engineering"
   },
   "placements": {
     "abstract_zh": ["demo-abstract-zh"],
@@ -80,6 +78,8 @@ Article 示例：
   "headings": ["chapter", "section", "subsection", "subsubsection", "paragraph"]
 }
 ```
+
+关键词直接写在已映射的摘要正文最后一段，使用 `关键词：示例，研究` 或 `Keywords: example, research`。上交模板将其转为原生中英文关键词，Article 在摘要末尾排版。
 
 metadata 的可用字段和 required 列表由各模板 mapping.json 定义。未提供 headings 时使用模板默认值。placements 可省略或为空，未知节点、重复分配、未知字段、超过支持层级和缺失必填信息都会拒绝导出。节点 ID 与交叉引用使用相同稳定标识；不根据中文标题猜测摘要或致谢。
 

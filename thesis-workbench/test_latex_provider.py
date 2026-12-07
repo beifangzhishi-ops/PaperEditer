@@ -54,6 +54,33 @@ class LatexProviderTests(unittest.TestCase):
                 self.assertEqual(len(list((out/'figures').glob('*.png'))),1)
                 self.assertIn('@article{demo',(out/'refs.bib').read_text(encoding='utf-8'))
 
+    def test_keywords_from_abstract_body(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            root=Path(tmp); s=self.fixture(root)
+            zh='\u6c14\u6ce1\uff0c\u4f20\u8d28'
+            en='bubble, mass transfer'
+            s['thesis'][0]['body']+='\n\nKeywords: '+en
+            s['thesis'].append(dict(id='abstract-zh',title='Chinese abstract',level=1,order=3,body='Summary.\n\n**\u5173\u952e\u8bcd\uff1a**'+zh))
+            s['thesis'][1]['body']+='\n\nKeywords: ordinary section text.'
+            for ident in lp.IDS:
+                out=root/ident; out.mkdir()
+                mapping=self.mapping(ident)
+                if ident=='sjtu-doctor':mapping['placements']['abstract_zh']=['abstract-zh']
+                lp.generate(s,ident,mapping,out)
+                meta=(out/'metadata.tex').read_text(encoding='utf-8')
+                abstract=(out/('abstract.tex' if ident=='article' else 'abstract_en.tex')).read_text(encoding='utf-8')
+                self.assertIn('Keywords: ordinary section text.',(out/'body.tex').read_text(encoding='utf-8'))
+                if ident=='article':
+                    self.assertEqual(abstract.count(en),1)
+                    self.assertIn(r'\textbf{Keywords:}',abstract)
+                else:
+                    self.assertIn('en / keywords={'+en+'}',meta)
+                    self.assertIn('zh / keywords={'+zh.replace('\uff0c',', ')+'}',meta)
+                    self.assertNotIn(en,abstract)
+                    self.assertNotIn(zh,(out/'abstract_zh.tex').read_text(encoding='utf-8'))
+            self.assertEqual(lp.split_keywords('Keywords: not last\nSummary.'),('Keywords: not last\nSummary.',None))
+            self.assertEqual(lp.split_keywords('Summary.\nKeywords: '),('Summary.',('Keywords','')))
+
     def test_unnumbered_sections_and_inherited_numbering(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
             root=Path(tmp); snapshot=self.fixture(root)
