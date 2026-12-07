@@ -213,6 +213,28 @@ class Mirror:
         self.history = history
         self.path = history.path / "paperediter-mirror.json"
         self.archive = Archive(history.path)
+        self.start_path = history.path / 'paperediter-shared-start.json'
+
+    def mark_start(self):
+        """Record the first shared version before provisioning the replica."""
+        if not self.start_path.exists():
+            write_json(self.start_path, {'id':self.entry_id(self.history.head())})
+
+    def shared_entries(self, entries, public_entries):
+        """Keep private history intact; expose only the permanent shared suffix."""
+        if not entries:return []
+        if not self.start_path.exists():
+            # Upgrade an existing replica: preserve published versions and
+            # already imported public edits, not an unfinished private backfill.
+            known={e['id'] for e in public_entries}
+            start=next((e['id'] for e in entries if e['id'] in known),entries[-1]['id'])
+            write_json(self.start_path,{'id':start})
+        start=json.loads(self.start_path.read_bytes())['id']
+        pos=next((i for i,e in enumerate(entries) if e['id']==start),None)
+        if pos is None:raise ValueError('Shared history start is missing')
+        result=copy.deepcopy(entries[pos:])
+        result[0]['parent']=None
+        return result
 
     def manifest(self):
         return json.loads(self.path.read_bytes()) if self.path.is_file() else {"through": None, "entries": []}
@@ -338,8 +360,10 @@ def synchronize(local, remote, base):
     a, b = local.history_catalog(), remote.history_catalog()
     existing = checked_entries(a["entries"])
     remote_base = checked_entries(b["entries"])
-    if existing and not a['pending'] and not b['pending'] and existing == remote_base:
-        return {'done':True,'incoming':0,'remaining':0,'total':len(existing)}
+    if existing and not a['pending'] and not b['pending']:
+        shared=local.history_shared_entries(existing,remote_base)
+        if shared == remote_base:
+            return {'done':True,'incoming':0,'remaining':0,'total':len(shared)}
     remote_pending = checked_entries(b["pending"], public=True)
     remote_meta = {e["id"]: e for e in remote_base + remote_pending}
     known = {e["id"] for e in existing}
@@ -388,6 +412,7 @@ def synchronize(local, remote, base):
     if (local_pending or remote_pending) and (token(local.read()) != token(base) or token(remote.read()) != token(base)):
         raise StaleReplica("Document changed during history synchronization")
     local.history_publish(a["stamp"], entries)
+    entries=local.history_shared_entries(entries,remote_base+remote_pending)
     ids = [e["id"] for e in entries]
     missing = remote.history_missing(ids)
     if missing:

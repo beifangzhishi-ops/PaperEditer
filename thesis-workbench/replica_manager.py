@@ -22,7 +22,7 @@ import time
 
 import collaboration
 from local_runtime import FROZEN, user_dir, write_json
-from replica_sync import Coordinator, DocumentEndpoint, ID, StaleReplica, token, reconcile
+from replica_sync import Coordinator, DocumentEndpoint, ID, StaleReplica
 from replica_transport import ControlClient, RemoteEndpoint
 import replica_sandbox as sandbox
 
@@ -252,14 +252,14 @@ class Supervisor:
 
 
 class Manager:
-    def __init__(self, catalog, get_document, validator, notify):
+    def __init__(self, catalog, get_document, validator, notify, *, visibility=None):
         self.supervisor = Supervisor()
         self.coordinator = Coordinator(user_dir()/"private-replica-sync", validator)
         self.catalog, self.get_document, self.validator, self.notify = catalog, get_document, validator, notify
         self.lock = threading.RLock()
         self.stop_event = threading.Event()
         self.statuses = {}
-        self.closing = set()
+        self.visibility = visibility if visibility is not None else catalog
         self.paused = False
         self.error = None
         self.thread = None
@@ -268,6 +268,7 @@ class Manager:
         with self.lock:
             if config["enabled"] or self.supervisor.meta.is_file():
                 self.supervisor.configure(config)
+                self.update_visibility()
                 self.error = None
             else:
                 self.supervisor.stop()
@@ -300,19 +301,22 @@ class Manager:
         remote = RemoteEndpoint(self.supervisor.control, ident, Path(catalog[ident]).name, self.validator)
         return local, remote
 
+    def update_visibility(self):
+        """Access policy only; no replica or synchronization state is removed."""
+        with self.lock:
+            if self.supervisor.running():
+                self.supervisor.control.call('visibility',ids=sorted(self.visibility()))
+
     def sync_once(self):
         control = self.supervisor.control
         catalog = self.catalog()
         remote_ids = control.call("status")["documents"]
         if not isinstance(remote_ids,list) or any(not isinstance(i,str) or not ID.fullmatch(i) for i in remote_ids):
             raise RuntimeError("Invalid public catalog")
-        for ident in set(remote_ids)-set(catalog):
-            # Revoke orphaned registrations without destroying unreviewed data.
-            control.call("hide",id=ident)
+        self.update_visibility()
         for ident in catalog:
             if self.stop_event.is_set() or self.paused:
                 return
-            if ident in self.closing:continue
             try:
                 before=self.coordinator.status(ident)
                 record = self.coordinator.sync(ident, *self.endpoints(ident))
@@ -325,70 +329,19 @@ class Manager:
 
     def publish_document(self, ident):
         with self.lock:
-            self.closing.discard(ident)
             cfg=collaboration.config()
             if not cfg["enabled"]:return
             if not self.supervisor.running():self.configure(cfg)
+            # Already provisioned documents are continuously synchronized,
+            # whether visible or not. Reopening only changes access policy.
+            if ident in self.supervisor.control.call('status')['documents']:
+                self.update_visibility()
+                return
             record=self.coordinator.sync(ident,*self.endpoints(ident))
             self.statuses[ident]={"status":record["status"],"conflicts":len(record.get("conflicts",[])),**({'history':record['history']} if 'history' in record else {})}
             if record["status"] not in ("synced","paused","interrupted"):
                 raise RuntimeError("Public replica not ready")
-
-    def close_share(self, ident, decision=None, versions=None, choices=None):
-        """Check the last common baseline and revoke by CAS, not by stale UI state."""
-        with self.lock:
-            if not self.supervisor.running():
-                if not self.supervisor.meta.is_file() and self.coordinator.status(ident)["status"]=="new":
-                    return {"shared":False}
-                self.configure(collaboration.config())
-            local,remote=self.endpoints(ident)
-            record=self.coordinator.status(ident)
-            a,b=local.read(),remote.read()
-            observed=[token(a),token(b)]
-            base=record.get("base")
-            dirty=b is not None and token(b)!=token(a) and (base is None or token(b)!=token(base) or bool(record.get("pending")))
-            history_expected=None
-            if b is not None and hasattr(local,'history_catalog') and hasattr(remote,'history_catalog'):
-                from replica_versions import SYNTHETIC, merge_metadata
-                la,rb=local.history_catalog(),remote.history_catalog()
-                history_expected=rb['stamp']
-                observed += [la['stamp'],history_expected]
-                known={e['id']:e for e in la['entries']+la['pending']}
-                dirty=dirty or any(e['id'] not in known and e['source'] not in SYNTHETIC|{'initial','migration','external'} for e in rb['pending'])
-                dirty=dirty or any(e['id'] in known and merge_metadata(known[e['id']],e)!=known[e['id']] for e in rb['entries'])
-            if decision is not None and (decision not in ("merge","discard") or versions!=observed):
-                raise StaleReplica("Document changed; check sharing again")
-            if dirty and decision is None:
-                conflicts=[]
-                if base is not None:
-                    _,conflicts=reconcile(base,a,b,self.validator,blocked_images=local.blocked_images())
-                self.closing.add(ident)
-                return {"shared":True,"requiresDecision":True,"versions":observed,"conflicts":conflicts,"canMerge":base is not None}
-            expected=observed[1]
-            if dirty and decision=="merge":
-                if base is None:raise ValueError("No common synchronization baseline")
-                record=self.coordinator.sync(ident,local,remote,choices=choices or {},expected=observed[:2])
-                if record["status"]!="synced":
-                    raise StaleReplica("Merge not completed; check sharing again")
-                if record.get('history') and record['history'].get('incoming')!=0:
-                    raise StaleReplica('Public history has not finished importing; check sharing again')
-                expected=token(record["base"])
-                if history_expected is not None:
-                    # Do not revoke any edit made after the merge. A full
-                    # outgoing backfill is not needed when closing sharing.
-                    la,rb=local.history_catalog(),remote.history_catalog()
-                    known={e['id']:e for e in la['entries']+la['pending']}
-                    if any(e['id'] not in known and e['source'] not in SYNTHETIC|{'initial','migration','external'} for e in rb['pending']) or any(e['id'] in known and merge_metadata(known[e['id']],e)!=known[e['id']] for e in rb['entries']):
-                        raise StaleReplica('Public history changed; check sharing again')
-                    history_expected=rb['stamp']
-            if b is None and record.get("pending"):
-                raise RuntimeError("Public replica missing during synchronization")
-            self.supervisor.control.call("unpublish",id=ident,expected=expected,**({'historyExpected':history_expected} if history_expected is not None else {}))
-            self.coordinator._path(ident).unlink(missing_ok=True)
-            self.statuses.pop(ident,None)
-            self.closing.discard(ident)
-            self.notify()
-            return {"shared":False}
+            self.update_visibility()
 
     def account(self, action, **values):
         with self.lock:
@@ -409,7 +362,6 @@ class Manager:
 
     def review(self, ident, choices=None, versions=None):
         with self.lock:
-            if ident in self.closing:raise ValueError("Finish or cancel closing document sharing first")
             endpoints = self.endpoints(ident)
             if choices is None:
                 return self.coordinator.preview(ident, *endpoints)

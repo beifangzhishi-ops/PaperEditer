@@ -32,6 +32,9 @@ PUBLIC_DOC=contextvars.ContextVar("public_document",default=None)
 PUBLIC_HTTP=None
 PUBLIC_MANAGER=None
 PUBLIC_DOCS={}
+# None is used only by the in-process test listener. The isolated worker
+# starts with an empty access set, independent of its replica registrations.
+PUBLIC_ACCESS_IDS=None
 REQUEST_DOC=contextvars.ContextVar("request_document",default=None)
 
 def request_document_id(handler):
@@ -88,12 +91,27 @@ def shared_documents():
         ids=shared_ids()
         return {i:p for i,p in registered_history_paths().items() if i in ids}
 
+def replica_documents():
+    """Once provisioned, keep synchronizing even with public access closed."""
+    with LOCK:
+        path=CONFIG.with_name('document-replicas.json')
+        shared=shared_ids()
+        ids=set(json.loads(path.read_text(encoding='utf-8'))) if path.exists() else set()
+        if not path.exists() or not shared.issubset(ids):
+            ids.update(shared)
+            write_json(path,sorted(ids))
+        return {i:p for i,p in registered_history_paths().items() if i in ids}
+
 def save_sharing(ident, enabled):
     with LOCK:
         ids=shared_ids()
+        # Persist the replica registration before changing access, including
+        # when closing a document on the first run after upgrading.
+        replica_documents()
         if enabled:ids.add(ident)
         else:ids.discard(ident)
         write_json(CONFIG.with_name('document-sharing.json'),sorted(ids))
+        replica_documents()
 
 def document_sharing(payload):
     ident=payload['id']
@@ -103,16 +121,12 @@ def document_sharing(payload):
     manager=PUBLIC_MANAGER
     if manager is None:raise RuntimeError('Public replica manager unavailable')
     with manager.lock:
-        if payload.get('decision')=='cancel':
-            manager.closing.discard(ident)
-            return {'shared':ident in shared_ids()}
         if enabled:
             save_sharing(ident,True)
             manager.publish_document(ident)
         elif ident in shared_ids():
-            result=manager.close_share(ident,payload.get('decision'),payload.get('versions'),payload.get('choices'))
-            if result.get('requiresDecision'):return result
             save_sharing(ident,False)
+            manager.update_visibility()
         notify_change()
         return {'shared':enabled}
 REVIEW_SHORTCUTS={'上一处':{'ctrl':False,'alt':False,'shift':False,'key':'pageup'},'下一处':{'ctrl':False,'alt':False,'shift':False,'key':'pagedown'}}
@@ -1015,14 +1029,22 @@ def registered_document(ident,local=False):
     return doc
 
 
+def public_documents():
+    catalog=registered_documents()
+    if PUBLIC_ACCESS_IDS is None:return catalog
+    return {i:p for i,p in catalog.items() if i in PUBLIC_ACCESS_IDS}
+
+
 def public_document(ident):
+    if PUBLIC_ACCESS_IDS is not None and ident not in PUBLIC_ACCESS_IDS:
+        raise ValueError('Document is not shared')
     return registered_document(ident)
 
 
 def public_catalog(actor):
     prefs=collaboration.Accounts().preferences(actor['id'])
     favorites=prefs.get('favorites',[])
-    catalog=registered_documents()
+    catalog=public_documents()
     order=[i for i in favorites if i in catalog]+[i for i in catalog if i not in favorites]
     return {'files':[{'id':ident,'path':ident,'name':Path(path).name,'title':catalog_title(path),'active':bool(current_package() and current_package().id==ident),
                       'favorite':ident in favorites,'availability':path_status(path)} for ident in order for path in [catalog[ident]]],
@@ -1066,11 +1088,11 @@ def managed_share_url():
 
 def replica_status():
     manager=PUBLIC_MANAGER
-    with LOCK:documents=[{'id':i,'name':Path(p).name} for i,p in shared_documents().items()]
+    with LOCK:documents=[{'id':i,'name':Path(p).name,'shared':i in shared_ids()} for i,p in replica_documents().items()]
     return {'enabled':collaboration.config()['enabled'],
             'running':bool(manager.supervisor.running() and manager.supervisor.public_enabled) if manager else False,
             'documents':documents,
-            'replica':{'paused':manager.paused,'error':manager.error,'documents':{**manager.statuses,**{i:{'status':'closing'} for i in manager.closing}}} if manager else None}
+            'replica':{'paused':manager.paused,'error':manager.error,'documents':dict(manager.statuses)} if manager else None}
 
 
 def collaboration_status():
@@ -1079,13 +1101,13 @@ def collaboration_status():
     observed=managed_observed_url()
     try:accounts=managed_accounts('accounts')
     except (OSError,RuntimeError,ValueError):accounts=[]
-    with LOCK:documents=[{'id':i,'name':Path(p).name} for i,p in shared_documents().items()]
+    with LOCK:documents=[{'id':i,'name':Path(p).name,'shared':i in shared_ids()} for i,p in replica_documents().items()]
     return {'config':cfg,'accounts':accounts,
             'running':bool(manager.supervisor.running() and manager.supervisor.public_enabled) if manager else PUBLIC_HTTP is not None,
             'configPath':str(collaboration.config_path()),
             'observedUrl':observed,'shareUrl':cfg['publicUrl'] or observed,
             'documents':documents,
-            'replica':{'paused':manager.paused,'error':manager.error,'documents':{**manager.statuses,**{i:{'status':'closing'} for i in manager.closing}}} if manager else None}
+            'replica':{'paused':manager.paused,'error':manager.error,'documents':dict(manager.statuses)} if manager else None}
 
 
 def service_status(handler):
@@ -1294,7 +1316,7 @@ class PublicHandler(Handler):
                 if path in ('/api/workspaces/open','/api/workspaces/favorite','/api/workspaces/reorder'):
                     payload=self.json_body(65536)
                     with LOCK:
-                        prefs=personal_settings();catalog=registered_documents()
+                        prefs=personal_settings();catalog=public_documents()
                         if path.endswith('/open'):
                             if set(payload)!={'path'}:raise ValueError('Only registered documents can be opened')
                             doc=public_document(payload['path'])
@@ -1319,7 +1341,7 @@ class PublicHandler(Handler):
 
     def mcp(self,payload):
         import mcp_api
-        code,result=mcp_api.dispatch(payload,registered_documents,public_document,LOCK,notify_change)
+        code,result=mcp_api.dispatch(payload,public_documents,public_document,LOCK,notify_change)
         return self.respond(code,b'' if result is None else result)
 
 
@@ -1413,10 +1435,10 @@ def run_service():
             print(f'PaperEditer 127.0.0.1:{port}',flush=True)
             from replica_manager import Manager
             def replica_catalog():
-                return shared_documents()
+                return replica_documents()
             def replica_document(ident):
                 with LOCK:return registered_document(ident,local=True)
-            PUBLIC_MANAGER=Manager(replica_catalog,replica_document,validate_document_state,notify_change)
+            PUBLIC_MANAGER=Manager(replica_catalog,replica_document,validate_document_state,notify_change,visibility=shared_documents)
             PUBLIC_MANAGER.start_background()
             threading.Thread(target=scan_workspaces,daemon=True).start()
             threading.Thread(target=warm_history_indexes,daemon=True).start()

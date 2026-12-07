@@ -4445,17 +4445,9 @@ async function shareDocumentDialog(){
     const field=el('label','accountField');field.append(el('span','','协作账号'),selectAccount);
     if(!publicEditor)content.append(field);
     const address=el('div','shareAddress'),hint=el('p','small');preview.append(address,hint);content.append(preview,message);
-    let state=null,busy=false,awaitingDecision=false;
-    const decisionBox=el('div','shareDecision');content.append(decisionBox);
+    let state=null,busy=false;
     const valid=()=>dialog.open&&dialogPlacementVersion===generation;
     const getShare=()=>api('/api/share?doc='+encodeURIComponent(id));
-    const cancelDecision=async()=>{
-        if(!awaitingDecision)return;
-        awaitingDecision=false;
-        decisionBox.replaceChildren();
-        try{await api('/api/share',{id,shared:false,decision:'cancel'})}catch(e){if(valid())message.textContent=e.message}
-    };
-    if(!publicEditor)dialog.addEventListener('close',()=>{if(!busy)cancelDecision()},{once:true});
     function render(){
         const url=documentShareURL(state?.shareUrl,id);
         sharing.checked=!!state?.shared;sharing.disabled=busy||!state;
@@ -4466,40 +4458,20 @@ async function shareDocumentDialog(){
         agentButton.disabled=busy||!url||!selectAccount.value;
         selectAccount.disabled=busy;
     }
-    async function changeSharing(enabled,decision,versions,choices){
-        busy=true;decisionBox.replaceChildren();message.textContent='';render();
+    async function changeSharing(enabled){
+        busy=true;message.textContent='';render();
         try{
             if(enabled&&!await flushDocument())return;
-            const result=await api('/api/share',{id,shared:enabled,...(decision?{decision,versions,choices}:{})});
-            if(!valid()){
-                if(result.requiresDecision)await api('/api/share',{id,shared:false,decision:'cancel'});
-                return;
-            }
+            await api('/api/share',{id,shared:enabled});
+            if(!valid())return;
             state=await getShare();
-            awaitingDecision=!!result.requiresDecision;
-            if(result.requiresDecision){
-                const selected={};
-                decisionBox.append(el('p','small','公网副本存在尚未同步的修改。请先合并到内网本体，或丢弃公网修改。'));
-                const merge=btn('合并并关闭共享',()=>changeSharing(false,'merge',result.versions,selected));
-                const discard=btn('丢弃公网修改并关闭',()=>changeSharing(false,'discard',result.versions));
-                for(const c of result.conflicts){
-                    const item=el('div','conflictItem'),diff=conflictDiff(c),select=el('select');
-                    diff.views.local.panel.querySelector('h4').textContent='内网本体';
-                    diff.views.remote.panel.querySelector('h4').textContent='公网副本';
-                    select.append(new Option('请选择',''),new Option('保留内网','local'),new Option('保留公网','remote'));
-                    select.onchange=()=>{selected[c.key]=select.value;merge.disabled=!result.canMerge||result.conflicts.some(x=>!selected[x.key])};
-                    item.append(el('h4','',c.key),diff.grid,select);decisionBox.append(item);
-                }
-                merge.disabled=!result.canMerge||result.conflicts.length>0;
-                decisionBox.append(merge,discard,btn('取消',cancelDecision));
-            }else showToast(enabled?'已开启共享':'已关闭共享');
+            showToast(enabled?'已开启共享':'已关闭公网访问，副本继续同步');
         }catch(e){if(valid()){message.textContent=e.message;try{state=await getShare()}catch{}}}
-        finally{busy=false;if(valid())render();else await cancelDecision()}
+        finally{busy=false;if(valid())render()}
     }
     sharing.onchange=()=>changeSharing(sharing.checked);
     async function copyShare(agent=false){
-        await cancelDecision();
-        busy=true;decisionBox.replaceChildren();message.textContent='';render();
+        busy=true;message.textContent='';render();
         try{
             let account=null;
             state=await getShare();
@@ -4728,10 +4700,10 @@ async function serviceSettingsDialog(){
                     btn(r.paused?'恢复同步':'暂停同步',()=>refresh({action:r.paused?'sync-resume':'sync-pause'})));
                 info.replaceChildren(el('p','small',r.error?'运行错误：'+r.error:r.paused?'同步已暂停':syncState.running?'自动同步已启用':'公网服务未启动'));
                 for(const doc of syncState.documents){
-                    const state=r.documents[doc.id],labels={synced:'已同步',paused:'待处理冲突',interrupted:'同步中断',missing:'副本缺失',uninitialized:'等待初始化',error:'同步失败',closing:'等待关闭共享'};
+                    const state=r.documents[doc.id],labels={synced:'已同步',paused:'待处理冲突',interrupted:'同步中断',missing:'副本缺失',uninitialized:'等待初始化',error:'同步失败'};
                     const row=el('div','networkAddressRow');
                     const h=state?.history,history=h&&!h.done?' · 历史同步中'+(Number.isInteger(h.remaining)&&h.total?'（'+(h.total-h.remaining)+'/'+h.total+'）':''):'';
-                    row.append(el('span','small',doc.name+' · '+(labels[state?.status]||'等待同步')+history));
+                    row.append(el('span','small',doc.name+(doc.shared===false?' · 未共享':'')+' · '+(labels[state?.status]||'等待同步')+history));
                     if(['paused','interrupted'].includes(state?.status))row.append(btn('处理',()=>reviewReplica(doc.id)));
                     info.append(row);
                 }

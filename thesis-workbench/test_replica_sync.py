@@ -157,62 +157,39 @@ class ReplicaTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             rs.image_bytes(data,hashlib.sha256(data).hexdigest(),"invalid.png")
 
-    def sharing_manager(self):
+    def test_hidden_replica_keeps_synchronizing(self):
         manager=Manager.__new__(Manager)
         manager.lock=threading.RLock()
         manager.coordinator=self.coordinator
-        manager.validator=server.validate_document_state
+        manager.catalog=lambda:{self.ident:'doc.json'}
+        visible={self.ident:'doc.json'}
+        manager.visibility=lambda:visible.copy()
         manager.endpoints=lambda ident:(self.local,self.remote)
         manager.statuses={}
-        manager.closing=set()
+        manager.stop_event=threading.Event()
+        manager.paused=False
         manager.notify=lambda:None
         manager.supervisor=Mock()
         def control(action, **values):
-            self.assertEqual(action,"unpublish")
-            if rs.token(self.remote.read())!=values["expected"]:
-                raise rs.StaleReplica("Concurrent edit")
-            self.remote.value=None
+            if action=='status':return {'documents':[self.ident]}
+            self.assertEqual(action,'visibility')
+            self.assertEqual(values['ids'],sorted(visible))
+            return {'ok':True}
         manager.supervisor.control.call.side_effect=control
-        return manager
-
-    def test_close_share_clean_local_only_and_republish(self):
-        manager=self.sharing_manager()
-        change(self.local,"Local only.\n")
-        self.assertEqual(manager.close_share(self.ident),{"shared":False})
-        self.assertEqual(self.local.value["state"]["thesis"][0]["body"],"Local only.\n")
-        self.assertIsNone(self.remote.value)
-        self.assertEqual(self.coordinator.status(self.ident)["status"],"new")
-        self.assertEqual(self.sync()["status"],"synced")
-
-    def test_close_share_discard_stale_and_merge(self):
-        manager=self.sharing_manager()
-        change(self.remote,"Public edit.\n")
-        preview=manager.close_share(self.ident)
-        self.assertTrue(preview["requiresDecision"])
-        self.assertIn(self.ident,manager.closing)
-        change(self.remote,"New public edit.\n")
-        with self.assertRaises(rs.StaleReplica):
-            manager.close_share(self.ident,"discard",preview["versions"])
-        preview=manager.close_share(self.ident)
-        self.assertEqual(manager.close_share(self.ident,"discard",preview["versions"]),{"shared":False})
-        self.assertEqual(self.local.value["state"]["thesis"][0]["body"],"First.\n\nSecond.\n")
-        self.assertEqual(self.sync()["status"],"synced")
-        change(self.local,"Mine.\n\nSecond.\n")
-        change(self.remote,"First.\n\nTheirs.\n")
-        preview=manager.close_share(self.ident)
-        self.assertEqual(preview["conflicts"],[])
-        self.assertEqual(manager.close_share(self.ident,"merge",preview["versions"],{}),{"shared":False})
-        self.assertEqual(self.local.value["state"]["thesis"][0]["body"],"Mine.\n\nTheirs.\n")
-
-    def test_close_share_conflict(self):
-        manager=self.sharing_manager()
-        change(self.local,"Mine.\n")
-        change(self.remote,"Theirs.\n")
-        preview=manager.close_share(self.ident)
-        self.assertTrue(preview["conflicts"])
-        choices={c["key"]:"remote" for c in preview["conflicts"]}
-        self.assertEqual(manager.close_share(self.ident,"merge",preview["versions"],choices),{"shared":False})
-        self.assertEqual(self.local.value["state"]["thesis"][0]["body"],"Theirs.\n")
+        change(self.remote,'Public edit.\n\nSecond.\n')
+        visible.clear()
+        manager.update_visibility()
+        self.assertIsNotNone(self.remote.read())
+        manager.sync_once()
+        self.assertEqual(self.local.read(),self.remote.read())
+        self.assertEqual(self.local.read()['state']['thesis'][0]['body'],'Public edit.\n\nSecond.\n')
+        change(self.local,'Public edit.\n\nPrivate while hidden.\n')
+        manager.sync_once()
+        self.assertEqual(self.local.read(),self.remote.read())
+        visible[self.ident]='doc.json'
+        manager.update_visibility()
+        self.assertEqual(self.coordinator.status(self.ident)['status'],'synced')
+        self.assertEqual(self.local.read(),self.remote.read())
 
     def test_sharing_migrates_once(self):
         path=self.root/"settings.json"
@@ -224,6 +201,7 @@ class ReplicaTests(unittest.TestCase):
             server.save_sharing("b"*32,True)
             server.save_sharing("a"*32,False)
             self.assertEqual(server.shared_documents(),{"b"*32:"new.json"})
+            self.assertEqual(server.replica_documents(),original)
 
 
 class DocumentAdapterTests(unittest.TestCase):
@@ -240,7 +218,7 @@ class DocumentAdapterTests(unittest.TestCase):
         self.remote = rs.DocumentEndpoint(self.peer, self.root/"peer-resources")
         self.coordinator = rs.Coordinator(self.root/"journal", server.validate_document_state)
 
-    def test_full_history_backfill_bidirectional_and_tags(self):
+    def test_shared_history_boundary_bidirectional_and_tags(self):
         import collaboration
         import replica_versions as rv
         def save(doc, body):
@@ -252,23 +230,24 @@ class DocumentAdapterTests(unittest.TestCase):
         first=save(self.master,'First.\n\nSecond.\n')
         second=save(self.master,'Before sharing.\n\nSecond.\n')
         self.master.tag(first,'Pre-share milestone')
+        self.local.history_mark_start()
         self.remote.compare_and_swap(rs.token(self.remote.read()),self.local.read(),self.local.image)
         self.coordinator._save(self.master.id,{'status':'synced','base':self.local.read()})
         def sync():return self.coordinator.sync(self.master.id,self.local,self.remote)
         with patch.object(rv,'BATCH',1):
-            self.assertFalse(sync()['history']['done'])
-            for _ in range(10):
-                if sync()['history']['done']:break
-            else:self.fail('Initial history did not converge')
+            result=sync()['history']
+            self.assertTrue(result['done']);self.assertEqual(result['total'],1)
         def common():
             a=self.master.history_list()['items'];b=self.peer.history_list()['items']
-            self.assertEqual(a,b)
-            for entry in a:
+            self.assertEqual(a[:len(b)],b)
+            self.assertNotIn(first,[r['id'] for r in b])
+            for entry in b:
                 oid=entry['id'];self.assertEqual(self.local.history_get([oid]),self.remote.history_get([oid]))
-            return a
+            return b
         rows=common()
-        self.assertIn(first,[r['id'] for r in rows]);self.assertEqual(rows[0]['id'],second)
-        self.assertEqual(self.peer.history.item(first)['thesis'][0]['body'],'First.\n\nSecond.\n')
+        self.assertEqual([r['id'] for r in rows],[second])
+        self.assertIn(first,[r['id'] for r in self.master.history_list()['items']])
+        with self.assertRaises(ValueError):self.peer.history.item(first)
         local_id=save(self.master,'Local edit.\n\nSecond.\n')
         actor={'id':'b'*32,'name':'Remote collaborator'}
         with collaboration.as_actor(actor):
@@ -281,12 +260,12 @@ class DocumentAdapterTests(unittest.TestCase):
         public=next(r for r in rows if r['id']==public_id)
         self.assertEqual(public['authorId'],actor['id']);self.assertEqual(public['tag']['name'],'Remote milestone')
         self.assertEqual(self.master.state()['thesis'][0]['body'],'Local edit.\n\nPublic edit.\n')
-        self.peer.tag(first,'Renamed from public')
+        self.peer.tag(second,'Renamed from public')
         self.assertTrue(sync()['history']['done'])
-        self.assertEqual(next(r for r in common() if r['id']==first)['tag']['name'],'Renamed from public')
-        self.master.tag(first,clear=True)
+        self.assertEqual(next(r for r in common() if r['id']==second)['tag']['name'],'Renamed from public')
+        self.master.tag(second,clear=True)
         self.assertTrue(sync()['history']['done'])
-        self.assertIsNone(next(r for r in common() if r['id']==first)['tag'])
+        self.assertIsNone(next(r for r in common() if r['id']==second)['tag'])
 
     def test_copied_assets_reuse_registered_paths_and_missing_refs_sync(self):
         import collaboration

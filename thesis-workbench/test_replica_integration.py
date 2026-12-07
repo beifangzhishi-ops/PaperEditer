@@ -43,6 +43,7 @@ class IntegrationTests(unittest.TestCase):
                                         number="", file="thesis/sec.md", source="", body="First.\n\nSecond.\n")]
                 self.assertEqual(master.save(state)[0], 200)
                 original=master.history.head()
+                private_version=master.history.log_rows(original)[1][0]
                 supervisor = replica_manager.Supervisor(profile/"runtime"/"public-isolation")
                 try:
                     control = supervisor.start(cfg)
@@ -52,6 +53,7 @@ class IntegrationTests(unittest.TestCase):
                     coordinator = replica_sync.Coordinator(profile/"journal", server.validate_document_state)
                     self.assertEqual(coordinator.sync(master.id, local, remote)["status"], "synced")
                     self.assertEqual(local.read(), remote.read())
+                    control.call("visibility",ids=[master.id])
                     url = "http://127.0.0.1:"+str(port)
                     def req(path, body=None, cookie=None, extra=None):
                         headers = {"Content-Type":"application/json", **(extra or {})}
@@ -86,7 +88,10 @@ class IntegrationTests(unittest.TestCase):
                     history=json.loads(req(hurl,cookie=cookie)[0])["items"]
                     self.assertEqual(history[0]["authorId"],account)
                     self.assertGreaterEqual(len(history),2)
-                    self.assertEqual(history,master.history_list()['items'])
+                    self.assertEqual(history,master.history_list()['items'][:len(history)])
+                    self.assertNotIn(private_version,[r['id'] for r in history])
+                    with self.assertRaises(urllib.error.HTTPError):
+                        req('/api/history/item?id='+private_version+'&workspace='+ident+'&doc='+ident,cookie=cookie)
                     previous=original
                     req("/api/history/tag",{"id":history[0]["id"],"name":"Reviewed"},cookie,scope)
                     self.assertEqual(json.loads(req(hurl,cookie=cookie)[0])["items"][0]["tag"]["name"],"Reviewed")
@@ -123,27 +128,30 @@ class IntegrationTests(unittest.TestCase):
                     # Restart same generation: account, document and history persist.
                     supervisor.stop()
                     control=supervisor.start(cfg)
+                    control.call("visibility",ids=[ident])
                     self.assertEqual(webstate()["thesis"][0]["body"],"Master changed.\n\nSecond.\n")
                     self.assertGreaterEqual(len(json.loads(req(hurl,cookie=cookie)[0])["items"]),5)
                     with self.assertRaises(urllib.error.HTTPError) as exc:
                         req("/api/collaboration", cookie=cookie)
                     self.assertEqual(exc.exception.code, 404)
-                    # Revocation is revision checked and removes the public
-                    # document, including its disposable history. Republish
-                    # starts from the trusted master's current snapshot.
+                    # Closing access does not remove the replica or its history.
                     remote=RemoteEndpoint(control, ident, master.filename.name, server.validate_document_state)
-                    old=replica_sync.token(remote.read())
                     save_public("Unsynced edit.\n")
-                    with self.assertRaises(replica_sync.StaleReplica):
-                        control.call("unpublish",id=ident,expected=old)
-                    control.call("unpublish",id=ident,expected=replica_sync.token(remote.read()))
-                    self.assertIsNone(remote.read())
+                    control.call("visibility",ids=[])
+                    self.assertIsNotNone(remote.read())
                     self.assertEqual(json.loads(req("/api/workspaces",cookie=cookie)[0])["files"],[])
-                    with self.assertRaises(urllib.error.HTTPError):
-                        webstate()
-                    self.assertEqual(master.state()["thesis"][0]["body"],"Master changed.\n\nSecond.\n")
-                    remote.compare_and_swap(None,local.read(),local.image)
-                    self.assertEqual(webstate()["thesis"][0]["body"],"Master changed.\n\nSecond.\n")
+                    with self.assertRaises(urllib.error.HTTPError):webstate()
+                    with self.assertRaises(urllib.error.HTTPError):req(hurl,cookie=cookie)
+                    self.assertEqual(coordinator.sync(ident,local,remote)["status"],"synced")
+                    self.assertEqual(master.state()["thesis"][0]["body"],"Unsynced edit.\n")
+                    a=master.state();a["thesis"][0]["body"]="Hidden local edit.\n";self.assertEqual(master.save(a)[0],200)
+                    self.assertEqual(coordinator.sync(ident,local,remote)["status"],"synced")
+                    self.assertEqual(local.read(),remote.read())
+                    control.call("visibility",ids=[ident])
+                    self.assertEqual(webstate()["thesis"][0]["body"],"Hidden local edit.\n")
+                    history=json.loads(req(hurl,cookie=cookie)[0])["items"]
+                    self.assertEqual(history,master.history_list()['items'][:len(history)])
+                    self.assertNotIn(private_version,[r['id'] for r in history])
                     if os.environ.get("PAPEREDITER_COLLAB_BROWSER")=="1":
                         with contextlib.ExitStack() as stack:
                             for name,value in {"CONFIG":profile/"settings.json","PACKAGE":master,"PUBLIC_DOCS":{},"WORKSPACE_ERROR":None,"STOPPING":False}.items():
@@ -152,7 +160,7 @@ class IntegrationTests(unittest.TestCase):
                             server.shared_ids()
                             private=server.new_workspace(str(root/"new-private.json"),activate=False,blank=True)
                             self.assertNotIn(private["id"],server.shared_ids())
-                            manager=replica_manager.Manager(server.shared_documents,lambda i:server.registered_document(i,local=True),server.validate_document_state,server.notify_change)
+                            manager=replica_manager.Manager(server.replica_documents,lambda i:server.registered_document(i,local=True),server.validate_document_state,server.notify_change,visibility=server.shared_documents)
                             manager.supervisor=supervisor
                             manager.coordinator=coordinator
                             stack.enter_context(patch.object(server,"PUBLIC_MANAGER",manager))

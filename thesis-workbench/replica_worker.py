@@ -8,8 +8,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
-import stat
 import socket
 import sys
 import threading
@@ -43,7 +41,7 @@ def get_endpoint(ident):
     with server.LOCK:
         if ident not in server.registered_documents():
             return None
-        doc = server.public_document(ident)
+        doc = server.registered_document(ident)
     return DocumentEndpoint(doc, ROOT / ident / "resources")
 
 
@@ -94,27 +92,6 @@ def create_replica(ident, name, snapshot):
         server.record_workspace(doc.filename, activate=False, rid=ident)
         server.PUBLIC_DOCS[ident] = doc
     return DocumentEndpoint(doc, resource_dir)
-
-def remove_replica(ident, expected, history_expected=None):
-    """Only disposable worker data; never touches the trusted master or its history."""
-    with server.LOCK:
-        endpoint=get_endpoint(ident)
-        if token(endpoint.read() if endpoint else None)!=expected:
-            raise StaleReplica("Replica revision changed")
-        if history_expected is not None and (endpoint is None or endpoint.history_catalog()['stamp']!=history_expected):
-            raise StaleReplica('Replica history changed')
-        filename=server.registered_documents().get(ident)
-        if filename:
-            server.forget_workspace(filename)
-            server.PUBLIC_DOCS.pop(ident,None)
-        def writable_remove(func,path,exc):
-            os.chmod(path,stat.S_IWRITE|stat.S_IREAD)
-            func(path)
-        with document.history_index() as index:
-            index.pop(ident,None)
-        for path in (ROOT/ident,document.history_root()/(ident+".git")):
-            if path.exists():shutil.rmtree(path,onerror=writable_remove)
-    server.notify_change()
 
 class ReplicaPublicHandler(server.PublicHandler):
     def do_POST(self):
@@ -193,6 +170,15 @@ class ControlHandler(BaseHTTPRequestHandler):
         if action == "status":
             return {"documents": sorted(server.registered_documents()), "observedUrl": collaboration.observed_url(),
                     "accounts": collaboration.Accounts().listing()}
+        if action == "visibility":
+            ids = payload['ids']
+            if not isinstance(ids,list) or len(ids)>100000:raise ValueError('Invalid visibility list')
+            visible=frozenset(document_id(ident) for ident in ids)
+            with server.LOCK:
+                changed=visible!=server.PUBLIC_ACCESS_IDS
+                server.PUBLIC_ACCESS_IDS=visible
+            if changed:server.notify_change()
+            return {'ok':True}
         if action == "configure":
             value = collaboration.validate_config(payload["config"])
             collaboration.save_config(value)
@@ -284,17 +270,6 @@ class ControlHandler(BaseHTTPRequestHandler):
                 raise RuntimeError("Replica did not retain desired snapshot")
             server.notify_change()
             return {"ok": True}
-        if action == "unpublish":
-            remove_replica(ident,payload["expected"],payload.get('historyExpected'))
-            return {"ok": True}
-        if action == "hide":
-            with server.LOCK:
-                filename=server.registered_documents().get(ident)
-                if filename:
-                    server.forget_workspace(filename)
-                    server.PUBLIC_DOCS.pop(ident,None)
-            server.notify_change()
-            return {"ok": True}
         raise ValueError("Invalid control action")
 
 
@@ -324,6 +299,7 @@ def run():
     sockets = json.loads(handshake.read_bytes())
     import replica_history  # Verify the in-process dependency before listening.
     document.ISOLATED_HISTORY = True
+    server.PUBLIC_ACCESS_IDS = frozenset()
     control = delegated_server(sockets["control"], ControlHandler)
     public = delegated_server(sockets["public"], ReplicaPublicHandler) if sockets.get("public") else None
     if public:

@@ -182,6 +182,8 @@ class Coordinator:
         return self._save(ident, {"status": "synced", "base": desired})
 
     def sync(self, ident, local, remote, *, choices=None, expected=None):
+        if self.status(ident)['status']=='new' and hasattr(local,'history_mark_start'):
+            local.history_mark_start()
         record = self._sync_content(ident, local, remote, choices=choices, expected=expected)
         if record['status'] == 'synced' and hasattr(local,'history_catalog') and hasattr(remote,'history_catalog'):
             from replica_versions import synchronize
@@ -338,6 +340,16 @@ class DocumentEndpoint:
         from replica_versions import Mirror
         with self.document.transaction():
             return Mirror(self.document.history).catalog()
+
+    def history_mark_start(self):
+        from replica_versions import Mirror
+        with self.document.transaction():
+            Mirror(self.document.history).mark_start()
+
+    def history_shared_entries(self, entries, public_entries):
+        from replica_versions import Mirror
+        with self.document.transaction():
+            return Mirror(self.document.history).shared_entries(entries, public_entries)
 
     def history_missing(self, ids):
         from replica_versions import Mirror
