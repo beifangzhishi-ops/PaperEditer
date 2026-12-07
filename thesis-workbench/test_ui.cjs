@@ -3709,6 +3709,41 @@ async function run(){
             }
             console.log('PASS: independent child captions, encoding, editing, history diff, clipboard, number-only and read-only on desktop/mobile');return
         }
+        if(process.argv.includes('--annotation-image-enter-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    const source=':::figure note-fig\nCaption\n\n![A](/assets/demo.png "wb-id:note-a") ![B](/assets/demo.png "wb-id:note-b")\n:::\n';
+                    await p.evaluate(source=>{find('demo-note').body=source;reindex();select('demo-start')},source);
+                    const note=p.locator('.pane .inlineAnnotation[data-token="[[embed:demo-note]]"]').first(),fig=p.locator('#dialog [data-object="note-fig"]');
+                    const click=loc=>mobile?loc.tap():loc.click(),open=async()=>{await click(note);await fig.waitFor()};
+                    const shape=()=>fig.locator('.figureImageRow').evaluateAll(rs=>rs.map(r=>[...r.querySelectorAll('.resizeImage')].map(w=>w.dataset.subfigure)));
+                    const first=fig.locator('[data-subfigure="note-a"] img'),key=mobile?'Enter':'Shift+Enter';
+                    await open();await click(first);await p.keyboard.press(key);
+                    assert.deepEqual(await shape(),[['note-a'],['note-b']]);
+                    assert(await p.evaluate(()=>dialog.open));
+                    await p.keyboard.press(key);assert.deepEqual(await shape(),[['note-a'],[],['note-b']]);
+                    await p.keyboard.press('Backspace');assert.deepEqual(await shape(),[['note-a'],['note-b']]);
+                    await click(fig.locator('.figureRowBreak'));await p.keyboard.press('Backspace');assert.deepEqual(await shape(),[['note-a','note-b']]);
+                    await click(fig.locator('.figureImageGap'));await p.keyboard.press(key);assert.deepEqual(await shape(),[['note-a'],['note-b']]);
+                    await fig.evaluate(c=>c._selectWhole());await p.keyboard.press(key);
+                    assert(await p.evaluate(()=>dialog.open&&document.activeElement.matches('.part-text .richText')&&dialog.contains(document.activeElement)));
+                    await p.keyboard.type('After image');
+                    if(mobile)await p.evaluate(()=>closeWorkbenchDialog());else await p.keyboard.press('Enter');
+                    assert.equal(await p.evaluate(()=>dialog.open),false);
+                    assert.match(await p.evaluate(()=>find('demo-note').body),/After image/);
+                    await open();await click(first);
+                    if(!mobile){
+                        await p.keyboard.press('Enter');assert.equal(await p.evaluate(()=>dialog.open),false);
+                        await open();assert.deepEqual(await shape(),[['note-a'],['note-b']]);
+                        await click(fig.locator('.figureRowBreak'));await p.keyboard.press('Enter');assert.equal(await p.evaluate(()=>dialog.open),false);
+                        await open();assert.deepEqual(await shape(),[['note-a'],['note-b']]);
+                    }
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: annotation image breaks follow editor Enter policy, save closes without layout edits, whole-object prose boundary, desktop/mobile');return
+        }
         if(process.argv.includes('--figure-rows-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);

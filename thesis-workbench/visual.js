@@ -1622,7 +1622,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             e.preventDefault();e.stopPropagation();return
         }
         if(!area&&selectedObject&&cards().find(c=>c._part===selectedObject)?._imageKey?.(e)){e.preventDefault();return}
-        if(!area&&!e.shiftKey&&selectedObject&&['figure','equation','table'].includes(selectedObject.kind)&&['Enter','ArrowDown'].includes(e.key)){
+        if(!area&&selectedObject&&['figure','equation','table'].includes(selectedObject.kind)&&(editorEnterAction(e)==='break'||e.key==='ArrowDown'&&!e.shiftKey)){
             const index=parts.indexOf(selectedObject)+1;
             if(focusBoundary(index,e.key==='Enter'))e.preventDefault();return
         }
@@ -2060,8 +2060,8 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                     b.addEventListener('blur',()=>{b._armed=false});
                     b.addEventListener('keydown',e=>{
                         if(!canEditControl(root))return;
-                        if(cls==='figureRowBreak'&&e.key==='Enter'){e.preventDefault();e.stopPropagation();insertEmptyRow(r);return}
-                        if(cls==='figureRowBreak'?['Backspace','Delete'].includes(e.key):e.key==='Enter'){e.preventDefault();e.stopPropagation();action()}
+                        if(cls==='figureRowBreak'&&editorEnterAction(e)==='break'){e.preventDefault();e.stopPropagation();insertEmptyRow(r);return}
+                        if(cls==='figureRowBreak'?['Backspace','Delete'].includes(e.key):editorEnterAction(e)==='break'){e.preventDefault();e.stopPropagation();action()}
                     });
                     return b
                 }
@@ -2117,7 +2117,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                                 row.addEventListener('focus',()=>{selectedPart=p;clearMixed();clearObject();getSelection()?.removeAllRanges()});
                                 row.addEventListener('pointerdown',()=>row.focus({preventScroll:true}));
                                 row.addEventListener('keydown',e=>{
-                                    if(!canEditControl(root)||!['Enter','Backspace','Delete'].includes(e.key))return;
+                                    if(!canEditControl(root)||!(editorEnterAction(e)==='break'||['Backspace','Delete'].includes(e.key)))return;
                                     e.preventDefault();e.stopPropagation();if(e.key==='Enter')insertEmptyRow(r);else removeEmptyRow(r)
                                 });
                             }
@@ -2128,7 +2128,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                             wraps.forEach((wrap,i)=>{
                                 row.append(wrap);wrap.dataset.row=r;wrap.dataset.slot=i;
                                 wrap._figureSourceWidth=wrap._getImageWidth();wrap._setImageWidth(widths[i]);
-                                if(i>0)wrap.append(slotButton('figureImageGap',r,i,'\u63d2\u5165\u6362\u884c (Enter)',()=>splitRow(r,i)));
+                                if(i>0)wrap.append(slotButton('figureImageGap',r,i,'\u63d2\u5165\u6362\u884c',()=>splitRow(r,i)));
                                 const handle=el('button','figureDragHandle','\u283f');handle.type='button';handle.title='\u62d6\u52a8\u56fe\u7247';handle.setAttribute('aria-label',handle.title);
                                 handle.addEventListener('pointerdown',e=>{e.stopPropagation();e.preventDefault();dragImage(e,wrap,true)});
                                 wrap.append(handle);wrap.querySelector('img').addEventListener('pointerdown',e=>dragImage(e,wrap,false))
@@ -2181,7 +2181,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                 card._imageKey=e=>{
                     const wrap=imgs.querySelector('.selectedImage'),rows=figureImageRows(imageSource);if(!wrap||!rows)return false;
                     const r=Number(wrap.dataset.row),i=Number(wrap.dataset.slot),before=e.key==='ArrowLeft',after=e.key==='ArrowRight';
-                    if(e.key==='Enter'){if(i+1<rows[r].length)splitRow(r,i+1);else insertEmptyRow(r);return true}
+                    if(editorEnterAction(e)==='break'){if(i+1<rows[r].length)splitRow(r,i+1);else insertEmptyRow(r);return true}
                     if(before||after){
                         const slot=before?i:i+1,selector=slot>0&&slot<rows[r].length?'.figureImageGap[data-row="'+r+'"][data-slot="'+slot+'"]':'.figureRowBreak[data-row="'+(before?r-1:r)+'"]';
                         const b=imgs.querySelector(selector);if(b){b.focus({preventScroll:true});return true}

@@ -2536,6 +2536,10 @@ const MODE_TOOL='切换查看/编辑模式';
 const MORE_TOOL='更多操作';
 const MORE_ACTIONS=new Set(['复制为 MathML','复制章节','粘贴章节','添加公式','添加独立公式','插入交叉引用','插入空行','删除空行','添加子图题','编辑子图题','仅显示子图编号','删除子图题']);
 const mobileMathQuery=matchMedia('(pointer:coarse), (max-width:760px)');
+function editorEnterAction(e){
+    if(e.key!=='Enter'||e.ctrlKey||e.metaKey||e.altKey||e.isComposing||e.keyCode===229)return null;
+    return e.target.closest?.('.blankNoteDialog')&&!mobileMathQuery.matches&&!e.shiftKey?'save':'break'
+}
 let mobileMathKeyboardEnabled=false;
 function mathKeyboardPolicy(editable){return editable&&(!mobileMathQuery.matches||mobileMathKeyboardEnabled)?'auto':'manual'}
 function syncMathKeyboardInput(node,policy,editable){
@@ -4869,8 +4873,8 @@ document.addEventListener('keydown',e=>{
 },true);
 document.addEventListener('keydown',e=>{
     if(e.target.closest?.('#bundleImportDialog')||document.querySelector('#bundleImportDialog[open]:not(.bundleModeless)'))return;
-    if(dialog.open&&dialog.classList.contains('blankNoteDialog')&&!matchMedia('(pointer:coarse), (max-width:760px)').matches&&e.key==='Enter'&&!e.shiftKey&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.isComposing&&e.keyCode!==229&&!e.composedPath().some(x=>x.tagName==='MATH-FIELD')){
-        if(!e.target.closest('button')&&dialog.contains(e.target)){e.preventDefault();closeWorkbenchDialog();return}
+    if(dialog.open&&!e.defaultPrevented&&editorEnterAction(e)==='save'&&!e.composedPath().some(x=>x.tagName==='MATH-FIELD')){
+        if(!e.target.closest('button:not(.figureImageGap,.figureRowBreak)')&&dialog.contains(e.target)){e.preventDefault();closeWorkbenchDialog();return}
     }
     if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();if(currentWorkspace?.history)markVersion();else if(conflict)showSyncConflict();else if(syncNeeded&&!dialog.open)syncNow(true);else save()}
 });
