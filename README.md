@@ -110,3 +110,5 @@ Windows user data defaults to `%LOCALAPPDATA%/PaperEditer`, outside the checkout
 ### PE TeX backend development
 
 The independent native LaTeX codec milestone and architecture are described in [PE-TEX.md](thesis-workbench/PE-TEX.md).
+
+The development native backend accepts an explicit absolute path to a PE project's main.tex in the existing local document interface. See thesis-workbench/PE-TEX.md for its temporary history and local-only constraints.

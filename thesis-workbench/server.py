@@ -89,14 +89,15 @@ def shared_ids():
     """Private, stable document identities; never stored in document history."""
     with LOCK:
         path=CONFIG.with_name('document-sharing.json')
+        registry=registered_history_paths()
         if not path.exists():
-            write_json(path, sorted(registered_history_paths()))
-        return set(json.loads(path.read_text(encoding='utf-8')))
+            write_json(path, sorted(i for i,p in registry.items() if Path(p).suffix.lower()!='.tex'))
+        return {i for i in json.loads(path.read_text(encoding='utf-8')) if Path(registry.get(i,'')).suffix.lower()!='.tex'}
 
 def shared_documents():
     with LOCK:
         ids=shared_ids()
-        return {i:p for i,p in registered_history_paths().items() if i in ids}
+        return {i:p for i,p in registered_history_paths().items() if i in ids and Path(p).suffix.lower()!='.tex'}
 
 def replica_documents():
     """Once provisioned, keep synchronizing even with public access closed."""
@@ -107,7 +108,7 @@ def replica_documents():
         if not path.exists() or not shared.issubset(ids):
             ids.update(shared)
             write_json(path,sorted(ids))
-        return {i:p for i,p in registered_history_paths().items() if i in ids}
+        return {i:p for i,p in registered_history_paths().items() if i in ids and Path(p).suffix.lower()!='.tex'}
 
 def save_sharing(ident, enabled):
     with LOCK:
@@ -123,6 +124,7 @@ def save_sharing(ident, enabled):
 def document_sharing(payload):
     ident=payload['id']
     if ident not in registered_history_paths():raise ValueError('Unknown registered document')
+    if Path(registered_history_paths()[ident]).suffix.lower()=='.tex':raise ValueError('Native TeX projects are local-only during development')
     enabled=payload['shared']
     if type(enabled) is not bool:raise ValueError('Invalid sharing state')
     manager=PUBLIC_MANAGER
@@ -196,6 +198,11 @@ def reconcile_file_records(settings):
     return changed
 def catalog_title(filename):
     try:
+        if Path(filename).suffix.lower()==".tex":
+            from tex_document import ProjectReader
+            entry=Path(filename)
+            title,_=ProjectReader(entry.parent)._entry(entry.read_text(encoding="utf-8"))
+            return entry.parent.name if title=="PaperEditer" else title
         with open(filename,encoding="utf-8") as f:title=json.load(f).get("title")
         return title if isinstance(title,str) and title.strip() else Path(filename).stem
     except (OSError,ValueError,AttributeError):return Path(filename).stem
@@ -1024,12 +1031,13 @@ def registered_document(ident,local=False):
 
 
 def public_documents():
-    catalog=registered_documents()
+    catalog={i:p for i,p in registered_documents().items() if Path(p).suffix.lower()!='.tex'}
     if PUBLIC_ACCESS_IDS is None:return catalog
     return {i:p for i,p in catalog.items() if i in PUBLIC_ACCESS_IDS}
 
 
 def public_document(ident):
+    if Path(registered_documents().get(ident,'')).suffix.lower()=='.tex':raise ValueError('Native TeX projects are local-only during development')
     if PUBLIC_ACCESS_IDS is not None and ident not in PUBLIC_ACCESS_IDS:
         raise ValueError('Document is not shared')
     return registered_document(ident)

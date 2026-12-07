@@ -153,18 +153,54 @@ encode/decode and produced 294 source/private files instead of 550.
 These timings exclude disk I/O, resource copying, Git, network and PDF
 compilation. They are not live editor open/save timings.
 
+## Local Document backend integration
+
+The existing Document interface now recognizes an explicitly selected
+local main.tex entry. Creation requires a new empty project directory;
+existing JSON documents remain unchanged. The native backend uses
+tex_storage.py to read the portable source map and private metadata.
+The JSON projection is transient, with an exact-source cache; it is
+not written as the working document. All existing server and CLI
+operations continue to use the Document API.
+
+Registered images are copied into figures/ under their resource names.
+Their registry and upload staging directory are stored relative to the
+project in .pe-local/local.tex and expanded for the existing API. Source
+paths, provenance and transaction journals remain private and ignored
+by Git. No image bytes are changed by this step. Native compiler support
+for registered GIF/WebP images, bibliography and other external sources
+remains to be integrated.
+
+Saves compare the old and new canonical maps, leave unrelated files
+unchanged, and reject stale revisions or externally modified source that
+would be overwritten noncanonically. The Document lock serializes PE
+writers. A durable before/after manifest is published before replacing
+target files, with backups for rollback if the process stops before
+commit. On open PE rolls back an unfinished transaction, and refuses
+to overwrite unexpected external modifications during recovery. This
+is process-interruption recovery, not a guarantee against arbitrary
+filesystem or power-loss failures or non-cooperating external writers.
+
+Integration tests exercise blank creation, example creation, the
+existing GUI save endpoint, CLI edit operations, stale-revision rejection,
+soft-delete/restore, staged image registration, reopen, external source
+edits, and interrupted-transaction rollback. A separate optional headless
+Chrome test uses the real local HTTP server, actual editable content,
+autosave and reload, with the installed vendor bundles. All four native
+storage test scenarios passed. The isolated browser reported two missing
+MathLive font requests during shutdown; the edit/reload passed, but this
+is not exhaustive formula-rendering or GUI coverage.
+
 ## Remaining integration
 
-This is the text conversion boundary, not yet the live backend. The
-Document transaction layer must use the full codec, keep the per-file
-cache and preserve unchanged source/metadata, validate ownership and
-guest permissions, retain the existing dev GUI's hidden-anchor behavior, and
-handle version restores without rewriting unrelated files. Real asset
-copying/portable naming, bibliography and document template selection,
-atomic multi-file writes, history migration, branch publication and
-replica transport remain integration work. No existing user document,
-history or live service has been switched. The lower-level ProjectReader
-currently projects active section/note content, not all snapshot metadata.
-Public sharing must never expose private paths, private Git history or
-server-only provenance. Existing JSON files remain authoritative until
-the backend migration is explicitly completed and validated.
+This remains a local development backend. History still uses the existing
+private JSON snapshot repository as a transitional implementation, not
+the working source. Native project-local Git history, historical assets,
+version restores, full diff and history migration are the next stage.
+Native projects are excluded from public sharing and replica catalogs;
+remote and multi-user editing are intentionally disabled for these
+projects until the collaboration layer is replaced. No existing user
+document or service has been switched. Native compile-ready image
+derivatives, bibliography, document templates, comprehensive GUI
+regressions, native historical assets, source/metadata merge validation
+and replica synchronization remain future integration work.

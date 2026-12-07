@@ -322,6 +322,8 @@ def register_example_resource(doc):
 
 def create_document(filename, validator, initial=None, *, record_id=None):
     filename = Path(filename)
+    if filename.suffix.lower()==".tex":
+        return create_tex_document(filename,validator,initial,record_id=record_id)
     if not filename.is_absolute() or filename.suffix.lower() != ".json":
         raise ValueError("Specify an absolute .json file path")
     filename = filename.resolve()
@@ -356,6 +358,39 @@ def create_document(filename, validator, initial=None, *, record_id=None):
             os.fsync(f.fileno())
         readonly(filename)
     return Document(filename, validator, new_copy=True, record_id=record_id)
+
+
+
+def create_tex_document(filename,validator,initial=None,*,record_id=None):
+    """Explicit local-only native project creation; never migrates in place."""
+    from tex_storage import TexStorage
+    filename=Path(filename)
+    if not filename.is_absolute() or filename.name!="main.tex":
+        raise ValueError("Specify an absolute path to a new PE main.tex")
+    if collaboration.ACTOR.get() is not None or record_id is not None:
+        raise ValueError("Native TeX projects are local-only during development")
+    filename=filename.resolve()
+    with history_index() as index:
+        if any(path_key(row["path"])==path_key(filename) for row in index.values()):
+            raise FileExistsError("Document history already exists")
+    doc=dict(format="paperediter",version=VERSION,thesis=[],blocks=[],trash=[],
+             originalLabels={},importReport={},assets={},sources={},
+             uploadDirectory=str(filename.parent/".pe-local"/"uploads"))
+    if initial:
+        for k in (*SPACES,"title","originalLabels","importReport","assets","sources",
+                  "assetHashes","sourceHashes","annotationAuthors","remoteEdited"):
+            if k in initial:doc[k]=copy.deepcopy(initial[k])
+    strip_annotation_titles(doc)
+    split_annotation_locations(doc)
+    migrate_current_annotation_ranges(doc)
+    register_example_resource(doc)
+    doc["paragraphs"]=copy.deepcopy(initial.get("paragraphs",{})) if initial else {}
+    if not paragraph_index_valid(doc):doc["paragraphs"]=rebuild(None,doc)
+    check_document(doc,validator)
+    # Separate creation lock: target must be empty, including hidden files.
+    with file_lock(filename.parent.with_name(filename.parent.name+".pe-create.lock")):
+        TexStorage.create(filename.parent,doc)
+    return Document(filename,validator,new_copy=True)
 
 
 def digest(data):
@@ -1425,7 +1460,15 @@ class SnapshotDocument:
     def state(self):
         store=self._recovery_store()
         target=store.document_path() if store else self.filename
-        doc=check_document(json.loads(target.read_bytes()),self.validator)
+        if target.suffix.lower()==".tex":
+            from tex_storage import TexStorage
+            backend=TexStorage(target)
+            if backend.pending.exists():raise ValueError("Open the native project in PE to recover its transaction")
+            doc,files=backend.read()
+            if backend.pending.exists() or backend.text_map()!=files:
+                raise ValueError("Native project changed during read; retry")
+            doc=check_document(doc,self.validator)
+        else:doc=check_document(json.loads(target.read_bytes()),self.validator)
         if not paragraph_index_valid(doc):
             raise ValueError('Invalid paragraph index; open the document in PaperEditer to repair it')
         result=document_state(doc)
@@ -1463,6 +1506,12 @@ class Document:
     def __init__(self, filename, validator, attach_from=None, new_copy=False, record_id=None):
         self.filename = Path(filename).resolve()
         self.validator = validator
+        self._tex = None
+        if self.filename.suffix.lower()==".tex":
+            if collaboration.ACTOR.get() is not None:
+                raise ValueError("Native TeX projects are local-only during development")
+            from tex_storage import TexStorage
+            self._tex=TexStorage(self.filename)
         self.lock = threading.RLock()
         self.local = threading.local()
         self.lockpath = self.filename.with_name(self.filename.name + ".lock")
@@ -1474,7 +1523,7 @@ class Document:
         self._cached_raw = None
         self._cached_doc = None
         with self.lock, file_lock(self.lockpath):
-            raw = self.filename.read_bytes()
+            raw = self._primary_read()
             index = json.loads(raw)
             legacy_v2 = index.get("format") == "paperediter" and index.get("version") == 2
             if not legacy_v2:
@@ -1492,26 +1541,26 @@ class Document:
                 # Preserve the pre-migration version and its commit identity.
                 self.record(doc, "Initial version", "initial")
                 doc.pop("id")
-                self.replace(self.filename.read_bytes(), doc)
+                self.replace(self._primary_read(), doc)
                 self.record(doc, "Remove document UUID", "migration")
             cleanup_legacy(self.filename, self.history)
             if not paragraph_index_valid(doc):
                 old = self.history.current()
                 doc["paragraphs"] = rebuild(old, doc)
-                self.replace(self.filename.read_bytes(), doc)
+                self.replace(self._primary_read(), doc)
             self.record(doc, "Initial version", "initial")
             original = copy.deepcopy(doc)
             strip_annotation_titles(doc)
             if doc != original:
-                self.replace(self.filename.read_bytes(), doc)
+                self.replace(self._primary_read(), doc)
                 self.record(doc, "Normalize annotations and retire legacy trash", "migration")
             original = copy.deepcopy(doc)
             migrated = split_annotation_locations(doc)
             if migrate_current_annotation_ranges(doc) or migrated:
                 doc["paragraphs"] = rebuild(original, doc)
-                self.replace(self.filename.read_bytes(), doc)
+                self.replace(self._primary_read(), doc)
                 self.record(doc, "Migrate annotation anchors", "migration")
-            readonly(self.filename)
+            self._primary_readonly()
 
     def migrate(self, raw):
         old = Package(self.filename)
@@ -1597,9 +1646,21 @@ class Document:
                 time.sleep(.15 * (attempt + 1))
         self.replace(raw, doc)
 
+    def _primary_read(self):
+        if self._tex is None:return self.filename.read_bytes()
+        self._tex.recover()
+        data=self._tex.text_map()
+        if getattr(self,"_tex_data",None)!=data:
+            doc=self._tex.project_doc(data)
+            self._tex_doc,self._tex_data=doc,data
+            self._tex_raw=json_bytes(doc)
+        return self._tex_raw
+
+    def _primary_readonly(self):
+        if self._tex is None:readonly(self.filename)
+
     def read_doc(self):
-        doc = check_document(json.loads(self.filename.read_bytes()), self.validator)
-        return doc
+        return check_document(json.loads(self._primary_read()),self.validator)
 
     @property
     def history(self):
@@ -1625,13 +1686,15 @@ class Document:
 
     @contextlib.contextmanager
     def transaction(self, write=False, lock_timeout=15):
+        if self._tex is not None and collaboration.ACTOR.get() is not None:
+            raise ValueError("Native TeX projects are local-only during development")
         existing = getattr(self.local, "doc", None)
         if existing is not None:
             yield existing
             return
         with self.lock, file_lock(self.lockpath, timeout=lock_timeout):
             assert_history_path(self.id, self.filename)
-            key=collab_branches.account_key(collab_branches.actor()) if collab_branches.enabled() else None
+            key=collab_branches.account_key(collab_branches.actor()) if self._tex is None and collab_branches.enabled() else None
             branch=self.branches.active(key) if key else None
             if branch:
                 target=self.branches.document_path(key)
@@ -1652,7 +1715,7 @@ class Document:
                 finally:
                     self.local.doc=self.local.raw=self.local.branch=self.local.branch_path=self.local.branch_history=None
                 return
-            raw = self.filename.read_bytes()
+            raw = self._primary_read()
             if raw == self._cached_raw:
                 doc = copy.deepcopy(self._cached_doc)
             else:
@@ -1660,18 +1723,18 @@ class Document:
                 if "id" in doc:
                     doc.pop("id")
                     self.replace(raw, doc)
-                    raw = self.filename.read_bytes()
+                    raw = self._primary_read()
                 if not paragraph_index_valid(doc):
                     old = self.history.current()
                     doc["paragraphs"] = rebuild(old, doc)
                     self.replace(raw, doc)
-                    raw = self.filename.read_bytes()
+                    raw = self._primary_read()
                 original = copy.deepcopy(doc)
                 strip_annotation_titles(doc)
                 if doc != original:
                     self.record(original, "Before normalizing annotations", "external")
                     self.replace(raw, doc)
-                    raw = self.filename.read_bytes()
+                    raw = self._primary_read()
                     self.record(doc, "Normalize annotations and retire legacy trash", "migration")
                 original = copy.deepcopy(doc)
                 migrated = split_annotation_locations(doc)
@@ -1680,16 +1743,16 @@ class Document:
                     doc["paragraphs"] = rebuild(original, doc)
                     self.replace(raw, doc)
                     self.record(doc, "Migrate annotation anchors", "migration")
-                    raw = self.filename.read_bytes()
+                    raw = self._primary_read()
                 legacy_sections=[n for n in doc["thesis"] if "numbered" not in n and not section_numbered(n)]
                 if legacy_sections:
                     self.record(doc, "Before migrating section numbering", "external")
                     for n in legacy_sections:n["numbered"]=False
                     self.replace(raw, doc)
                     self.record(doc, "Migrate section numbering", "migration")
-                    raw = self.filename.read_bytes()
+                    raw = self._primary_read()
                 self._cached_raw, self._cached_doc = raw, copy.deepcopy(doc)
-            readonly(self.filename)
+            self._primary_readonly()
             self.record(doc, "External modification / recovered save", "external")
             self.local.doc = doc
             self.local.raw = raw
@@ -1706,6 +1769,11 @@ class Document:
                 raise RuntimeError("User branch changed during save; retry")
             self.branches.save_snapshot(doc)
             replace_bytes(target,json_bytes(doc))
+            return
+        if self._tex is not None:
+            if self._tex_raw!=expected:
+                raise RuntimeError("Document changed during save; retry")
+            self._tex.save(doc,self._tex_doc,self._tex_data)
             return
         if self.filename.read_bytes() != expected:
             raise RuntimeError("Document changed during save; retry")
@@ -1811,7 +1879,7 @@ class Document:
         return None,None
 
     def _needs_personal_branch(self):
-        return (collab_branches.enabled()
+        return (self._tex is None and collab_branches.enabled()
                 and collab_branches.actor()["id"] != collaboration.ADMIN_ID
                 and not getattr(self.local,"branch",None))
 
@@ -1906,6 +1974,7 @@ class Document:
                 # The first personal save is exact, so no cross-user merge is
                 # needed even if the shared head moved since the page opened.
                 personal=self._needs_personal_branch()
+                if self._tex is not None:return 409,{"error":"Native project revision changed; refresh before saving"}
                 if not collab_branches.enabled() or source!="editor" or (not concurrent and not personal):
                     return 409, {"error": "Document revision changed"}
                 oid,base=self._base_for_submission(payload.get("revision"))
@@ -1960,6 +2029,7 @@ class Document:
             if expected == revision(doc):
                 next_doc = apply_operations(doc, operations)
             else:
+                if self._tex is not None:return 409,{"error":"Native project revision changed; read and retry"}
                 if collab_branches.enabled():
                     oid,base=self._base_for_submission(expected)
                     if not base:return 409,{"error":"Document revision changed; read and retry"}
@@ -2204,6 +2274,8 @@ class Document:
 def recover_document(filename, validator, oid=None):
     """Explicit recovery only: retain a byte-for-byte copy of corrupt input."""
     filename = Path(filename).resolve()
+    if filename.suffix.lower()==".tex":
+        raise ValueError("Native project recovery uses the PE transaction journal; JSON recovery is unavailable")
     lockpath = filename.with_name(filename.name + ".lock")
     with file_lock(lockpath):
         rid, historypath, _ = resolve_history(filename, recover=True)
