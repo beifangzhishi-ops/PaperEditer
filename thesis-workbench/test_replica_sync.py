@@ -257,6 +257,7 @@ class DocumentAdapterTests(unittest.TestCase):
 
     def test_shared_history_boundary_bidirectional_and_tags(self):
         import collaboration
+        import collab_branches
         import replica_versions as rv
         def save(doc, body):
             state=doc.state()
@@ -287,7 +288,9 @@ class DocumentAdapterTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.peer.history.item(first)
         local_id=save(self.master,'Local edit.\n\nSecond.\n')
         actor={'id':'b'*32,'name':'Remote collaborator'}
-        with collaboration.as_actor(actor):
+        # Exercise shared-replica history independently of personal editing.
+        # The trusted replica layer writes shared snapshots, not user drafts.
+        with collab_branches.editor_scope(False), collaboration.as_actor(actor):
             public_id=save(self.peer,'Before sharing.\n\nPublic edit.\n')
             self.peer.tag(public_id,'Remote milestone')
         self.assertTrue(sync()['history']['done'])

@@ -154,6 +154,34 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(self.doc.state()["thesis"][0]["body"],"Bob next.\n")
         self.assertEqual(self.doc.state()["revision"],base["revision"])
 
+    def test_personal_version_tag_isolated_from_shared_history(self):
+        base = self.doc.state()
+        shared_id = self.doc.history.head()
+        self.doc.tag(shared_id, "Shared milestone")
+        with collaboration.as_actor(BOB):
+            with self.assertRaisesRegex(ValueError, "administrator-managed"):
+                self.doc.tag(shared_id, "Forbidden rename")
+        self.assertEqual(self.write(BOB, base, "Bob draft.\n\nSecond.\n")[0], 200)
+        with collaboration.as_actor(BOB):
+            personal_id = self.doc.history_list()["items"][0]["id"]
+            self.assertNotEqual(personal_id, shared_id)
+            self.assertEqual(self.doc.tag(personal_id, "Bob milestone")["name"], "Bob milestone")
+            self.assertEqual(self.doc.history_list()["items"][0]["tag"]["name"], "Bob milestone")
+            with self.assertRaises(ValueError):
+                self.doc.tag(shared_id, "Forbidden rename")
+        self.assertEqual(self.doc.history.head(), shared_id)
+        self.assertEqual(self.doc.history.tags()[shared_id]["name"], "Shared milestone")
+        self.assertNotIn(personal_id, self.doc.history.tags())
+        self.assertEqual(self.doc.state()["revision"], base["revision"])
+        with collaboration.as_actor(ALICE):
+            self.assertNotIn(personal_id, [r["id"] for r in self.doc.history_list()["items"]])
+        key = collab_branches.account_key(BOB)
+        preview = self.doc.review_branch(key)
+        self.assertFalse(preview["conflicts"])
+        self.assertEqual(self.doc.review_branch(key, {}, preview["versions"])["status"], "merged")
+        self.assertEqual(self.doc.state()["thesis"][0]["body"], "Bob draft.\n\nSecond.\n")
+        self.assertEqual(self.doc.branch_history(key).tags()[personal_id]["name"], "Bob milestone")
+
     def test_read_and_noop_do_not_create_branch(self):
         base=self.read(BOB)
         self.assertFalse(base.get("collaborationBranch"))
