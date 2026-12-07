@@ -95,12 +95,14 @@ def create_replica(ident, name, snapshot):
         server.PUBLIC_DOCS[ident] = doc
     return DocumentEndpoint(doc, resource_dir)
 
-def remove_replica(ident, expected):
+def remove_replica(ident, expected, history_expected=None):
     """Only disposable worker data; never touches the trusted master or its history."""
     with server.LOCK:
         endpoint=get_endpoint(ident)
         if token(endpoint.read() if endpoint else None)!=expected:
             raise StaleReplica("Replica revision changed")
+        if history_expected is not None and (endpoint is None or endpoint.history_catalog()['stamp']!=history_expected):
+            raise StaleReplica('Replica history changed')
         filename=server.registered_documents().get(ident)
         if filename:
             server.forget_workspace(filename)
@@ -219,6 +221,34 @@ class ControlHandler(BaseHTTPRequestHandler):
         if action == "read":
             endpoint = get_endpoint(ident)
             return endpoint.read() if endpoint else None
+        if action.startswith('history-'):
+            from replica_versions import packed, unpacked
+            endpoint=get_endpoint(ident)
+            if endpoint is None:raise ValueError('Unknown replica document')
+            if action=='history-catalog':return endpoint.history_catalog()
+            if action=='history-missing':return endpoint.history_missing(payload['ids'])
+            if action=='history-get':return packed(endpoint.history_get(payload['ids']))
+            if action=='history-image':
+                result=endpoint.history_image(payload['version'],payload['digest'])
+                return result if result is not None else MISSING
+            if action=='history-missing-images':
+                from document import ASSET, IMAGE_TYPES
+                resources=payload['resources']
+                if not isinstance(resources,dict) or len(resources)>20000:raise ValueError('Invalid history resource map')
+                missing=[]
+                for digest,name in resources.items():
+                    if not isinstance(digest,str) or not HASH.fullmatch(digest) or not isinstance(name,str) or not ASSET.fullmatch(name) or Path(name).suffix.lower() not in IMAGE_TYPES:raise ValueError('Invalid history resource identity')
+                    target=endpoint.resources/(digest+Path(name).suffix.lower())
+                    if not target.is_file() and not (ROOT/ident/'incoming'/digest).is_file():missing.append(digest)
+                return missing
+            if action=='history-put':
+                endpoint.history_put(unpacked(payload['page']),lambda version,digest:cached_image(ident,digest))
+                return {'ok':True}
+            if action=='history-publish':
+                endpoint.history_publish(payload['expected'],unpacked(payload['entries']))
+                server.notify_change()
+                return {'ok':True}
+            raise ValueError('Unknown history action')
         if action == "image":
             data = cached_image(ident, payload["digest"])
             return data if data is not None else MISSING
@@ -255,7 +285,7 @@ class ControlHandler(BaseHTTPRequestHandler):
             server.notify_change()
             return {"ok": True}
         if action == "unpublish":
-            remove_replica(ident,payload["expected"])
+            remove_replica(ident,payload["expected"],payload.get('historyExpected'))
             return {"ok": True}
         if action == "hide":
             with server.LOCK:

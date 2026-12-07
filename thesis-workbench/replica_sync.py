@@ -46,7 +46,7 @@ def project(doc):
     return state
 
 
-def validate(snapshot, validator):
+def validate(snapshot, validator, *, historical=False):
     if not isinstance(snapshot, dict) or set(snapshot) != {"state", "images", "paragraphs"}:
         raise ValueError("Invalid replica snapshot")
     if len(json.dumps(snapshot, ensure_ascii=False).encode()) > MAX_STATE:
@@ -66,7 +66,10 @@ def validate(snapshot, validator):
     if value.get("title") == "":
         value.pop("title")
     validator(value)
-    validate_annotation_locations(state)
+    # Historical snapshots can predate annotation-anchor migrations. They
+    # remain immutable; restoring one still passes the live restore checks.
+    if not historical:
+        validate_annotation_locations(state)
     if not paragraph_index_valid({**state, "paragraphs": snapshot["paragraphs"]}) or any(set(p) != {"id", "hash"} for seq in snapshot["paragraphs"].values() for p in seq):
         raise ValueError("Invalid replica paragraph index")
     images = snapshot["images"]
@@ -179,6 +182,17 @@ class Coordinator:
         return self._save(ident, {"status": "synced", "base": desired})
 
     def sync(self, ident, local, remote, *, choices=None, expected=None):
+        record = self._sync_content(ident, local, remote, choices=choices, expected=expected)
+        if record['status'] == 'synced' and hasattr(local,'history_catalog') and hasattr(remote,'history_catalog'):
+            from replica_versions import synchronize
+            try:
+                history = synchronize(local, remote, record['base'])
+            except StaleReplica:
+                history = {'done':False,'remaining':None,'incoming':None}
+            return {**record,'history':history}
+        return record
+
+    def _sync_content(self, ident, local, remote, *, choices=None, expected=None):
         with self.lock:
             record = self.status(ident)
             if record.get("pending"):
@@ -319,6 +333,139 @@ class DocumentEndpoint:
                     if hashlib.sha256(data).hexdigest() == digest:
                         return data
         return None
+
+    def history_catalog(self):
+        from replica_versions import Mirror
+        with self.document.transaction():
+            return Mirror(self.document.history).catalog()
+
+    def history_missing(self, ids):
+        from replica_versions import Mirror
+        with self.document.transaction():
+            return Mirror(self.document.history).missing(ids)
+
+    def history_publish(self, expected, entries):
+        from replica_versions import Mirror
+        with self.document.transaction():
+            Mirror(self.document.history).publish(expected, entries)
+
+    def _historical_hash(self, doc, name):
+        """Respect the same lexical and real-path sandbox as live sync."""
+        path = self.resource_path(doc['assets'].get(name,''))
+        if path is None:
+            return None
+        try:
+            st=path.stat()
+            if not path.is_file() or st.st_size > MAX_IMAGE:
+                return None
+            cache=getattr(self.document,'_replica_history_hashes',None)
+            if cache is None:
+                cache=self.document._replica_history_hashes={}
+            sig=(st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+            old=cache.get(str(path))
+            fingerprint=old[1] if old and old[0]==sig else file_hash(path)
+            cache[str(path)]=(sig,fingerprint)
+            if doc.get('assetHashes',{}).get(name) not in (None,fingerprint):
+                return None
+            return fingerprint
+        except (OSError,ValueError):
+            return None
+
+    def history_get(self, ids):
+        from replica_versions import OID, BATCH, checked_actor, Mirror
+        if not isinstance(ids,list) or not 0<len(ids)<=BATCH or any(not isinstance(i,str) or not OID.fullmatch(i) for i in ids):
+            raise ValueError('Invalid history page')
+        with self.document.transaction():
+            h=self.document.history
+            if Mirror(h).missing(ids):
+                raise ValueError('Unknown historical version')
+            result=[]
+            for ident,doc in zip(ids,h.versions(ids)):
+                state=project(doc)
+                index={k:[{'id':p['id'],'hash':p['hash']} for p in seq] for k,seq in doc.get('paragraphs',{}).items()}
+                if not paragraph_index_valid({**state,'paragraphs':index}):
+                    index=rebuild(None,state)
+                images={}
+                for name in referenced_assets(state):
+                    fingerprint=self._historical_hash(doc,name)
+                    if fingerprint:images[name]=fingerprint
+                snapshot=validate({'state':state,'images':images,'paragraphs':index},self.document.validator,historical=True)
+                notes={n['id'] for n in state['blocks']}
+                authors={}
+                for key,value in doc.get('annotationAuthors',{}).items():
+                    if key in notes and isinstance(value,dict):
+                        try:authors[key]={k:checked_actor(value[k]) for k in ('created','modified')}
+                        except (KeyError,ValueError):pass
+                result.append({'id':ident,'snapshot':snapshot,'authors':authors})
+            return result
+
+    def history_image(self, ident, digest):
+        from replica_versions import OID, Mirror
+        if not isinstance(ident,str) or not OID.fullmatch(ident) or not isinstance(digest,str) or not HASH.fullmatch(digest):
+            raise ValueError('Invalid history image identity')
+        with self.document.transaction():
+            h=self.document.history
+            if Mirror(h).missing([ident]):
+                # A newly synthesized version can share the current resources.
+                return self.image(digest)
+            doc=next(h.versions([ident]))
+            for name in referenced_assets(project(doc)):
+                if self._historical_hash(doc,name)==digest:
+                    path=self.resource_path(doc['assets'][name])
+                    data=path.read_bytes()
+                    if len(data)<=MAX_IMAGE and hashlib.sha256(data).hexdigest()==digest:return data
+            return None
+
+    def history_put(self, values, image):
+        from replica_versions import Mirror, OID, BATCH, checked_actor
+        if not isinstance(values,list) or not 0<len(values)<=BATCH:
+            raise ValueError('Invalid history page')
+        with self.document.transaction() as current:
+            mirror=Mirror(self.document.history)
+            if any(not isinstance(v,dict) or set(v)!={'id','snapshot','authors'} or not isinstance(v['id'],str) or not OID.fullmatch(v['id']) for v in values):
+                raise ValueError('Invalid history snapshot identity')
+            ids=[v['id'] for v in values]
+            if len(set(ids))!=len(ids):raise ValueError('Duplicate history snapshot')
+            missing=set(mirror.missing(ids)); docs={}
+            for value in values:
+                ident=value['id']
+                if ident not in missing:continue
+                snap=validate(value['snapshot'],self.document.validator,historical=True)
+                state=copy.deepcopy(snap['state']); assets={}; hashes={}
+                for name,digest in snap['images'].items():
+                    self.resources.mkdir(parents=True,exist_ok=True)
+                    target=self.resources/(digest+Path(name).suffix.lower())
+                    if self.incoming_public and self.resource_path(target)!=target:
+                        raise ValueError('Invalid historical resource path')
+                    if target.exists():
+                        if self._historical_hash({'assets':{name:str(target)},'assetHashes':{name:digest}},name)!=digest:raise ValueError('Corrupted historical resource')
+                    else:
+                        data=image_bytes(image(ident,digest),digest,name)
+                        # Exclusive creation makes retries safe; content is checked before write.
+                        try:
+                            with target.open('xb') as stream:stream.write(data);stream.flush();os.fsync(stream.fileno())
+                        except BaseException:
+                            target.unlink(missing_ok=True);raise
+                    assets[name]=str(target);hashes[name]=digest
+                doc={k:copy.deepcopy(current[k]) for k in ('format','version','uploadDirectory','originalLabels','importReport','sources')}
+                if not self.incoming_public:
+                    doc.update(originalLabels={},importReport={},sources={})
+                # Imported paths are always receiver-generated. Existing
+                # private node metadata may be retained on the master only.
+                if self.incoming_public:
+                    for space in ('thesis','blocks'):
+                        prior={n['id']:n for n in current[space]}
+                        for n in state[space]:
+                            if n['id'] in prior:
+                                n['file']=prior[n['id']]['file'];n['source']=prior[n['id']].get('source','')
+                doc.update(state,paragraphs=copy.deepcopy(snap['paragraphs']),assets=assets,assetHashes=hashes)
+                if not doc['title']:doc.pop('title')
+                authors=value['authors']; notes={n['id'] for n in doc['blocks']}
+                if not isinstance(authors,dict) or set(authors)-notes:raise ValueError('Invalid history annotation authors')
+                doc['annotationAuthors']={k:{field:checked_actor(v[field],public=self.incoming_public) for field in ('created','modified')} for k,v in authors.items() if isinstance(v,dict) and set(v)=={'created','modified'}}
+                check_document(doc,self.document.validator)
+                docs[ident]=doc
+            if docs:mirror.archive.put(docs)
 
     def compare_and_swap(self, expected, snapshot, image):
         document = self.document

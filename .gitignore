@@ -114,4 +114,5 @@
 !/thesis-workbench/replica_entry.py
 
 !/thesis-workbench/replica_history.py
+!/thesis-workbench/replica_versions.py
 !/thesis-workbench/test_replica_history.py

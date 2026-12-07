@@ -97,7 +97,7 @@ Windows user data defaults to `%LOCALAPPDATA%/PaperEditer`, outside the checkout
 
 ### Windows 公网协作隔离
 
-公网协作采用独立的低权限 Runtime，文档本体和本地历史仍由管理服务及本地 CLI 操作。公网用户沿用现有网址、文档 ID、账号及编辑界面；公网历史使用 Dulwich 保存为标准 Git 仓库，不迁移本地历史。内网服务默认每 10 秒同步有效修改，遇到冲突暂停对应文档的双向同步，两端仍可保存，管理员在网络服务设置中查看并处理。首次启动新版本须先安装更新后的 Python 依赖。详见 [安全说明](SECURITY.md)。
+公网协作采用独立的低权限 Runtime，文档本体由管理服务及本地 CLI 操作。共享包含整篇文档及其历史版本；两端原生历史不重写，通过内网确定的逻辑版本序列实现双向镜像，保留原始版本 ID、作者、时间、版本名称与正文快照。首次历史同步分批补齐，新增历史增量同步。内网服务默认每 10 秒同步有效修改，遇到冲突暂停对应文档的双向同步，两端仍可保存，管理端主动提示并提供处理入口。历史图片沿用文档资源沙盒范围。详见 [安全说明](SECURITY.md)。
 
 本地 CLI 可使用 `paperedit service status` 查看同步状态，`paperedit service sync-now` 立即同步，`paperedit service sync-pause`／`sync-resume` 暂停或恢复，`paperedit service sync-review ID` 预览文档冲突。确认合并时提交预览返回的 versions 与 choices JSON 文件，防止覆盖之后的新编辑。
 

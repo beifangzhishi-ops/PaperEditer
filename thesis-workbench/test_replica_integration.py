@@ -42,6 +42,7 @@ class IntegrationTests(unittest.TestCase):
                 state["thesis"] = [dict(id="sec", title="Chapter", parent=None, level=1, order=0,
                                         number="", file="thesis/sec.md", source="", body="First.\n\nSecond.\n")]
                 self.assertEqual(master.save(state)[0], 200)
+                original=master.history.head()
                 supervisor = replica_manager.Supervisor(profile/"runtime"/"public-isolation")
                 try:
                     control = supervisor.start(cfg)
@@ -85,7 +86,8 @@ class IntegrationTests(unittest.TestCase):
                     history=json.loads(req(hurl,cookie=cookie)[0])["items"]
                     self.assertEqual(history[0]["authorId"],account)
                     self.assertGreaterEqual(len(history),2)
-                    previous=history[-1]["id"]
+                    self.assertEqual(history,master.history_list()['items'])
+                    previous=original
                     req("/api/history/tag",{"id":history[0]["id"],"name":"Reviewed"},cookie,scope)
                     self.assertEqual(json.loads(req(hurl,cookie=cookie)[0])["items"][0]["tag"]["name"],"Reviewed")
                     past=json.loads(req("/api/history/item?id="+previous+"&workspace="+ident+"&doc="+ident,cookie=cookie)[0])

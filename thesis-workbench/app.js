@@ -22,7 +22,7 @@ function assetSource(img){
     let src=img.getAttribute('src')||'';
     if(appBasePath&&src.startsWith(appBasePath+'/assets/'))src=src.slice(appBasePath.length);
     if(!src.startsWith('/assets/')||!src.includes('?'))return src;
-    const [path,query]=src.split('?'),parts=query.split('&').filter(x=>!x.startsWith('doc='));
+    const [path,query]=src.split('?'),parts=query.split('&').filter(x=>!x.startsWith('doc=')&&!x.startsWith('history='));
     return path+(parts.length?'?'+parts.join('&'):'');
 }
 function setMarkdownHTML(host,html){
@@ -511,7 +511,48 @@ function referenceLabel(kind,id){
 }
 const texTarget=t=>!!t&&spaceOf(t.owner)==='thesis'&&!!(t.kind==='node'||t.number||db.originalLabels?.[t.id]||db.thesis.some(n=>[...n.body.matchAll(refPattern())].some(m=>['ref','eqref'].includes(m[1])&&m[2]===t.id)));
 function showToast(t){$('toast').textContent=t;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,3000)}
-function status(t){const node=$('status');if(node.textContent!==t)node.textContent=t}
+let savedStatus='加载中',replicaStatusData=null,replicaWarning='',replicaPollBusy=false,replicaShown=new Set();
+function status(t){savedStatus=t;renderReplicaStatus()}
+function renderReplicaStatus(){
+    const node=$('status'),value=savedStatus+(replicaWarning?' · '+replicaWarning:'');
+    if(node.textContent!==value)node.textContent=value;
+    node.classList.toggle('replicaStatusWarning',!!replicaWarning);node.style.cursor=replicaWarning?'pointer':'';
+    node.tabIndex=replicaWarning?0:-1;
+}
+function replicaIssues(data){
+    if(!data?.enabled||!data.replica||data.replica.paused)return [];
+    const labels={paused:'待处理冲突',interrupted:'同步中断',missing:'副本缺失',uninitialized:'等待初始化',error:'同步失败'};
+    const issues=[];
+    if(data.replica.error)issues.push({key:'service:error',name:'公网服务',label:'同步异常'});
+    for(const doc of data.documents||[]){const state=data.replica.documents[doc.id];if(labels[state?.status])issues.push({key:doc.id+':'+state.status,id:doc.id,name:doc.name,label:labels[state.status],status:state.status})}
+    return issues;
+}
+function showReplicaIssues(){
+    const issues=replicaIssues(replicaStatusData);
+    if(!issues.length)return serviceSettingsDialog();
+    for(const issue of issues)replicaShown.add(issue.key);
+    const d=showDialog('公网同步异常');
+    d.append(el('p','small','文档仍可在两侧保存。请处理以下同步问题，以恢复内网与公网之间的更新。'));
+    for(const issue of issues){
+        const row=el('div','networkAddressRow');row.append(el('span','',issue.name+' · '+issue.label));
+        row.append(btn('处理',()=>['paused','interrupted'].includes(issue.status)?reviewReplica(issue.id):serviceSettingsDialog()));d.append(row);
+    }
+    d.append(btn('稍后处理',()=>dialog.close()));
+}
+async function pollReplicaStatus(){
+    if(publicEditor||document.hidden||replicaPollBusy)return;
+    replicaPollBusy=true;
+    try{
+        replicaStatusData=await api('/api/settings/replica-status');
+        const issues=replicaIssues(replicaStatusData),keys=new Set(issues.map(i=>i.key));
+        replicaShown=new Set([...replicaShown].filter(k=>keys.has(k)));
+        const history=Object.values(replicaStatusData.replica?.documents||{}).some(s=>s.status==='synced'&&s.history&&!s.history.done);
+        replicaWarning=issues.length?'公网同步异常（'+issues.length+'）':history?'公网历史同步中':'';
+        renderReplicaStatus();
+        if(issues.some(i=>!replicaShown.has(i.key))&&!dialog.open&&!document.querySelector('dialog[open]'))showReplicaIssues();
+    }catch(e){/* Local save/reconnect status is independent of replica polling. */}
+    finally{replicaPollBusy=false}
+}
 async function api(url,body,signal){
     let r;try{r=await fetch(body===undefined?appURL(url):mountedURL(url),body===undefined?{signal}:{method:'POST',headers:{'Content-Type':'application/json',...documentHeaders(/^\/api\/(?:workspaces\/|settings\/|collaboration|shortcuts|auth\/|account\/|access\/)/.test(url)?null:currentWorkspace?.id)},body:JSON.stringify(body),signal})}catch(e){throw Object.assign(e,{temporary:true})}
     let v;try{v=await r.json()}catch(e){throw Object.assign(new Error('HTTP '+r.status),{status:r.status,temporary:r.ok||[502,503,504].includes(r.status)})}
@@ -1165,6 +1206,14 @@ function historyRenderedPart(p){
     }
     return host;
 }
+function historicalImageVersion(node,id){
+    if(!id)return node;
+    for(const img of node.querySelectorAll('img')){
+        const src=assetSource(img);
+        if(src.startsWith('/assets/'))img.src=appURL(src+(src.includes('?')?'&':'?')+'history='+encodeURIComponent(id));
+    }
+    return node;
+}
 function viewportDiffGroup(part,index){
     const group=el('div','viewportDiffPart');group._viewportPart=part;group._viewportIndex=index;group.dataset.historyAfter=part.raw;return group
 }
@@ -1236,7 +1285,7 @@ function historyDiffBody(old,now,host,previous=null,moved=new Set()){
 }
 function* historyDiffBodySteps(old,now,host,previous=null,moved=new Set()){
     const placementKey=raw=>moved.size?[...new Set([...String(raw||'').matchAll(refPattern())].filter(m=>(m[1]==='embed'||m[1]==='endembed')&&moved.has(m[2])).map(m=>m[2]))].sort():[];
-    const signature=JSON.stringify([old||'',now||'',placementKey(old),placementKey(now)]);
+    const signature=JSON.stringify([old||'',now||'',placementKey(old),placementKey(now),host._historyOldId,host._historyNewId]);
     const groups=previous&&previous.className===host.className?[...previous.querySelectorAll(':scope > .viewportDiffPart')]:[];
     host._historyBodySignature=signature;
     if(groups.length&&previous._historyBodySignature===signature&&previous._historyBodyChanged!==undefined){
@@ -1260,17 +1309,21 @@ function* historyDiffBodySteps(old,now,host,previous=null,moved=new Set()){
     function pair(a,b,layoutOnly=false){
         const oldPlacements=placementKey(a?.raw),newPlacements=placementKey(b?.raw),movedHere=oldPlacements.length||newPlacements.length;
         if(layoutOnly&&!movedHere){if(!b)return;a=b}
-        const key=JSON.stringify([a?.raw??null,b?.raw??null,oldPlacements,newPlacements]),index=b?indexes.get(b):-1;
+        const key=JSON.stringify([a?.raw??null,b?.raw??null,oldPlacements,newPlacements,host._historyOldId,host._historyNewId]),index=b?indexes.get(b):-1;
         let group=reusable.get(key)?.shift();
         if(group){group._viewportPart=b||a;group._viewportIndex=index;host.append(group);changed=group._historyChanged||changed;return}
         group=viewportDiffGroup(b||a,index);group.classList.toggle('historyDeletedPart',!b);group._historyPair=key;group._historyChanged=!a||!b||a.raw!==b.raw||!!movedHere;group.dataset.historyBefore=a?.raw||'';group.dataset.historyAfter=b?.raw||'';host.append(group);
         changed=group._historyChanged||changed;
-        if(!a||!b){const node=render(a||b,a?'old':'new');node.classList.add(a?'historyRemoved':'historyAdded');group.append(node);return}
-        if(a.raw===b.raw&&!movedHere){group.append(historyRenderedPart(b));return}
-        if(historyAcademicTableDiff(a,b,group))return;
+        if(!a||!b){const node=historicalImageVersion(render(a||b,a?'old':'new'),a?host._historyOldId:host._historyNewId);node.classList.add(a?'historyRemoved':'historyAdded');group.append(node);return}
+        if(a.raw===b.raw&&!movedHere){group.append(historicalImageVersion(historyRenderedPart(b),host._historyNewId));return}
+        if(historyAcademicTableDiff(a,b,group)){historicalImageVersion(group,host._historyNewId);return}
         const x=render(a,'old'),y=render(b,'new');
         if(a.kind===b.kind&&a.kind!=='equation'){historyDiffDOM(x,y,group);if(b.kind==='text')group._viewportBaselineNode=y}
         else{ x.classList.add('historyRemoved');y.classList.add('historyAdded');group.append(x,y)}
+        for(const img of group.querySelectorAll('img')){
+            const version=img.closest('.historyRemoved')?host._historyOldId:host._historyNewId;
+            const src=assetSource(img);if(version&&src.startsWith('/assets/'))img.src=appURL(src+(src.includes('?')?'&':'?')+'history='+encodeURIComponent(version));
+        }
     }
     if((old||'')===(now||'')){
         for(const part of after){pair(part,part);yield}return host._historyBodyChanged=changed;
@@ -1386,6 +1439,7 @@ function renderHistoryDiff(host,h,pane=host.closest('.pane')){
             const side=!b?'old':!a?'new':'both',sectionKey=JSON.stringify([key,notes?side:'page']);
             const isNote=notes||oldDoc.blocks.some(n=>n.id===key)||newDoc.blocks.some(n=>n.id===key);
             section._viewportOwner=key;section._viewportNote=notes;section._diffTitle=isNote?'':b?.title||'';section._historySectionKey=sectionKey;
+            section._historyOldId=h.comparison?h.comparison.entry?.id:h.entry?.id;section._historyNewId=h.comparison?h.entry?.id:null;
             if(!isNote){const source=b?newDoc:oldDoc;context(title,()=>historicalSectionMenu(b||a,source),null,true)}
             if(!notes){let depth=0,parent=(b||a).parent;const seen=new Set();while(parent&&parent!==id&&!seen.has(parent)){seen.add(parent);parent=(after.get(parent)||before.get(parent))?.parent;depth++}section.style.marginInlineStart=Math.min(3,id===DOCUMENT_ROOT?depth:key===id?0:depth+1)*10+'px'}
             host.append(section);
@@ -4581,6 +4635,30 @@ async function collaborationDialog(){
     }
     await run(async()=>{const status=await api('/api/collaboration'),credentials=await api('/api/collaboration/credentials');result={...status,...credentials};render()});if(!result)content.append(error)
 }
+async function reviewReplica(id){
+    const call=payload=>api('/api/collaboration',payload);
+    try{
+        const preview=await call({action:'sync-review',id});
+        const d=showDialog('处理公网副本冲突'),choices={},rows=el('div'),msg=el('p','small','请选择保留哪一侧的修改。无冲突修改将自动合并。');
+        d.append(msg,rows);
+        const save=btn('应用合并',async()=>{
+            save.disabled=true;
+            try{const result=await call({action:'sync-review',id,versions:preview.versions,choices});
+                if(result.status!=='synced'){msg.textContent='仍有冲突或新修改，请重新检查。';return}
+                dialog.close();showToast('文档同步已恢复');pollReplicaStatus();
+            }catch(e){msg.textContent=e.message}finally{save.disabled=false}
+        });
+        d.append(save);
+        for(const c of preview.conflicts){
+            const item=el('div','conflictItem'),diff=conflictDiff(c);
+            item.append(el('h4','',c.key),diff.grid);
+            const select=el('select');select.append(new Option('请选择',''),new Option('保留内网','local'),new Option('保留公网','remote'));
+            diff.views.local.panel.querySelector('h4').textContent='内网本体';diff.views.remote.panel.querySelector('h4').textContent='公网副本';
+            select.onchange=()=>{choices[c.key]=select.value;save.disabled=preview.conflicts.some(c=>!choices[c.key])};item.append(select);rows.append(item);
+        }
+        save.disabled=preview.conflicts.length>0;
+    }catch(e){showToast(e.message)}
+}
 async function serviceSettingsDialog(){
     const d=showDialog('设置');
     settingsTabs(d,'service');
@@ -4644,32 +4722,6 @@ async function serviceSettingsDialog(){
                 try{syncState=payload?await call(payload):await api('/api/collaboration');if(info.isConnected)draw()}
                 catch(e){info.prepend(el('p','small',e.message))}
             }
-            async function review(id){
-                try{
-                    const preview=await call({action:'sync-review',id});
-                    const d=showDialog('处理公网副本冲突'),choices={};
-                    const rows=el('div'),msg=el('p','small','请选择保留哪一侧的修改。无冲突修改将自动合并。');
-                    d.append(msg,rows);
-                    const save=btn('应用合并',async()=>{
-                        save.disabled=true;
-                        try{const result=await call({action:'sync-review',id,versions:preview.versions,choices});
-                            if(result.status!=='synced'){msg.textContent='仍有冲突或新修改，请重新检查。';return}
-                            dialog.close();showToast('文档同步已恢复');
-                        }catch(e){msg.textContent=e.message}finally{save.disabled=false}
-                    });
-                    d.append(save);
-                    for(const c of preview.conflicts){
-                        const item=el('div','conflictItem'),diff=conflictDiff(c);
-                        item.append(el('h4','',c.key),diff.grid);
-                        const select=el('select');select.append(new Option('请选择',''),new Option('保留内网','local'),new Option('保留公网','remote'));
-                        diff.views.local.panel.querySelector('h4').textContent='内网本体';
-                        diff.views.remote.panel.querySelector('h4').textContent='公网副本';
-                        select.onchange=()=>{choices[c.key]=select.value;save.disabled=preview.conflicts.some(c=>!choices[c.key])};
-                        item.append(select);rows.append(item);
-                    }
-                    save.disabled=preview.conflicts.length>0;
-                }catch(e){info.prepend(el('p','small',e.message))}
-            }
             function draw(){
                 const r=syncState.replica;if(!r)return;
                 actions.replaceChildren(btn('刷新',()=>refresh()),btn('立即同步',()=>refresh({action:'sync-now'})),
@@ -4678,8 +4730,9 @@ async function serviceSettingsDialog(){
                 for(const doc of syncState.documents){
                     const state=r.documents[doc.id],labels={synced:'已同步',paused:'待处理冲突',interrupted:'同步中断',missing:'副本缺失',uninitialized:'等待初始化',error:'同步失败',closing:'等待关闭共享'};
                     const row=el('div','networkAddressRow');
-                    row.append(el('span','small',doc.name+' · '+(labels[state?.status]||'等待同步')));
-                    if(['paused','interrupted'].includes(state?.status))row.append(btn('处理',()=>review(doc.id)));
+                    const h=state?.history,history=h&&!h.done?' · 历史同步中'+(Number.isInteger(h.remaining)&&h.total?'（'+(h.total-h.remaining)+'/'+h.total+'）':''):'';
+                    row.append(el('span','small',doc.name+' · '+(labels[state?.status]||'等待同步')+history));
+                    if(['paused','interrupted'].includes(state?.status))row.append(btn('处理',()=>reviewReplica(doc.id)));
                     info.append(row);
                 }
             }
@@ -5378,14 +5431,20 @@ function syncHeaderStatus(){
     $('status').title=value;
     headerStatusDetail.textContent=value;
     $('status').classList.toggle('statusAttention',!normal);
-    $('status').classList.toggle('statusError',/失败|冲突|异常|切换/.test(value));
+    $('status').classList.toggle('statusError',/失败|冲突|异常|切换|中断/.test(value));
     headerMore.classList.toggle('statusAttention',!normal);
-    headerMore.classList.toggle('statusError',/失败|冲突|异常|切换/.test(value));
+    headerMore.classList.toggle('statusError',/失败|冲突|异常|切换|中断/.test(value));
     headerMore.title='更多页面操作 · '+value;
     headerMore.setAttribute('aria-label','更多页面操作 · '+value);
 }
 new MutationObserver(syncHeaderStatus).observe($('status'),{childList:true,characterData:true,subtree:true});
 syncHeaderStatus();syncCompactHeader();
+if(!publicEditor){
+    $('status').addEventListener('click',()=>{if(replicaWarning)showReplicaIssues()});
+    $('status').addEventListener('keydown',e=>{if(replicaWarning&&(e.key==='Enter'||e.key===' ')){e.preventDefault();showReplicaIssues()}});
+    setInterval(pollReplicaStatus,5000);pollReplicaStatus();
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollReplicaStatus()});
+}
 compactHeaderQuery.addEventListener('change',syncCompactHeader);
 headerMorePanel.addEventListener('click',e=>{if(e.target.closest('button'))setHeaderMore(false)},true);
 document.addEventListener('pointerdown',e=>{if(!headerMorePanel.hidden&&!e.target.closest('#headerMore,#headerMorePanel'))setHeaderMore(false)},true);

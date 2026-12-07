@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parent
 PUBLIC_PY = ("server.py", "workspace.py", "document.py", "merge.py", "paragraphs.py",
              "local_runtime.py", "export_jobs.py", "export_process.py", "latex_provider.py",
              "bundles.py", "tables.py", "collaboration.py", "mcp_api.py",
-             "replica_sync.py", "replica_transport.py", "replica_worker.py", "replica_entry.py", "replica_history.py")
+             "replica_sync.py", "replica_transport.py", "replica_worker.py", "replica_entry.py", "replica_history.py", "replica_versions.py")
 PUBLIC_STATIC = ("index.html", "app.js", "visual.js", "table.js", "review.js",
                  "style.css", "visual.css", "manifest.webmanifest",
                  "app-icon-192.png", "app-icon-512.png")
@@ -316,7 +316,7 @@ class Manager:
             try:
                 before=self.coordinator.status(ident)
                 record = self.coordinator.sync(ident, *self.endpoints(ident))
-                self.statuses[ident] = {"status": record["status"], "conflicts": len(record.get("conflicts", [])), "updated": time.time()}
+                self.statuses[ident] = {"status": record["status"], "conflicts": len(record.get("conflicts", [])), "updated": time.time(), **({'history':record['history']} if 'history' in record else {})}
                 if record["status"] == "synced" and record != before:
                     self.notify()
             except Exception as exc:
@@ -330,7 +330,7 @@ class Manager:
             if not cfg["enabled"]:return
             if not self.supervisor.running():self.configure(cfg)
             record=self.coordinator.sync(ident,*self.endpoints(ident))
-            self.statuses[ident]={"status":record["status"],"conflicts":len(record.get("conflicts",[]))}
+            self.statuses[ident]={"status":record["status"],"conflicts":len(record.get("conflicts",[])),**({'history':record['history']} if 'history' in record else {})}
             if record["status"] not in ("synced","paused","interrupted"):
                 raise RuntimeError("Public replica not ready")
 
@@ -347,6 +347,15 @@ class Manager:
             observed=[token(a),token(b)]
             base=record.get("base")
             dirty=b is not None and token(b)!=token(a) and (base is None or token(b)!=token(base) or bool(record.get("pending")))
+            history_expected=None
+            if b is not None and hasattr(local,'history_catalog') and hasattr(remote,'history_catalog'):
+                from replica_versions import SYNTHETIC, merge_metadata
+                la,rb=local.history_catalog(),remote.history_catalog()
+                history_expected=rb['stamp']
+                observed += [la['stamp'],history_expected]
+                known={e['id']:e for e in la['entries']+la['pending']}
+                dirty=dirty or any(e['id'] not in known and e['source'] not in SYNTHETIC|{'initial','migration','external'} for e in rb['pending'])
+                dirty=dirty or any(e['id'] in known and merge_metadata(known[e['id']],e)!=known[e['id']] for e in rb['entries'])
             if decision is not None and (decision not in ("merge","discard") or versions!=observed):
                 raise StaleReplica("Document changed; check sharing again")
             if dirty and decision is None:
@@ -358,13 +367,23 @@ class Manager:
             expected=observed[1]
             if dirty and decision=="merge":
                 if base is None:raise ValueError("No common synchronization baseline")
-                record=self.coordinator.sync(ident,local,remote,choices=choices or {},expected=observed)
+                record=self.coordinator.sync(ident,local,remote,choices=choices or {},expected=observed[:2])
                 if record["status"]!="synced":
                     raise StaleReplica("Merge not completed; check sharing again")
+                if record.get('history') and record['history'].get('incoming')!=0:
+                    raise StaleReplica('Public history has not finished importing; check sharing again')
                 expected=token(record["base"])
+                if history_expected is not None:
+                    # Do not revoke any edit made after the merge. A full
+                    # outgoing backfill is not needed when closing sharing.
+                    la,rb=local.history_catalog(),remote.history_catalog()
+                    known={e['id']:e for e in la['entries']+la['pending']}
+                    if any(e['id'] not in known and e['source'] not in SYNTHETIC|{'initial','migration','external'} for e in rb['pending']) or any(e['id'] in known and merge_metadata(known[e['id']],e)!=known[e['id']] for e in rb['entries']):
+                        raise StaleReplica('Public history changed; check sharing again')
+                    history_expected=rb['stamp']
             if b is None and record.get("pending"):
                 raise RuntimeError("Public replica missing during synchronization")
-            self.supervisor.control.call("unpublish",id=ident,expected=expected)
+            self.supervisor.control.call("unpublish",id=ident,expected=expected,**({'historyExpected':history_expected} if history_expected is not None else {}))
             self.coordinator._path(ident).unlink(missing_ok=True)
             self.statuses.pop(ident,None)
             self.closing.discard(ident)
@@ -395,7 +414,7 @@ class Manager:
             if choices is None:
                 return self.coordinator.preview(ident, *endpoints)
             record = self.coordinator.sync(ident, *endpoints, choices=choices, expected=versions)
-            self.statuses[ident] = {"status": record["status"], "conflicts": len(record.get("conflicts", []))}
+            self.statuses[ident] = {"status": record["status"], "conflicts": len(record.get("conflicts", [])), **({'history':record['history']} if 'history' in record else {})}
             self.notify()
             return self.statuses[ident]
 

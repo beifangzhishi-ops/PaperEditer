@@ -528,6 +528,14 @@ class History:
     def item(self, oid):
         if not OID.fullmatch(oid):
             raise ValueError("Invalid history commit")
+        from replica_versions import Mirror
+        mirror = Mirror(self)
+        imported = mirror.archive.read_many([oid])
+        if oid in imported:
+            # Staged snapshots are not exposed before their manifest is published.
+            if any(e['id'] == oid for e in mirror.manifest()['entries']):
+                return imported[oid]
+            raise ValueError('Unknown history commit')
         # Require a commit reachable from our history (not arbitrary blob or ref).
         if oid not in self.run("rev-list", self.ref).decode().splitlines():
             raise ValueError("Unknown history commit")
@@ -538,6 +546,14 @@ class History:
         return json.loads(self.run("show", head + ":document.json")) if head else None
 
     def versions(self, ids):
+        from replica_versions import Mirror
+        imported = Mirror(self).archive.read_many(ids)
+        native = [oid for oid in ids if oid not in imported]
+        values = iter(self.native_versions(native))
+        for oid in ids:
+            yield imported[oid] if oid in imported else next(values)
+
+    def native_versions(self, ids):
         if not ids:
             return
         raw = self.run("cat-file", "--batch", data="".join(x + ":document.json\n" for x in ids).encode())
@@ -598,7 +614,7 @@ class History:
                 return doc
         return None
 
-    def tags(self):
+    def native_tags(self):
         result = {}
         raw = self.run("for-each-ref", "--format=%(refname:short)%00%(objectname)%00%(*objectname)%00%(contents:subject)", "refs/tags")
         for line in raw.decode("utf-8").splitlines():
@@ -607,8 +623,21 @@ class History:
                 result[peeled] = {"id": name, "name": label}
         return result
 
+    def tags(self):
+        from replica_versions import Mirror
+        result = self.native_tags()
+        for e in Mirror(self).manifest()['entries']:
+            if e['tag'] is None:result.pop(e['id'],None)
+            else:result[e['id']]=e['tag']
+        return result
+
     def tag(self, oid, name=None, clear=False):
+        from replica_versions import Mirror
+        mirror=Mirror(self)
+        oid=mirror.entry_id(oid)
         self.item(oid)
+        handled, value=mirror.update_tag(oid,name,clear)
+        if handled:return value
         old = self.tags().get(oid)
         if clear:
             if old:
@@ -624,12 +653,17 @@ class History:
         return {"id": key, "name": name}
 
     def export_tag(self, oid, timestamp):
+        from replica_versions import Mirror
+        mirror=Mirror(self)
+        oid=mirror.entry_id(oid)
         self.item(oid)
+        handled,_=mirror.update_tag(oid,timestamp,export=True)
+        if handled:return
         key = "export-" + uuid.uuid4().hex
         label = "\u5bfc\u51fa\u6587\u6863\u5305 \u00b7 " + timestamp
         self.run("tag", "-a", key, oid, "-F", "-", data=label.encode("utf-8"),env=collaboration.git_identity(self.env))
 
-    def export_tags(self):
+    def native_export_tags(self):
         result = {}
         raw = self.run("for-each-ref", "--format=%(refname:short)%00%(*objectname)%00%(contents:subject)", "refs/tags/export-*")
         for line in raw.decode("utf-8").splitlines():
@@ -637,6 +671,36 @@ class History:
             if oid:
                 result.setdefault(oid, []).append({"id": name, "name": label})
         return result
+
+    def export_tags(self):
+        from replica_versions import Mirror
+        result=self.native_export_tags()
+        for e in Mirror(self).manifest()['entries']:
+            result[e['id']]=e['exportTags']
+        return result
+
+    def invalidate_mirror_index(self, before, after):
+        if before==after:return
+        with self._list_lock:
+            old_parents={oid:before[i-1] if i else None for i,oid in enumerate(before)}
+            new_parents={oid:after[i-1] if i else None for i,oid in enumerate(after)}
+            changes=self.load_node_index()
+            for oid in list(changes):
+                if oid not in new_parents or oid not in old_parents or old_parents[oid]!=new_parents[oid]:del changes[oid]
+            self._node_history_tip=None
+            self._node_history_values=None
+            self._node_index_complete_head=None
+            self._node_index_error=None
+            self._object_histories.clear()
+            if not self.read_only:
+                try:replace_bytes(self.node_index_path,json_bytes({'version':1,'changes':changes,'sha256':hashlib.sha256(json_bytes(changes)).hexdigest()}))
+                except OSError:self.node_index_path.unlink(missing_ok=True)
+
+    def visible_rows(self):
+        from replica_versions import Mirror
+        mirror=Mirror(self)
+        if not mirror.path.is_file():return self.log_rows(self.head())
+        return [(e['id'],e['time'],e['message'],e['author'],e['authorId']+'@paperediter.local',e['source']) for e in reversed(mirror.visible())]
 
     def log_rows(self, head):
         if self._log_head != head:
@@ -742,10 +806,11 @@ class History:
         if not self._list_lock.acquire(blocking=False):
             return True
         try:
-            head = self.head()
+            rows = self.visible_rows()
+            head = rows[0][0] if rows else None
             if head == self._node_index_complete_head:
                 return False
-            more = self.index_node_batch(self.log_rows(head))
+            more = self.index_node_batch(rows)
             if not more:
                 self._node_index_complete_head = head
             self._node_index_error = None
@@ -769,7 +834,7 @@ class History:
     def annotation_order(self, ids):
         """Latest recorded change first, using the shared newest-first index."""
         with self._list_lock:
-            rows = self.log_rows(self.head())
+            rows = self.visible_rows()
             changes = self.load_node_index()
             if self._node_index_error:
                 raise RuntimeError(self._node_index_error)
@@ -788,8 +853,8 @@ class History:
             return self._list(offset, limit, object_id, node_scope, partial, list_head)
 
     def _list(self, offset, limit, object_id, node_scope, partial, list_head):
-        head = self.head()
-        rows = self.log_rows(head)
+        rows = self.visible_rows()
+        head = rows[0][0] if rows else None
         if partial and list_head and list_head != head:
             boundary = next((i for i, row in enumerate(rows) if row[0] == list_head), None)
             if boundary is None:
@@ -1812,6 +1877,16 @@ class Document:
             if not path:
                 return self.staged_image(doc, name)[1]
             return Path(path).read_bytes()
+
+    def historical_asset(self, oid, name):
+        with self.transaction():
+            past=self.history.item(oid)
+            path=past['assets'].get(name)
+            if not path:raise FileNotFoundError(name)
+            data=Path(path).read_bytes()
+            expected=past.get('assetHashes',{}).get(name)
+            if expected and hashlib.sha256(data).hexdigest()!=expected:raise FileNotFoundError(name)
+            return data
 
     def history_list(self, offset=0, limit=100, object_id=None, partial=False, list_head=None):
         with self.transaction() as doc:

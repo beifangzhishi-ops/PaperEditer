@@ -59,6 +59,48 @@ class RemoteEndpoint:
             validate(value, self.validator)
         return value
 
+    def history_catalog(self):
+        from replica_versions import checked_entries
+        value=self.control.call('history-catalog',id=self.ident)
+        if not isinstance(value,dict) or set(value)!={'stamp','head','entries','pending'} or not isinstance(value['stamp'],str) or not HASH.fullmatch(value['stamp']):
+            raise ControlError('Invalid replica history catalog')
+        checked_entries(value['entries']);checked_entries(value['pending'])
+        return value
+
+    def history_missing(self, ids):
+        result=self.control.call('history-missing',id=self.ident,ids=ids)
+        if not isinstance(result,list) or len(set(result))!=len(result) or any(i not in ids for i in result):
+            raise ControlError('Invalid replica history missing list')
+        return result
+
+    def history_get(self, ids):
+        from replica_versions import unpacked
+        values=unpacked(self.control.call('history-get',id=self.ident,ids=ids))
+        if not isinstance(values,list) or [v.get('id') for v in values]!=ids:
+            raise ControlError('Invalid replica history page')
+        return values
+
+    def history_image(self, ident, digest):
+        from replica_versions import OID
+        if not OID.fullmatch(ident) or not HASH.fullmatch(digest):raise ValueError('Invalid history image')
+        return self.control.call('history-image',id=self.ident,version=ident,digest=digest,binary=True,missing=True)
+
+    def history_put(self, values, image):
+        from replica_versions import packed
+        from replica_sync import image_bytes
+        resources={h:(v['id'],name) for v in values for name,h in v['snapshot']['images'].items()}
+        missing=self.control.call('history-missing-images',id=self.ident,resources={h:name for h,(_,name) in resources.items()})
+        if not isinstance(missing,list) or any(h not in resources for h in missing):raise ControlError('Invalid history resource list')
+        for h in set(missing):
+            ident,name=resources[h]
+            data=image_bytes(image(ident,h),h,name)
+            self.control.call('put-image',id=self.ident,name=name,digest=h,data=base64.b64encode(data).decode('ascii'))
+        self.control.call('history-put',id=self.ident,page=packed(values))
+
+    def history_publish(self, expected, entries):
+        from replica_versions import packed
+        self.control.call('history-publish',id=self.ident,expected=expected,entries=packed(entries))
+
     def image(self, digest):
         if not HASH.fullmatch(digest):
             raise ValueError("Invalid image digest")

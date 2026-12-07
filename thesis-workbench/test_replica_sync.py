@@ -240,6 +240,54 @@ class DocumentAdapterTests(unittest.TestCase):
         self.remote = rs.DocumentEndpoint(self.peer, self.root/"peer-resources")
         self.coordinator = rs.Coordinator(self.root/"journal", server.validate_document_state)
 
+    def test_full_history_backfill_bidirectional_and_tags(self):
+        import collaboration
+        import replica_versions as rv
+        def save(doc, body):
+            state=doc.state()
+            state['title']='History example'
+            state['thesis']=[dict(id='sec',title='Chapter',parent=None,level=1,order=0,number='',file='thesis/sec.md',source='',body=body)]
+            self.assertEqual(doc.save(state)[0],200)
+            return doc.history.head()
+        first=save(self.master,'First.\n\nSecond.\n')
+        second=save(self.master,'Before sharing.\n\nSecond.\n')
+        self.master.tag(first,'Pre-share milestone')
+        self.remote.compare_and_swap(rs.token(self.remote.read()),self.local.read(),self.local.image)
+        self.coordinator._save(self.master.id,{'status':'synced','base':self.local.read()})
+        def sync():return self.coordinator.sync(self.master.id,self.local,self.remote)
+        with patch.object(rv,'BATCH',1):
+            self.assertFalse(sync()['history']['done'])
+            for _ in range(10):
+                if sync()['history']['done']:break
+            else:self.fail('Initial history did not converge')
+        def common():
+            a=self.master.history_list()['items'];b=self.peer.history_list()['items']
+            self.assertEqual(a,b)
+            for entry in a:
+                oid=entry['id'];self.assertEqual(self.local.history_get([oid]),self.remote.history_get([oid]))
+            return a
+        rows=common()
+        self.assertIn(first,[r['id'] for r in rows]);self.assertEqual(rows[0]['id'],second)
+        self.assertEqual(self.peer.history.item(first)['thesis'][0]['body'],'First.\n\nSecond.\n')
+        local_id=save(self.master,'Local edit.\n\nSecond.\n')
+        actor={'id':'b'*32,'name':'Remote collaborator'}
+        with collaboration.as_actor(actor):
+            public_id=save(self.peer,'Before sharing.\n\nPublic edit.\n')
+            self.peer.tag(public_id,'Remote milestone')
+        self.assertTrue(sync()['history']['done'])
+        rows=common()
+        ids=[r['id'] for r in rows]
+        self.assertLess(ids.index(public_id),ids.index(local_id))
+        public=next(r for r in rows if r['id']==public_id)
+        self.assertEqual(public['authorId'],actor['id']);self.assertEqual(public['tag']['name'],'Remote milestone')
+        self.assertEqual(self.master.state()['thesis'][0]['body'],'Local edit.\n\nPublic edit.\n')
+        self.peer.tag(first,'Renamed from public')
+        self.assertTrue(sync()['history']['done'])
+        self.assertEqual(next(r for r in common() if r['id']==first)['tag']['name'],'Renamed from public')
+        self.master.tag(first,clear=True)
+        self.assertTrue(sync()['history']['done'])
+        self.assertIsNone(next(r for r in common() if r['id']==first)['tag'])
+
     def test_copied_assets_reuse_registered_paths_and_missing_refs_sync(self):
         import collaboration
         image = io.BytesIO()

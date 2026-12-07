@@ -550,6 +550,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200,{**collaboration.ai_rules(),'default':collaboration.DEFAULT_AI_RULES})
             if p=='/api/settings/service':
                 with LOCK:return self.respond(200,service_status(self))
+            if p=='/api/settings/replica-status':
+                if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
+                return self.respond(200,replica_status())
             if p=='/api/share':
                 ident=request_document_id(self)
                 return self.respond(200,{'shareUrl':managed_share_url(),'anonymousEnabled':collaboration.config()['anonymousEnabled'],'shared':ident in shared_ids()})
@@ -630,6 +633,12 @@ class Handler(BaseHTTPRequestHandler):
                         name=p[len('/assets/'):]
                         if isinstance(current_package(),Document):
                             if not re.fullmatch(r'[\w.-]+',name):return self.respond(404,{'error':'Not found'})
+                            historic=parse_qs(u.query).get('history',[None])[0]
+                            if historic:
+                                if collaboration.identity().get('guest'):return self.respond(403,{'error':'Login required for history'})
+                                try:data=current_package().historical_asset(historic,name)
+                                except (FileNotFoundError,PermissionError,ValueError):return self.respond(404,{'error':'Historical image unavailable'})
+                                return self.image_response(data,name)
                             try:data=current_package().asset(name)
                             except (FileNotFoundError,PermissionError):
                                 # The editor renders immediately, before the debounced save
@@ -1053,6 +1062,15 @@ def managed_observed_url():
 
 def managed_share_url():
     return collaboration.config()['publicUrl'] or managed_observed_url()
+
+
+def replica_status():
+    manager=PUBLIC_MANAGER
+    with LOCK:documents=[{'id':i,'name':Path(p).name} for i,p in shared_documents().items()]
+    return {'enabled':collaboration.config()['enabled'],
+            'running':bool(manager.supervisor.running() and manager.supervisor.public_enabled) if manager else False,
+            'documents':documents,
+            'replica':{'paused':manager.paused,'error':manager.error,'documents':{**manager.statuses,**{i:{'status':'closing'} for i in manager.closing}}} if manager else None}
 
 
 def collaboration_status():
