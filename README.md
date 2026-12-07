@@ -117,3 +117,5 @@ Windows user data defaults to `%LOCALAPPDATA%/PaperEditer`, outside the checkout
 The independent native LaTeX codec milestone and architecture are described in [PE-TEX.md](thesis-workbench/PE-TEX.md).
 
 The development native backend accepts an explicit absolute path to a PE project's main.tex in the existing local document interface. See thesis-workbench/PE-TEX.md for its temporary history and local-only constraints.
+
+PeTeX browser opening reuses the in-memory document projection. Git history is checked and cached incrementally in the background, and Git tracks image contents.

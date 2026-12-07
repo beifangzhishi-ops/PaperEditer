@@ -452,7 +452,7 @@ def copied_asset_registration(name):
 
 def save(payload):
     with LOCK:
-        if isinstance(current_package(),Document):return current_package().save(payload,message='审阅：拒绝修改' if payload.get('reviewAction')=='reject' else 'Automatic save',source='review' if payload.get('reviewAction')=='reject' else 'editor',asset_resolver=copied_asset_registration,concurrent=payload.get("collaborationProtocol")==1)
+        if isinstance(current_package(),Document):return current_package().save(payload,message='审阅：拒绝修改' if payload.get('reviewAction')=='reject' else 'Automatic save',source='review' if payload.get('reviewAction')=='reject' else 'editor',asset_resolver=copied_asset_registration,concurrent=payload.get("collaborationProtocol")==1,defer_history=True)
         return save_legacy(payload)
 
 def save_legacy(payload):

@@ -167,3 +167,5 @@ Use the dev source launcher for the owner's daily running instance. After a veri
 ## Native TeX backend development
 
 - PE TeX projects use a project-local Git repository; TeX source is authoritative. Preserve the existing GUI contract while validating the new codec. Store only necessary document semantics as native TeX extensions; do not create a parallel JSON document. Preserve unsupported source or reject explicitly rather than lose information. Do not replace the production backend until the supported editor features have reversible representations and integration tests.
+
+- PeTeX browser opening returns the document projection before Git history checks. Process Git history and automatic commits in the background; cache commit lists and node history incrementally by Git commit ID. Use Git status to detect uncommitted changes. Git owns image content history; do not maintain a separate image hash registry.

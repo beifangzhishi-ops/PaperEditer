@@ -73,7 +73,8 @@ class TexStorage:
         if name.startswith("sections/") and not tex.section_file(name):raise ValueError("Invalid section path")
         p=self.root/name
         # Refuse symlinks/junctions rather than following them outside the project.
-        if p.resolve()!=p or not p.resolve().is_relative_to(self.root):
+        resolved=p.resolve()
+        if resolved!=p or not resolved.is_relative_to(self.root):
             raise ValueError("Managed path escapes project: "+name)
         return p
 
@@ -210,11 +211,15 @@ class TexStorage:
             try:p.rmdir()
             except OSError:pass
 
-    def prepare_assets(self,doc):
+    def prepare_assets(self,doc,old=None):
         """Copy registered resources, preserving exact image bytes and names."""
         assets={}
         for name,source in doc["assets"].items():
             if not ASSET_NAME.fullmatch(name):raise ValueError("Unsupported asset name")
+            # Existing registrations were verified on transaction entry.
+            # Only new/changed resources require path resolution and copy.
+            if old is not None and old["assets"].get(name)==source and old.get("assetHashes",{}).get(name)==doc.get("assetHashes",{}).get(name):
+                continue
             target=self.path("figures/"+name)
             source=Path(source).resolve()
             if source!=target:
@@ -318,8 +323,11 @@ class TexStorage:
     def save(self,doc,old,data):
         current=self.text_map()
         if current!=data:raise RuntimeError("Project changed during save; reopen and retry")
-        assets=self.prepare_assets(doc)
-        prior=self.encode(old)
+        assets=self.prepare_assets(doc,old)
+        from latex_provider import SHARED_MATH
+        policy=SHARED_MATH.get()
+        cached=getattr(self,"_save_canonical",None)
+        prior=cached[2] if cached and cached[0]==data and cached[1]==old and cached[3]==policy else self.encode(old)
         new=self.encode(doc)
         # Unrelated files retain their original bytes. Refuse destructive
         # normalization of externally edited, noncanonical source.
@@ -341,6 +349,8 @@ class TexStorage:
             raise ValueError("TeX save would change the editor projection")
         self.commit(changes,expected)
         self.prune_section_dirs(changes)
+        self._save_canonical=(candidate,copy.deepcopy(doc),new,policy)
+        return candidate
 
     @classmethod
     def create(cls,root,doc,*,template="book"):
