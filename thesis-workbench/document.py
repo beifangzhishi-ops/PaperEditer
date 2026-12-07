@@ -20,6 +20,8 @@ from workspace import Package, json_bytes, replace_bytes, OBJECT, IMAGE
 from merge import merge_content, block_label, strip_annotation_titles
 from paragraphs import paragraph_index_valid, rebuild, paragraph_value
 import collaboration
+import collab_branches
+import traceback
 
 VERSION = 3
 SPACES = ("thesis", "blocks")
@@ -604,15 +606,18 @@ class History:
         stream.extend(b"done\n")
         self.run("fast-import", "--quiet", "--done", data=bytes(stream))
 
-    def find_revision(self, expected):
+    def find_revision_commit(self, expected):
         if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
-            return None
+            return None, None
         oid = self.run("log", "-1", "--format=%H", "--grep=^PaperEditer-Revision: " + expected + "$", self.ref).decode().strip()
         if oid:
             doc = self.current(oid)
             if revision(doc) == expected:
-                return doc
-        return None
+                return oid, doc
+        return None, None
+
+    def find_revision(self, expected):
+        return self.find_revision_commit(expected)[1]
 
     def native_tags(self):
         result = {}
@@ -1382,21 +1387,41 @@ class SnapshotDocument:
         self._history = None
         self.id = None
 
+    def _registered_id(self):
+        root=history_root()
+        try:
+            index=json.loads((root/'index.json').read_bytes())
+        except (FileNotFoundError,PermissionError):
+            return None
+        matches=[rid for rid,row in index.items() if path_key(row['path'])==path_key(self.filename)]
+        return matches[0] if len(matches)==1 and TAG.fullmatch(matches[0]) else None
+
+    def _recovery_store(self):
+        if not collab_branches.enabled():
+            return None
+        ident=self._registered_id()
+        if not ident:return None
+        store=collab_branches.Store(history_root()/(ident+'.git'),ident)
+        return store if store.active() else None
+
     def state(self):
-        doc = check_document(json.loads(self.filename.read_bytes()), self.validator)
+        store=self._recovery_store()
+        target=store.document_path() if store else self.filename
+        doc=check_document(json.loads(target.read_bytes()),self.validator)
         if not paragraph_index_valid(doc):
             raise ValueError('Invalid paragraph index; open the document in PaperEditer to repair it')
-        return document_state(doc)
+        result=document_state(doc)
+        if store:result["collaborationBranch"]=True
+        return result
 
     def existing_history(self):
         if self._history is None:
-            root = history_root()
-            index = json.loads((root / 'index.json').read_bytes())
-            matches = [rid for rid, row in index.items() if path_key(row['path']) == path_key(self.filename)]
-            if len(matches) != 1 or not TAG.fullmatch(matches[0]):
+            root=history_root()
+            self.id=self._registered_id()
+            if not self.id:
                 raise ValueError('No registered history for this document; open it in PaperEditer first')
-            self.id = matches[0]
-            self._history = History(root / (self.id + '.git'), read_only=True)
+            store=self._recovery_store()
+            self._history=History(store.history_path() if store else root/(self.id+'.git'),read_only=True)
         return self._history
 
     def history_list(self, offset=0, limit=100, object_id=None):
@@ -1441,7 +1466,9 @@ class Document:
             if legacy_v2:
                 self.migrate(raw)
             doc = self.read_doc()
-            self.history = History(self.historypath)
+            self._main_history = History(self.historypath)
+            self.branches = collab_branches.Store(self.historypath,self.id)
+            self._branch_histories = {}
             self.legacy_id = doc.get("id")
             if "id" in doc:
                 # Preserve the pre-migration version and its commit identity.
@@ -1556,7 +1583,18 @@ class Document:
         doc = check_document(json.loads(self.filename.read_bytes()), self.validator)
         return doc
 
+    @property
+    def history(self):
+        return getattr(self.local, "branch_history", None) or self._main_history
+
+    def branch_history(self,key):
+        if key not in self._branch_histories:
+            self._branch_histories[key]=History(self.branches.history_path(key))
+        return self._branch_histories[key]
+
     def record(self, doc, message, source):
+        if getattr(self.local,"branch",None):
+            return self.history.append(doc,message,source)
         head = self.history.head()
         if self._known == doc and self._known_head == head:
             return head
@@ -1575,6 +1613,20 @@ class Document:
             return
         with self.lock, file_lock(self.lockpath, timeout=lock_timeout):
             assert_history_path(self.id, self.filename)
+            key=collab_branches.account_key(collab_branches.actor()) if collab_branches.enabled() else None
+            branch=self.branches.active(key) if key else None
+            if branch:
+                target=self.branches.document_path(key)
+                raw=target.read_bytes()
+                doc=check_document(json.loads(raw),self.validator)
+                self.local.branch,self.local.branch_path,self.local.branch_history=branch,target,self.branch_history(key)
+                self.local.doc,self.local.raw=doc,raw
+                try:
+                    self.record(doc,"Recovered user branch save","recovery")
+                    yield doc
+                finally:
+                    self.local.doc=self.local.raw=self.local.branch=self.local.branch_path=self.local.branch_history=None
+                return
             raw = self.filename.read_bytes()
             if raw == self._cached_raw:
                 doc = copy.deepcopy(self._cached_doc)
@@ -1622,6 +1674,13 @@ class Document:
 
     def replace(self, expected, doc):
         check_document(doc, self.validator)
+        target=getattr(self.local,"branch_path",None)
+        if target:
+            if target.read_bytes()!=expected:
+                raise RuntimeError("User branch changed during save; retry")
+            self.branches.save_snapshot(doc)
+            replace_bytes(target,json_bytes(doc))
+            return
         if self.filename.read_bytes() != expected:
             raise RuntimeError("Document changed during save; retry")
         try:
@@ -1632,77 +1691,253 @@ class Document:
 
     def state(self):
         with self.transaction() as doc:
-            return document_state(doc)
+            result=document_state(doc)
+            if getattr(self.local,"branch",None):
+                result["collaborationBranch"]=True
+            return result
 
-    def save(self, payload, message="Automatic save", source="editor", asset_resolver=None):
+    def _prepare_save(self, doc, payload, source, asset_resolver):
+        next_doc = {**copy.deepcopy(doc), **{k: copy.deepcopy(payload.get(k, doc[k])) for k in (*SPACES, "trash")}}
+        if "title" in payload:
+            if payload["title"] is None:next_doc.pop("title", None)
+            else:next_doc["title"]=payload["title"]
+        actor=collaboration.ACTOR.get()
+        if actor and actor.get('guest'):
+            if source!='editor' or payload.get('trash'):raise ValueError('Visitors cannot restore or delete content')
+            validate_guest_save(doc,next_doc,actor)
+            next_doc['trash']=copy.deepcopy(doc['trash'])
+        if source == "review":
+            # Rejecting prose is not rejecting its annotations. Re-map
+            # existing anchors; never resurrect historical annotations.
+            previous = {n["id"]: n for n in doc["thesis"]}
+            for n in next_doc["thesis"]:
+                old = previous.get(n["id"])
+                if old and old["body"] != n["body"]:
+                    n["body"] = collapse_empty_annotation_ranges(
+                        preserve_range_anchors(old["body"], old["body"], n["body"], include_points=True))
+            next_doc["blocks"] = copy.deepcopy(doc["blocks"])
+        for space in SPACES:
+            for i, n in enumerate(next_doc[space]):
+                n["order"] = i
+        strip_annotation_titles(next_doc)
+        next_doc["paragraphs"] = rebuild(doc, next_doc)
+        strip_legacy_annotation_ranges(next_doc)
+        register_example_resource(next_doc)
+        self.register_staged_images(next_doc)
+        clipboard = payload.get("clipboardAssets", {})
+        if not isinstance(clipboard, dict):
+            raise ValueError("Invalid clipboard resources")
+        if asset_resolver or clipboard:
+            # Only resources newly inserted by this explicit editor save.
+            # A public replica's unresolved aliases must not trigger private
+            # resource registration merely because the master later saves.
+            added = copied_asset_names(next_doc) - copied_asset_names(doc) - next_doc["assets"].keys()
+            for name in sorted(added):
+                path = clipboard.get(name)
+                if isinstance(path, str) and len(path) <= 4096 and "\x00" not in path and Path(path).is_absolute() and Path(path).suffix.lower() in IMAGE_TYPES:
+                    entry = (path, None)
+                else:
+                    entry = asset_resolver(name) if asset_resolver else None
+                if entry is not None:
+                    path, fingerprint = entry
+                    next_doc["assets"][name] = path
+                    if fingerprint:
+                        next_doc.setdefault("assetHashes", {})[name] = fingerprint
+        collaboration.stamp_annotations(doc,next_doc)
+        check_document(next_doc, self.validator)
+        validate_annotation_locations(next_doc)
+        reject_encoding_loss(doc, next_doc)
+        return next_doc
+
+    def _save_result(self,doc,*,source="editor",branch=False,submitted=None):
+        result={"revision":revision(doc),"paragraphs":doc["paragraphs"],
+                "annotationAuthors":doc.get("annotationAuthors",{}),"assetPaths":doc["assets"],
+                "collaborationBranch":branch}
+        if (collaboration.ACTOR.get() or {}).get("guest"):
+            active={n["id"] for n in doc["blocks"]}
+            result["annotationAuthors"]={k:v for k,v in result["annotationAuthors"].items() if k in active}
+        if source=="review":result["reviewDocument"]=content(doc)
+        if submitted is not None:
+            result["submittedRevision"]=revision(submitted)
+            result["submittedParagraphs"]=submitted["paragraphs"]
+            result["savedState"]={**document_state(doc),"assetPaths":doc["assets"],
+                    "originalLabels":doc["originalLabels"],"importReport":{} if collaboration.ACTOR.get() is not None else doc["importReport"],
+                    "collaborationBranch":branch}
+            if (collaboration.ACTOR.get() or {}).get("guest"):
+                result["savedState"]["trash"]=[]
+                active={n["id"] for n in doc["blocks"]}
+                result["savedState"]["annotationAuthors"]={k:v for k,v in result["annotationAuthors"].items() if k in active}
+                result["annotationAuthors"]=result["savedState"]["annotationAuthors"]
+        return result
+
+    def _base_for_submission(self,expected):
+        oid,base=self.history.find_revision_commit(expected)
+        if base is not None:return oid,base
+        if self.history is not self._main_history:
+            oid,base=self._main_history.find_revision_commit(expected)
+            if base is not None:return None,base
+        base=self.branches.get_snapshot(expected)
+        if base is not None:return None,base
+        key=collab_branches.account_key(collab_branches.actor())
+        if self.branches.history_path(key).exists():
+            return None,self.branch_history(key).find_revision(expected)
+        return None,None
+
+    def _cross_user(self,oid):
+        if getattr(self.local,"branch",None):return False
+        if not oid:return True
+        actor=collab_branches.actor()["id"]
+        for commit,_,_,_,email,source in self.history.log_rows(self.history.head()):
+            if commit==oid:return False
+            if email!=actor+"@paperediter.local" or source.strip() in ("replica-sync","public-sync","external","recovery-merge"):
+                return True
+        return True
+
+    def _merge_full(self,base,local,remote,choices=None):
+        choices=choices or {}
+        plan=merge_content(content(base),content(local),content(remote),choices)
+        conflicts=plan["conflicts"]
+        result={**remote,**plan["state"]}
+        if "title" not in plan["state"]:result.pop("title",None)
+        missing=object()
+        for field in ("assets","sources","assetHashes","sourceHashes"):
+            maps=[d.get(field,{}) for d in (base,local,remote)]
+            merged={}
+            for name in dict.fromkeys(k for m in maps for k in m):
+                o,a,b=(m.get(name,missing) for m in maps)
+                if a==b or b==o:v=a
+                elif a==o:v=b
+                else:
+                    key="resource:"+field+":"+name
+                    selected=choices.get(key)
+                    if selected not in ("local","remote"):
+                        conflicts.append({"key":key,"label":"Resource "+name,"local":None if a is missing else a,"remote":None if b is missing else b})
+                    v=b if selected=="remote" else a
+                if v is not missing:merged[name]=v
+            if merged or field in result:result[field]=merged
+        def notes(d):
+            return {n["id"]:{k:v for k,v in n.items() if k!="order"} for n in d["blocks"]+[n for e in d["trash"] for n in e["nodes"]]}
+        old,a,b=map(notes,(base,local,remote))
+        authors=dict(remote.get("annotationAuthors",{}))
+        for ident,value in local.get("annotationAuthors",{}).items():
+            if a.get(ident)!=old.get(ident) or ident not in authors:
+                if ident not in b or b.get(ident)==old.get(ident) or a.get(ident)==b.get(ident):
+                    authors[ident]=value
+        if authors:result["annotationAuthors"]=authors
+        if local.get("remoteEdited") or remote.get("remoteEdited"):result["remoteEdited"]=True
+        if not conflicts:
+            result["paragraphs"]=rebuild(remote,result)
+            strip_legacy_annotation_ranges(result)
+            register_example_resource(result)
+            self.register_staged_images(result)
+            check_document(result,self.validator)
+            validate_annotation_locations(result)
+            reject_encoding_loss(remote,result)
+        return result,conflicts
+
+    def _submit_concurrent(self,oid,base,local,doc,*,message,source):
+        # Durable original snapshots and resource bytes precede experimental
+        # merging, even if the eventual merge succeeds or raises.
+        case=self.branches.attempt(base,local,doc,source=source)
+        try:
+            result,conflicts=self._merge_full(base,local,doc)
+            if not conflicts and (collaboration.ACTOR.get() or {}).get("guest"):
+                validate_guest_save(doc,result,collaboration.ACTOR.get())
+            error=None
+        except Exception:
+            result=None
+            conflicts=[]
+            error=traceback.format_exc()
+        if conflicts or error:
+            if self._cross_user(oid):
+                self.branches.activate(case,local)
+                self.branches.finish(case,result=local,conflicts=conflicts,error=error,status="branched")
+                return 200,self._save_result(local,source=source,branch=True,submitted=local)
+            self.branches.finish(case,conflicts=conflicts,error=error,status="self-conflict")
+            return 409,{"error":"Concurrent edit conflict; original submission retained","conflicts":conflicts,"recoveryCase":case["id"]}
+        if result!=doc:
+            self.replace(self.local.raw,result)
+            self.record(result,message,source)
+        self.branches.finish(case,result=result,status="merged")
+        return 200,self._save_result(result,source=source,branch=bool(getattr(self.local,"branch",None)),submitted=local)
+
+    def save(self, payload, message="Automatic save", source="editor", asset_resolver=None, concurrent=True):
         with self.transaction(True) as doc:
             if payload.get("revision") != revision(doc):
-                return 409, {"error": "Document revision changed"}
-            next_doc = {**doc, **{k: copy.deepcopy(payload.get(k, doc[k])) for k in (*SPACES, "trash")}}
-            if "title" in payload:
-                if payload["title"] is None:next_doc.pop("title", None)
-                else:next_doc["title"]=payload["title"]
-            actor=collaboration.ACTOR.get()
-            if actor and actor.get('guest'):
-                if source!='editor' or payload.get('trash'):raise ValueError('Visitors cannot restore or delete content')
-                validate_guest_save(doc,next_doc,actor)
-                next_doc['trash']=copy.deepcopy(doc['trash'])
-            if source == "review":
-                # Rejecting prose is not rejecting its annotations. Re-map
-                # existing anchors; never resurrect historical annotations.
-                previous = {n["id"]: n for n in doc["thesis"]}
-                for n in next_doc["thesis"]:
-                    old = previous.get(n["id"])
-                    if old and old["body"] != n["body"]:
-                        n["body"] = collapse_empty_annotation_ranges(
-                            preserve_range_anchors(old["body"], old["body"], n["body"], include_points=True))
-                next_doc["blocks"] = copy.deepcopy(doc["blocks"])
-            for space in SPACES:
-                for i, n in enumerate(next_doc[space]):
-                    n["order"] = i
-            strip_annotation_titles(next_doc)
-            next_doc["paragraphs"] = rebuild(doc, next_doc)
-            strip_legacy_annotation_ranges(next_doc)
-            register_example_resource(next_doc)
-            self.register_staged_images(next_doc)
-            clipboard = payload.get("clipboardAssets", {})
-            if not isinstance(clipboard, dict):
-                raise ValueError("Invalid clipboard resources")
-            if asset_resolver or clipboard:
-                # Only resources newly inserted by this explicit editor save.
-                # A public replica's unresolved aliases must not trigger private
-                # resource registration merely because the master later saves.
-                added = copied_asset_names(next_doc) - copied_asset_names(doc) - next_doc["assets"].keys()
-                for name in sorted(added):
-                    path = clipboard.get(name)
-                    if isinstance(path, str) and len(path) <= 4096 and "\x00" not in path and Path(path).is_absolute() and Path(path).suffix.lower() in IMAGE_TYPES:
-                        entry = (path, None)
-                    else:
-                        entry = asset_resolver(name) if asset_resolver else None
-                    if entry is not None:
-                        path, fingerprint = entry
-                        next_doc["assets"][name] = path
-                        if fingerprint:
-                            next_doc.setdefault("assetHashes", {})[name] = fingerprint
-            collaboration.stamp_annotations(doc,next_doc)
-            check_document(next_doc, self.validator)
-            validate_annotation_locations(next_doc)
-            reject_encoding_loss(doc, next_doc)
-            if doc != next_doc:
-                self.replace(self.local.raw, next_doc)
-                # If Git fails, the durable current file remains and the next
-                # transaction records it before accepting any other writes.
-                self.record(next_doc, message, source)
-            result = {"revision": revision(next_doc), "paragraphs": next_doc["paragraphs"], 'annotationAuthors':next_doc.get('annotationAuthors',{}), "assetPaths": next_doc["assets"]}
-            if source == "review":
-                result["reviewDocument"] = content(next_doc)
-            return 200, result
+                if not concurrent or not collab_branches.enabled() or source!="editor":
+                    return 409, {"error": "Document revision changed"}
+                oid,base=self._base_for_submission(payload.get("revision"))
+                if base is None:
+                    return 409, {"error":"Unknown document revision; original browser draft retained"}
+                local=self._prepare_save(base,payload,source,asset_resolver)
+                return self._submit_concurrent(oid,base,local,doc,message=message,source=source)
+            next_doc=self._prepare_save(doc,payload,source,asset_resolver)
+            if doc!=next_doc:
+                self.replace(self.local.raw,next_doc)
+                self.record(next_doc,message,source)
+            return 200,self._save_result(next_doc,source=source,branch=bool(getattr(self.local,"branch",None)))
+
+    def review_branch(self,key,choices=None,versions=None,*,automatic=False):
+        with collab_branches.editor_scope(False),self.transaction(True) as main:
+            head=self.branches.active(key)
+            if not head:raise ValueError("No active user recovery branch")
+            local=check_document(json.loads(self.branches.document_path(key).read_bytes()),self.validator)
+            base=self.branches.get_snapshot(head["base"],key)
+            current=[revision(local),revision(main)]
+            if automatic and head.get("lastTried")==current:
+                return {"status":"unchanged","versions":current}
+            if choices is not None and versions!=current:
+                return {"status":"changed","versions":current}
+            case=self.branches.attempt(base,local,main,source="branch-review" if choices is None and not automatic else "branch-merge",key=key)
+            try:
+                merged,conflicts=self._merge_full(base,local,main,choices)
+                error=None
+            except Exception:
+                merged=None;conflicts=[];error=traceback.format_exc()
+            if choices is None and not automatic:
+                self.branches.finish(case,result=merged if not conflicts and not error else None,conflicts=conflicts,error=error,status="preview",key=key)
+                return {"status":"review","versions":current,"conflicts":conflicts,"error":error}
+            if conflicts or error:
+                self.branches.finish(case,conflicts=conflicts,error=error,status="conflict",key=key)
+                if automatic:
+                    from local_runtime import write_json
+                    write_json(self.branches.folder(key)/"head.json",{**head,"lastTried":current})
+                return {"status":"conflict","versions":current,"conflicts":conflicts,"error":error}
+            if merged!=main:
+                self.replace(self.local.raw,merged)
+                self.record(merged,"Merge user recovery branch","recovery-merge")
+            self.branches.finish(case,result=merged,status="merged",key=key)
+            self.branches.deactivate(key,case)
+            return {"status":"merged","revision":revision(merged)}
+
+    def retry_branches(self):
+        merged=[]
+        for item in self.branches.listing():
+            try:
+                if self.review_branch(item["key"],automatic=True)["status"]=="merged":
+                    merged.append(item["key"])
+            except (OSError,ValueError,RuntimeError):
+                # One damaged branch cannot stop shared synchronization.
+                continue
+        return merged
 
     def edit(self, operations, expected, message=None):
         with self.transaction(True) as doc:
             if expected == revision(doc):
                 next_doc = apply_operations(doc, operations)
             else:
+                if collab_branches.enabled():
+                    oid,base=self._base_for_submission(expected)
+                    if not base:return 409,{"error":"Document revision changed; read and retry"}
+                    local=apply_operations(base,operations)
+                    strip_legacy_annotation_ranges(local)
+                    register_example_resource(local)
+                    self.register_staged_images(local)
+                    collaboration.stamp_annotations(base,local)
+                    check_document(local,self.validator)
+                    validate_annotation_locations(local)
+                    reject_encoding_loss(base,local)
+                    return self._submit_concurrent(oid,base,local,doc,message=message or "Agent edit",source="agent")
                 base = self.history.find_revision(expected)
                 if not base:
                     return 409, {"error": "Document revision changed; read and retry"}
@@ -1891,9 +2126,10 @@ class Document:
     def history_list(self, offset=0, limit=100, object_id=None, partial=False, list_head=None):
         with self.transaction() as doc:
             node_scope = bool(object_id and any(n["id"] == object_id for space in SPACES for n in doc[space]))
+            history=self.history
         # Git snapshots are immutable; the potentially expensive index scan
         # must not retain the document write lock.
-        return self.history.list(offset, limit, object_id, node_scope, partial, list_head)
+        return history.list(offset, limit, object_id, node_scope, partial, list_head)
 
     def history_item(self, oid):
         with self.transaction():

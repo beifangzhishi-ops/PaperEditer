@@ -13,6 +13,49 @@ async function main(){
         const outside=[];
         for(const p of [alice,bob])p.on('request',r=>{const u=new URL(r.url());if(u.origin===new URL(remote).origin&&u.pathname!==new URL(remote).pathname&&!u.pathname.startsWith(new URL(remote).pathname+'/'))outside.push(u.pathname)});
         async function ready(p){await p.waitForFunction(()=>typeof db!=='undefined'&&db&&document.querySelector('header')&&!document.querySelector('header').hasAttribute('inert'))}
+        if(process.argv.includes('--branch-only')){
+            async function login(p,name){
+                await p.goto(remote+'/?doc='+first);
+                await p.locator('#login #name').fill(name);
+                await p.locator('#password').fill(name+'-password-123');
+                await p.locator('#login button').click();
+                await ready(p);
+            }
+            await login(alice,'Alice');await login(bob,'Bob');
+            // Freeze Bob's polling temporarily so both clients edit the same
+            // actual base revision before either save is accepted.
+            assert.equal(await alice.evaluate(()=>db.revision),await bob.evaluate(()=>db.revision));
+            await bob.evaluate(()=>{
+                syncNow=async()=>{};
+                find('demo-start').body='Bob independent edit.\n\n'+find('demo-start').body;
+                change(true);clearTimeout(timer);syncNeeded=false;
+            });
+            await alice.evaluate(async()=>{
+                find('demo-start').body='Alice shared edit.\n\n'+find('demo-start').body;
+                change(true);clearTimeout(timer);await save();
+            });
+            await alice.waitForFunction(()=>!dirty&&!saving);
+            await bob.evaluate(async()=>{syncNeeded=false;await save()});
+            await bob.waitForFunction(()=>!dirty&&!saving&&db.collaborationBranch,null,{timeout:30000});
+            assert.equal(await bob.evaluate(()=>conflict||dialog.open),false);
+            assert(await bob.evaluate(()=>find('demo-start').body.startsWith('Bob independent edit.')));
+            assert(await alice.evaluate(()=>find('demo-start').body.startsWith('Alice shared edit.')));
+            await bob.reload();await ready(bob);
+            assert(await bob.evaluate(()=>db.collaborationBranch&&find('demo-start').body.startsWith('Bob independent edit.')));
+            await bob.evaluate(async()=>{find('demo-start').body+='\nBob saved after refresh.';change(true);clearTimeout(timer);await save()});
+            await bob.waitForFunction(()=>!dirty&&!saving);
+            await owner.goto(local+'/?doc='+first);await ready(owner);
+            await owner.evaluate(()=>serviceSettingsDialog());
+            const panel=owner.locator('.networkSettingsSection').filter({has:owner.getByRole('heading',{name:'\u7528\u6237\u72ec\u7acb\u7248\u672c',exact:true})});
+            await panel.getByRole('button',{name:'\u5904\u7406',exact:true}).click({timeout:30000});
+            await owner.locator('.conflictItem select').first().waitFor();
+            for(const select of await owner.locator('.conflictItem select').all())await select.selectOption('local');
+            await owner.getByRole('button',{name:'\u786e\u8ba4\u5408\u5e76',exact:true}).click();
+            await bob.waitForFunction(()=>!db.collaborationBranch&&find('demo-start').body.includes('Bob saved after refresh.'),null,{timeout:30000});
+            assert.deepEqual(errors,[]);
+            console.log('PASS: independent account branch, no blocking conflict dialog, reload, subsequent save and administrator merge');
+            return;
+        }
         await owner.goto(local+'/?doc='+second);await ready(owner);
         await owner.locator('#shortcutSettings').click();await owner.getByRole('button',{name:'AI 规则',exact:true}).click();
         const rules=owner.getByRole('textbox',{name:'AI 规则'});

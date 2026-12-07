@@ -167,6 +167,9 @@ class ControlHandler(BaseHTTPRequestHandler):
 
     def dispatch(self, payload):
         action = payload["action"]
+        if action in ("branch-list","branch-cases","branch-case","branch-review","branch-retry","branch-image"):
+            result=server.recovery_request(payload,replica=True)
+            return MISSING if result is None else result
         if action == "status":
             return {"documents": sorted(server.registered_documents()), "observedUrl": collaboration.observed_url(),
                     "accounts": collaboration.Accounts().listing()}

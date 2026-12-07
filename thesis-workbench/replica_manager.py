@@ -29,7 +29,7 @@ import replica_sandbox as sandbox
 ROOT = Path(__file__).resolve().parent
 PUBLIC_PY = ("server.py", "workspace.py", "document.py", "merge.py", "paragraphs.py",
              "local_runtime.py", "export_jobs.py", "export_process.py", "latex_provider.py",
-             "bundles.py", "tables.py", "collaboration.py", "mcp_api.py",
+             "bundles.py", "tables.py", "collaboration.py", "collab_branches.py", "mcp_api.py",
              "replica_sync.py", "replica_transport.py", "replica_worker.py", "replica_entry.py", "replica_history.py", "replica_versions.py")
 PUBLIC_STATIC = ("index.html", "app.js", "visual.js", "table.js", "review.js",
                  "style.css", "visual.css", "manifest.webmanifest",
@@ -318,8 +318,17 @@ class Manager:
             if self.stop_event.is_set() or self.paused:
                 return
             try:
+                endpoints=self.endpoints(ident)
+                # Retry each recovery head separately. Failure must not affect
+                # the regular private/public synchronization transaction.
+                if isinstance(endpoints[0],DocumentEndpoint):
+                    try:
+                        if endpoints[0].document.retry_branches():self.notify()
+                        if ident in remote_ids:control.call("branch-retry",id=ident)
+                    except (OSError,ValueError,RuntimeError):
+                        pass
                 before=self.coordinator.status(ident)
-                record = self.coordinator.sync(ident, *self.endpoints(ident))
+                record = self.coordinator.sync(ident, *endpoints)
                 self.statuses[ident] = {"status": record["status"], "conflicts": len(record.get("conflicts", [])), "updated": time.time(), **({'history':record['history']} if 'history' in record else {})}
                 if record["status"] == "synced" and record != before:
                     self.notify()

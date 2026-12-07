@@ -291,6 +291,54 @@ class CollaborationTests(unittest.TestCase):
         self.assertIsNotNone(self.accounts.login('Alice renamed','Replacement-password-456'))
         self.assertEqual(collaboration.Accounts().credentials(self.alice)[0]['password'],'Replacement-password-456')
 
+    def test_recovery_branch_http_and_admin(self):
+        a,b=self.login('Alice'),self.login('Bob')
+        ident=self.first['id']
+        self.select(a,self.first);self.select(b,self.first)
+        head={'X-PaperEditer-Workspace':ident}
+        def get(cookie):
+            code,state,_=self.req('/api/state?doc='+ident,cookie=cookie)
+            self.assertEqual(code,200,state)
+            return state
+        def save(cookie,state,body):
+            state=copy.deepcopy(state)
+            state['thesis'][0]['body']=body
+            return self.req('/api/save',{**state,'collaborationProtocol':1},cookie=cookie,headers=head)
+        base=get(a)
+        first='Alice shared body.\\n\\nCommon second.\\n'
+        second='Bob isolated body.\\n\\nCommon second.\\n'
+        self.assertEqual(save(a,base,first)[0],200)
+        code,result,_=save(b,base,second)
+        self.assertEqual(code,200,result);self.assertTrue(result['collaborationBranch'])
+        self.assertEqual(result['savedState']['thesis'][0]['body'],second)
+        self.assertEqual(get(a)['thesis'][0]['body'],first)
+        bob=get(b);self.assertTrue(bob['collaborationBranch'])
+        self.assertEqual(bob['thesis'][0]['body'],second)
+        # A fresh session for the same account sees the same branch.
+        b2=self.login('Bob')
+        self.assertEqual(get(b2)['revision'],bob['revision'])
+        self.assertEqual(save(b2,bob,second+'\\nBob subsequent edit.')[0],200)
+        self.assertIn('subsequent',get(b)['thesis'][0]['body'])
+        self.assertNotIn('subsequent',get(a)['thesis'][0]['body'])
+        self.assertNotEqual(self.req('/api/collaboration',{'action':'branch-list'},cookie=b)[0],200)
+        code,listing,_=self.req('/api/collaboration',{'action':'branch-list'},local=True)
+        self.assertEqual(code,200,listing)
+        item=next(x for x in listing['items'] if x['document']==ident and x['active'])
+        self.assertEqual(item['actor']['id'],self.bob)
+        request={'side':item['side'],'id':ident,'key':item['key']}
+        _,cases,_=self.req('/api/collaboration',{**request,'action':'branch-cases'},local=True)
+        case=cases['items'][0]['id']
+        _,archived,_=self.req('/api/collaboration',{**request,'action':'branch-case','case':case},local=True)
+        self.assertEqual(archived['snapshots']['local']['state']['thesis'][0]['body'],second)
+        _,preview,_=self.req('/api/collaboration',{**request,'action':'branch-review'},local=True)
+        self.assertTrue(preview['conflicts'])
+        choices={c['key']:'local' for c in preview['conflicts']}
+        code,merged,_=self.req('/api/collaboration',{**request,'action':'branch-review','versions':preview['versions'],'choices':choices},local=True)
+        self.assertEqual(code,200,merged);self.assertEqual(merged['status'],'merged')
+        self.assertFalse(get(b).get('collaborationBranch'))
+        self.assertEqual(get(a)['revision'],get(b)['revision'])
+        self.assertIn('Bob subsequent edit.',get(a)['thesis'][0]['body'])
+
     def test_guest_annotation_permission(self):
         legacy=collaboration.config();legacy.pop('anonymousEnabled');legacy['guestDocument']=self.first['id']
         collaboration.write_json(collaboration.config_path(),legacy)
@@ -325,6 +373,11 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(self.req('/api/save',state,cookie=other,headers=head)[0],400)
         collaboration.save_config({**collaboration.config(),'anonymousEnabled':False})
         self.assertEqual(self.req('/api/state',cookie=cookie)[0],401)
+
+    @unittest.skipUnless(os.environ.get('PAPEREDITER_COLLAB_BROWSER')=='1','Run with PAPEREDITER_COLLAB_BROWSER=1 for browser checks')
+    def test_browser_recovery_branch(self):
+        result=subprocess.run([shutil.which('node'),'test_collaboration_ui.cjs',self.local,self.public,self.first['id'],self.second['id'],'--branch-only'],cwd=Path(__file__).resolve().parent,capture_output=True,text=True,encoding='utf-8',timeout=150)
+        self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
 
     @unittest.skipUnless(os.environ.get('PAPEREDITER_COLLAB_BROWSER')=='1','Run with PAPEREDITER_COLLAB_BROWSER=1 for browser checks')
     def test_browser_document_share(self):

@@ -97,6 +97,8 @@
 !/thesis-workbench/bundles.py
 !/thesis-workbench/test_bundles.py
 !/thesis-workbench/collaboration.py
+!/thesis-workbench/collab_branches.py
+!/thesis-workbench/test_collab_branches.py
 !/thesis-workbench/mcp_api.py
 !/thesis-workbench/test_collaboration.py
 !/thesis-workbench/test_collaboration_ui.cjs

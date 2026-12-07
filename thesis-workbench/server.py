@@ -13,6 +13,7 @@ import bundles
 import tables
 import time
 import collaboration
+import collab_branches
 import contextvars
 from http.cookies import SimpleCookie
 ROOT=Path(__file__).resolve().parent
@@ -43,14 +44,20 @@ def request_document_id(handler):
 
 @contextlib.contextmanager
 def local_document_scope(handler):
+    path=urlparse(handler.path).path
     ident=request_document_id(handler)
-    if not ident or collaboration.ACTOR.get() is not None or not urlparse(handler.path).path.startswith(('/api/','/assets/')):
-        yield
-        return
-    with LOCK:doc=registered_document(ident,local=True)
-    token=REQUEST_DOC.set(doc)
-    try:yield
-    finally:REQUEST_DOC.reset(token)
+    local=collaboration.ACTOR.get() is None
+    editor=local and (path.startswith('/assets/') or path.startswith('/api/history') or
+                       path in ('/api/state','/api/save','/api/review','/api/document','/api/cli/edit',
+                                '/api/annotation-order','/api/upload','/api/merge'))
+    with collab_branches.editor_scope(editor if local else True):
+        if not ident or not local or not path.startswith(('/api/','/assets/')):
+            yield
+            return
+        with LOCK:doc=registered_document(ident,local=True)
+        token=REQUEST_DOC.set(doc)
+        try:yield
+        finally:REQUEST_DOC.reset(token)
 
 
 def current_package():
@@ -434,7 +441,7 @@ def copied_asset_registration(name):
 
 def save(payload):
     with LOCK:
-        if isinstance(current_package(),Document):return current_package().save(payload,message='审阅：拒绝修改' if payload.get('reviewAction')=='reject' else 'Automatic save',source='review' if payload.get('reviewAction')=='reject' else 'editor',asset_resolver=copied_asset_registration)
+        if isinstance(current_package(),Document):return current_package().save(payload,message='审阅：拒绝修改' if payload.get('reviewAction')=='reject' else 'Automatic save',source='review' if payload.get('reviewAction')=='reject' else 'editor',asset_resolver=copied_asset_registration,concurrent=payload.get("collaborationProtocol")==1)
         return save_legacy(payload)
 
 def save_legacy(payload):
@@ -603,7 +610,7 @@ class Handler(BaseHTTPRequestHandler):
                         active={n['id'] for n in s['blocks']}
                         s['annotationAuthors']={i:a for i,a in s.get('annotationAuthors',{}).items() if i in active}
                     if q.get('since')==[s['revision']] and q.get('workspace')==[workspace_info()['id']]:
-                        return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':workspace_info(),'reviewState':review_state()})
+                        return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':workspace_info(),'reviewState':review_state(),'collaborationBranch':bool(s.get('collaborationBranch'))})
                     if isinstance(current_package(),Document):
                         s['assetPaths']=current_package().local.doc['assets'];s['originalLabels']=current_package().local.doc['originalLabels'];s['importReport']={} if collaboration.ACTOR.get() is not None else current_package().local.doc['importReport']
                     else:
@@ -790,6 +797,13 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<n<=32*1024*1024:return self.respond(413,{'error':'Invalid request size'})
             payload=json.loads(self.rfile.read(n))
             if self.path=='/api/collaboration':
+                if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
+                if payload.get('action') in ('branch-list','branch-cases','branch-case','branch-review','branch-retry','branch-image'):
+                    result=manage_recovery(payload)
+                    if payload['action']=='branch-image':
+                        if result is None:return self.respond(404,{'error':'Missing archived image'})
+                        return self.respond(200,{'data':base64.b64encode(result).decode('ascii')})
+                    return self.respond(200,result)
                 return self.respond(200,manage_collaboration(payload))
             if self.path=='/api/share':
                 if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
@@ -1115,6 +1129,74 @@ def service_status(handler):
     port=runtime.get('port',handler.server.server_port)
     return {'service':service_settings(settings_load()),'port':port,'listenAddress':'127.0.0.1',
             'configPath':str(CONFIG),'buildType':runtime.get('buildType','source'),'dataDir':str(user_dir())}
+
+
+def recovery_request(payload, *, replica=False):
+    """Administrator-only, bounded, data-only branch access."""
+    from document import history_root
+    action=payload.get('action')
+    catalog=registered_documents() if replica else registered_history_paths()
+    def store(ident):
+        if ident not in catalog:raise ValueError('Unknown registered document')
+        return collab_branches.Store(history_root()/(ident+'.git'),ident)
+    if action=='branch-list':
+        return {'items':[dict(item,document=ident,name=Path(path).name)
+                         for ident,path in catalog.items()
+                         for item in store(ident).listing(include_inactive=True)]}
+    ident=payload.get('id')
+    branch_store=store(ident)
+    if action=='branch-cases':
+        return {'items':branch_store.cases(payload['key'])}
+    if action=='branch-case':
+        return branch_store.case(payload['key'],payload['case'])
+    if action=='branch-image':
+        return branch_store.archived_image(payload['digest'])
+    if action in ('branch-review','branch-retry'):
+        with LOCK:
+            doc=registered_document(ident,local=not replica)
+        if action=='branch-review':
+            choices=payload.get('choices')
+            if choices is not None and (not isinstance(choices,dict) or any(v not in ('local','remote') for v in choices.values())):
+                raise ValueError('Invalid branch merge choices')
+            result=doc.review_branch(payload['key'],choices,payload.get('versions'))
+            if result['status']=='merged':notify_change()
+            return result
+        merged=doc.retry_branches()
+        if merged:notify_change()
+        return {'merged':merged}
+    raise ValueError('Unknown recovery action')
+
+
+def manage_recovery(payload):
+    """The private server never opens paths supplied by the public worker."""
+    action=payload.get('action')
+    if action=='branch-list':
+        result=recovery_request(payload)
+        rows=[dict(x,side='local') for x in result['items']]
+        manager=PUBLIC_MANAGER
+        if manager is not None:
+            try:
+                with manager.lock:
+                    if manager.supervisor.running():
+                        remote=manager.supervisor.control.call('branch-list')
+                        catalog=registered_history_paths()
+                        for item in remote['items']:
+                            if item.get('document') in catalog and collab_branches.KEY.fullmatch(item.get('key','')):
+                                rows.append({**item,'side':'public','name':Path(catalog[item['document']]).name})
+            except (OSError,RuntimeError,ValueError,KeyError,TypeError):
+                return {'items':rows,'publicUnavailable':True}
+        return {'items':rows}
+    side=payload.get('side')
+    if side not in ('local','public'):raise ValueError('Invalid branch side')
+    if side=='local':
+        return recovery_request(payload)
+    if payload.get('id') not in registered_history_paths():raise ValueError('Unknown registered document')
+    manager=PUBLIC_MANAGER
+    if manager is None:raise ValueError('Public worker unavailable')
+    fields={k:payload[k] for k in ('id','key','case','choices','versions','digest') if k in payload}
+    with manager.lock:
+        if not manager.supervisor.running():raise ValueError('Public worker unavailable')
+        return manager.supervisor.control.call(action,**fields,binary=action=='branch-image',missing=action=='branch-image')
 
 
 def manage_collaboration(payload):

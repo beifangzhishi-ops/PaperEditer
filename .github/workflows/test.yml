@@ -28,7 +28,7 @@ jobs:
       - run: npm ci
       - run: python -m unittest test_server test_collaboration
       - run: python -m unittest test_exports test_bundles test_latex_provider
-      - run: python -m unittest test_document test_tables
+      - run: python -m unittest test_document test_tables test_collab_branches
       - run: python -m unittest test_cli
       - run: python -m unittest test_local_runtime
       - name: Browser regression tests

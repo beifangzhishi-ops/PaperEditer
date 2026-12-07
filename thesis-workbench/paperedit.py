@@ -305,6 +305,12 @@ def management_command(args):
 
 
 def main():
+    import collab_branches
+    with collab_branches.editor_scope(False):
+        return _main()
+
+
+def _main():
     parser = argparse.ArgumentParser(prog="paperedit", description=__doc__+" "+RULES_GUIDANCE+" Run paperedit rules.")
     parser.add_argument("--workspace", help="Absolute server-side path; independent of browser tabs")
     parser.add_argument("--url", default=os.environ.get("PAPEREDITER_URL"))
@@ -467,6 +473,10 @@ def main():
         doc=bundles.open_bundle(args.file,server.workspace_path(args.target),server.validate_document_state)
         emit({"path":str(doc.filename),"revision":doc.state()["revision"]})
         return
+    # Direct local CLI operations use the same administrator recovery head as
+    # the browser; replica maintenance and explicit repair remain master-only.
+    import collab_branches
+    collab_branches.EDITOR.set(True)
     c = Client(args.workspace, args.url, args.offline, read_only=read_only)
     if cmd == "import":
         import bundles
