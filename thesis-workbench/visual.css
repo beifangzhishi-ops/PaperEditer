@@ -270,7 +270,6 @@ header .navHistoryButton{flex:none;min-width:30px;padding-inline:5px;font-size:1
 .exportJob progress{display:block;width:100%;height:8px;margin:8px 0 4px;accent-color:var(--pe-accent,#3977b5)}
 .exportCancel{margin-top:5px;color:var(--pe-danger,#a83232);font-size:13px}
 .exportDownload{display:inline-block;color:var(--pe-link,#245481);font-size:14px;margin:3px 0}
-@media(max-width:760px){#exportButton{font-size:12px;padding-inline:5px;min-width:0}}
 @media(max-width:760px){
     header{position:relative;display:flex;flex-wrap:nowrap;align-items:center;gap:4px;padding:5px 6px;overflow:visible;z-index:21}
     body.fullscreenHeaderHidden header{display:none}
@@ -284,7 +283,6 @@ header .navHistoryButton{flex:none;min-width:30px;padding-inline:5px;font-size:1
     header nav{flex:none;gap:2px}
     header button{height:40px;min-width:32px;padding:3px 5px;font-size:12px;touch-action:manipulation}
     header #drawer,header #headerActions,header #fullscreenToggle,#headerMore{display:grid;place-items:center;flex:none;width:36px;min-width:36px;padding:0}
-    header #saveVersion{flex:none}
     #headerMore{position:relative}
     #headerMore[aria-expanded="true"]{background:var(--pe-active,#e6edf5);color:var(--pe-link,#245481)}
     #headerMore.statusAttention:after{content:'';position:absolute;top:5px;right:5px;width:7px;height:7px;border-radius:50%;background:var(--pe-note-text,#b8892d);box-shadow:0 0 0 1px var(--pe-paper,white)}
@@ -299,7 +297,7 @@ header .navHistoryButton{flex:none;min-width:30px;padding-inline:5px;font-size:1
 @media(max-width:440px){
     header{gap:2px;padding-inline:3px}
     header #drawer,header #headerActions,header #fullscreenToggle,#headerMore{width:29px;min-width:29px}
-    header nav button,header #saveVersion{padding-inline:3px;font-size:11px}
+    header nav button{padding-inline:3px;font-size:11px}
 }
 
 /* MathLive follows the explicitly selected theme, including its virtual keyboard. */

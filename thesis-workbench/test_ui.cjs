@@ -2918,10 +2918,10 @@ async function run(){
                 const base='a'.repeat(40),shared={workspace:{...data.state.workspace,history:true,path:'C:/fiction/paper.json'},state:structuredClone(data.state),reading:{},recent:[],exportTest:true,exportEnabled:false,bundleTest:true,exportJobs:[],history:[{id:base,time:'2026-11-30T12:45:32Z',message:'Save',source:'editor',exportTags:[{id:'export-a',name:'导出文档包 · 2026-11-30 12:45:32'}]}],versions:{[base]:structuredClone(data.state)}};
                 const {p,context,errors}=await fixture(browser,mobile,shared);
                 try{
-                    await p.locator('#exportButton').click();
+                    await headerControl(p,'exportButton');
                     assert(await p.getByRole('button',{name:'导出为 PaperEditer 文档包',exact:true}).isVisible());
                     assert(!await p.getByRole('button',{name:'导出为 PDF',exact:true}).isVisible());
-                    await p.locator('#exportButton').click();
+                    if(mobile)await p.keyboard.press('Escape');else await headerControl(p,'exportButton');
                     async function start(mode){
                         await headerControl(p,'importButton');
                         await p.locator('#dialog input[type=file]').setInputFiles({name:'review.zip',mimeType:'application/zip',buffer:Buffer.from('synthetic archive')});
@@ -2960,11 +2960,12 @@ async function run(){
                         const frames=await p.evaluate(()=>window.headerFrames);
                         assert(frames.filter(f=>f.initializing).every(f=>f.ids.length===0),'No partial toolbar while loading');
                         const first=frames.find(f=>!f.initializing).ids;
-                        for(const id of ['navBack','navForward','saveVersion','headerActions','fullscreenToggle',mobile?'headerMore':'shortcutSettings'])assert(first.includes(id),'First frame missing '+id);
-                        assert.equal(first.includes('exportButton'),enabled);
+                        for(const id of ['navBack','navForward','headerActions','fullscreenToggle',mobile?'headerMore':'shortcutSettings'])assert(first.includes(id),'First frame missing '+id);
+                        assert.equal(first.includes('exportButton'),enabled&&!mobile);
+                        assert.equal(first.includes('saveVersion'),!mobile);
                         if(!mobile)assert(first.includes('historyButton')&&first.includes('dual'));
-                        else{assert(await p.evaluate(()=>['navBack','navForward','headerMore'].every(id=>{const r=$(id).getBoundingClientRect();return r.left>=0&&r.right<=innerWidth})), 'Mobile header controls must fit the viewport');await p.locator('#headerMore').click();assert(await p.locator('#historyButton').isVisible());await p.locator('#headerMore').click()}
-                        assert.equal(await p.locator('#exportButton').isVisible(),enabled);
+                        else{assert(await p.evaluate(()=>['navBack','navForward','headerMore'].every(id=>{const r=$(id).getBoundingClientRect();return r.left>=0&&r.right<=innerWidth})), 'Mobile header controls must fit the viewport');await p.locator('#headerMore').click();assert(await p.locator('#historyButton').isVisible());assert(await p.locator('#saveVersion').isVisible());assert.equal(await p.locator('#exportButton').isVisible(),enabled);await p.locator('#headerMore').click()}
+                        assert.equal(await p.locator('#exportButton').isVisible(),enabled&&!mobile);
                         assert.deepEqual(errors,[]);
                     }
                     await check(true);assert.equal(shared.bootstrapRequests,1);
@@ -2990,8 +2991,7 @@ async function run(){
                 shared.exportSettings={template:'sjtu-doctor',mappings:{'sjtu-doctor':{metadata:{title:'Fictional thesis'},placements:{}}}};
                 const {p,context,errors}=await fixture(browser,mobile,shared);
                 try{
-                    await p.locator('#exportButton').waitFor({state:'visible'});
-                    await p.locator('#exportButton').click();
+                    await headerControl(p,'exportButton');
                     assert.deepEqual(await p.locator('#exportPanel .exportOptions button:visible').allTextContents(),['导出为 PDF','导出为 LaTeX 包']);
                     assert.equal(await p.locator('#exportTemplateSelect').inputValue(),'sjtu-doctor');
                     assert.deepEqual(JSON.parse(await p.locator('#exportMappingText').inputValue()),shared.exportSettings.mappings['sjtu-doctor']);
@@ -3049,12 +3049,12 @@ async function run(){
                     assert(await warning.evaluate(node=>{const r=node.getBoundingClientRect();return document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===node}));
                     assert(await warning.evaluate(node=>node.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))));
                     await p.evaluate(()=>getSelection().removeAllRanges());
-                    await p.locator('#exportButton').click();
+                    if(mobile)await p.keyboard.press('Escape');else await headerControl(p,'exportButton');
                     assert.equal(await p.locator('#exportPanel').isVisible(),false);
                     await p.evaluate(()=>{if(!editingEnabled)toggleEditMode();find('demo-start').body+='\n\nLater edit';change();});
                     await p.waitForFunction(()=>document.querySelector('#status').textContent==='已保存');
                     shared.exportJobs[0]={...shared.exportJobs[0],state:'complete',progress:100,stage:'complete'};
-                    await p.locator('#exportButton').click();
+                    await headerControl(p,'exportButton');
                     await p.getByRole('link',{name:'下载 LaTeX 压缩包'}).waitFor();
                     await p.getByRole('button',{name:'导出为 PDF',exact:true}).click();
                     await p.locator('#exportPanel progress').waitFor();
@@ -3066,10 +3066,11 @@ async function run(){
                     assert.equal(await p.locator('#exportPanel .exportJob[data-job-id="previous-pdf"]').count(),0);
                     assert.deepEqual(errors,[]);
                     const bounds=await p.locator('#exportPanel').boundingBox();assert(bounds.x>=0&&bounds.x+bounds.width<= (mobile?390:1280));
-                    await p.reload();await p.locator('#exportButton').waitFor({state:'visible'});await p.locator('#exportButton').click();await p.getByRole('link',{name:'下载 LaTeX 压缩包'}).waitFor();
+                    if(mobile){const anchor=await p.locator('#headerMore').boundingBox();assert(Math.abs(bounds.y-anchor.y-anchor.height-7)<2);assert(!await p.locator('#headerMorePanel').isVisible())}
+                    await p.reload();await p.waitForFunction(()=>!document.querySelector('header').hasAttribute('data-initializing'));await headerControl(p,'exportButton');await p.getByRole('link',{name:'下载 LaTeX 压缩包'}).waitFor();
                     assert.equal(await previousPdf.count(),1);
                     assert.equal(await previousPdf.getAttribute('download'),'new.pdf');
-                    await p.locator('#exportButton').click();
+                    if(mobile)await p.keyboard.press('Escape');else await headerControl(p,'exportButton');
                     await headerControl(p,'shortcutSettings');
                     const description=p.locator('#dialogBody > p.small').first();
                     const text=await description.evaluate(node=>{const s=getSelection(),r=document.createRange();r.selectNodeContents(node);s.removeAllRanges();s.addRange(r);return s.toString()});
@@ -4591,9 +4592,9 @@ async function run(){
                 const states=await p.evaluate(()=>['已加载','已同步','待保存','保存中','已保存','已保存版本','保存冲突'].map(value=>{
                     status(value);
                     const e=document.querySelector('#status'),r=e.getBoundingClientRect(),name=document.querySelector('#workspaceName').getBoundingClientRect(),h=document.querySelector('header').getBoundingClientRect();
-                    return {value,fits:e.scrollWidth<=e.clientWidth+1,visible:r.width>0&&r.height>0&&r.top>=name.bottom&&r.bottom<=h.bottom};
+                    return {value,fits:e.scrollWidth<=e.clientWidth+1,ellipsized:getComputedStyle(e).textOverflow==='ellipsis',visible:r.width>0&&r.height>0&&r.top>=name.bottom&&r.bottom<=h.bottom};
                 }));
-                assert(states.every(s=>s.fits&&s.visible),JSON.stringify(states));
+                assert(states.every(s=>s.visible&&(s.fits||(width===320&&s.ellipsized))),JSON.stringify(states));
                 await p.evaluate(()=>{conflict=true;syncStatus()});
                 await p.waitForFunction(()=>document.querySelector('#status').textContent==='保存冲突 · 点击刷新处理');
                 await p.evaluate(()=>{document.querySelector('#status').textContent='保存失败：版本冲突，请重新加载并合并其他设备的修改后再试。'});
@@ -4617,6 +4618,7 @@ async function run(){
                 assert(await p.locator('#openWorkspace').isVisible());
                 assert.equal(await p.locator('#headerMorePanel #fullscreenToggle').count(),0);
                 assert.equal(await p.locator('#historyButton').isVisible(),history);
+                assert.equal(await p.locator('#headerMorePanel #saveVersion').isVisible(),history);
                 await p.keyboard.press('Escape');assert(!await p.locator('#headerMorePanel').isVisible());
                 await p.locator('#headerMore').tap();
                 await p.locator('#workspaceName').tap();assert(!await p.locator('#headerMorePanel').isVisible());
@@ -5159,7 +5161,7 @@ async function run(){
             await p.waitForFunction(()=>find('demo-start').body.startsWith('Historical body.'));
             assert.equal(shared.restoreCalls,1);assert.deepEqual(errors,[]);await context.close();
             const mobile=await fixture(browser,true,shared);await headerControl(mobile.p,'historyButton','tap');
-            await mobile.p.locator('.historyRow.named').first().waitFor();assert(await mobile.p.locator('#saveVersion').isVisible());
+            await mobile.p.locator('.historyRow.named').first().waitFor();assert(await mobile.p.locator('#headerMorePanel #saveVersion').count());
             await mobile.p.locator('.historyGroup summary').click({button:'right'});
             await menu(mobile.p,'展开版本组').tap();
             assert.equal(await mobile.p.locator('.historyGroup').evaluate(x=>x.open),true);

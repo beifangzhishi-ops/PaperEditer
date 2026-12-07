@@ -5437,8 +5437,9 @@ const exportStages={queued:'已排队',snapshot:'读取已保存版本',converti
 const exportActive=j=>j.state==='running'||j.state==='cancelling';
 const exportCancelling=new Set();
 const exportItems=new Map();
+function exportPanelAnchor(){return compactHeaderQuery.matches?headerMore:exportButton}
 function positionExportPanel(){
-    const rect=exportButton.getBoundingClientRect();
+    const rect=exportPanelAnchor().getBoundingClientRect();
     exportPanel.style.top=(rect.bottom+7)+'px';
     exportPanel.style.right=Math.max(8,Math.min(innerWidth-exportPanel.offsetWidth-8,innerWidth-rect.right))+'px';
 }
@@ -5568,7 +5569,7 @@ async function cancelExport(j){
 }
 document.addEventListener('pointerdown',e=>{if(!exportPanel.hidden&&!e.target.closest('#exportButton,#exportPanel'))hideExportPanel()},true);
 document.addEventListener('keydown',e=>{
-    if(e.target.closest?.('#bundleImportDialog')||document.querySelector('#bundleImportDialog[open]:not(.bundleModeless)'))return;if(e.key==='Escape'&&!exportPanel.hidden){hideExportPanel();exportButton.focus()}});
+    if(e.target.closest?.('#bundleImportDialog')||document.querySelector('#bundleImportDialog[open]:not(.bundleModeless)'))return;if(e.key==='Escape'&&!exportPanel.hidden){hideExportPanel();exportPanelAnchor().focus()}});
 window.addEventListener('resize',()=>{if(!exportPanel.hidden)positionExportPanel()});
 
 const compactHeaderQuery=matchMedia('(max-width: 760px)');
@@ -5586,7 +5587,7 @@ const headerIdentityItems=['workspaceName','status'].map(id=>{
     control.before(marker);return {control,marker};
 });
 const headerStatusDetail=el('div');headerStatusDetail.id='headerStatusDetail';headerMorePanel.append(headerStatusDetail);
-const headerMoreItems=['openWorkspace','shareButton','aiCollaborationButton','importButton','nativeExportButton','historyButton','dual','pageLock','refresh','shortcutSettings','themeToggle','installApp'].map(id=>{
+const headerMoreItems=['openWorkspace','shareButton','aiCollaborationButton','importButton','nativeExportButton','saveVersion','exportButton','historyButton','dual','pageLock','refresh','shortcutSettings','themeToggle','installApp'].map(id=>{
     const control=$(id),marker=document.createComment(id);
     control.before(marker);return {control,marker};
 });
@@ -5608,6 +5609,7 @@ function syncCompactHeader(){
         else marker.after(control);
     }
     headerMore.hidden=!compactHeaderQuery.matches;
+    if(!exportPanel.hidden)positionExportPanel();
 }
 function syncHeaderStatus(){
     const value=$('status').textContent;
