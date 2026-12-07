@@ -1,0 +1,77 @@
+"""Complete JSON/TeX round-trip and soft deletion regressions."""
+import unittest
+import copy
+import tempfile
+from pathlib import Path
+import tex_snapshot as codec
+import tex_document as tex
+
+
+def fixture():
+    section=dict(id="ch",title="Example",level=1,parent=None,order=0,
+                 file="old.md",source="original",body="Text [[embed:a]]here[[endembed:a]].\n")
+    note=dict(id="a",parent=None,order=0,level=1,body="A note.",
+              annotation=dict(owner="ch",floatOffset=dict(x=1,y=2)))
+    old=dict(id="b",parent=None,order=1,level=1,body="Old note.",file="old-note.md",
+             annotation=dict(owner="ch",mode="selection",quote="Text\nhere",floatOffset=dict(x=2,y=3),
+                             segments=[dict(partOffset=2,quote="Text")]),floatSize=dict(width=300,height=100))
+    deleted=dict(id="deletion",deletedAt="2026-01-01T00:00:00Z",nodes=[old],
+                 anchors=[dict(owner="ch",at=1,token="[[embed:b]]",left="a\n",right=r"\textbf{x}")],
+                 bindings=[dict(owner="a",field="objectBindings",values=[dict(targetId="eq:1",floatOffset=dict(x=1,y=2))])])
+    author=dict(created=dict(id="user-a",name="\u5f20 & A"),modified=dict(id="user-b",name="B"))
+    return dict(format="paperediter",version=3,id="a"*32,thesis=[section],blocks=[note],trash=[deleted],
+                originalLabels={"eq:1":{"number":"1.1","page":"2"}},importReport={"source":"old","warnings":["one\n two"],"sections":1},
+                assets={"a.png":r"C:\private\a.png"},sources={"source key":r"D:\private\a.docx"},
+                assetHashes={"a.png":"a"*64},sourceHashes={},uploadDirectory=r"C:\private\upload",
+                paragraphs={"ch":[{"id":"para-"+"a"*32,"hash":"b"*64}],"a":[]},
+                annotationAuthors={"a":author,"b":author,"not-present":author},remoteEdited=True)
+
+
+class SnapshotTests(unittest.TestCase):
+    def test_complete_snapshot(self):
+        original=fixture()
+        files,local=codec.encode_snapshot(original)
+        self.assertEqual(codec.decode_snapshot(files,local),original)
+        self.assertEqual(codec.encode_snapshot(original),(files,local))
+        self.assertNotIn("private", "\n".join(files.values()))
+        self.assertIn(r"\PEdeleted{", files[tex.annotation_path("b")])
+        self.assertNotIn("annotations/",files["main.tex"])
+        self.assertIn(r"\PElegacyanchor",files[tex.annotation_path("b")])
+
+    def test_soft_delete_only_changes_note(self):
+        original=fixture()
+        files,local=codec.encode_snapshot(original)
+        path=tex.annotation_path("a")
+        active=files[path]
+        files[path]=codec.mark_deleted(active,"new-deletion","2026-02-01T00:00:00Z")
+        self.assertEqual(files[path].split("\n",1)[1],active)
+        projected=codec.decode_snapshot(files,local)
+        self.assertEqual(projected["thesis"],original["thesis"])
+        self.assertEqual(projected["blocks"],[])
+        self.assertTrue(any(e["id"]=="new-deletion" for e in projected["trash"]))
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for name,value in files.items():
+                p=root/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(value.encode("utf-8"))
+            self.assertEqual(tex.ProjectReader(root).snapshot().state()["blocks"],[])
+        files[path]=codec.unmark_deleted(files[path])
+        self.assertEqual(files[path],active)
+        self.assertEqual(codec.decode_snapshot(files,local),original)
+        with self.assertRaises(ValueError):codec.unmark_deleted(files[tex.annotation_path("b")])
+
+    def test_legacy_markdown_table(self):
+        raw=":::table tbl:a\nCaption\n\n|  A | B |\n| --- | :---: |\n| x | y |\n|  | z |\n:::\n"
+        rendered=tex.encode_body(raw)
+        self.assertEqual(tex.encode_body(raw),rendered)
+        self.assertEqual(tex.decode_body(rendered),raw)
+        self.assertIn(r"\begin{longtable}",rendered)
+        self.assertIn(r"\PElegacygrid",rendered)
+
+    def test_literal_records(self):
+        val=r"C:\a_b\{q\}%$&#~^"+"\n\t\r \u5b57"
+        self.assertEqual(list(codec.records(codec.rec("PEasset","x",val))),[("PEasset",["x",val])])
+        with self.assertRaises(ValueError):list(codec.records(r"\PEasset{x}{\input{secret}}"))
+        with self.assertRaises(ValueError):list(codec.records(r"\PEasset{x}{bad%comment}"))
+
+
+if __name__=="__main__":unittest.main()

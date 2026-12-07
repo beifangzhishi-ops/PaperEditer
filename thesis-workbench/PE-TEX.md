@@ -91,18 +91,51 @@ thesis nodes and 39 annotations preserved every body and active annotation
 record. Native Git successfully merged independent edits to a section and
 its annotation. All 16 codec/table tests passed.
 
+## Full snapshot codec and soft deletion
+
+`tex_snapshot.encode_snapshot(doc)` returns two in-memory maps of TeX
+file paths to source text. `decode_snapshot(files, private)` reconstructs
+the legacy JSON snapshot without embedding a JSON copy. Native section and
+annotation sources hold editable content; fixed-schema TeX metadata records
+hold paragraph IDs/fingerprints, original labels, legacy fields, authors,
+and document identity. Each node has its own metadata file. Machine-local
+asset/source paths, upload directory, fingerprints, import diagnostics and
+server provenance are in a separate **private** map, not in the portable
+project. Private metadata must not be committed or sent to public replicas.
+The codec does not dereference or copy the registered paths.
+
+New deletions add one PEdeleted line to the existing note fragment, without
+changing the owner source, ID or bindings. The active reader skips marked
+notes. The full codec reconstructs the legacy trash projection. Restoring
+a newly soft-deleted note removes the marker. Imported legacy deletion
+records also keep original removed-anchor contexts, binding recovery data
+and old placement fields; restoring those needs the existing context
+recovery semantics. Older Markdown tables retain their spacing/alignment
+template and use native longtable cells, with deterministic synthesized IDs,
+without a second copy of cell text.
+
+The full snapshot codec has been verified for exact dictionary equality
+on the six current local document snapshots, including 104 thesis nodes,
+39 active notes and 258 deleted notes in the largest document. All 20
+codec/table tests passed, including complete snapshot round-trip, legacy
+Markdown grid, private metadata isolation and soft-delete/restore.
+In the largest document a three-run full conversion benchmark measured
+4.55 s encode and 4.04 s decode median (host load varied; another full run
+measured 1.66 s and 2.90 s respectively). Timings exclude disk I/O,
+resource copying, Git commits and PDF compilation.
+
 ## Remaining integration
 
-Paragraph identities, resource registration,
-template selection and deletion records need reversible native encodings.
-Then the Document transaction layer, history, branch publication, replica
-transport and GUI/agent interfaces can be connected to this backend.
-Versioned source and annotation files belong in the project repository;
-accounts, private resource paths and runtime state do not. Public sharing
-must continue to isolate replicas and must not expose the private .git
-directory or pre-sharing history. Existing JSON histories are not migrated
-as part of the codec milestone. Non-active annotation attribution belongs
-with the future trash/history migration; it is not discarded from existing
-JSON documents.
-
-The prototype is not the live document backend.
+This is the text conversion boundary, not yet the live backend. The
+Document transaction layer must use the full codec, keep the per-file
+cache and preserve unchanged source/metadata, validate ownership and
+guest permissions, retain hidden text anchors during GUI edits, and
+handle historical restores without rewriting unrelated files. Real asset
+copying/portable naming, bibliography and document template selection,
+atomic multi-file writes, history migration, branch publication and
+replica transport remain integration work. No existing user document,
+history or live service has been switched. The lower-level ProjectReader
+currently projects active section/note content, not all snapshot metadata.
+Public sharing must never expose private paths, private Git history or
+server-only provenance. Existing JSON files remain authoritative until
+the backend migration is explicitly completed and validated.

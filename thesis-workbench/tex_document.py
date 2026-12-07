@@ -46,7 +46,7 @@ CONTEXT.add_context_category("pe", macros=[
     MacroSpec("PEfigshape", "{"), MacroSpec("PEimage", "{{{{"),
     MacroSpec("PEsubcaption", "{"), MacroSpec("PEfignote", "{"),
     MacroSpec("includegraphics", "[{"), MacroSpec("caption", "{"),
-    MacroSpec("PEtablemeta", "{{{{"), MacroSpec("PErow", "{{"),
+    MacroSpec("PEtablemeta", "{{{{"), MacroSpec("PElegacygrid", "{"), MacroSpec("PErow", "{{"),
     MacroSpec("PEcol", "{{"), MacroSpec("PEcell", "{{{{{{{{{"),
     MacroSpec("PEtablenote", "{"), MacroSpec("PEcellbreak", "{"),
     MacroSpec("PEcellhtmlbreak", "{"), MacroSpec("PEcellpipe", "{"),
@@ -281,16 +281,56 @@ class TableCodec:
         return command("PEtablenote",text)
 
 
+def legacy_table_layout(body,ident):
+    """Retain old Markdown spacing/separators, but store cell text only once."""
+    cap,model=tables.parse(tables.from_markdown(body))
+    # Older Markdown tables have no cell identities. Synthesize deterministic
+    # IDs for TeX layout; they do not enter the legacy Markdown projection.
+    for kind,items in (("row",model["rows"]),("col",model["cols"]),("cell",model["cells"])):
+        for i,item in enumerate(items):
+            item["id"]=hashlib.sha256(f"{ident}:{kind}:{i}".encode("utf-8")).hexdigest()[:32]
+    rest=body.partition("\n")[2]
+    row=0;shape=[];count=0
+    for line in rest.splitlines(keepends=True):
+        if not line.strip():
+            shape.append(line)
+            continue
+        if row==1:
+            # The alignment row is all punctuation/spacing.
+            if not re.fullmatch(r"[ \t|:\-\r\n]+",line):
+                raise ValueError("Unsupported Markdown separator")
+            shape.append(line)
+        else:
+            match=re.fullmatch(r"([ \t]*\|)(.*?)(\|[ \t]*(?:\r?\n)?)",line)
+            if not match:raise ValueError("Unsupported Markdown row")
+            fields=re.split(r"(?<!\\)\|",match[2])
+            out=[]
+            for field in fields:
+                leading=len(field)-len(field.lstrip())
+                trailing=len(field)-len(field.rstrip()) if field.strip() else 0
+                out.append(field[:leading]+"@"+(field[len(field)-trailing:] if trailing else ""))
+                count+=1
+            shape.append(match[1]+"|".join(out)+match[3])
+        row+=1
+    layout="".join(shape)
+    if count!=len(model["cells"]) or not re.fullmatch(r"[ \t|:@\-\r\n]*",layout):
+        raise ValueError("Unsupported legacy grid layout")
+    return cap,model,layout
+
+
 def encode_table(ident,body):
     parsed=tables.parse(body)
+    layout=None
     if parsed is None:
-        raise ValueError("Expected structured table")
-    cap,model=parsed
+        cap,model,layout=legacy_table_layout(body,ident)
+    else:
+        cap,model=parsed
     if model["v"]!=1:
         raise ValueError("Unsupported table version")
     meta=command("PEtablemeta",model["header"],model["width"],model["style"],
                  ",".join(safe_id(c["id"]) for c in model["cells"]))
     lines=[r"\begin{PEtable}",meta]
+    if layout is not None:lines.append(command("PElegacygrid",layout))
     lines.extend(command("PErow",safe_id(r["id"]),r["height"]) for r in model["rows"])
     lines.extend(command("PEcol",safe_id(c["id"]),c["width"]) for c in model["cols"])
     lines.append(tables.latex(model,cap,safe_id(ident),encode_prose,codec=TableCodec()))
@@ -327,6 +367,14 @@ def decode_table(source,node):
     tables.validate(model)
     cap=decode_prose(argument(source,one(items,"caption")))
     ident=argument(source,one(items,"label"))
+    old=list(macros(items,"PElegacygrid"))
+    if old:
+        if len(old)!=1:raise ValueError("Duplicate legacy grid layout")
+        layout=argument(source,old[0])
+        if not re.fullmatch(r"[ \t|:@\-\r\n]*",layout) or layout.count("@")!=len(cells):
+            raise ValueError("Invalid legacy grid layout")
+        text=iter(c["text"] for c in model["cells"])
+        return ":::table "+ident+"\n"+cap+"\n"+re.sub("@",lambda m:next(text),layout)+":::"
     return ":::table "+ident+"\n"+cap+"\n\n"+tables.PREFIX+json.dumps(model,ensure_ascii=False,separators=(",",":"))+"\n:::"
 
 def encode_body(source):
@@ -591,6 +639,7 @@ PREAMBLE = r"""% PaperEditer TeX v1
 \newcommand{\PEfignote}[1]{#1}
 \newenvironment{PEtable}{}{}
 \newcommand{\PEtablemeta}[4]{}
+\newcommand{\PElegacygrid}[1]{}
 \newcommand{\PErow}[2]{}
 \newcommand{\PEcol}[2]{}
 \newcommand{\PEcell}[9]{#9}
@@ -778,6 +827,11 @@ class ProjectReader:
             for path in sorted(directory.glob("*.tex")):
                 name="annotations/"+path.name
                 source=self._source(name)
+                # Full snapshot codec owns legacy trash projection; deleted
+                # notes remain versioned but do not enter the active reader.
+                if source.startswith(r"\PEdeleted{"):
+                    digest.update(name.encode("ascii")+b"\0"+source.encode("utf-8"))
+                    continue
                 p=self._cache.get(name)
                 if p is None or p.source!=source:
                     header=decode_annotation_header(source)
