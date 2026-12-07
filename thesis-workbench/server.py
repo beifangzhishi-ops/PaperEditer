@@ -234,7 +234,8 @@ def record_workspace(p,remember=True,activate=True,previous=None,legacy_id=None,
             settings[field]=list(dict.fromkeys(filename if path_key(x)==path_key(previous) else x for x in settings.get(field,[]) if isinstance(x,str)))
         if settings.get('workspace') and path_key(settings['workspace'])==path_key(previous):
             settings['workspace']=filename
-    if activate:settings['workspace']=filename
+    if activate and not NATIVE_LOCAL_ONLY:settings['workspace']=filename
+    if NATIVE_LOCAL_ONLY:settings.pop('workspace',None)
     if remember:settings['recent']=[filename]+[x for x in settings.get('recent',[]) if isinstance(x,str) and path_key(x)!=key]
     if rid:
         settings.setdefault('recordIds',{})[key]=rid
@@ -300,8 +301,9 @@ def example_content():
     return initial
 def create_workspace(filename,blank=False,template=None):
     if isinstance(filename,str) and not filename.strip():
+        if NATIVE_LOCAL_ONLY:raise ValueError('Specify a project directory or main.tex')
         DEFAULT_WORKSPACE_DIR.mkdir(parents=True,exist_ok=True)
-        path=DEFAULT_WORKSPACE_DIR/('Untitled-'+uuid.uuid4().hex)/'main.tex' if NATIVE_LOCAL_ONLY else DEFAULT_WORKSPACE_DIR/('Untitled-'+uuid.uuid4().hex+'.json')
+        path=DEFAULT_WORKSPACE_DIR/('Untitled-'+uuid.uuid4().hex+'.json')
     else:
         path=workspace_path(filename)
     if NATIVE_LOCAL_ONLY:
@@ -1525,15 +1527,21 @@ def run_service():
             settings_save(settings)
             settings=settings_load()
             if reconcile_file_records(settings):settings_save(settings)
-            filename=os.environ.get('PAPEREDITER_WORKSPACE')
-            if not filename:filename=settings.get('workspace')
-            if filename:
-                try:
-                    open_workspace(filename,remember=filename!=settings.get('workspace'))
-                except Exception:
-                    PACKAGE=None;WORKSPACE_ERROR='上次打开的工作区无法读取，请重新选择文件。'
-            elif 'PAPEREDITER_DATA_DIR' in os.environ:initialize_data()
-            else:WORKSPACE_ERROR='尚未打开文档，请输入服务器上的 .json 文件路径。'
+            if NATIVE_LOCAL_ONLY:
+                # The homepage is a project picker, not a global active document.
+                PACKAGE=None;WORKSPACE_ERROR=None
+                if 'workspace' in settings:
+                    settings.pop('workspace');settings_save(settings)
+            else:
+                filename=os.environ.get('PAPEREDITER_WORKSPACE')
+                if not filename:filename=settings.get('workspace')
+                if filename:
+                    try:
+                        open_workspace(filename,remember=filename!=settings.get('workspace'))
+                    except Exception:
+                        PACKAGE=None;WORKSPACE_ERROR='上次打开的工作区无法读取，请重新选择文件。'
+                elif 'PAPEREDITER_DATA_DIR' in os.environ:initialize_data()
+                else:WORKSPACE_ERROR='尚未打开文档，请输入服务器上的 .json 文件路径。'
             write_json(runtime_path(),RUNTIME)
             print(f'PaperEditer 127.0.0.1:{port}',flush=True)
             from replica_manager import Manager

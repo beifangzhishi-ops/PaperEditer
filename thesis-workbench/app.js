@@ -4247,7 +4247,7 @@ $('shortcutSettings').onclick=shortcutSettings;
 async function openWorkspaceDialog(){
     if(dialog._commitNote)closeWorkbenchDialog();
     const d=showDialog('打开文件');
-    const pathHelp=el('p','small',publicEditor?'\u9009\u62e9\u5df2\u5171\u4eab\u7684\u6587\u6863\u3002':'\u8f93\u5165\u670d\u52a1\u5668\u4e0a PE-TeX \u9879\u76ee\u76ee\u5f55\u6216 main.tex \u7684\u7edd\u5bf9\u8def\u5f84\u3002\u65b0\u5efa\u65f6\u53ef\u7559\u7a7a\uff0c\u81ea\u52a8\u521b\u5efa\u7a7a\u767d\u9879\u76ee\u3002');
+    const pathHelp=el('p','small',publicEditor?'\u9009\u62e9\u5df2\u5171\u4eab\u7684\u6587\u6863\u3002':'\u8f93\u5165\u670d\u52a1\u5668\u4e0a PE-TeX \u9879\u76ee\u76ee\u5f55\u6216 main.tex \u7684\u7edd\u5bf9\u8def\u5f84\u3002\u65b0\u5efa\u9879\u76ee\u9700\u6307\u5b9a\u8def\u5f84\u3002');
     d.append(pathHelp);
     const form=el('form','workspacePathForm'),input=el('input','workspacePath');input.type='text';input.required=true;input.autocomplete='off';input.autocapitalize='off';input.spellcheck=false;input.placeholder='C:\\projects\\paper\\main.tex';input.setAttribute('aria-label','\u6587\u6863\u6587\u4ef6\u8def\u5f84');
     const submit=el('button','','\u6253\u5f00');submit.type='submit';form.append(input,submit);d.append(form);
@@ -4262,7 +4262,8 @@ async function openWorkspaceDialog(){
     let catalogData=null;
     filter.oninput=()=>{if(catalogData)renderRecent(catalogData)};
     async function openPath(path,mode='open',extra={}){
-        if((mode!=='new'&&!path.trim())||submit.disabled)return;
+        if(submit.disabled)return;
+        if(!path.trim()&&(mode!=='new'||catalogData?.nativeProfile)){input.reportValidity();return;}
         input.disabled=submit.disabled=create.disabled=true;for(const button of list.querySelectorAll('button'))button.disabled=true;message.textContent=mode==='new'?'正在新建…':'正在打开…';
         try{
             clearTimeout(timer);
