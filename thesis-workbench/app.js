@@ -174,7 +174,7 @@ function positionSplitHandles(){
 window.addEventListener('resize',applySplitWidths);splitDesktop.addEventListener('change',applySplitWidths);
 const DOCUMENT_ROOT='@document';
 function documentTitle(doc=db){return doc?.title||currentWorkspace?.name?.replace(/\.json$/i,'')||'PaperEditer'}
-function updateDocumentIdentity(){const title=documentTitle();$('workspaceName').textContent=title;$('workspaceName').title=title;document.title=title+' - PaperEditer';for(const input of document.querySelectorAll('.documentTitleInput'))if(input!==document.activeElement)input.value=title}
+function updateDocumentIdentity(){const title=documentTitle();$('workspaceName').textContent=title;$('workspaceName').title=currentWorkspace?.native?(title+'\n'+(currentWorkspace.path||currentWorkspace.name)):title;document.title=title+' - PaperEditer';for(const input of document.querySelectorAll('.documentTitleInput'))if(input!==document.activeElement)input.value=title}
 const READING_KEY='wb:reading-position:v1';
 const PAGE_FOLD_KEY='wb:page-folds:v1';
 let currentWorkspace=null;
@@ -4217,11 +4217,15 @@ $('shortcutSettings').onclick=shortcutSettings;
 async function openWorkspaceDialog(){
     if(dialog._commitNote)closeWorkbenchDialog();
     const d=showDialog('打开文件');
-    d.append(el('p','small',publicEditor?'选择已共享的文档。':'输入服务器上的 .json 或 PE 项目 main.tex 文件绝对路径打开或新建文件。新建时可留空，自动在用户数据 workspaces 目录创建包含各类对象示例的文件，不覆盖已有文件。支持本地磁盘和 UNC 网络共享路径。'));
-    const form=el('form','workspacePathForm'),input=el('input','workspacePath');input.type='text';input.required=true;input.autocomplete='off';input.autocapitalize='off';input.spellcheck=false;input.placeholder='C:\\项目\\文件.json 或 \\\\服务器\\共享\\文件.json';input.setAttribute('aria-label','服务器文件路径');
-    const submit=el('button','','打开');submit.type='submit';form.append(input,submit);d.append(form);
-    const create=btn('新建文件',()=>openPath(input.value,'new'));
-    const actions=el('div','workspaceFileActions');actions.append(create);d.append(actions);if(publicEditor){form.hidden=true;actions.hidden=true}
+    const pathHelp=el('p','small',publicEditor?'\u9009\u62e9\u5df2\u5171\u4eab\u7684\u6587\u6863\u3002':'\u8f93\u5165\u670d\u52a1\u5668\u4e0a PE-TeX \u9879\u76ee\u76ee\u5f55\u6216 main.tex \u7684\u7edd\u5bf9\u8def\u5f84\u3002\u65b0\u5efa\u65f6\u53ef\u7559\u7a7a\uff0c\u81ea\u52a8\u521b\u5efa\u7a7a\u767d\u9879\u76ee\u3002');
+    d.append(pathHelp);
+    const form=el('form','workspacePathForm'),input=el('input','workspacePath');input.type='text';input.required=true;input.autocomplete='off';input.autocapitalize='off';input.spellcheck=false;input.placeholder='C:\\projects\\paper\\main.tex';input.setAttribute('aria-label','\u6587\u6863\u6587\u4ef6\u8def\u5f84');
+    const submit=el('button','','\u6253\u5f00');submit.type='submit';form.append(input,submit);d.append(form);
+    const template=el('select');template.setAttribute('aria-label','\u65b0\u5efa\u9879\u76ee\u6a21\u677f');
+    for(const [id,name] of [['article','Article'],['book','Book']]){const o=el('option',null,name);o.value=id;template.append(o)}
+    const create=btn('\u65b0\u5efa\u9879\u76ee',()=>openPath(input.value,'new',catalogData?.nativeProfile?{template:template.value,blank:true}:{}));
+    const nativeImport=btn('\u5bfc\u5165\u901a\u7528 LaTeX',()=>showToast('\u901a\u7528 LaTeX \u5bfc\u5165\u6682\u672a\u5b9e\u73b0'));
+    const actions=el('div','workspaceFileActions');actions.append(template,create,nativeImport);d.append(actions);if(publicEditor){form.hidden=true;actions.hidden=true}
     const message=el('p','small');d.append(message);
     const filter=el('input','workspacePath');filter.type='search';filter.placeholder='\u641c\u7d22\u6587\u4ef6\u540d\u6216\u8def\u5f84';filter.setAttribute('aria-label','\u641c\u7d22\u6587\u4ef6');d.append(filter);
     const list=el('div','workspaceRecentList');d.append(list);
@@ -4250,6 +4254,13 @@ async function openWorkspaceDialog(){
     }
     function renderRecent(catalog){
         catalogData=catalog;list.replaceChildren();
+        if(!publicEditor){
+            const native=!!catalog.nativeProfile;
+            template.hidden=nativeImport.hidden=!native;
+            create.textContent=native?'\u65b0\u5efa\u9879\u76ee':'\u65b0\u5efa\u6587\u4ef6';
+            input.placeholder=native?'C:\\projects\\paper\\main.tex':'C:\\projects\\paper.json';
+            pathHelp.textContent=native?'\u8f93\u5165\u9879\u76ee\u76ee\u5f55\u6216 main.tex \u7edd\u5bf9\u8def\u5f84\u3002\u65b0\u5efa\u65f6\u53ef\u7559\u7a7a\uff0c\u521b\u5efa\u7a7a\u767d\u9879\u76ee\u3002':'\u8f93\u5165 .json \u6587\u4ef6\u7edd\u5bf9\u8def\u5f84\u3002';
+        }
         const q=filter.value.trim().toLocaleLowerCase();
         const visible=catalog.files.filter(f=>(!publicEditor&&f.path.toLocaleLowerCase().includes(q))||(f.title||f.name).toLocaleLowerCase().includes(q));
         const favorites=catalog.files.filter(f=>f.favorite);
@@ -5310,7 +5321,8 @@ const exportPdf=btn('导出为 PDF',()=>startExport('pdf'));
 const exportLatex=btn('导出为 LaTeX 包',()=>startExport('latex'));
 const exportBundle=btn('导出为 PaperEditer 文档包',()=>startExport('bundle'));
 const exportOptions=el('div','exportOptions');exportOptions.append(exportPdf,exportLatex,exportBundle);
-const importButton=btn('导入',showBundleImport);importButton.id='importButton';importButton.hidden=true;exportButton.before(importButton);
+const nativeExport=btn('\u5bfc\u51fa\u4e3a\u901a\u7528 LaTeX',()=>showToast('\u901a\u7528 LaTeX \u5bfc\u51fa\u6682\u672a\u5b9e\u73b0'));nativeExport.id='nativeExportButton';nativeExport.hidden=true;exportButton.before(nativeExport);
+const importButton=btn('导入',()=>currentWorkspace?.native?showToast('\u901a\u7528 LaTeX \u5bfc\u5165\u6682\u672a\u5b9e\u73b0'):showBundleImport());importButton.id='importButton';importButton.hidden=true;exportButton.before(importButton);
 const exportJobs=el('div','exportJobs');
 const exportNotice=el('div','small');
 exportPanel.append(exportTemplateBox,exportOptions,exportNotice,exportJobs);
@@ -5355,14 +5367,18 @@ function positionExportPanel(){
 }
 function hideExportPanel(){exportPanel.hidden=true;exportButton.setAttribute('aria-expanded','false')}
 function exportRender(){
-    shareButton.hidden=!currentWorkspace||!db;
-    if(publicEditor){exportButton.hidden=importButton.hidden=true;return}
-    exportButton.hidden=!exportEnabled&&!bundleEnabled;importButton.hidden=!bundleEnabled;
+    const native=!!currentWorkspace?.native;
+    shareButton.hidden=!currentWorkspace||!db||native;
+    if(publicEditor){exportButton.hidden=importButton.hidden=nativeExport.hidden=true;return}
+    exportButton.hidden=!exportEnabled&&!bundleEnabled;importButton.hidden=!bundleEnabled&&!native;
     if(exportButton.hidden)hideExportPanel();
-    exportPdf.hidden=exportLatex.hidden=!exportEnabled;exportBundle.hidden=!bundleEnabled;
-    exportTemplateBox.hidden=!exportEnabled||!exportTemplates.length;
+    exportPdf.hidden=!exportEnabled;exportLatex.hidden=!exportEnabled||native;exportBundle.hidden=!bundleEnabled||native;
+    nativeExport.hidden=!native;exportPdf.textContent=native?'\u5f00\u59cb\u7f16\u8bd1':'\u5bfc\u51fa\u4e3a PDF';
+    importButton.textContent=native?'\u5bfc\u5165 LaTeX':'\u5bfc\u5165';
+    exportTemplateBox.hidden=native||!exportEnabled||!exportTemplates.length;
     const running=exportRows.find(exportActive);
-    const buttonText=running?(running.state==='cancelling'?'正在取消':'导出 '+running.progress+'%'):'导出';
+    const verb=native?'\u7f16\u8bd1':'\u5bfc\u51fa';
+    const buttonText=running?(running.state==='cancelling'?'\u6b63\u5728\u53d6\u6d88':verb+' '+running.progress+'%'):(native?verb+' PDF':verb);
     if(exportButton.textContent!==buttonText)exportButton.textContent=buttonText;
     exportPdf.disabled=exportLatex.disabled=exportBundle.disabled=!!running||exportStarting;
     exportTemplateSelect.disabled=exportMappingText.disabled=!!running||exportStarting;
@@ -5453,7 +5469,7 @@ async function startExport(format){
     try{
         if(!await flushDocument()||workspace!==currentWorkspace?.id)throw new Error('请先保存当前修改后再导出');
         const payload={format,revision:db.revision};
-        if(format!=='bundle'&&exportTemplates.length){
+        if(!currentWorkspace?.native&&format!=='bundle'&&exportTemplates.length){
             payload.template=exportTemplateSelect.value;
             try{payload.mapping=JSON.parse(exportMappingText.value)}catch{exportMappingDetails.open=true;throw new Error('文档映射必须是有效的 JSON')}
         }
@@ -5493,7 +5509,7 @@ const headerIdentityItems=['workspaceName','status'].map(id=>{
     control.before(marker);return {control,marker};
 });
 const headerStatusDetail=el('div');headerStatusDetail.id='headerStatusDetail';headerMorePanel.append(headerStatusDetail);
-const headerMoreItems=['openWorkspace','shareButton','aiCollaborationButton','importButton','historyButton','dual','pageLock','refresh','shortcutSettings','themeToggle','installApp'].map(id=>{
+const headerMoreItems=['openWorkspace','shareButton','aiCollaborationButton','importButton','nativeExportButton','historyButton','dual','pageLock','refresh','shortcutSettings','themeToggle','installApp'].map(id=>{
     const control=$(id),marker=document.createComment(id);
     control.before(marker);return {control,marker};
 });

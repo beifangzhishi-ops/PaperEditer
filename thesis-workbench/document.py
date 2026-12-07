@@ -320,10 +320,10 @@ def register_example_resource(doc):
         doc["assets"][EXAMPLE_IMAGE] = str(EXAMPLE_IMAGE_PATH.resolve())
 
 
-def create_document(filename, validator, initial=None, *, record_id=None):
+def create_document(filename, validator, initial=None, *, record_id=None, template=None):
     filename = Path(filename)
     if filename.suffix.lower()==".tex":
-        return create_tex_document(filename,validator,initial,record_id=record_id)
+        return create_tex_document(filename,validator,initial,record_id=record_id,template=template or "book")
     if not filename.is_absolute() or filename.suffix.lower() != ".json":
         raise ValueError("Specify an absolute .json file path")
     filename = filename.resolve()
@@ -361,7 +361,7 @@ def create_document(filename, validator, initial=None, *, record_id=None):
 
 
 
-def create_tex_document(filename,validator,initial=None,*,record_id=None):
+def create_tex_document(filename,validator,initial=None,*,record_id=None,template="book"):
     """Explicit local-only native project creation; never migrates in place."""
     from tex_storage import TexStorage
     filename=Path(filename)
@@ -388,8 +388,10 @@ def create_tex_document(filename,validator,initial=None,*,record_id=None):
     if not paragraph_index_valid(doc):doc["paragraphs"]=rebuild(None,doc)
     check_document(doc,validator)
     # Separate creation lock: target must be empty, including hidden files.
+    if template not in ("article","book"):raise ValueError("Invalid native project template")
+    filename.parent.parent.mkdir(parents=True,exist_ok=True)
     with file_lock(filename.parent.with_name(filename.parent.name+".pe-create.lock")):
-        TexStorage.create(filename.parent,doc)
+        TexStorage.create(filename.parent,doc,template=template)
     return Document(filename,validator,new_copy=True)
 
 
@@ -1703,9 +1705,11 @@ class Document:
         if getattr(self.local,"branch",None):
             return self.history.append(doc,message,source)
         head = self.history.head()
-        if self._known == doc and self._known_head == head:
+        native_files=self._tex.text_map() if self._tex is not None else None
+        if self._known == doc and self._known_head == head and getattr(self,"_known_tex",None)==native_files:
             return head
         oid = self.history.append(doc, message, source)
+        self._known_tex=native_files
         update_history_index(self.id, self.filename, self.history, doc, oid)
         if oid != head:
             self._writes_since_gc += 1

@@ -425,23 +425,23 @@ class Section:
     body_tex: str
 
 
-def encode_section(node):
+def encode_section(node, headings=HEADINGS):
     ident = safe_id(node["id"])
     level = node["level"]
-    if type(level) is not int or not 1 <= level <= len(HEADINGS):
+    if type(level) is not int or not 1 <= level <= len(headings):
         raise ValueError("Unsupported heading level")
     numbered = node.get("numbered", True)
     if type(numbered) is not bool:
         raise ValueError("Invalid numbering")
-    header = "\\" + HEADINGS[level-1] + ("" if numbered else "*") + "{" + encode_title(node["title"]) + "}\n"
+    header = "\\" + headings[level-1] + ("" if numbered else "*") + "{" + encode_title(node["title"]) + "}\n"
     header += "\\label{" + ident + "}\n"
     return header + encode_body(node["body"])
 
 
-def decode_header(source):
+def decode_header(source, headings=HEADINGS):
     # Parse only the heading, never traverse the section body.
     items = nodes(source, first_only=True)
-    if not items or not isinstance(items[0], Macro) or items[0].macroname not in HEADINGS:
+    if not items or not isinstance(items[0], Macro) or items[0].macroname not in headings:
         raise ValueError("Expected PE section heading")
     heading = items[0]
     title = decode_prose(argument(source, heading, 1))
@@ -452,7 +452,7 @@ def decode_header(source):
         raise ValueError("Section requires a stable label")
     end = start + match.end()
     tex = source[end:]
-    return SectionHeader(match[1], title, HEADINGS.index(heading.macroname)+1,
+    return SectionHeader(match[1], title, headings.index(heading.macroname)+1,
                          numbered, source[:end], tex)
 
 
@@ -466,8 +466,8 @@ class SectionHeader:
     body_tex: str
 
 
-def decode_section(source):
-    h = decode_header(source)
+def decode_section(source, headings=HEADINGS):
+    h = decode_header(source, headings)
     return Section(h.id, h.title, h.level, h.numbered, decode_body(h.body_tex),
                    h.header, h.body_tex)
 
@@ -682,10 +682,30 @@ PREAMBLE = r"""% PaperEditer TeX v1
 \begin{document}
 """
 END = "\\end{document}\n"
+# Template is a property of the native source, not of an export job.
+# Keep the original v1 book readable without silently rewriting its source.
+NATIVE_BIB = r"\usepackage[backend=biber,style=numeric,sorting=none]{biblatex}"+"\n"+r"\addbibresource{refs.bib}"+"\n"
+BOOK_PREAMBLE = PREAMBLE.replace("amsmath,graphicx","amsmath,amssymb,bm,graphicx").replace(r"\usepackage{hyperref}",NATIVE_BIB+r"\usepackage{hyperref}")
+ARTICLE_PREAMBLE = BOOK_PREAMBLE.replace(r"\documentclass{ctexbook}",r"\documentclass[11pt,a4paper]{article}"+"\n"+r"\usepackage[UTF8,scheme=plain]{ctex}"+"\n"+r"\usepackage[margin=25mm]{geometry}")
+TEMPLATES = {
+    "legacy-book":(PREAMBLE,HEADINGS,END),
+    "book":(BOOK_PREAMBLE,HEADINGS,r"\printbibliography"+"\n"+END),
+    "article":(ARTICLE_PREAMBLE,HEADINGS[1:],r"\printbibliography"+"\n"+END),
+}
+
+def project_template(main):
+    for ident,(prefix,headings,suffix) in TEMPLATES.items():
+        if main.startswith(prefix) and main.endswith(suffix):return ident
+    raise ValueError("Not a PE TeX project; use native import for ordinary LaTeX")
+
+def native_headings(main):
+    return TEMPLATES[project_template(main)][1]
+
 INCLUDE = re.compile(r"\\input\{(sections/sec-[a-z0-9._-]+\.tex)\}\n")
 
 
-def project_sources(title, sections, *, annotations=(), authors=None):
+def project_sources(title, sections, *, annotations=(), authors=None, template='legacy-book'):
+    prefix,headings,suffix=TEMPLATES[template]
     paths, files, stack = [], {}, []
     for node in sections:
         path = section_path(node["id"])
@@ -698,9 +718,9 @@ def project_sources(title, sections, *, annotations=(), authors=None):
             raise ValueError("Section order must match its parent")
         stack.append(node["id"])
         paths.append(path)
-        files[path] = encode_section(node)
-    main = PREAMBLE + "\\title{" + encode_title(title) + "}\n\\maketitle\n"
-    main += "".join("\\input{" + path + "}\n" for path in paths) + END
+        files[path] = encode_section(node,headings)
+    main = prefix + "\\title{" + encode_title(title) + "}\n\\maketitle\n"
+    main += "".join("\\input{" + path + "}\n" for path in paths) + suffix
     authors=authors or {}
     notes=[]
     for note in annotations:
@@ -801,9 +821,8 @@ class ProjectReader:
         return read_text(path)
 
     def _entry(self, main):
-        if not main.startswith(PREAMBLE) or not main.endswith(END):
-            raise ValueError("Not a PE TeX v1 project")
-        rest = main[len(PREAMBLE):-len(END)]
+        prefix,headings,suffix=TEMPLATES[project_template(main)]
+        rest = main[len(prefix):-len(suffix)]
         items = nodes(rest, first_only=True)
         if not items or not isinstance(items[0], Macro) or items[0].macroname != "title":
             raise ValueError("Missing document title")
@@ -834,7 +853,7 @@ class ProjectReader:
             source = self._source(name)
             p = self._cache.get(name)
             if p is None or p.source != source:
-                header = decode_header(source)
+                header = decode_header(source,native_headings(main))
                 new = SectionProjection(source, header)
                 # A heading-only edit need not decode the unchanged body again.
                 if p is not None and p.header.body_tex == header.body_tex:

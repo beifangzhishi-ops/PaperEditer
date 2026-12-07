@@ -15,7 +15,7 @@ import tex_document as tex
 import tex_snapshot as codec
 from workspace import replace_bytes
 
-TEXT_NAME = re.compile(r"(?:main\.tex|figure-layout\.tex|(?:sections|annotations|metadata)/[a-zA-Z0-9_.-]+\.tex)")
+TEXT_NAME = re.compile(r"(?:main\.tex|figure-layout\.tex|refs\.bib|(?:sections|annotations|metadata)/[a-zA-Z0-9_.-]+\.tex)")
 ASSET_NAME = re.compile(r"[\w.-]+\.(?:png|jpg|jpeg|gif|webp)",re.I)
 LOCAL = ".pe-local/local.tex"
 IGNORE = b"/.pe-local/\n/main.tex.lock\n/main.aux\n/main.log\n/main.out\n/main.toc\n/main.pdf\n/main.xdv\n/main.fls\n/main.fdb_latexmk\n/main.synctex.gz\n"
@@ -26,11 +26,12 @@ def checksum(data):
 
 
 class TexStorage:
-    def __init__(self, entry):
+    def __init__(self, entry, *, template=None):
         self.entry=Path(entry).resolve()
         self.root=self.entry.parent
         if self.entry.name!="main.tex":raise ValueError("Open the PE project's main.tex")
         self.pending=self.root/".pe-local"/"transaction"
+        self.initial_template=template
 
     def path(self,name):
         if not (TEXT_NAME.fullmatch(name) or name==LOCAL or
@@ -44,6 +45,7 @@ class TexStorage:
 
     def text_map(self):
         names=["main.tex","figure-layout.tex",LOCAL]
+        if self.path("refs.bib").exists():names.append("refs.bib")
         for folder in ("sections","annotations","metadata"):
             directory=self.root/folder
             if directory.resolve()!=directory:raise ValueError("Linked source folder")
@@ -73,8 +75,39 @@ class TexStorage:
         portable=copy.deepcopy(doc)
         portable["assets"]={name:"figures/"+name for name in doc["assets"]}
         portable["uploadDirectory"]=".pe-local/uploads"
-        files,private=codec.encode_snapshot(portable)
-        return {**{n:s.encode("utf-8") for n,s in files.items()},LOCAL:private["local.tex"].encode("utf-8")}
+        template=tex.project_template(self.entry.read_bytes().decode("utf-8")) if self.entry.exists() else (self.initial_template or "book")
+        files,private=codec.encode_snapshot(portable,template=template)
+        result={**{n:s.encode("utf-8") for n,s in files.items()},LOCAL:private["local.tex"].encode("utf-8")}
+        if template!="legacy-book":
+            bib=self.path("refs.bib")
+            if bib.exists():result["refs.bib"]=bib.read_bytes()
+            elif self.entry.exists():raise ValueError("Native bibliography file missing")
+            else:
+                from latex_provider import bibliography
+                result["refs.bib"]=bibliography(doc).encode("utf-8")
+        return result
+
+    def change_template(self,doc,template):
+        """Upgrade a managed project explicitly without changing its projection."""
+        if template not in ("article","book"):raise ValueError("Invalid native template")
+        data=self.text_map()
+        if self.project_doc(data)!=doc:raise ValueError("Document changed")
+        previous=tex.project_template(data["main.tex"].decode("utf-8"))
+        if previous==template:return False
+        canonical=self.encode(doc)
+        if canonical!=data:raise ValueError("Noncanonical source; refusing template rewrite")
+        portable=copy.deepcopy(doc)
+        portable["assets"]={name:"figures/"+name for name in doc["assets"]}
+        portable["uploadDirectory"]=".pe-local/uploads"
+        files,private=codec.encode_snapshot(portable,template=template)
+        target={n:s.encode("utf-8") for n,s in files.items()}
+        target[LOCAL]=private["local.tex"].encode("utf-8")
+        from latex_provider import bibliography
+        target["refs.bib"]=data["refs.bib"] if "refs.bib" in data else bibliography(doc).encode("utf-8")
+        if self.project_doc(target)!=doc:raise ValueError("Template conversion would change content")
+        changes={n:target.get(n) for n in set(data)|set(target) if data.get(n)!=target.get(n)}
+        self.commit(changes,{n:data.get(n) for n in changes})
+        return True
 
     def prepare_assets(self,doc):
         """Copy registered resources, preserving exact image bytes and names."""
@@ -205,12 +238,12 @@ class TexStorage:
         self.commit(changes,expected)
 
     @classmethod
-    def create(cls,root,doc):
+    def create(cls,root,doc,*,template="book"):
         root=Path(root).resolve()
         if root.exists() and any(root.iterdir()):
             raise FileExistsError("Target project must be empty")
         root.mkdir(parents=True,exist_ok=True)
-        store=cls(root/"main.tex")
+        store=cls(root/"main.tex",template=template)
         doc=copy.deepcopy(doc)
         doc.pop("id",None)
         doc["trash"]=[]
@@ -220,5 +253,5 @@ class TexStorage:
         changes={**assets,**files}
         store.commit(changes,{n:None for n in changes})
         replace_bytes(root/".gitignore",IGNORE)
-        replace_bytes(root/".gitattributes",b"*.tex -text diff merge\n")
+        replace_bytes(root/".gitattributes",b"*.tex -text diff merge\n*.bib -text diff merge\n")
         return store.entry

@@ -470,6 +470,15 @@ def main(argv=None):
     args=p.parse_args(argv)
     try:
         snapshot=json.loads(args.snapshot.read_text(encoding='utf-8'))
+        if snapshot.get('nativeSource'):
+            require(args.format=='pdf','Native source supports PDF compilation only')
+            source=Path(snapshot['nativeSource']).resolve()
+            require(source==args.snapshot.resolve().parent/'native-source','Invalid native compile input')
+            progress(10,'preparing')
+            compile_pdf(source)
+            shutil.copyfile(source/'main.pdf',args.result)
+            progress(100,'complete',warnings=[])
+            return 0
         ident=snapshot['latexTemplate'];mapping=snapshot['latexMapping']
         if args.format=='pdf' and snapshot.get('pdfBuildCache'):
             warnings=export_pdf(snapshot,ident,mapping,Path(snapshot['pdfBuildCache']),args.result)

@@ -35,7 +35,7 @@ class NativeHistory(History):
             result[path]=blob.decode("ascii")
         return result
 
-    def _snapshot(self,oid):
+    def _text_files(self,oid):
         tree=self._tree(oid)
         names=[n for n in tree if TEXT_NAME.fullmatch(n)]
         # Use one batch read instead of one subprocess per source file.
@@ -48,7 +48,10 @@ class NativeHistory(History):
             size=int(h[2]);at=end+1
             files[name]=raw[at:at+size];at+=size+1
         files[LOCAL]=self._private(oid).read_bytes()
-        return self.storage.project_doc(files)
+        return files
+
+    def _snapshot(self,oid):
+        return self.storage.project_doc(self._text_files(oid))
 
     def item(self,oid):
         if not isinstance(oid,str) or not OID.fullmatch(oid):raise ValueError("Invalid history commit")
@@ -75,7 +78,7 @@ class NativeHistory(History):
         previous=self.head()
         files=self.storage.text_map()
         if self.storage.project_doc(files)!=doc:raise ValueError("History must match current TeX project")
-        if previous and self.current(previous)==doc:return previous
+        if previous and self._text_files(previous)==files:return previous
         names=sorted(n for n in files if n!=LOCAL)
         for name in sorted(doc["assets"]):
             target=self.storage.path("figures/"+name)
@@ -100,7 +103,7 @@ class NativeHistory(History):
             oid=self.run(*args,data=msg,env=actor).decode().strip()
             # Preserve private metadata before publishing the Git ref.
             replace_bytes(self._private(oid),files[LOCAL])
-            if self._snapshot(oid)!=doc:raise ValueError("Native Git snapshot is not lossless")
+            if self._text_files(oid)!=files:raise ValueError("Native Git source bytes are not lossless")
             self.run("update-ref",self.ref,oid,previous or "0"*len(oid))
             # PE owns the native index in this phase; it is a derived cache,
             # not the history publication boundary.

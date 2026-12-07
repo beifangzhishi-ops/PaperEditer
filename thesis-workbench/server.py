@@ -168,15 +168,22 @@ def save_shortcuts(payload):
         settings['toolShortcuts']=values;save_personal_settings(settings)
         return 200,shortcut_settings(settings)
 def workspace_path(filename):
-    if not isinstance(filename,str):raise ValueError('请输入 .json 文件绝对路径')
+    if not isinstance(filename,str):raise ValueError('请输入 PE 项目目录或 main.tex 的绝对路径')
     filename=filename.strip()
     if len(filename)>1 and filename[0]==filename[-1]=='"':filename=filename[1:-1]
     p=Path(filename)
-    if not p.is_absolute() or filename.startswith(('\\\\?\\','\\\\.\\')):raise ValueError('请输入有效的 .json 文件绝对路径')
-    return p.resolve()
+    if not p.is_absolute() or filename.startswith(('\\\\?\\','\\\\.\\')):raise ValueError('请输入有效的 PE 项目绝对路径')
+    return (p/"main.tex").resolve() if p.is_dir() and (p/"main.tex").is_file() else p.resolve()
+def workspace_name(filename):
+    path=Path(filename)
+    return path.parent.name if path.name=="main.tex" else path.name
+
+def workspace_kind(filename):
+    return {"native":True} if Path(filename).name=="main.tex" else {}
+
 def workspace_info():
     if current_package() is None:return {'id':'directory','name':'示例工作区'}
-    return {'id':current_package().id if isinstance(current_package(),Document) else sha(str(current_package().filename))[:24],'name':current_package().filename.name,'path':current_package().id if collaboration.ACTOR.get() is not None else str(current_package().filename),'history':isinstance(current_package(),Document) and not (collaboration.ACTOR.get() or {}).get('guest')}
+    return {'id':current_package().id if isinstance(current_package(),Document) else sha(str(current_package().filename))[:24],'name':workspace_name(current_package().filename),**workspace_kind(current_package().filename),'path':current_package().id if collaboration.ACTOR.get() is not None else str(current_package().filename),'history':isinstance(current_package(),Document) and not (collaboration.ACTOR.get() or {}).get('guest')}
 def reconcile_file_records(settings):
     # Direct offline CLI relocation may update the history registry before
     # the server sees the new path. Favorites follow the internal record.
@@ -204,10 +211,10 @@ def catalog_title(filename):
             from tex_document import ProjectReader
             entry=Path(filename)
             title,_=ProjectReader(entry.parent)._entry(entry.read_text(encoding="utf-8"))
-            return entry.parent.name if title=="PaperEditer" else title
+            return entry.parent.name if not title.strip() or title=="PaperEditer" else title
         with open(filename,encoding="utf-8") as f:title=json.load(f).get("title")
         return title if isinstance(title,str) and title.strip() else Path(filename).stem
-    except (OSError,ValueError,AttributeError):return Path(filename).stem
+    except (OSError,ValueError,AttributeError):return workspace_name(filename)
 
 def workspace_catalog():
     settings=settings_load();files=[]
@@ -217,8 +224,8 @@ def workspace_catalog():
     for filename in dict.fromkeys(favorites+settings.get('recent',[])):
         if isinstance(filename,str):
             ident=settings.get('recordIds',{}).get(path_key(filename))
-            files.append({'id':ident,'path':filename,'name':Path(filename).name,'title':catalog_title(filename),'active':current_package() is not None and path_key(filename)==path_key(current_package().filename),'favorite':filename in favorites,'availability':path_status(filename),'shared':ident in sharing})
-    return {'files':files,'current':workspace_info(),'error':current_error()}
+            files.append({'id':ident,'path':filename,'name':workspace_name(filename),**workspace_kind(filename),'title':catalog_title(filename),'active':current_package() is not None and path_key(filename)==path_key(current_package().filename),'favorite':filename in favorites,'availability':path_status(filename),'shared':ident in sharing})
+    return {'files':files,'current':workspace_info(),'error':current_error(),'nativeProfile':NATIVE_LOCAL_ONLY}
 def record_workspace(p,remember=True,activate=True,previous=None,legacy_id=None,rid=None):
     settings=settings_load();filename=str(p);key=path_key(filename)
     reconcile_file_records(settings)
@@ -262,7 +269,7 @@ def reorder_favorites(paths):
 def register_workspace(filename,attach_from=None,new_copy=False):
     candidate=Document(workspace_path(filename),validate_document_state,attach_from,new_copy)
     record_workspace(candidate.filename,activate=False,previous=candidate.previous_path,rid=candidate.id)
-    return {'id':candidate.id,'path':str(candidate.filename),'name':candidate.filename.name,'history':True}
+    return {'id':candidate.id,'path':str(candidate.filename),'name':workspace_name(candidate.filename),**workspace_kind(candidate.filename),'history':True}
 def open_workspace(filename,remember=True,attach_from=None,new_copy=False):
     global PACKAGE,WORKSPACE_ERROR
     p=workspace_path(filename)
@@ -291,18 +298,24 @@ def example_content():
     initial['blocks'].append(dict(id='demo-independent',parent=None,level=1,number='',file='blocks/demo-independent.md',source='',order=2,body='批注：选中标签或浮窗可以复制、剪切和删除。'))
     initial['blocks'].append(dict(id='demo-object',parent=None,level=1,number='',file='blocks/demo-object.md',source='',order=3,body='这是公式对象上的批注。',objectBindings=[{'targetId':'demo-eq','floatOffset':{'x':14,'y':8}}]))
     return initial
-def create_workspace(filename,blank=False):
+def create_workspace(filename,blank=False,template=None):
     if isinstance(filename,str) and not filename.strip():
         DEFAULT_WORKSPACE_DIR.mkdir(parents=True,exist_ok=True)
-        path=DEFAULT_WORKSPACE_DIR/('Untitled-'+uuid.uuid4().hex+'.json')
+        path=DEFAULT_WORKSPACE_DIR/('Untitled-'+uuid.uuid4().hex)/'main.tex' if NATIVE_LOCAL_ONLY else DEFAULT_WORKSPACE_DIR/('Untitled-'+uuid.uuid4().hex+'.json')
     else:
         path=workspace_path(filename)
-    return create_document(path,validate_document_state,None if blank else example_content())
-def new_workspace(filename,activate=True,blank=False):
-    doc=create_workspace(filename,blank)
+    if NATIVE_LOCAL_ONLY:
+        if path.suffix.lower()==".json":raise ValueError("Create a PE-TeX project, not a JSON document")
+        if path.name!="main.tex":
+            if path.suffix:raise ValueError("Specify a project directory or main.tex")
+            path=path/"main.tex"
+        return create_document(path,validate_document_state,template=template or "article")
+    return create_document(path,validate_document_state,None if blank else example_content(),template=template)
+def new_workspace(filename,activate=True,blank=False,template=None):
+    doc=create_workspace(filename,blank,template)
     if activate:return open_workspace(str(doc.filename))
     record_workspace(doc.filename,activate=False,rid=doc.id)
-    return {'id':doc.id,'path':str(doc.filename),'name':doc.filename.name,'history':True}
+    return {'id':doc.id,'path':str(doc.filename),'name':workspace_name(doc.filename),**workspace_kind(doc.filename),'history':True}
 def reading_position():
     return personal_settings().get('reading',{}).get(workspace_info()['id'])
 def save_reading(position):
@@ -886,7 +899,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200,result)
             if self.path=='/api/workspaces/new':
                 with LOCK:
-                    result=new_workspace(payload['path'],activate=not (payload.get('background',False) or payload.get('browser')),blank=payload.get('blank',False))
+                    result=new_workspace(payload['path'],activate=not (payload.get('background',False) or payload.get('browser')),blank=payload.get('blank',False),template=payload.get('template'))
                     if not (payload.get('background',False) or payload.get('browser')):notify_change()
                 return self.respond(200,result)
             if self.path=='/api/document':
@@ -901,7 +914,7 @@ class Handler(BaseHTTPRequestHandler):
                     action=payload['action']
                     if action=='state':
                         result=doc.state()
-                        result['workspace']={'id':doc.id,'path':str(doc.filename),'name':doc.filename.name,'history':True}
+                        result['workspace']={'id':doc.id,'path':str(doc.filename),'name':workspace_name(doc.filename),**workspace_kind(doc.filename),'history':True}
                         return self.respond(200,result)
                     if action=='bundle-import':
                         token=payload.get('token','')

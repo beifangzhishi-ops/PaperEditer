@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import shutil
 import sys
 import threading
 import contextvars
@@ -77,7 +78,8 @@ def all_jobs():
     return jobs
 
 def listing(workspace,document):
-    settings=export_settings(document)
+    native=bool(document and Path(document).name=='main.tex')
+    settings={} if native else export_settings(document)
     with LOCK:
         jobs=all_jobs()
         rows=[public(j) for j in jobs.values() if j['workspace']==workspace]
@@ -98,8 +100,8 @@ def listing(workspace,document):
         latest=next((j for j in rows if j['format']==kind and j['state']=='complete'),None)
         if latest and latest not in recent:recent.append(latest)
     return {'enabled':bool(document),'settings':settings,
-            'templates':latex_provider.catalog() if document else [],
-            'bundleEnabled':bool(document),'jobs':recent}
+            'templates':latex_provider.catalog() if document and not native else [],
+            'bundleEnabled':bool(document) and not native,'native':native,'jobs':recent}
 
 def retire_previous_output(job):
     # Called only after the new successful result and its metadata are durable.
@@ -117,11 +119,63 @@ def retire_previous_output(job):
         else:
             JOBS.pop(ident,None)
 
+def stage_native_compile(owner, snapshot, directory):
+    """Immutable compiler input from the saved native source, not a JSON export."""
+    from tex_storage import LOCAL, checksum
+    import tex_document as tex
+    from workspace import replace_bytes
+    store=owner._tex
+    with owner.transaction() as saved:
+        if owner.state()["revision"]!=snapshot["revision"]:
+            raise ValueError("Document revision changed")
+        files=store.text_map()
+        original_files=dict(files)
+        # Strict projection rejects unsupported native structural commands.
+        if store.project_doc(files)!=saved:
+            raise ValueError("Native sources changed during compilation snapshot")
+        # Validate every active body with the existing formula policy. In
+        # particular, remote-origin formulas must not gain native privileges.
+        token=latex_provider.SHARED_MATH.set(bool(saved.get("remoteEdited")))
+        try:
+            headings=tex.native_headings(files["main.tex"].decode("utf-8"))
+            for node in saved["thesis"]:
+                if tex.encode_section(node,headings).encode("utf-8")!=files[tex.section_path(node["id"])]:
+                    raise ValueError("Noncanonical section requires import before compilation")
+            tex.encode_title(saved.get("title","PaperEditer"))
+        finally:latex_provider.SHARED_MATH.reset(token)
+        # Native entry/layout are restricted to the managed template. Never
+        # compile a modified arbitrary preamble or an injected layout macro.
+        main=files["main.tex"].decode("utf-8")
+        template=tex.project_template(main)
+        expected_layout=tex.read_text(tex.ROOT/"figure-layout.tex").replace("\r\n","\n").encode("utf-8")
+        if files["figure-layout.tex"]!=expected_layout:raise ValueError("Unsupported figure layout; import required")
+        # Compatibility for already-created v1 books: add bibliography to
+        # the isolated build tree only. No section source is regenerated.
+        if template=="legacy-book":
+            files["main.tex"]=main.replace(tex.PREAMBLE,tex.BOOK_PREAMBLE,1).replace(tex.END,tex.TEMPLATES["book"][2]).encode("utf-8")
+            files["refs.bib"]=latex_provider.bibliography(saved).encode("utf-8")
+        for name,data in files.items():
+            if name in ("main.tex","figure-layout.tex","refs.bib") or name.startswith("sections/"):
+                replace_bytes(directory/name,data)
+        for name,path in saved["assets"].items():
+            target=store.path("figures/"+name)
+            data=target.read_bytes()
+            digest=saved.get("assetHashes",{}).get(name)
+            if digest and checksum(data)!=digest:raise ValueError("Image changed; refresh before compiling: "+name)
+            if target.suffix.lower() not in (".png",".jpg",".jpeg"):
+                raise ValueError("Native compilation currently supports PNG and JPEG: "+name)
+            replace_bytes(directory/"figures"/name,data)
+        if store.text_map()!=original_files:
+            raise ValueError("Native source changed while capturing compile input")
+
+
 def start(workspace,document,snapshot,kind,owner=None,template=None,mapping=None):
     if collaboration.ACTOR.get() is not None:raise ValueError('Export is available only in the local editor')
     if kind not in ('pdf','latex','bundle'):raise ValueError('Invalid export format')
-    command=None
-    if kind!='bundle':
+    native=bool(owner is not None and getattr(owner,'_tex',None) is not None)
+    if native and kind!='pdf':raise ValueError('General TeX import/export is not implemented yet')
+    command=builtin_command() if native else None
+    if kind!='bundle' and not native:
         settings=export_settings(document)
         template=template or settings['template']
         mapping=settings['mappings'].get(template,{}) if mapping is None else mapping
@@ -138,11 +192,15 @@ def start(workspace,document,snapshot,kind,owner=None,template=None,mapping=None
     with LOCK:
         if sum(j['state'] in ('running','cancelling') for j in JOBS.values())>=MAX_RUNNING:
             raise ValueError('An export is already running')
-        if kind!='bundle':save_settings(document,template,mapping)
+        if kind!='bundle' and not native:save_settings(document,template,mapping)
         ident=uuid.uuid4().hex
         directory=user_dir()/'exports'/ident
         directory.mkdir(parents=True,exist_ok=False)
         snap=directory/'snapshot.json'
+        if native:
+            source=directory/'native-source'
+            stage_native_compile(owner,snapshot,source)
+            snapshot={'revision':snapshot['revision'],'nativeSource':str(source)}
         snap.write_text(json.dumps(snapshot,ensure_ascii=False),encoding='utf-8')
         ext='pdf' if kind=='pdf' else 'zip'
         result=directory/('result.'+ext)
@@ -150,7 +208,7 @@ def start(workspace,document,snapshot,kind,owner=None,template=None,mapping=None
         job=dict(id=ident,workspace=workspace,revision=snapshot['revision'],format=kind,
                  state='running',progress=0,stage='queued',warnings=[],error='',
                  created=datetime.now(timezone.utc).isoformat(),
-                 filename=f'{"review" if kind=="pdf" else "latex"}_{stamp}.{ext}',
+                 filename=f'{Path(document).parent.name if native else ("review" if kind=="pdf" else "latex")}_{stamp}.{ext}',
                  result=result)
         if kind=='bundle':
             timestamp=bundle_stamp()
@@ -239,6 +297,7 @@ def run(job,command,snap):
                     except OSError:pass
             try:snap.unlink(missing_ok=True)
             except OSError:pass
+            if (snap.parent/'native-source').is_dir():shutil.rmtree(snap.parent/'native-source',ignore_errors=True)
             job.update(final)
             try:write_json(snap.parent/'job.json',public(job))
             except OSError as e:print('Export metadata:',e,flush=True)

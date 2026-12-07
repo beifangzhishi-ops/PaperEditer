@@ -224,10 +224,27 @@ management/public service and native editor can run independently.
 
 ## Remaining integration
 
-New native projects are local-only. The public shared and personal
+New native projects are local-only. The native template and direct PDF compilation implementation is described below. The public shared and personal
 branches stay on the stable JSON backend; content integration after
 migration is an explicit Agent task. Native project Git branch
 collaboration, generic LaTeX import, complete compiler-ready image
 derivatives, bibliography/templates, historical resource restore with
 changed bytes and comprehensive GUI regressions remain future work.
 No migration of old Git history is required.
+
+## Native templates and compilation
+
+New native projects start blank, choosing Article or Book at creation.
+The project entry defines the class and heading mapping; the compile
+button does not choose an export template. Bibliography lives in
+refs.bib (existing source bibliography entries are collected at
+migration). Existing v1 books remain readable. Compile PDF captures an
+immutable source tree, validates shared math and managed structure,
+then runs the existing restricted XeLaTeX process on that tree.
+It does not regenerate section source from JSON. Legacy v1 books receive
+a bibliography-enabled entry in the isolated compile staging directory
+until explicitly upgraded. Ordinary LaTeX import/export buttons are
+placeholders only. Native project name defaults to its folder, with the
+editable document title preferred for the editor heading.
+The legacy example.json remains a regression fixture and stable-backend
+compatibility resource, not a new native project template.
