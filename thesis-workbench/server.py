@@ -268,8 +268,12 @@ def reorder_favorites(paths):
     settings['favorites']=paths;settings_save(settings)
     return workspace_catalog()
 def register_workspace(filename,attach_from=None,new_copy=False):
-    candidate=Document(workspace_path(filename),validate_document_state,attach_from,new_copy)
+    p=workspace_path(filename)
+    candidate=next((d for d in PUBLIC_DOCS.values() if path_key(d.filename)==path_key(p)),None) if p.suffix.lower()==".tex" and not (attach_from or new_copy) else None
+    if candidate is None:
+        candidate=Document(p,validate_document_state,attach_from,new_copy,background_history=p.suffix.lower()==".tex")
     record_workspace(candidate.filename,activate=False,previous=candidate.previous_path,rid=candidate.id)
+    if candidate._tex is not None:PUBLIC_DOCS[candidate.id]=candidate
     return {'id':candidate.id,'path':str(candidate.filename),'name':workspace_name(candidate.filename),**workspace_kind(candidate.filename),'history':True}
 def open_workspace(filename,remember=True,attach_from=None,new_copy=False):
     global PACKAGE,WORKSPACE_ERROR
@@ -609,12 +613,13 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK,workspace_tx():
                     if current_error():return self.respond(409,{'error':current_error()})
                     s=state();q=parse_qs(u.query)
+                    if isinstance(current_package(),Document) and current_package()._tex is not None:s['assetVersion']=current_package()._native_asset_tree
                     if (collaboration.ACTOR.get() or {}).get('guest'):
                         s['trash']=[]
                         active={n['id'] for n in s['blocks']}
                         s['annotationAuthors']={i:a for i,a in s.get('annotationAuthors',{}).items() if i in active}
                     if q.get('since')==[s['revision']] and q.get('workspace')==[workspace_info()['id']]:
-                        return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':workspace_info(),'reviewState':review_state(),'collaborationBranch':bool(s.get('collaborationBranch')),'historyPending':s.get('historyPending')})
+                        return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':workspace_info(),'reviewState':review_state(),'collaborationBranch':bool(s.get('collaborationBranch')),'historyPending':s.get('historyPending'),'assetVersion':s.get('assetVersion')})
                     if isinstance(current_package(),Document):
                         s['assetPaths']=current_package().local.doc['assets'];s['originalLabels']=current_package().local.doc['originalLabels'];s['importReport']={} if collaboration.ACTOR.get() is not None else current_package().local.doc['importReport']
                     else:
@@ -1063,7 +1068,7 @@ def registered_document(ident,local=False):
     if doc is None and isinstance(PACKAGE,Document) and path_key(PACKAGE.filename)==path_key(filename) and PACKAGE.id==ident:
         doc=PUBLIC_DOCS[ident]=PACKAGE
     if doc is None or path_key(doc.filename)!=path_key(filename):
-        doc=Document(workspace_path(filename),validate_document_state)
+        doc=Document(workspace_path(filename),validate_document_state,background_history=local and Path(filename).suffix.lower()==".tex")
         if doc.id!=ident:raise ValueError('Document registration changed')
         PUBLIC_DOCS[ident]=doc
     return doc
@@ -1485,8 +1490,8 @@ def scan_workspaces():
                 documents=list({d.id:d for d in [*PUBLIC_DOCS.values(),PACKAGE] if isinstance(d,Document)}.values())
             for doc in documents:
                 try:
-                    before=doc._known_head;doc.scan(lock_timeout=0)
-                    if doc._known_head!=before:notify_change()
+                    before=(doc._known_head,doc._native_asset_tree);doc.scan(lock_timeout=0)
+                    if (doc._known_head,doc._native_asset_tree)!=before:notify_change()
                 except TimeoutError:pass
             previous_error=None
         except TimeoutError:

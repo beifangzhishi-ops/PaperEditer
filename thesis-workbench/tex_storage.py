@@ -65,7 +65,6 @@ class TexStorage:
         if self.entry.name!="main.tex":raise ValueError("Open the PE project's main.tex")
         self.pending=self.root/".pe-local"/"transaction"
         self.initial_template=template
-        self._image_cache={}
 
     def path(self,name):
         if not (TEXT_NAME.fullmatch(name) or name==LOCAL or
@@ -99,6 +98,8 @@ class TexStorage:
         files={n:b.decode("utf-8") for n,b in data.items() if n not in (LOCAL,RESOURCES)}
         doc=codec.decode_snapshot(files,{"local.tex":local})
         doc.setdefault("assets",{})
+        # Native image contents are versioned by Git, not a second hash registry.
+        doc.pop("assetHashes",None)
         doc.setdefault("sources",{})
         doc.setdefault("importReport",{})
         for name,relative in doc["assets"].items():
@@ -120,21 +121,7 @@ class TexStorage:
         folder=self.root/"figures"
         if folder.resolve()!=folder:raise ValueError("Linked figures directory")
         names=sorted(p.name for p in folder.iterdir() if ASSET_NAME.fullmatch(p.name) and p.is_file()) if folder.exists() else []
-        hashes={}
-        for name in names:
-            path=self.path("figures/"+name)
-            stat=path.stat()
-            sig=(stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
-            cached=self._image_cache.get(name)
-            if cached and cached[0]==sig:hashes[name]=cached[1]
-            else:
-                # Verify image bytes on first encounter; unchanged files
-                # reuse the stat-keyed hash cache.
-                with path.open("rb") as f:h=hashlib.file_digest(f,"sha256").hexdigest() if hasattr(hashlib,"file_digest") else checksum(f.read())
-                self._image_cache[name]=(sig,h)
-                hashes[name]=h
-        self._image_cache={n:self._image_cache[n] for n in names}
-        desired=resource_records(names,hashes)
+        desired=resource_records(names)
         changes={}
         if data.get(RESOURCES)!=desired:changes[RESOURCES]=desired
         if LOCAL in data:
@@ -149,7 +136,7 @@ class TexStorage:
 
     def encoded_files(self,files,private,doc):
         result={n:s.encode("utf-8") for n,s in files.items()}
-        result[RESOURCES]=resource_records(doc["assets"],doc.get("assetHashes"))
+        result[RESOURCES]=resource_records(doc["assets"])
         # Empty machine-local fields are implicit on a clean clone.
         extra={k:v for k,v in doc.items() if k in ("sources","sourceHashes","importReport","remoteEdited") and (v or k in ("sourceHashes","remoteEdited"))}
         if extra or self.path(LOCAL).exists():
@@ -240,11 +227,9 @@ class TexStorage:
             elif not target.is_file():
                 raise FileNotFoundError(name)
             doc["assets"][name]=str(target)
-            if source!=target:
-                doc.setdefault("assetHashes",{})[name]=checksum(data)
-            elif name not in doc.get("assetHashes",{}):
-                doc.setdefault("assetHashes",{})[name]=checksum(target.read_bytes())
-        doc.setdefault("assetHashes",{})
+        # Incoming copied/uploaded assets were verified above; existing images
+        # need no content hash in the native document projection.
+        doc.pop("assetHashes",None)
         doc["uploadDirectory"]=str(self.root/".pe-local"/"uploads")
         return assets
 

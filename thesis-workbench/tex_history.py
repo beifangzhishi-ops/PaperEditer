@@ -6,6 +6,7 @@ The existing History read/list/tag API is reused; no JSON snapshot repo.
 """
 from pathlib import Path
 import hashlib
+import json
 import os
 import shutil
 import time
@@ -14,9 +15,18 @@ import uuid
 import collaboration
 import tex_document as tex
 from tex_snapshot import section_meta_path
-from document import History, OID, revision, object_value
+from document import History, OID, revision, object_value, json_bytes
 from tex_storage import TexStorage, TEXT_NAME, LOCAL, ASSET_NAME, RESOURCES, resource_names, resource_records, local_records
 from workspace import replace_bytes
+
+
+RUNTIME_FILES={"main.tex.lock","main.aux","main.log","main.out","main.toc",
+               "main.pdf","main.xdv","main.fls","main.fdb_latexmk",
+               "main.synctex.gz","main.bbl","main.blg","main.bcf","main.run.xml"}
+
+
+def runtime_path(name):
+    return name.startswith(b".pe-local/") or name.decode("utf-8") in RUNTIME_FILES
 
 
 class NativeHistory(History):
@@ -29,6 +39,7 @@ class NativeHistory(History):
         self.ref=ref
         self.pending_reason=None
         self.pending_retry_at=0
+        self._log_cache_loaded=False
 
     def _private(self,oid):
         if not OID.fullmatch(oid):raise ValueError("Invalid history commit")
@@ -49,7 +60,7 @@ class NativeHistory(History):
             result[path]=blob.decode("ascii")
         return result
 
-    def _text_files(self,oid):
+    def _text_files(self,oid,*,projection=False):
         tree=self._tree(oid)
         names=[n for n in tree if TEXT_NAME.fullmatch(n)]
         # Use one batch read instead of one subprocess per source file.
@@ -66,12 +77,12 @@ class NativeHistory(History):
             files[LOCAL]=sidecar.read_bytes()
         # Old commits without the optional PE sidecar still have their
         # image blobs. No history reconstruction or rewriting is required.
-        if RESOURCES not in files and LOCAL not in files:
-            files[RESOURCES]=resource_records(resource_names(tree),{})
+        if projection or RESOURCES not in files and LOCAL not in files:
+            files[RESOURCES]=resource_records(resource_names(tree))
         return files
 
     def _snapshot(self,oid):
-        return self.storage.project_doc(self._text_files(oid))
+        return self.storage.project_doc(self._text_files(oid,projection=True))
 
     def require_commit(self,oid,reachable=None):
         if not isinstance(oid,str) or not OID.fullmatch(oid):raise ValueError("Invalid history commit")
@@ -86,6 +97,63 @@ class NativeHistory(History):
         # Native projects have no replica archive or JSON history mirror.
         head=self.head()
         return self.log_rows(head) if head else []
+
+    @property
+    def log_cache_path(self):
+        return self.path/"paperediter-log-cache.json"
+
+    def log_rows(self,head):
+        # Commit IDs are immutable. A normal linear extension needs only its
+        # new commits; after a merge/rewrite the actual Git order is authoritative.
+        if not self._log_cache_loaded:
+            self._log_cache_loaded=True
+            try:
+                wrapper=json.loads(self.log_cache_path.read_bytes())
+                payload=wrapper["data"]
+                if wrapper["sha256"]!=hashlib.sha256(json_bytes(payload)).hexdigest():raise ValueError("Invalid Git log cache")
+                cached_head,rows=payload["head"],payload["rows"]
+                if not OID.fullmatch(cached_head) or not rows or rows[0][0]!=cached_head or not all(isinstance(row,list) and len(row)==6 and OID.fullmatch(row[0]) and all(isinstance(v,str) for v in row) for row in rows):raise ValueError("Invalid Git log rows")
+                self._log_head,self._log_rows=cached_head,[tuple(row) for row in rows]
+            except (OSError,ValueError,KeyError,TypeError,IndexError):pass
+        if self._log_head==head:return self._log_rows
+        old_head,old_rows=self._log_head,self._log_rows
+        extended=False
+        if old_head:
+            raw=self.run("log","--format=%H%x00%aI%x00%s%x00%an%x00%ae%x00%(trailers:key=PaperEditer-Source,valueonly,separator=%x20)%x00%P%x1e",old_head+".."+head,allowed=(0,128))
+            delta=[tuple(entry.strip("\r\n").split("\0",6)) for entry in raw.decode("utf-8").split("\x1e") if entry.strip("\r\n")]
+            if delta and delta[0][0]==head and all(len(row)==7 and row[6]==(delta[i+1][0] if i+1<len(delta) else old_head) for i,row in enumerate(delta)):
+                self._log_rows=[row[:6] for row in delta]+old_rows
+                self._log_head=head
+                extended=True
+        if not extended:
+            super().log_rows(head)
+            if old_rows:
+                # The legacy node index compares adjacent visible versions.
+                # Only invalidate entries whose comparison neighbor changed.
+                old_next={r[0]:old_rows[i+1][0] if i+1<len(old_rows) else None for i,r in enumerate(old_rows)}
+                new_next={r[0]:self._log_rows[i+1][0] if i+1<len(self._log_rows) else None for i,r in enumerate(self._log_rows)}
+                changes=self.load_node_index()
+                for oid in list(changes):
+                    if oid not in new_next or oid not in old_next or new_next[oid]!=old_next[oid]:del changes[oid]
+                self._node_history_tip=self._node_history_values=self._node_index_complete_head=None
+                self._object_histories.clear()
+                if not self.read_only:
+                    try:replace_bytes(self.node_index_path,json_bytes({'version':1,'changes':changes,'sha256':hashlib.sha256(json_bytes(changes)).hexdigest()}))
+                    except OSError:self.node_index_path.unlink(missing_ok=True)
+        if not self.read_only:
+            payload={"head":head,"rows":self._log_rows}
+            try:replace_bytes(self.log_cache_path,json_bytes({"data":payload,"sha256":hashlib.sha256(json_bytes(payload)).hexdigest()}))
+            except OSError:pass
+        return self._log_rows
+
+    def figure_tree(self,head):
+        # Git's tree ID changes only if figure names or contents change.
+        return self.run("rev-parse","--verify","--quiet",head+":figures",allowed=(0,1,128)).decode().strip() if head else ""
+
+    def worktree_dirty(self):
+        if self.git_operation() or (self.path/"index.lock").exists() or not self.active_ref():return True
+        listed=self.run("--work-tree="+str(self.root),"-C",str(self.root),"status","--porcelain=v1","-z","--untracked-files=all","--no-renames","--ignore-submodules=none",env=dict(self.env,GIT_OPTIONAL_LOCKS="0"))
+        return any(row and not runtime_path(row[3:]) for row in listed.split(b"\0"))
 
     def source_diff(self,base,target=None,object_id=None):
         """Git patch + file changes over committed, portable project sources."""
@@ -156,7 +224,7 @@ class NativeHistory(History):
         reset or rewritten. Journal rollback covers text and image changes.
         """
         self.require_commit(oid)
-        target=self._text_files(oid)
+        target=self._text_files(oid,projection=True)
         past=self.storage.project_doc(target)
         if self.storage.text_map()!=expected:
             raise ValueError("Native project changed before restore")
@@ -251,9 +319,6 @@ class NativeHistory(History):
             # Git status compares against the copied real index. Only
             # changed files are staged; unchanged binary blobs are reused.
             work=["--work-tree="+str(self.root),"-C",str(self.root)]
-            runtime={"main.tex.lock","main.aux","main.log","main.out","main.toc",
-                     "main.pdf","main.xdv","main.fls","main.fdb_latexmk",
-                     "main.synctex.gz","main.bbl","main.blg","main.bcf","main.run.xml"}
             listed=self.run(*work,"status","--porcelain=v1","-z","--untracked-files=all",
                             "--no-renames","--ignore-submodules=none",env=env)
             paths=set()
@@ -262,7 +327,7 @@ class NativeHistory(History):
                 flags,name=row[:2],row[3:]
                 if flags!=b"??" and flags[:1]!=b" ":
                     return self.defer("staged-changes")
-                if name.startswith(b".pe-local/") or name.decode("utf-8") in runtime:continue
+                if runtime_path(name):continue
                 paths.add(name)
             if paths:
                 self.run(*work,"--literal-pathspecs","add","-A","--pathspec-from-file=-",

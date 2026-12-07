@@ -302,8 +302,9 @@ reported 29 changed files, including main.tex and refs.bib, with a
 ## Portable project opening
 
 A PeTeX project can be copied or cloned without ignored files or PE's
-local registry. Image registrations and SHA-256 fingerprints are stored
-in the tracked metadata/resources.tex file using project-relative paths.
+local registry. Image registrations are stored in the tracked
+metadata/resources.tex file using project-relative paths; image content
+and changes are tracked by Git, not by a separate SHA-256 registry.
 Opening a project initializes missing registrations from supported image
 files in figures/ and creates a Git repository if one is absent. Legacy
 machine-local import diagnostics may remain in .pe-local/local.tex, but
@@ -311,8 +312,12 @@ that file and historical .git/pe-private sidecars are optional. No old
 history is rebuilt. Normal Git commits with portable metadata can be
 read without PE-specific sidecars. For older commits lacking both a
 registry and sidecar, image names can be recovered from the Git tree.
-The current checked-out Git branch is used on opening. PE defers
-automatic commits during a Git operation, index lock, or staged changes.
+The current checked-out Git branch is used on opening. The browser
+reuses the opened Document and displays its JSON projection before
+checking Git history. Background Git status detects image-only and
+source changes. History lists and node change indices are cached by
+commit ID inside .git; linear history extensions read only new commits.
+PE defers automatic commits during a Git operation, index lock, or staged changes.
 
 ## GUI and Agent Git coordination
 

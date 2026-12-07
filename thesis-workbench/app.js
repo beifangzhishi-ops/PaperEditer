@@ -22,7 +22,7 @@ function assetSource(img){
     let src=img.getAttribute('src')||'';
     if(appBasePath&&src.startsWith(appBasePath+'/assets/'))src=src.slice(appBasePath.length);
     if(!src.startsWith('/assets/')||!src.includes('?'))return src;
-    const [path,query]=src.split('?'),parts=query.split('&').filter(x=>!x.startsWith('doc=')&&!x.startsWith('history='));
+    const [path,query]=src.split('?'),parts=query.split('&').filter(x=>!x.startsWith('doc=')&&!x.startsWith('history=')&&!x.startsWith('peVersion='));
     return path+(parts.length?'?'+parts.join('&'):'');
 }
 function setMarkdownHTML(host,html){
@@ -697,6 +697,16 @@ function persistDraft(){
     draftPending.set(key,value);if(draftRunning)return;draftRunning=true;
     draftQueue=(async()=>{while(draftPending.size){const [key,value]=draftPending.entries().next().value;draftPending.delete(key);try{await draftAccess(key,value)}catch(e){console.warn(e);if(!draftWarning){draftWarning=true;showToast('浏览器无法保存本地草稿，请不要关闭页面。')}}}})().finally(()=>{draftRunning=false});
 }
+function refreshNativeImages(tree){
+    if(tree===undefined||tree===null||tree===db?.assetVersion)return;
+    db.assetVersion=tree;
+    // Git captures image-only commits without changing the JSON revision.
+    for(const img of document.querySelectorAll('img[src*="/assets/"]')){
+        const url=new URL(img.src,window.location.href);
+        if(url.searchParams.has('history'))continue;
+        url.searchParams.set('peVersion',tree);img.src=url.pathname+url.search;
+    }
+}
 function syncStatus(){status(workspaceChanged?'工作区已切换 · 请刷新':conflict?'保存冲突 · 点击刷新处理':reconnecting?(dirty?'等待重连 · 草稿保留':'等待重连'):dirty?'待保存':db?.historyPending?'\u5df2\u4fdd\u5b58 \u00b7 Git \u5386\u53f2\u5f85\u8bb0\u5f55':db?.collaborationBranch?'已保存 · 独立版本':'已同步')}
 function waitForReconnect(){reconnecting=true;syncNeeded=true;persistDraft();syncStatus()}
 function applySynced(remote,merged,preserveEditor=false){
@@ -861,6 +871,7 @@ async function syncNow(force=false){
         if(syncLoading||workspace!==currentWorkspace?.id)return;
         if(r.workspace?.id!==workspace){workspaceChanged=true;persistDraft();syncStatus();return}
         const wasReconnecting=reconnecting;reconnecting=false;
+        refreshNativeImages(r.assetVersion);
         if(r.unchanged||r.revision===db.revision){db.collaborationBranch=!!r.collaborationBranch;db.historyPending=r.historyPending||null;syncNeeded=false;syncStatus();if(!dirty)await adoptReview(r.reviewState);if(reviewWritePending&&!dirty)flushReviewWrite();return}
         await reconcile(r,syncBase,editableSnapshot(),!force);
         if(!dirty&&db.revision===r.revision)await adoptReview(r.reviewState);

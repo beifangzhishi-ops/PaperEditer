@@ -270,6 +270,56 @@ class NativeStorageTests(unittest.TestCase):
 
 
 
+    def test_browser_open_defers_history_and_tracks_image_only_changes(self):
+        entry=self.root/"fast-open"/"main.tex"
+        original=create_document(entry,server.validate_document_state,server.example_content())
+        first=original.history.head()
+        image=entry.parent/"figures"/EXAMPLE_IMAGE
+        image.write_bytes(image.read_bytes()+b"changed")
+        with patch.object(server,"PUBLIC_DOCS",{}):
+            with patch("tex_history.NativeHistory.append",side_effect=AssertionError("synchronous Git commit")):
+                info=server.register_workspace(str(entry))
+                doc=server.registered_document(info["id"],local=True)
+                self.assertIs(doc,server.registered_document(info["id"],local=True))
+                before=doc.state()
+                self.assertEqual(doc.history.head(),first)
+                self.assertNotIn("assetHashes",doc.read_doc())
+            doc.scan()
+            second=doc.history.head()
+            self.assertNotEqual(first,second)
+            self.assertEqual(doc._native_asset_tree,doc.history.figure_tree(second))
+            self.assertNotEqual(doc.history.figure_tree(first),doc._native_asset_tree)
+            self.assertEqual(doc.historical_asset(first,EXAMPLE_IMAGE),EXAMPLE_IMAGE_PATH.read_bytes())
+            self.assertEqual(doc.historical_asset(second,EXAMPLE_IMAGE),image.read_bytes())
+            self.assertEqual(before["revision"],doc.state()["revision"])
+            with patch.object(doc.history,"append",side_effect=AssertionError("unchanged Git tree")):
+                doc.scan()
+            self.assertEqual(second,doc.history.head())
+
+    def test_native_log_cache_reuses_head_and_reads_only_new_commits(self):
+        from tex_history import NativeHistory
+        entry=self.root/"cached-history"/"main.tex"
+        doc=create_document(entry,server.validate_document_state,server.example_content())
+        h=doc.history
+        rows=h.visible_rows()
+        first=rows[0][0]
+        while h.warm_history():pass
+        resumed=NativeHistory(entry)
+        with patch.object(resumed,"run",side_effect=AssertionError("unchanged history must not invoke Git")):
+            self.assertEqual(rows,resumed.visible_rows())
+            self.assertFalse(resumed.warm_history())
+        state=doc.state();state["thesis"][0]["body"]+="\n\nNew cached version."
+        self.assertEqual(doc.save(state)[0],200)
+        second=h.head()
+        with patch.object(resumed,"run",wraps=resumed.run) as run:
+            updated=resumed.visible_rows()
+            self.assertEqual(updated[0][0],second)
+            self.assertEqual(updated[1:],rows)
+            self.assertEqual(run.call_count,1)
+            self.assertIn(first+".."+second,run.call_args.args)
+        self.assertEqual(NativeHistory(entry).visible_rows(),updated)
+        self.assertEqual(h.figure_tree(first),h.figure_tree(second))
+
     def test_native_source_diff(self):
         from tex_document import section_paths
         entry=self.root/"native-diff"/"main.tex"

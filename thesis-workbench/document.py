@@ -1544,7 +1544,7 @@ def document_state(doc):
 
 
 class Document:
-    def __init__(self, filename, validator, attach_from=None, new_copy=False, record_id=None):
+    def __init__(self, filename, validator, attach_from=None, new_copy=False, record_id=None, *, background_history=False):
         self.filename = Path(filename).resolve()
         self.validator = validator
         self._tex = None
@@ -1553,6 +1553,10 @@ class Document:
                 raise ValueError("Native TeX projects are local-only during development")
             from tex_storage import TexStorage
             self._tex=TexStorage(self.filename)
+        self._native_background=bool(self._tex is not None and background_history)
+        self._native_scan_ready=not self._native_background
+        self._native_asset_head=None
+        self._native_asset_tree=None
         self.lock = threading.RLock()
         self.local = threading.local()
         self.lockpath = self.filename.with_name(self.filename.name + ".lock")
@@ -1579,7 +1583,8 @@ class Document:
                     self.filename, None if legacy_v2 or new_copy else index, attach_from, new_copy=new_copy, record_id=record_id)
                 if legacy_v2:self.migrate(raw)
                 self._main_history = History(self.historypath)
-            doc = self.read_doc()
+            doc = index if self._tex is not None else self.read_doc()
+            if self._native_background:self.history.pending_reason="opening"
             self.branches = collab_branches.Store(self.historypath,self.id)
             self._branch_histories = {}
             self.legacy_id = doc.get("id")
@@ -1607,6 +1612,8 @@ class Document:
                 self.replace(self._primary_read(), doc)
                 self.record(doc, "Migrate annotation anchors", "migration")
             self._primary_readonly()
+            if self._tex is not None and self._tex_doc==doc:
+                self._cached_raw,self._cached_doc=self._tex_raw,copy.deepcopy(doc)
 
     def migrate(self, raw):
         old = Package(self.filename)
@@ -1717,17 +1724,29 @@ class Document:
             self._branch_histories[key]=History(self.branches.history_path(key))
         return self._branch_histories[key]
 
-    def record(self, doc, message, source):
+    def record(self, doc, message, source, *, background=False):
         if getattr(self.local,"branch",None):
             return self.history.append(doc,message,source)
         head = self.history.head()
-        native_files=self._tex.text_map() if self._tex is not None else None
+        if self._native_background and not background and source in ("initial","external"):
+            return head
+        native_files=(self._tex_data if background else self._tex.text_map()) if self._tex is not None else None
         pending=self._tex is not None and self.history.pending_reason
         if pending and source=="external" and time.monotonic()<self.history.pending_retry_at:
             return head
-        if not pending and self._known == doc and self._known_head == head and getattr(self,"_known_tex",None)==native_files:
-            return head
-        oid = self.history.append(doc, message, source)
+        same=not pending and self._known == doc and self._known_head == head and getattr(self,"_known_tex",None)==native_files
+        if background and self._tex is not None:
+            # HEAD alone cannot reveal uncommitted worktree changes (including
+            # image-only edits). Let Git inspect its own incremental index.
+            dirty=self.history.worktree_dirty()
+            if same and not dirty:return head
+            if head and not dirty:
+                oid=head
+                self.history.pending_reason=None
+            else:oid=self.history.append(doc,message,source)
+        else:
+            if same:return head
+            oid=self.history.append(doc, message, source)
         if oid is None and self._tex is not None:
             return head
         self._known_tex=native_files
@@ -1839,7 +1858,9 @@ class Document:
     def state(self):
         with self.transaction() as doc:
             result=document_state(doc)
-            if self._tex is not None:result["historyPending"]=self.history.pending_reason
+            if self._tex is not None:
+                result["historyPending"]=self.history.pending_reason
+                self._native_scan_ready=True
             if getattr(self.local,"branch",None):
                 result["collaborationBranch"]=True
             return result
@@ -2135,6 +2156,9 @@ class Document:
         with self.transaction(True) as doc:
             if expected != revision(doc):
                 return 409, {"error": "Document revision changed; synchronize before restoring"}
+            if self._native_background:
+                self.record(doc,"External modification / recovered save","external",background=True)
+                if self.history.pending_reason:return 409,{"error":"Git history is pending; finish Git operations before restoring"}
             past = strip_annotation_titles(self.history.item(oid))
             if self._tex is not None and not object_id:
                 # Whole-project restore is an exact native source restore,
@@ -2312,8 +2336,11 @@ class Document:
 
     def source_diff(self,base,target=None,object_id=None):
         if self._tex is None:raise ValueError("Source diff requires a PE-TeX project")
-        with self.transaction():
+        with self.transaction() as doc:
             history=self.history
+            if target is None and self._native_background:
+                self.record(doc,"External modification / recovered save","external",background=True)
+                if history.pending_reason:raise ValueError("Git history is pending")
             target=target or history.head()
         return history.source_diff(base,target,object_id)
 
@@ -2323,12 +2350,21 @@ class Document:
                 raise ValueError("Document revision changed; synchronize before tagging")
             if self._needs_personal_branch():
                 raise ValueError("Save your own edits before naming a version; shared history is administrator-managed")
+            if self._native_background and not oid:self.record(doc,"External modification / recovered save","external",background=True)
             if self._tex is not None and not oid and self.history.pending_reason:
                 raise ValueError("Current version is saved but Git history is pending")
             return self.history.tag(oid or self.history.head(), name, clear)
 
     def scan(self, lock_timeout=15):
+        if self._tex is not None and not self._native_scan_ready:return
         with self.transaction(True, lock_timeout=lock_timeout) as doc:
+            if self._tex is not None:
+                self.record(doc,"External modification / recovered save","external",background=True)
+                head=self.history.head()
+                if head!=self._native_asset_head:
+                    self._native_asset_tree=self.history.figure_tree(head)
+                    self._native_asset_head=head
+                return
             hashes = {}
             for name, filename in doc["assets"].items():
                 path = Path(filename)
