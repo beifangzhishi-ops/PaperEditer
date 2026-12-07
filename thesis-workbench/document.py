@@ -535,11 +535,11 @@ class History:
         expected=b"true" if native_project is None else b"false"
         if self.run("rev-parse", "--is-bare-repository").strip() != expected:
             raise ValueError("Unexpected history repository type")
-        if self.run("remote").strip():
+        if native_project is None and self.run("remote").strip():
             raise ValueError("PaperEditer history must not have remote repositories")
 
     def run(self, *args, data=None, bare=True, allowed=(0,), env=None):
-        if self.read_only and args[0] not in ('rev-parse', 'remote', 'rev-list', 'show', 'cat-file', 'for-each-ref', 'log', 'ls-tree', 'diff'):
+        if self.read_only and args[0] not in ('rev-parse', 'remote', 'rev-list', 'show', 'cat-file', 'for-each-ref', 'log', 'ls-tree', 'diff', 'symbolic-ref'):
             raise ValueError('Read-only history operation')
         if ISOLATED_HISTORY:
             from replica_history import run
@@ -1412,7 +1412,7 @@ def update_history_index(rid, filename, history, doc, oid):
         if path_key(row["path"]) != path_key(filename):
             raise ValueError("Document was relocated; reopen it")
         # Initial v2 import and old repositories need all historical hashes.
-        if not row["versions"]:
+        if not row["versions"] and Path(filename).suffix.lower()!=".tex":
             row["versions"] = index_versions(history)
         h = content_hash(doc)
         row["versions"][h] = oid
@@ -1690,7 +1690,7 @@ class Document:
     def _primary_read(self):
         if self._tex is None:return self.filename.read_bytes()
         self._tex.recover()
-        data=self._tex.text_map()
+        data=self._tex.ensure_portable(self._tex.text_map())
         if getattr(self,"_tex_data",None)!=data:
             doc=self._tex.project_doc(data)
             self._tex_doc,self._tex_data=doc,data

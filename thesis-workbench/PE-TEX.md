@@ -298,3 +298,19 @@ restoring bibliography/template, and existing native version history.
 A real JFM comparison of its initial and Article-template commits
 reported 29 changed files, including main.tex and refs.bib, with a
 12,124-character patch (0.371 seconds on that run).
+
+## Portable project opening
+
+A PeTeX project can be copied or cloned without ignored files or PE's
+local registry. Image registrations and SHA-256 fingerprints are stored
+in the tracked metadata/resources.tex file using project-relative paths.
+Opening a project initializes missing registrations from supported image
+files in figures/ and creates a Git repository if one is absent. Legacy
+machine-local import diagnostics may remain in .pe-local/local.tex, but
+that file and historical .git/pe-private sidecars are optional. No old
+history is rebuilt. Normal Git commits with portable metadata can be
+read without PE-specific sidecars. For older commits lacking both a
+registry and sidecar, image names can be recovered from the Git tree.
+The current checked-out Git branch is used on opening; detached HEAD is
+not supported for writable projects. Existing GUI save/index management
+has not yet been redesigned for concurrent external staging.

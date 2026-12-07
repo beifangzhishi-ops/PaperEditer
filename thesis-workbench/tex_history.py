@@ -12,7 +12,7 @@ import collaboration
 import tex_document as tex
 from tex_snapshot import section_meta_path
 from document import History, OID, revision, object_value
-from tex_storage import TexStorage, TEXT_NAME, LOCAL, ASSET_NAME
+from tex_storage import TexStorage, TEXT_NAME, LOCAL, ASSET_NAME, RESOURCES, resource_names, resource_records, local_records
 from workspace import replace_bytes
 
 
@@ -21,6 +21,9 @@ class NativeHistory(History):
         self.storage=TexStorage(entry)
         self.root=self.storage.root
         super().__init__(self.root/".git",read_only=read_only,native_project=self.root)
+        ref=self.run("symbolic-ref","--quiet","HEAD",allowed=(0,1)).decode().strip()
+        if not ref.startswith("refs/heads/"):raise ValueError("Open a native project on a Git branch")
+        self.ref=ref
 
     def _private(self,oid):
         if not OID.fullmatch(oid):raise ValueError("Invalid history commit")
@@ -50,7 +53,13 @@ class NativeHistory(History):
             if len(h)!=3 or h[1]!=b"blob":raise ValueError("Missing native source blob")
             size=int(h[2]);at=end+1
             files[name]=raw[at:at+size];at+=size+1
-        files[LOCAL]=self._private(oid).read_bytes()
+        sidecar=self._private(oid)
+        if sidecar.is_file():
+            files[LOCAL]=sidecar.read_bytes()
+        # Old commits without the optional PE sidecar still have their
+        # image blobs. No history reconstruction or rewriting is required.
+        if RESOURCES not in files and LOCAL not in files:
+            files[RESOURCES]=resource_records(resource_names(tree),{})
         return files
 
     def _snapshot(self,oid):
@@ -145,6 +154,12 @@ class NativeHistory(History):
         changes={n:target.get(n) for n in set(expected)|set(target) if expected.get(n)!=target.get(n)}
         before={n:expected.get(n) for n in changes}
         tree=self._tree(oid)
+        current=self.storage.project_doc(expected)
+        for name in current["assets"].keys()-past["assets"].keys():
+            path="figures/"+name
+            f=self.storage.path(path)
+            if f.is_file():
+                changes[path]=None;before[path]=f.read_bytes()
         for name in past["assets"]:
             path="figures/"+name
             f=self.storage.path(path)
@@ -207,7 +222,7 @@ class NativeHistory(History):
             args=["commit-tree",tree]+(["-p",previous] if previous else [])
             oid=self.run(*args,data=msg,env=actor).decode().strip()
             # Preserve private metadata before publishing the Git ref.
-            replace_bytes(self._private(oid),files[LOCAL])
+            if LOCAL in files:replace_bytes(self._private(oid),files[LOCAL])
             if self._text_files(oid)!=files:raise ValueError("Native Git source bytes are not lossless")
             self.run("update-ref",self.ref,oid,previous or "0"*len(oid))
             # PE owns the native index in this phase; it is a derived cache,

@@ -108,6 +108,59 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(project_template(entry.read_text(encoding="utf-8")),"book")
 
 
+    def test_portable_project_without_private_files(self):
+        import shutil
+        import subprocess
+        from tex_storage import RESOURCES,LOCAL
+        entry=self.root/"origin"/"main.tex"
+        doc=create_document(entry,server.validate_document_state,server.example_content(),template="article")
+        original=doc.state()
+        self.assertTrue((entry.parent/RESOURCES).is_file())
+        copied=self.root/"copy"
+        shutil.copytree(entry.parent,copied,ignore=shutil.ignore_patterns(".git",".pe-local","*.lock"))
+        # Old PE project copied without its ignored local registry.
+        (copied/RESOURCES).unlink()
+        opened=Document(copied/"main.tex",server.validate_document_state)
+        self.assertEqual(opened.state()["thesis"],original["thesis"])
+        self.assertEqual(opened.asset(EXAMPLE_IMAGE),EXAMPLE_IMAGE_PATH.read_bytes())
+        self.assertTrue((copied/RESOURCES).is_file())
+        first=opened.history.head()
+        state=opened.state()
+        state["thesis"][0]["body"]+="\n\nPortable edit.\n"
+        self.assertEqual(opened.save(state)[0],200)
+        self.assertNotEqual(opened.history.head(),first)
+        clone=self.root/"clone"
+        subprocess.run(["git","clone","--quiet",str(copied),str(clone)],check=True)
+        self.assertFalse((clone/LOCAL).exists())
+        cloned=Document(clone/"main.tex",server.validate_document_state)
+        self.assertEqual(cloned.state()["thesis"],opened.state()["thesis"])
+        self.assertEqual(cloned.asset(EXAMPLE_IMAGE),EXAMPLE_IMAGE_PATH.read_bytes())
+        self.assertEqual(cloned.history.head(),opened.history.head())
+        # A standard agent commit has no PE private sidecar.
+        (clone/"refs.bib").write_text("@article{agent,title={Agent bibliography}}\n",encoding="utf-8")
+        subprocess.run(["git","-C",str(clone),"add","refs.bib"],check=True)
+        subprocess.run(["git","-C",str(clone),"-c","user.name=Agent","-c","user.email=agent@localhost","commit","-qm","Agent edit"],check=True)
+        agent=cloned.history.head()
+        self.assertFalse(cloned.history._private(agent).exists())
+        self.assertEqual(cloned.history.item(agent)["thesis"],cloned.state()["thesis"])
+        self.assertEqual(cloned.history.head(),agent)
+        state=cloned.state()
+        state["thesis"][0]["body"]+="\n\nAfter agent.\n"
+        self.assertEqual(cloned.save(state)[0],200)
+        self.assertNotEqual(cloned.history.head(),agent)
+        self.assertEqual(cloned.history.item(agent)["thesis"],opened.state()["thesis"])
+        # The agent can add an actual figure without an internal PE API.
+        image=clone/"figures"/"agent-added.png"
+        image.write_bytes(EXAMPLE_IMAGE_PATH.read_bytes())
+        cloned.state()
+        self.assertEqual(cloned.asset(image.name),image.read_bytes())
+        self.assertIn("figures/agent-added.png",cloned.history.run("ls-tree","-r","--name-only",cloned.history.head()).decode())
+        # Remove its registration by removing the file itself.
+        image.unlink()
+        cloned.state()
+        self.assertNotIn(image.name,cloned.read_doc()["assets"])
+
+
     def test_project_git_history(self):
         entry=self.root/"native"/"main.tex"
         doc=create_document(entry,server.validate_document_state,server.example_content())

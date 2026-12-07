@@ -18,11 +18,44 @@ from workspace import replace_bytes
 TEXT_NAME = re.compile(r"(?:main\.tex|figure-layout\.tex|refs\.bib|(?:annotations|metadata)/[a-zA-Z0-9_.-]+\.tex|sections/(?:[\w.-]+/)*[\w.-]+\.tex)")
 ASSET_NAME = re.compile(r"[\w.-]+\.(?:png|jpg|jpeg|gif|webp)",re.I)
 LOCAL = ".pe-local/local.tex"
+RESOURCES = "metadata/resources.tex"
 IGNORE = b"/.pe-local/\n/main.tex.lock\n/main.aux\n/main.log\n/main.out\n/main.toc\n/main.pdf\n/main.xdv\n/main.fls\n/main.fdb_latexmk\n/main.synctex.gz\n"
 
 
 def checksum(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def resource_records(assets,hashes=None):
+    result=codec.rec("PEresourcegroup","assets")
+    for name in sorted(assets):
+        result+=codec.rec("PEasset",name,"figures/"+name)
+    if hashes is not None:
+        result+=codec.rec("PEresourcegroup","assetHashes")
+        for name,value in sorted(hashes.items()):
+            if value is not None:result+=codec.rec("PEassethash",name,value)
+    return result.encode("utf-8")
+
+
+def local_records(source):
+    """Keep legacy import diagnostics and machine-local provenance private."""
+    lines=[]
+    for macro,values in codec.records(source):
+        if macro in ("PEasset","PEassethash","PEupload"):continue
+        if macro=="PEresourcegroup" and values[0] in ("assets","assetHashes"):continue
+        lines.append(codec.rec(macro,*values))
+    return "".join(lines).encode("utf-8")
+
+
+def portable_records(source):
+    for macro,values in codec.records(source):
+        if macro not in ("PEasset","PEassethash","PEresourcegroup") or (macro=="PEresourcegroup" and values[0] not in ("assets","assetHashes")):
+            raise ValueError("Invalid portable resource metadata")
+    return source
+
+
+def resource_names(tree):
+    return sorted(p[8:] for p in tree if p.startswith("figures/") and ASSET_NAME.fullmatch(p[8:]))
 
 
 class TexStorage:
@@ -32,6 +65,7 @@ class TexStorage:
         if self.entry.name!="main.tex":raise ValueError("Open the PE project's main.tex")
         self.pending=self.root/".pe-local"/"transaction"
         self.initial_template=template
+        self._image_cache={}
 
     def path(self,name):
         if not (TEXT_NAME.fullmatch(name) or name==LOCAL or
@@ -45,7 +79,8 @@ class TexStorage:
         return p
 
     def text_map(self):
-        names=["main.tex","figure-layout.tex",LOCAL]
+        names=["main.tex","figure-layout.tex"]
+        if self.path(LOCAL).is_file():names.append(LOCAL)
         if self.path("refs.bib").exists():names.append("refs.bib")
         names.extend(tex.included_paths(self.entry.read_bytes().decode("utf-8")))
         for folder in ("annotations","metadata"):
@@ -55,19 +90,71 @@ class TexStorage:
         return {n:self.path(n).read_bytes() for n in names}
 
     def project_doc(self, data):
-        private={"local.tex":data[LOCAL].decode("utf-8")}
-        files={n:b.decode("utf-8") for n,b in data.items() if n!=LOCAL}
-        doc=codec.decode_snapshot(files,private)
+        # Legacy private data is optional. The portable resource registry
+        # overrides the old registration; absolute machine paths stay local.
+        local=data.get(LOCAL,b"").decode("utf-8")
+        if RESOURCES in data:
+            local=local_records(local).decode("utf-8")
+            local+=portable_records(data[RESOURCES].decode("utf-8"))
+        files={n:b.decode("utf-8") for n,b in data.items() if n not in (LOCAL,RESOURCES)}
+        doc=codec.decode_snapshot(files,{"local.tex":local})
+        doc.setdefault("assets",{})
+        doc.setdefault("sources",{})
+        doc.setdefault("importReport",{})
         for name,relative in doc["assets"].items():
             if not ASSET_NAME.fullmatch(name) or relative!="figures/"+name:
                 raise ValueError("Nonportable image registration")
             doc["assets"][name]=str(self.path(relative))
-        if doc.get("uploadDirectory")!=".pe-local/uploads":
-            raise ValueError("Invalid PE upload directory")
         uploads=self.root/".pe-local"/"uploads"
         if uploads.resolve()!=uploads:raise ValueError("Linked upload directory")
         doc["uploadDirectory"]=str(uploads)
         return doc
+
+    def ensure_portable(self, data):
+        """Initialize a portable registry on first open; discover agent images.
+
+        Existing projects retain optional legacy import/provenance data.
+        The only source of image existence is the project figures directory.
+        Called under the Document lock after transaction recovery.
+        """
+        folder=self.root/"figures"
+        if folder.resolve()!=folder:raise ValueError("Linked figures directory")
+        names=sorted(p.name for p in folder.iterdir() if ASSET_NAME.fullmatch(p.name) and p.is_file()) if folder.exists() else []
+        hashes={}
+        for name in names:
+            path=self.path("figures/"+name)
+            stat=path.stat()
+            sig=(stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
+            cached=self._image_cache.get(name)
+            if cached and cached[0]==sig:hashes[name]=cached[1]
+            else:
+                # Verify image bytes on first encounter; unchanged files
+                # reuse the stat-keyed hash cache.
+                with path.open("rb") as f:h=hashlib.file_digest(f,"sha256").hexdigest() if hasattr(hashlib,"file_digest") else checksum(f.read())
+                self._image_cache[name]=(sig,h)
+                hashes[name]=h
+        self._image_cache={n:self._image_cache[n] for n in names}
+        desired=resource_records(names,hashes)
+        changes={}
+        if data.get(RESOURCES)!=desired:changes[RESOURCES]=desired
+        if LOCAL in data:
+            cleaned=local_records(data[LOCAL].decode("utf-8"))
+            if cleaned!=data[LOCAL]:changes[LOCAL]=cleaned
+        candidate={**data,**changes}
+        if changes:
+            # Do not write resource metadata into an invalid PeTeX project.
+            self.project_doc(candidate)
+            self.commit(changes,{n:data.get(n) for n in changes})
+        return candidate
+
+    def encoded_files(self,files,private,doc):
+        result={n:s.encode("utf-8") for n,s in files.items()}
+        result[RESOURCES]=resource_records(doc["assets"],doc.get("assetHashes"))
+        # Empty machine-local fields are implicit on a clean clone.
+        extra={k:v for k,v in doc.items() if k in ("sources","sourceHashes","importReport","remoteEdited") and (v or k in ("sourceHashes","remoteEdited"))}
+        if extra or self.path(LOCAL).exists():
+            result[LOCAL]=local_records(private["local.tex"])
+        return result
 
     def read(self):
         data=self.text_map()
@@ -80,7 +167,7 @@ class TexStorage:
         template=tex.project_template(self.entry.read_bytes().decode("utf-8")) if self.entry.exists() else (self.initial_template or "book")
         if layout is None:layout=tex.project_layout(self.entry.read_bytes().decode("utf-8")) if self.entry.exists() else "numbered"
         files,private=codec.encode_snapshot(portable,template=template,layout=layout)
-        result={**{n:s.encode("utf-8") for n,s in files.items()},LOCAL:private["local.tex"].encode("utf-8")}
+        result=self.encoded_files(files,private,doc)
         if template!="legacy-book":
             bib=self.path("refs.bib")
             if bib.exists():result["refs.bib"]=bib.read_bytes()
@@ -103,8 +190,7 @@ class TexStorage:
         portable["assets"]={name:"figures/"+name for name in doc["assets"]}
         portable["uploadDirectory"]=".pe-local/uploads"
         files,private=codec.encode_snapshot(portable,template=template,layout=tex.project_layout(data["main.tex"].decode("utf-8")))
-        target={n:s.encode("utf-8") for n,s in files.items()}
-        target[LOCAL]=private["local.tex"].encode("utf-8")
+        target=self.encoded_files(files,private,doc)
         from latex_provider import bibliography
         target["refs.bib"]=data["refs.bib"] if "refs.bib" in data else bibliography(doc).encode("utf-8")
         if self.project_doc(target)!=doc:raise ValueError("Template conversion would change content")
@@ -154,6 +240,11 @@ class TexStorage:
             elif not target.is_file():
                 raise FileNotFoundError(name)
             doc["assets"][name]=str(target)
+            if source!=target:
+                doc.setdefault("assetHashes",{})[name]=checksum(data)
+            elif name not in doc.get("assetHashes",{}):
+                doc.setdefault("assetHashes",{})[name]=checksum(target.read_bytes())
+        doc.setdefault("assetHashes",{})
         doc["uploadDirectory"]=str(self.root/".pe-local"/"uploads")
         return assets
 
