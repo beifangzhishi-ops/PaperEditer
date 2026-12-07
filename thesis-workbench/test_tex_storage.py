@@ -57,7 +57,10 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(doc.edit([dict(op="update",id=owner,body="stale")],s["revision"])[0],409)
         server.open_workspace(str(entry))
         self.assertEqual(server.state(),doc.state())
-        self.assertEqual(SnapshotDocument(entry,server.validate_document_state).state(),doc.state())
+        # The snapshot reader reports document content, not live queue status.
+        live=doc.state()
+        self.assertIsNone(live.pop("historyPending",None))
+        self.assertEqual(SnapshotDocument(entry,server.validate_document_state).state(),live)
         self.assertFalse(any(entry.parent.rglob("document.json")))
         self.assertNotIn(info["id"],server.shared_ids())
         self.assertNotIn(info["id"],server.public_documents())
@@ -190,6 +193,46 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(doc.state()["thesis"][0]["body"],first_body)
         self.assertEqual(doc.history_list()["total"],3)
         self.assertEqual(Document(entry,server.validate_document_state).history_list()["total"],3)
+
+
+    def test_coalesced_browser_autosave(self):
+        entry=self.root/"coalesced"/"main.tex"
+        doc=create_document(entry,server.validate_document_state,server.example_content())
+        h=doc.history
+        first=h.head()
+        for word in ("first autosave","second autosave","third autosave"):
+            state=doc.state()
+            state["thesis"][0]["body"]+="\n\n"+word+".\n"
+            with patch.object(h,"append",side_effect=AssertionError("Foreground commit")):
+                code,result=doc.save(state,defer_history=True)
+                self.assertEqual(code,200)
+                self.assertEqual(result["historyPending"],"queued")
+                self.assertEqual(doc.state()["revision"],result["revision"])
+            self.assertEqual(h.head(),first)
+        h.pending_retry_at=0
+        doc.scan()
+        self.assertIsNone(h.pending_reason)
+        self.assertEqual(doc.history_list()["total"],2)
+        self.assertIn("third autosave",h.item(h.head())["thesis"][0]["body"])
+        # A named version flushes a pending save before naming the head.
+        state=doc.state()
+        state["thesis"][0]["body"]+="\n\nNamed version.\n"
+        self.assertEqual(doc.save(state,defer_history=True)[0],200)
+        doc.tag(name="Milestone")
+        self.assertIsNone(h.pending_reason)
+        self.assertIn("Named version.",h.item(h.head())["thesis"][0]["body"])
+        # A crash/reopen between file save and commit preserves the content.
+        state=doc.state()
+        state["thesis"][0]["body"]+="\n\nUncommitted but durable.\n"
+        self.assertEqual(doc.save(state,defer_history=True)[0],200)
+        reopened=Document(entry,server.validate_document_state)
+        self.assertIn("Uncommitted but durable.",reopened.state()["thesis"][0]["body"])
+        self.assertIn("Uncommitted but durable.",reopened.history.item(reopened.history.head())["thesis"][0]["body"])
+        # The cache must not hide an external edit.
+        path=tex.paths_by_id(reopened._tex.text_map())[state["thesis"][0]["id"]]
+        target=entry.parent/path
+        target.write_bytes(target.read_bytes()+b"\nExternal edit.\n")
+        self.assertEqual(reopened.save(state,defer_history=True)[0],409)
 
 
     def test_incremental_git_agent_coordination(self):

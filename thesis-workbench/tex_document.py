@@ -18,7 +18,8 @@ from pe_tex_parser import (
     parse, Text, Macro, Math, Environment, Group, ParseError,
 )
 
-from latex_provider import HEADINGS, ESC, OBJECT, IMAGE, ROOT, Converter, escape, prose, math_tex, safe_id
+from functools import lru_cache
+from latex_provider import SHARED_MATH, HEADINGS, ESC, OBJECT, IMAGE, ROOT, Converter, escape, prose, math_tex, safe_id
 import tables
 from workspace import replace_bytes
 
@@ -149,6 +150,7 @@ def decode_arg(source,node,i=0):
     return decode_nodes(source,arg.nodelist)
 
 
+@lru_cache(maxsize=512)
 def decode_body(source):
     literal=literal_projection(source)
     if literal is not None:return literal
@@ -384,6 +386,11 @@ def decode_table(source,node):
     return ":::table "+ident+"\n"+cap+"\n\n"+tables.PREFIX+json.dumps(model,ensure_ascii=False,separators=(",",":"))+"\n:::"
 
 def encode_body(source):
+    return _encode_body_cached(source,SHARED_MATH.get())
+
+
+@lru_cache(maxsize=512)
+def _encode_body_cached(source,shared_math):
     parts, at = [], 0
     for match in OBJECT.finditer(source):
         parts.append(encode_prose(source[at:match.start()]))

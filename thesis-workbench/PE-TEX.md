@@ -326,7 +326,14 @@ Runtime state and standard compilation products are excluded.
 When Git is busy or staged changes exist, PE saves the document source,
 leaves the index intact, reports historyPending, and retries on subsequent
 document scans. Pending saves can be combined into one Git snapshot.
-A clean-index automatic commit still runs within the save request.
+Browser autosaves acknowledge the durable TeX transaction without waiting for Git.
+The background document scan combines saves after five seconds of inactivity
+(subject to the scan interval and Git availability). Reopening after interruption
+records the current saved source; no intermediate snapshot queue is required.
+Naming the current version, restoring history or comparing against the current
+Git version flushes queued saves first. Direct explicit edit operations retain
+synchronous history recording. The background commit still holds the document
+lock, so an overlapping request can briefly wait.
 Agents requiring a separate commit should stage their changes before PE
 saves; concurrent edits to the same source file use revision checks.
 Long parallel Agent tasks should use a separate Git worktree.
@@ -337,3 +344,10 @@ restore. Six alternating one-section saves in a disposable local clone
 of a 104-section, 314-image thesis measured median total 7.039 s before
 and 5.541 s after; the history phase measured 2.777 s and 2.419 s.
 The save API logs total, source-write and history timings.
+
+Five autosaves on a disposable clone of the 104-section, 314-image thesis
+measured median 2.226 s (previous implementation 5.541 s). A single subsequent
+background history scan took 2.614 s and produced one Git commit. The save
+path reuses bounded body codec caches (encoding is keyed by math policy), the
+validated source projection, and unchanged asset registrations. Opening and
+history-index initialization were not redesigned in this change.

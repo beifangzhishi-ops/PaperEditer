@@ -1721,6 +1721,8 @@ class Document:
         if getattr(self.local,"branch",None):
             return self.history.append(doc,message,source)
         head = self.history.head()
+        if self._tex is not None and source=="external" and getattr(self,"_queued_history",None):
+            return head
         native_files=self._tex.text_map() if self._tex is not None else None
         pending=self._tex is not None and self.history.pending_reason
         if pending and source=="external" and time.monotonic()<self.history.pending_retry_at:
@@ -1826,7 +1828,13 @@ class Document:
         if self._tex is not None:
             if self._tex_raw!=expected:
                 raise RuntimeError("Document changed during save; retry")
-            self._tex.save(doc,self._tex_doc,self._tex_data)
+            data=self._tex.save(doc,self._tex_doc,self._tex_data)
+            # Reuse the just-validated, transactionally written projection.
+            self._tex_data=data
+            self._tex_doc=copy.deepcopy(doc)
+            self._tex_raw=json_bytes(doc)
+            self._cached_raw=self._tex_raw
+            self._cached_doc=copy.deepcopy(doc)
             return
         if self.filename.read_bytes() != expected:
             raise RuntimeError("Document changed during save; retry")
@@ -1950,7 +1958,21 @@ class Document:
         self.branches.finish(case,result=local,status="branched")
         return 200,self._save_result(local,source=source,branch=True,submitted=local)
 
-    def _commit_change(self,doc,next_doc,*,message,source):
+    def queue_native_history(self,message,source):
+        self._queued_history=(message,source)
+        self.history.pending_reason="queued"
+        self.history.pending_retry_at=time.monotonic()+5.0
+
+    def flush_native_history(self,doc,*,force=False):
+        queued=getattr(self,"_queued_history",None)
+        if self._tex is None or not queued:return True
+        if not force and time.monotonic()<self.history.pending_retry_at:return False
+        oid=self.record(doc,*queued)
+        if self.history.pending_reason:return False
+        self._queued_history=None
+        return bool(oid)
+
+    def _commit_change(self,doc,next_doc,*,message,source,defer_history=False):
         if self._needs_personal_branch():
             return self._commit_personal(doc,next_doc,doc,message=message,source=source)
         timings={}
@@ -1958,7 +1980,11 @@ class Document:
             started=time.perf_counter()
             self.replace(self.local.raw,next_doc)
             written=time.perf_counter()
-            self.record(next_doc,message,source)
+            if self._tex is not None and defer_history:
+                self.queue_native_history(message,source)
+            else:
+                self.record(next_doc,message,source)
+                if self._tex is not None and not self.history.pending_reason:self._queued_history=None
             if self._tex is not None:
                 timings={"sourceWriteMs":round((written-started)*1000,1),
                          "historyMs":round((time.perf_counter()-written)*1000,1)}
@@ -2030,7 +2056,7 @@ class Document:
         self.branches.finish(case,result=result,status="merged")
         return 200,self._save_result(result,source=source,branch=bool(getattr(self.local,"branch",None)),submitted=local)
 
-    def save(self, payload, message="Automatic save", source="editor", asset_resolver=None, concurrent=True):
+    def save(self, payload, message="Automatic save", source="editor", asset_resolver=None, concurrent=True, defer_history=False):
         with self.transaction(True) as doc:
             if payload.get("revision") != revision(doc):
                 # Older clients cannot adopt an arbitrary merged response.
@@ -2050,7 +2076,7 @@ class Document:
                     return self._commit_personal(base,local,doc,message=message,source=source)
                 return self._submit_concurrent(oid,base,local,doc,message=message,source=source)
             next_doc=self._prepare_save(doc,payload,source,asset_resolver)
-            return self._commit_change(doc,next_doc,message=message,source=source)
+            return self._commit_change(doc,next_doc,message=message,source=source,defer_history=defer_history)
 
     def review_branch(self,key,choices=None,versions=None,*,automatic=False):
         if automatic:
@@ -2135,6 +2161,8 @@ class Document:
         with self.transaction(True) as doc:
             if expected != revision(doc):
                 return 409, {"error": "Document revision changed; synchronize before restoring"}
+            if self._tex is not None and not self.flush_native_history(doc,force=True):
+                return 409,{"error":"Git history is pending; finish Git operations before restoring"}
             past = strip_annotation_titles(self.history.item(oid))
             if self._tex is not None and not object_id:
                 # Whole-project restore is an exact native source restore,
@@ -2312,8 +2340,10 @@ class Document:
 
     def source_diff(self,base,target=None,object_id=None):
         if self._tex is None:raise ValueError("Source diff requires a PE-TeX project")
-        with self.transaction():
+        with self.transaction() as doc:
             history=self.history
+            if target is None and not self.flush_native_history(doc,force=True):
+                raise ValueError("Git history is pending; compare explicit commits or retry")
             target=target or history.head()
         return history.source_diff(base,target,object_id)
 
@@ -2323,12 +2353,18 @@ class Document:
                 raise ValueError("Document revision changed; synchronize before tagging")
             if self._needs_personal_branch():
                 raise ValueError("Save your own edits before naming a version; shared history is administrator-managed")
+            if self._tex is not None and not oid:self.flush_native_history(doc,force=True)
             if self._tex is not None and not oid and self.history.pending_reason:
                 raise ValueError("Current version is saved but Git history is pending")
             return self.history.tag(oid or self.history.head(), name, clear)
 
     def scan(self, lock_timeout=15):
         with self.transaction(True, lock_timeout=lock_timeout) as doc:
+            if self._tex is not None:
+                # _primary_read already checks image fingerprints. Only
+                # this background scan drains queued browser saves.
+                self.flush_native_history(doc)
+                return
             hashes = {}
             for name, filename in doc["assets"].items():
                 path = Path(filename)
