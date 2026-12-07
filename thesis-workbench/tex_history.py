@@ -1,11 +1,14 @@
 """Project-local Git history for native PE documents.
 
-Only managed TeX sources and registered image bytes are committed.
+Track the Git project, using Git's incremental index and index lock.
 Private local metadata is stored beside Git objects, not in the tree.
 The existing History read/list/tag API is reused; no JSON snapshot repo.
 """
 from pathlib import Path
 import hashlib
+import os
+import shutil
+import time
 import uuid
 
 import collaboration
@@ -24,6 +27,8 @@ class NativeHistory(History):
         ref=self.run("symbolic-ref","--quiet","HEAD",allowed=(0,1)).decode().strip()
         if not ref.startswith("refs/heads/"):raise ValueError("Open a native project on a Git branch")
         self.ref=ref
+        self.pending_reason=None
+        self.pending_retry_at=0
 
     def _private(self,oid):
         if not OID.fullmatch(oid):raise ValueError("Invalid history commit")
@@ -37,7 +42,10 @@ class NativeHistory(History):
             info,name=row.split(b"\t",1)
             mode,kind,blob=info.split()
             path=name.decode("utf-8")
-            if mode!=b"100644" or kind!=b"blob":raise ValueError("Unsupported native history file mode")
+            if mode not in (b"100644",b"100755") or kind!=b"blob":
+                if TEXT_NAME.fullmatch(path) or (path.startswith("figures/") and ASSET_NAME.fullmatch(path[8:])):
+                    raise ValueError("Unsupported native source file mode")
+                continue
             result[path]=blob.decode("ascii")
         return result
 
@@ -76,7 +84,8 @@ class NativeHistory(History):
 
     def visible_rows(self):
         # Native projects have no replica archive or JSON history mirror.
-        return self.log_rows(self.head())
+        head=self.head()
+        return self.log_rows(head) if head else []
 
     def source_diff(self,base,target=None,object_id=None):
         """Git patch + file changes over committed, portable project sources."""
@@ -194,41 +203,116 @@ class NativeHistory(History):
             raise FileNotFoundError(name)
         return self.run("show",oid+":figures/"+name)
 
+    def defer(self,reason):
+        self.pending_reason=reason
+        self.pending_retry_at=time.monotonic()+1.0
+        return None
+
+    def active_ref(self):
+        # Git checkout/switch also uses the real index lock. Check the
+        # symbolic HEAD again while holding that lock before publication.
+        head=(self.path/"HEAD").read_text(encoding="ascii").strip()
+        if head.startswith("ref: refs/heads/"):return head[5:]
+        if OID.fullmatch(head):return None
+        raise ValueError("Invalid Git HEAD")
+
+    def head(self):
+        self.ref=self.active_ref() or "HEAD"
+        return super().head()
+
+    def git_operation(self):
+        return any((self.path/name).exists() for name in
+                   ("MERGE_HEAD","CHERRY_PICK_HEAD","REVERT_HEAD","rebase-merge",
+                    "rebase-apply","sequencer","BISECT_START"))
+
     def append(self,doc,message,source="editor",date=None):
-        previous=self.head()
-        files=self.storage.text_map()
-        if self.storage.project_doc(files)!=doc:raise ValueError("History must match current TeX project")
-        if previous and self._text_files(previous)==files:return previous
-        names=sorted(n for n in files if n!=LOCAL)
-        for name in sorted(doc["assets"]):
-            target=self.storage.path("figures/"+name)
-            if not target.is_file():raise FileNotFoundError(name)
-            names.append("figures/"+name)
-        names.extend(n for n in (".gitignore",".gitattributes") if (self.root/n).is_file())
-        # Build the precise tree in a private temporary index. Never add
-        # arbitrary directories or include external source paths/private data.
-        env=dict(self.env)
+        if self.git_operation():return self.defer("git-operation")
+        index=self.path/"index"
+        lock=self.path/"index.lock"
+        # Respect exactly the lock used by Git itself. Never remove an
+        # existing lock or replace an index while another writer owns it.
+        try:fd=os.open(lock,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        except FileExistsError:return self.defer("index-locked")
+        os.close(fd)
+        owns_lock=True
         temp=self.path/("pe-index-"+uuid.uuid4().hex)
-        env["GIT_INDEX_FILE"]=str(temp)
+        env=dict(self.env,GIT_INDEX_FILE=str(temp),GIT_OPTIONAL_LOCKS="0")
         try:
-            self.run("read-tree","--empty",env=env)
-            self.run("--work-tree="+str(self.root),"--literal-pathspecs","add","-f","--pathspec-from-file=-","--pathspec-file-nul",
-                     data=b"".join(n.encode("utf-8")+b"\0" for n in names),env=env)
+            if self.git_operation():return self.defer("git-operation")
+            ref=self.active_ref()
+            if not ref:return self.defer("detached-head")
+            previous=self.head()
+            if index.is_file():
+                shutil.copyfile(index,temp)
+            else:
+                self.run("read-tree",previous or "--empty",env=env)
+            files=self.storage.text_map()
+            if self.storage.project_doc(files)!=doc:raise ValueError("History must match current TeX project")
+            # Git status compares against the copied real index. Only
+            # changed files are staged; unchanged binary blobs are reused.
+            work=["--work-tree="+str(self.root),"-C",str(self.root)]
+            runtime={"main.tex.lock","main.aux","main.log","main.out","main.toc",
+                     "main.pdf","main.xdv","main.fls","main.fdb_latexmk",
+                     "main.synctex.gz","main.bbl","main.blg","main.bcf","main.run.xml"}
+            listed=self.run(*work,"status","--porcelain=v1","-z","--untracked-files=all",
+                            "--no-renames","--ignore-submodules=none",env=env)
+            paths=set()
+            for row in listed.split(b"\0"):
+                if not row:continue
+                flags,name=row[:2],row[3:]
+                if flags!=b"??" and flags[:1]!=b" ":
+                    return self.defer("staged-changes")
+                if name.startswith(b".pe-local/") or name.decode("utf-8") in runtime:continue
+                paths.add(name)
+            if paths:
+                self.run(*work,"--literal-pathspecs","add","-A","--pathspec-from-file=-",
+                         "--pathspec-file-nul",data=b"\0".join(sorted(paths))+b"\0",env=env)
             tree=self.run("write-tree",env=env).decode().strip()
+            # Validate the exact managed text blobs without decoding and
+            # reading the entire Git snapshot again.
+            blobs=self._tree(tree)
+            for name,value in files.items():
+                if name==LOCAL:continue
+                blob=blobs.get(name,"")
+                h=hashlib.sha256() if len(blob)==64 else hashlib.sha1()
+                h.update(("blob "+str(len(value))+"\0").encode("ascii"))
+                h.update(value)
+                if h.hexdigest()!=blob:raise ValueError("Git source bytes changed: "+name)
+            for name in doc["assets"]:
+                if "figures/"+name not in blobs:raise ValueError("Missing Git image: "+name)
+            if self.storage.text_map()!=files:raise ValueError("Native project changed during Git snapshot")
+            if self.active_ref()!=ref or self.git_operation():return self.defer("git-operation")
+            same=previous and self.run("rev-parse",previous+"^{tree}").decode().strip()==tree
+            if same:
+                # Private diagnostics must not create a new source version.
+                with lock.open("wb") as f:
+                    f.write(temp.read_bytes())
+                os.replace(lock,index)
+                owns_lock=False
+                self.pending_reason=None
+                return previous
             actor=collaboration.git_identity(self.env,local=source in ("external","migration","initial"))
             if date:actor.update(GIT_AUTHOR_DATE=date,GIT_COMMITTER_DATE=date)
             msg=(str(message or "Save").replace("\x00","")[:1000]+"\n\nPaperEditer-Source: "+source+
                  "\nPaperEditer-Revision: "+revision(doc)+"\n").encode("utf-8")
             args=["commit-tree",tree]+(["-p",previous] if previous else [])
             oid=self.run(*args,data=msg,env=actor).decode().strip()
-            # Preserve private metadata before publishing the Git ref.
             if LOCAL in files:replace_bytes(self._private(oid),files[LOCAL])
-            if self._text_files(oid)!=files:raise ValueError("Native Git source bytes are not lossless")
-            self.run("update-ref",self.ref,oid,previous or "0"*len(oid))
-            # PE owns the native index in this phase; it is a derived cache,
-            # not the history publication boundary.
-            try:replace_bytes(self.path/"index",temp.read_bytes())
-            except OSError:pass
+            # Prepare the replacement under Git's real lock, then use a
+            # compare-and-swap ref update. An intervening commit cannot be
+            # overwritten. Publish the index only after that succeeds.
+            with lock.open("wb") as f:
+                f.write(temp.read_bytes())
+                f.flush()
+                os.fsync(f.fileno())
+            try:self.run("update-ref",ref,oid,previous or "0"*len(oid))
+            except RuntimeError:
+                if self.head()!=previous:return self.defer("head-changed")
+                raise
+            os.replace(lock,index)
+            owns_lock=False
+            self.pending_reason=None
             return oid
         finally:
             temp.unlink(missing_ok=True)
+            if owns_lock:lock.unlink(missing_ok=True)

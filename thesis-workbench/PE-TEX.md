@@ -217,12 +217,12 @@ Do not use arbitrary source paths or nested inputs in this version.
 Native documents now use their own non-bare .git, starting at their
 initial PE-TeX source tree. No old JSON commits are imported and no
 parallel JSON history repository is created for native documents.
-Commits track managed TeX files, registered figures and Git ignore/
-attribute configuration; local-only metadata is retained under
+Commits track non-ignored project files, including TeX, images,
+bibliography and auxiliary project sources; local-only metadata is retained under
 .git/pe-private/<commit>.tex, not in the commit tree. PE's existing
 history/list/tag/restore API reads these source trees back through the
-codec. The PE-managed index is not yet intended for concurrent external
-Git staging or branch switching. Historical image reads use Git blobs;
+codec. PE uses the checked-out branch and Git's index lock, preserves
+staged changes and stages only worktree changes. Historical image reads use Git blobs;
 restoring historical resources whose logical names collide with newer
 bytes still requires explicit validation.
 
@@ -311,6 +311,29 @@ that file and historical .git/pe-private sidecars are optional. No old
 history is rebuilt. Normal Git commits with portable metadata can be
 read without PE-specific sidecars. For older commits lacking both a
 registry and sidecar, image names can be recovered from the Git tree.
-The current checked-out Git branch is used on opening; detached HEAD is
-not supported for writable projects. Existing GUI save/index management
-has not yet been redesigned for concurrent external staging.
+The current checked-out Git branch is used on opening. PE defers
+automatic commits during a Git operation, index lock, or staged changes.
+
+## GUI and Agent Git coordination
+
+Agents edit PeTeX files directly and use ordinary Git commands. PE uses
+the same Git configuration as the Agent. During an automatic commit, PE
+acquires Git's index lock, copies the existing index, stages only changed
+non-ignored project paths and checks the managed source blob hashes.
+The branch ref is updated with compare-and-swap before index publication.
+Runtime state and standard compilation products are excluded.
+
+When Git is busy or staged changes exist, PE saves the document source,
+leaves the index intact, reports historyPending, and retries on subsequent
+document scans. Pending saves can be combined into one Git snapshot.
+A clean-index automatic commit still runs within the save request.
+Agents requiring a separate commit should stage their changes before PE
+saves; concurrent edits to the same source file use revision checks.
+Long parallel Agent tasks should use a separate Git worktree.
+
+The focused regression suite covers staging, index locking, merge
+deferral, ordinary Agent commits, clone portability, and history
+restore. Six alternating one-section saves in a disposable local clone
+of a 104-section, 314-image thesis measured median total 7.039 s before
+and 5.541 s after; the history phase measured 2.777 s and 2.419 s.
+The save API logs total, source-write and history timings.

@@ -135,7 +135,7 @@ class NativeStorageTests(unittest.TestCase):
         cloned=Document(clone/"main.tex",server.validate_document_state)
         self.assertEqual(cloned.state()["thesis"],opened.state()["thesis"])
         self.assertEqual(cloned.asset(EXAMPLE_IMAGE),EXAMPLE_IMAGE_PATH.read_bytes())
-        self.assertEqual(cloned.history.head(),opened.history.head())
+        self.assertEqual(cloned.history.head(),opened.history.head(),cloned.history.run("diff","--stat",opened.history.head(),cloned.history.head()).decode())
         # A standard agent commit has no PE private sidecar.
         (clone/"refs.bib").write_text("@article{agent,title={Agent bibliography}}\n",encoding="utf-8")
         subprocess.run(["git","-C",str(clone),"add","refs.bib"],check=True)
@@ -190,6 +190,84 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(doc.state()["thesis"][0]["body"],first_body)
         self.assertEqual(doc.history_list()["total"],3)
         self.assertEqual(Document(entry,server.validate_document_state).history_list()["total"],3)
+
+
+    def test_incremental_git_agent_coordination(self):
+        import subprocess
+        entry=self.root/"shared-git"/"main.tex"
+        doc=create_document(entry,server.validate_document_state,server.example_content())
+        h=doc.history
+        def git(*args):
+            return subprocess.check_output(["git","-C",str(entry.parent),*args])
+        first=h.head()
+        # An Agent stages a file unrelated to PE's projection.
+        extra=entry.parent/"agent-notes.txt"
+        extra.write_text("agent work",encoding="utf-8")
+        git("add",extra.name)
+        index=h.path/"index"
+        before=index.read_bytes()
+        state=doc.state()
+        state["thesis"][0]["body"]+="\n\nGUI edit while staged.\n"
+        status,result=doc.save(state)
+        self.assertEqual(status,200)
+        self.assertEqual(result["historyPending"],"staged-changes")
+        self.assertEqual(index.read_bytes(),before)
+        self.assertEqual(h.head(),first)
+        self.assertIn("GUI edit while staged.",doc.read_doc()["thesis"][0]["body"])
+        # Agent's normal commit only contains their staged file.
+        git("-c","user.name=Agent","-c","user.email=agent@localhost","commit","-qm","Agent stage")
+        agent=h.head()
+        self.assertNotEqual(first,agent)
+        self.assertIn(extra.name,git("show","--pretty=format:","--name-only","HEAD").decode())
+        self.assertNotIn("GUI edit while staged.",h.item(agent)["thesis"][0]["body"])
+        h.pending_retry_at=0
+        doc.state()
+        self.assertIsNone(h.pending_reason)
+        self.assertNotEqual(agent,h.head())
+        self.assertEqual(git("rev-parse","HEAD^").decode().strip(),agent)
+        self.assertIn("GUI edit while staged.",h.item(h.head())["thesis"][0]["body"])
+        self.assertEqual(git("status","--porcelain"),b"")
+        # Full-project history must retain auxiliary tracked files.
+        self.assertEqual(git("show","HEAD:agent-notes.txt"),b"agent work")
+        # A real Git lock must remain untouched; file saves still succeed.
+        lock=h.path/"index.lock"
+        lock.write_bytes(b"agent lock")
+        try:
+            state=doc.state()
+            state["thesis"][0]["body"]+="\n\nSecond GUI edit.\n"
+            status,result=doc.save(state)
+            self.assertEqual(status,200)
+            self.assertEqual(result["historyPending"],"index-locked")
+            self.assertEqual(lock.read_bytes(),b"agent lock")
+        finally:lock.unlink()
+        h.pending_retry_at=0
+        doc.state()
+        self.assertIsNone(h.pending_reason)
+        self.assertIn("Second GUI edit.",h.item(h.head())["thesis"][0]["body"])
+        self.assertEqual(git("status","--porcelain"),b"")
+        (entry.parent/"auxiliary.tex").write_text("Additional project source",encoding="utf-8")
+        (entry.parent/".pe-local"/"private.txt").write_text("runtime",encoding="utf-8")
+        (entry.parent/"main.pdf").write_bytes(b"test")
+        # Simulate an in-progress Git operation. No commit may be made.
+        merge=h.path/"MERGE_HEAD"
+        before=h.head()
+        merge.write_text(before+"\n",encoding="ascii")
+        try:
+            state=doc.state()
+            state["thesis"][0]["body"]+="\n\nEdit during merge.\n"
+            status,result=doc.save(state)
+            self.assertEqual(status,200)
+            self.assertEqual(result["historyPending"],"git-operation")
+            self.assertEqual(h.head(),before)
+        finally:merge.unlink()
+        h.pending_retry_at=0
+        doc.state()
+        self.assertIsNone(h.pending_reason)
+        self.assertEqual(git("show","HEAD:auxiliary.tex"),b"Additional project source")
+        tracked=git("ls-tree","-r","--name-only","HEAD").decode()
+        self.assertNotIn(".pe-local/private.txt",tracked)
+        self.assertNotIn("main.pdf",tracked)
+
 
 
     def test_native_source_diff(self):

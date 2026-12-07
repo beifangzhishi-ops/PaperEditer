@@ -4,6 +4,11 @@
 
 面向论文写作和知识整理的本地可视化工作台。Local-first visual thesis and knowledge editor.
 
+## PeTeX 开发分支
+
+PeTeX 以项目目录中的 LaTeX 源文件与图片为权威数据，Agent 直接编辑项目文件，GUI 使用同一 Git 仓库记录历史。正常保存增量提交；存在 Agent 暂存、索引锁或 Git 合并/变基时保存文件并暂缓记录历史。详见 [PeTeX 规范](thesis-workbench/PE-TEX.md)。
+
+
 ## 功能
 
 - 可编辑的论文目录树、独立批注与关联网。点击目录顶部文档标题进入连续全文视角，点击章节恢复章节视角；全文顶部可编辑文档标题（与文件名独立），支持历史、Diff／增量、双页和阅读位置同步。正文全文按需分帧加载。编辑模式下目录选中且聚焦时，Enter 新建同级章节（文档根节点新建一级章节），Backspace／Delete 删除章节；右键菜单支持新建子级。

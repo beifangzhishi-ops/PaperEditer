@@ -525,6 +525,11 @@ class History:
                         GIT_AUTHOR_NAME="PaperEditer", GIT_AUTHOR_EMAIL="paperediter@localhost",
                         GIT_COMMITTER_NAME="PaperEditer", GIT_COMMITTER_EMAIL="paperediter@localhost",
                         GIT_TERMINAL_PROMPT="0")
+        if native_project is not None:
+            # Native projects and the Agent use the same Git configuration
+            # (especially attributes, excludes and Windows line endings).
+            self.env.pop("GIT_CONFIG_NOSYSTEM",None)
+            self.env.pop("GIT_CONFIG_GLOBAL",None)
         if read_only:
             self.env['GIT_OPTIONAL_LOCKS'] = '0'
             if not path.is_dir():
@@ -1717,9 +1722,14 @@ class Document:
             return self.history.append(doc,message,source)
         head = self.history.head()
         native_files=self._tex.text_map() if self._tex is not None else None
-        if self._known == doc and self._known_head == head and getattr(self,"_known_tex",None)==native_files:
+        pending=self._tex is not None and self.history.pending_reason
+        if pending and source=="external" and time.monotonic()<self.history.pending_retry_at:
+            return head
+        if not pending and self._known == doc and self._known_head == head and getattr(self,"_known_tex",None)==native_files:
             return head
         oid = self.history.append(doc, message, source)
+        if oid is None and self._tex is not None:
+            return head
         self._known_tex=native_files
         update_history_index(self.id, self.filename, self.history, doc, oid)
         if oid != head:
@@ -1829,6 +1839,7 @@ class Document:
     def state(self):
         with self.transaction() as doc:
             result=document_state(doc)
+            if self._tex is not None:result["historyPending"]=self.history.pending_reason
             if getattr(self.local,"branch",None):
                 result["collaborationBranch"]=True
             return result
@@ -1891,6 +1902,7 @@ class Document:
         result={"revision":revision(doc),"paragraphs":doc["paragraphs"],
                 "annotationAuthors":doc.get("annotationAuthors",{}),"assetPaths":doc["assets"],
                 "collaborationBranch":branch}
+        if self._tex is not None:result["historyPending"]=self.history.pending_reason
         if (collaboration.ACTOR.get() or {}).get("guest"):
             active={n["id"] for n in doc["blocks"]}
             result["annotationAuthors"]={k:v for k,v in result["annotationAuthors"].items() if k in active}
@@ -1941,10 +1953,18 @@ class Document:
     def _commit_change(self,doc,next_doc,*,message,source):
         if self._needs_personal_branch():
             return self._commit_personal(doc,next_doc,doc,message=message,source=source)
+        timings={}
         if next_doc!=doc:
+            started=time.perf_counter()
             self.replace(self.local.raw,next_doc)
+            written=time.perf_counter()
             self.record(next_doc,message,source)
-        return 200,self._save_result(next_doc,source=source,branch=bool(getattr(self.local,"branch",None)))
+            if self._tex is not None:
+                timings={"sourceWriteMs":round((written-started)*1000,1),
+                         "historyMs":round((time.perf_counter()-written)*1000,1)}
+        result=self._save_result(next_doc,source=source,branch=bool(getattr(self.local,"branch",None)))
+        if self._tex is not None:result["saveTiming"]=timings
+        return 200,result
 
     def _merge_full(self,base,local,remote,choices=None):
         choices=choices or {}
@@ -2303,6 +2323,8 @@ class Document:
                 raise ValueError("Document revision changed; synchronize before tagging")
             if self._needs_personal_branch():
                 raise ValueError("Save your own edits before naming a version; shared history is administrator-managed")
+            if self._tex is not None and not oid and self.history.pending_reason:
+                raise ValueError("Current version is saved but Git history is pending")
             return self.history.tag(oid or self.history.head(), name, clear)
 
     def scan(self, lock_timeout=15):

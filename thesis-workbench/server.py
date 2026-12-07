@@ -614,7 +614,7 @@ class Handler(BaseHTTPRequestHandler):
                         active={n['id'] for n in s['blocks']}
                         s['annotationAuthors']={i:a for i,a in s.get('annotationAuthors',{}).items() if i in active}
                     if q.get('since')==[s['revision']] and q.get('workspace')==[workspace_info()['id']]:
-                        return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':workspace_info(),'reviewState':review_state(),'collaborationBranch':bool(s.get('collaborationBranch'))})
+                        return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':workspace_info(),'reviewState':review_state(),'collaborationBranch':bool(s.get('collaborationBranch')),'historyPending':s.get('historyPending')})
                     if isinstance(current_package(),Document):
                         s['assetPaths']=current_package().local.doc['assets'];s['originalLabels']=current_package().local.doc['originalLabels'];s['importReport']={} if collaboration.ACTOR.get() is not None else current_package().local.doc['importReport']
                     else:
@@ -995,10 +995,16 @@ class Handler(BaseHTTPRequestHandler):
                     if code==200:notify_change()
                     return self.respond(code,result)
             if self.path=='/api/save':
+                started=time.perf_counter()
                 with LOCK:
                     if current_error() or (current_package() is not None and self.headers.get('X-PaperEditer-Workspace')!=workspace_info()['id']):return self.respond(409,{'error':'工作区已切换，请先保存草稿并刷新。'})
                     code,result=save(payload)
                     if code==200 and result.get('revision')!=payload.get('revision'):notify_change()
+                if "saveTiming" in result:
+                    phases=result["saveTiming"]
+                    self.log_message("PeTeX save total=%.1fms source=%.1fms history=%.1fms pending=%s",
+                                     (time.perf_counter()-started)*1000,phases.get("sourceWriteMs",0),
+                                     phases.get("historyMs",0),result.get("historyPending") or "no")
                 return self.respond(code,result)
             if self.path in ('/api/history/tag','/api/history/restore','/api/cli/edit','/api/merge'):
                 with LOCK:
