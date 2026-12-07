@@ -104,3 +104,7 @@ Windows user data defaults to `%LOCALAPPDATA%/PaperEditer`, outside the checkout
 本地 CLI 可使用 `paperedit service status` 查看同步状态，`paperedit service sync-now` 立即同步，`paperedit service sync-pause`／`sync-resume` 暂停或恢复，`paperedit service sync-review ID` 预览文档冲突。确认合并时提交预览返回的 versions 与 choices JSON 文件，防止覆盖之后的新编辑。
 
 同步图片范围为文档所在目录及该文档专用的公网回传资源目录；其他绝对路径仍可在内网使用，公网仅保留正文图片引用。
+
+### PE TeX backend development
+
+The independent native LaTeX codec milestone and architecture are described in [PE-TEX.md](thesis-workbench/PE-TEX.md).

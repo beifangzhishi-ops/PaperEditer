@@ -118,3 +118,7 @@
 !/thesis-workbench/replica_history.py
 !/thesis-workbench/replica_versions.py
 !/thesis-workbench/test_replica_history.py
+
+!/thesis-workbench/tex_document.py
+!/thesis-workbench/test_tex_document.py
+!/thesis-workbench/PE-TEX.md

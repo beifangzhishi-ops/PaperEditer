@@ -162,3 +162,7 @@ Use the dev source launcher for the owner's daily running instance. After a veri
 - Browser document API requests: GET and native download links carry the document ID in the query string; POST uses document/workspace headers and the mounted route without appended query parameters.
 
 - 关键词为摘要正文末尾的普通段落，使用「关键词：」或「Keywords:」，参与正文历史和协作；导出器仅从已映射的摘要段落提取关键词，按模板排版且不重复输出，不再从导出元数据设置读取。
+
+## Native TeX backend development
+
+- PE TeX projects use a project-local Git repository; TeX source is authoritative. Preserve the existing GUI contract while validating the new codec. Store only necessary document semantics as native TeX extensions; do not create a parallel JSON document. Preserve unsupported source or reject explicitly rather than lose information. Do not replace the production backend until the supported editor features have reversible representations and integration tests.
