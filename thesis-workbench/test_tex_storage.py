@@ -43,9 +43,9 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(code,200)
         after=doc._tex.text_map()
         changed={name for name in set(before)|set(after) if before.get(name)!=after.get(name)}
-        self.assertIn(tex.section_path(owner),changed)
+        self.assertIn(tex.section_paths(initial["thesis"])[owner],changed)
         self.assertNotIn("main.tex",changed)
-        self.assertNotIn(tex.section_path(initial["thesis"][1]["id"]),changed)
+        self.assertNotIn(tex.section_paths(initial["thesis"])[initial["thesis"][1]["id"]],changed)
         # A saved image is now a project-relative native resource.
         self.assertEqual(doc.asset(EXAMPLE_IMAGE),EXAMPLE_IMAGE_PATH.read_bytes())
         self.assertTrue((entry.parent/"figures"/EXAMPLE_IMAGE).is_file())
@@ -82,7 +82,7 @@ class NativeStorageTests(unittest.TestCase):
 
     def test_article_template_and_native_compile_input(self):
         import export_jobs
-        from tex_document import project_template,section_path
+        from tex_document import project_template,section_paths
         entry=self.root/"article"/"main.tex"
         initial=server.example_content()
         # Remove the example's unresolved citation for the compile fixture.
@@ -91,13 +91,13 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(project_template(entry.read_text(encoding="utf-8")),"article")
         self.assertTrue((entry.parent/"refs.bib").is_file())
         state=doc.state()
-        self.assertTrue((entry.parent/section_path(state["thesis"][0]["id"])).read_text(encoding="utf-8").startswith(r"\section"))
+        self.assertTrue((entry.parent/section_paths(state["thesis"])[state["thesis"][0]["id"]]).read_text(encoding="utf-8").startswith(r"\section"))
         self.assertFalse(export_jobs.listing(doc.id,str(entry))["templates"])
         staging=self.root/"staged"
         export_jobs.stage_native_compile(doc,{"revision":state["revision"]},staging)
         self.assertEqual((staging/"main.tex").read_bytes(),entry.read_bytes())
         for n in state["thesis"]:
-            p=section_path(n["id"])
+            p=section_paths(state["thesis"])[n["id"]]
             self.assertEqual((staging/p).read_bytes(),(entry.parent/p).read_bytes())
         first=doc.history.head()
         with doc.transaction(True) as saved:
@@ -140,7 +140,7 @@ class NativeStorageTests(unittest.TestCase):
 
 
     def test_native_source_diff(self):
-        from tex_document import section_path
+        from tex_document import section_paths
         entry=self.root/"native-diff"/"main.tex"
         doc=create_document(entry,server.validate_document_state,server.example_content(),template="article")
         first=doc.history.head()
@@ -158,11 +158,11 @@ class NativeStorageTests(unittest.TestCase):
         self.assertIn("Other chapter difference.",result["diff"])
         self.assertNotIn("document.json",result["diff"])
         self.assertNotIn(".pe-local",result["diff"])
-        self.assertTrue(any(f["path"]==section_path(owner) for f in result["files"]))
+        self.assertTrue(any(f["path"]==section_paths(state["thesis"])[owner] for f in result["files"]))
         scoped=doc.source_diff(first,second,owner)
         self.assertIn("Native Git difference.",scoped["diff"])
         self.assertNotIn("Other chapter difference.",scoped["diff"])
-        self.assertNotIn(section_path(other),scoped["diff"])
+        self.assertNotIn(section_paths(state["thesis"])[other],scoped["diff"])
         self.assertEqual(doc.source_diff(second,second)["files"],[])
         with self.assertRaises(ValueError):doc.source_diff("HEAD")
         with self.assertRaises(ValueError):doc.source_diff("0"*40)
@@ -192,13 +192,66 @@ class NativeStorageTests(unittest.TestCase):
 
 
 
+    def test_numbered_layout_moves_and_history(self):
+        entry=self.root/"outline"/"main.tex"
+        doc=create_document(entry,server.validate_document_state)
+        original=doc.state()
+        nodes=[
+            dict(op="create",id="abstract",title="\u6458\u8981",numbered=False,body="Abstract."),
+            dict(op="create",id="one",title="\u7eea\u8bba",body="Intro."),
+            dict(op="create",id="two",title="\u5b9e\u9a8c\u65b9\u6cd5",body="Methods."),
+            dict(op="create",id="child",parent="two",title="\u6d4b\u91cf\u65b9\u6cd5",body="Text [[embed:note]]anchor[[endembed:note]]."),
+            dict(op="create",id="note",space="blocks",body="Note."),
+            dict(op="create",id="unnumbered",parent="two",title="Other",numbered=False,body="Other."),
+            dict(op="create",id="descendant",parent="unnumbered",title="Child",body="Child."),
+        ]
+        self.assertEqual(doc.edit(nodes,original["revision"])[0],200)
+        initial=doc.state()
+        first=doc.history.head()
+        before=doc._tex.text_map()
+        paths=tex.paths_by_id(before)
+        self.assertEqual(paths["abstract"],"sections/\u6458\u8981.tex")
+        self.assertEqual(paths["one"],"sections/01-\u7eea\u8bba.tex")
+        self.assertEqual(paths["two"],"sections/02-\u5b9e\u9a8c\u65b9\u6cd5/index.tex")
+        self.assertEqual(paths["child"],"sections/02-\u5b9e\u9a8c\u65b9\u6cd5/02.01-\u6d4b\u91cf\u65b9\u6cd5.tex")
+        self.assertEqual(paths["descendant"],"sections/02-\u5b9e\u9a8c\u65b9\u6cd5/other/child.tex")
+        self.assertEqual(doc.edit([dict(op="update",id="two",title="Renamed"),
+                                  dict(op="move",id="one",parent="two",after="child")],
+                                 initial["revision"])[0],200)
+        after=doc._tex.text_map()
+        updated=tex.paths_by_id(after)
+        self.assertEqual(updated["two"],"sections/01-renamed/index.tex")
+        self.assertEqual(updated["one"],"sections/01-renamed/01.02-\u7eea\u8bba.tex")
+        self.assertFalse((entry.parent/paths["two"]).exists())
+        self.assertFalse((entry.parent/paths["two"]).parent.exists())
+        self.assertEqual(doc.history.item(first)["thesis"],initial["thesis"])
+        scoped=doc.source_diff(first,object_id="two")
+        self.assertEqual({f["path"] for f in scoped["files"] if f["path"].startswith("sections/")},{paths["two"],updated["two"]})
+        self.assertEqual(doc.restore(first,doc.state()["revision"])[0],200)
+        self.assertEqual(tex.paths_by_id(doc._tex.text_map()),paths)
+        self.assertEqual(doc.state()["blocks"],initial["blocks"])
+        # A legacy layout and its history remain readable; explicit upgrade
+        # changes paths only, preserving the exact editor projection.
+        with doc.transaction(True) as saved:
+            legacy=doc._tex.encode(saved,layout="legacy")
+            current=doc._tex.text_map()
+            changes={n:legacy.get(n) for n in set(current)|set(legacy) if current.get(n)!=legacy.get(n)}
+            doc._tex.commit(changes,{n:current.get(n) for n in changes})
+            doc.record(saved,"Legacy path fixture","migration")
+            old_head=doc.history.head()
+            self.assertTrue(doc._tex.normalize_layout(saved))
+            doc.record(saved,"Normalize paths","migration")
+        self.assertEqual(doc.history.item(old_head),doc.read_doc())
+        self.assertEqual(tex.paths_by_id(doc._tex.text_map()),paths)
+
+
     def test_rollback_and_external_edit(self):
         entry=self.root/"native"/"main.tex"
         doc=create_document(entry,server.validate_document_state,server.example_content())
         store=doc._tex
         before=store.text_map()
         owner=doc.state()["thesis"][0]["id"]
-        path=tex.section_path(owner)
+        path=tex.paths_by_id(before)[owner]
         old=before[path]
         new=old+b"\nExtra paragraph.\n"
         # Simulate power/process interruption after one of two replacements.
@@ -233,7 +286,7 @@ class NativeStorageTests(unittest.TestCase):
         s=doc.state()
         s["blocks"][0]["deletedAt"]="2026-12-07T00:00:00Z"
         self.assertEqual(doc.save(s)[0],200)
-        self.assertEqual(before[tex.section_path("ch")],doc._tex.text_map()[tex.section_path("ch")])
+        self.assertEqual(before[tex.paths_by_id(before)["ch"]],doc._tex.text_map()[tex.paths_by_id(before)["ch"]])
         s=doc.state();del s["blocks"][0]["deletedAt"]
         self.assertEqual(doc.save(s)[0],200)
         data=EXAMPLE_IMAGE_PATH.read_bytes()

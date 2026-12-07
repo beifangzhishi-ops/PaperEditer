@@ -138,8 +138,9 @@ def stage_native_compile(owner, snapshot, directory):
         token=latex_provider.SHARED_MATH.set(bool(saved.get("remoteEdited")))
         try:
             headings=tex.native_headings(files["main.tex"].decode("utf-8"))
+            mapping=tex.paths_by_id(files)
             for node in saved["thesis"]:
-                if tex.encode_section(node,headings).encode("utf-8")!=files[tex.section_path(node["id"])]:
+                if tex.encode_section(node,headings).encode("utf-8")!=files[mapping[node["id"]]]:
                     raise ValueError("Noncanonical section requires import before compilation")
             tex.encode_title(saved.get("title","PaperEditer"))
         finally:latex_provider.SHARED_MATH.reset(token)

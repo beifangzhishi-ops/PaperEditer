@@ -15,7 +15,7 @@ import tex_document as tex
 import tex_snapshot as codec
 from workspace import replace_bytes
 
-TEXT_NAME = re.compile(r"(?:main\.tex|figure-layout\.tex|refs\.bib|(?:sections|annotations|metadata)/[a-zA-Z0-9_.-]+\.tex)")
+TEXT_NAME = re.compile(r"(?:main\.tex|figure-layout\.tex|refs\.bib|(?:annotations|metadata)/[a-zA-Z0-9_.-]+\.tex|sections/(?:[\w.-]+/)*[\w.-]+\.tex)")
 ASSET_NAME = re.compile(r"[\w.-]+\.(?:png|jpg|jpeg|gif|webp)",re.I)
 LOCAL = ".pe-local/local.tex"
 IGNORE = b"/.pe-local/\n/main.tex.lock\n/main.aux\n/main.log\n/main.out\n/main.toc\n/main.pdf\n/main.xdv\n/main.fls\n/main.fdb_latexmk\n/main.synctex.gz\n"
@@ -37,6 +37,7 @@ class TexStorage:
         if not (TEXT_NAME.fullmatch(name) or name==LOCAL or
                 name.startswith("figures/") and ASSET_NAME.fullmatch(name[8:])):
             raise ValueError("Invalid managed path: "+name)
+        if name.startswith("sections/") and not tex.section_file(name):raise ValueError("Invalid section path")
         p=self.root/name
         # Refuse symlinks/junctions rather than following them outside the project.
         if p.resolve()!=p or not p.resolve().is_relative_to(self.root):
@@ -46,7 +47,8 @@ class TexStorage:
     def text_map(self):
         names=["main.tex","figure-layout.tex",LOCAL]
         if self.path("refs.bib").exists():names.append("refs.bib")
-        for folder in ("sections","annotations","metadata"):
+        names.extend(tex.included_paths(self.entry.read_bytes().decode("utf-8")))
+        for folder in ("annotations","metadata"):
             directory=self.root/folder
             if directory.resolve()!=directory:raise ValueError("Linked source folder")
             if directory.exists():names.extend(folder+"/"+p.name for p in sorted(directory.glob("*.tex")))
@@ -71,12 +73,13 @@ class TexStorage:
         data=self.text_map()
         return self.project_doc(data),data
 
-    def encode(self,doc):
+    def encode(self,doc,*,layout=None):
         portable=copy.deepcopy(doc)
         portable["assets"]={name:"figures/"+name for name in doc["assets"]}
         portable["uploadDirectory"]=".pe-local/uploads"
         template=tex.project_template(self.entry.read_bytes().decode("utf-8")) if self.entry.exists() else (self.initial_template or "book")
-        files,private=codec.encode_snapshot(portable,template=template)
+        if layout is None:layout=tex.project_layout(self.entry.read_bytes().decode("utf-8")) if self.entry.exists() else "numbered"
+        files,private=codec.encode_snapshot(portable,template=template,layout=layout)
         result={**{n:s.encode("utf-8") for n,s in files.items()},LOCAL:private["local.tex"].encode("utf-8")}
         if template!="legacy-book":
             bib=self.path("refs.bib")
@@ -99,7 +102,7 @@ class TexStorage:
         portable=copy.deepcopy(doc)
         portable["assets"]={name:"figures/"+name for name in doc["assets"]}
         portable["uploadDirectory"]=".pe-local/uploads"
-        files,private=codec.encode_snapshot(portable,template=template)
+        files,private=codec.encode_snapshot(portable,template=template,layout=tex.project_layout(data["main.tex"].decode("utf-8")))
         target={n:s.encode("utf-8") for n,s in files.items()}
         target[LOCAL]=private["local.tex"].encode("utf-8")
         from latex_provider import bibliography
@@ -108,6 +111,31 @@ class TexStorage:
         changes={n:target.get(n) for n in set(data)|set(target) if data.get(n)!=target.get(n)}
         self.commit(changes,{n:data.get(n) for n in changes})
         return True
+
+    def normalize_layout(self,doc):
+        """Explicit, lossless upgrade of legacy section paths, not history."""
+        data=self.text_map()
+        if self.project_doc(data)!=doc:raise ValueError("Document changed")
+        if tex.project_layout(data["main.tex"].decode("utf-8"))=="numbered":return False
+        if self.encode(doc)!=data:raise ValueError("Noncanonical source; refusing directory migration")
+        target=self.encode(doc,layout="numbered")
+        if self.project_doc(target)!=doc:raise ValueError("Directory migration would change content")
+        changes={n:target.get(n) for n in set(data)|set(target) if data.get(n)!=target.get(n)}
+        self.commit(changes,{n:data.get(n) for n in changes})
+        self.prune_section_dirs(changes)
+        return True
+
+    def prune_section_dirs(self,changes):
+        # Only attempt to remove now-empty directories of deleted managed files.
+        dirs=set()
+        for name,value in changes.items():
+            if value is None and name.startswith("sections/"):
+                p=self.path(name).parent
+                while p!=self.root/"sections":
+                    dirs.add(p);p=p.parent
+        for p in sorted(dirs,key=lambda p:len(p.parts),reverse=True):
+            try:p.rmdir()
+            except OSError:pass
 
     def prepare_assets(self,doc):
         """Copy registered resources, preserving exact image bytes and names."""
@@ -236,6 +264,7 @@ class TexStorage:
         if self.project_doc(candidate)!=doc:
             raise ValueError("TeX save would change the editor projection")
         self.commit(changes,expected)
+        self.prune_section_dirs(changes)
 
     @classmethod
     def create(cls,root,doc,*,template="book"):

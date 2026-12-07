@@ -191,6 +191,27 @@ storage test scenarios passed. The isolated browser reported two missing
 MathLive font requests during shutdown; the edit/reload passed, but this
 is not exhaustive formula-rendering or GUI coverage.
 
+## Numbered section directory layout
+
+New projects use the marker \`% PE-layout: numbered-v1\` immediately
+after \`\maketitle\` in main.tex. The flat list of root-relative
+input paths still defines reading order. Each section has its original
+stable ID in its header. Its path mirrors the GUI outline:
+numbered siblings use two-digit components (01, 02.01, etc.),
+unnumbered sections and descendants have no number prefix.
+A section with children occupies a directory with its own index.tex;
+a leaf occupies a .tex file. Names are derived from normalized,
+case-folded titles, replacing punctuation/whitespace with hyphens,
+bounded to 36 characters before the number prefix. Empty or reserved
+names get safe fallbacks; same-stem siblings receive stable ID-hash
+suffixes. Titles in the source itself remain unchanged.
+GUI saves transactionally update paths and main.tex when the outline
+changes. Historical flat ID-based layouts remain readable.
+Only the section directory layout changes; annotation and metadata
+paths remain ID-based. An Agent editing section titles or topology
+must update the corresponding directory and input paths together.
+Do not use arbitrary source paths or nested inputs in this version.
+
 ## Native Git and migration freeze
 
 Native documents now use their own non-bare .git, starting at their

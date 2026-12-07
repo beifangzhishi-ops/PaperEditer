@@ -76,7 +76,7 @@ def unmark_deleted(source):
     return rest
 
 
-def encode_snapshot(doc, *, template='legacy-book'):
+def encode_snapshot(doc, *, template='legacy-book', layout='numbered'):
     """Return portable TeX sources and private local TeX metadata separately."""
     allowed={"format","version","id","title","thesis","blocks","trash","originalLabels",
              "importReport","assets","sources","assetHashes","sourceHashes","uploadDirectory",
@@ -84,7 +84,7 @@ def encode_snapshot(doc, *, template='legacy-book'):
     if set(doc)-allowed:raise ValueError("Unknown document fields: "+str(set(doc)-allowed))
     if doc["format"]!="paperediter" or doc["version"]!=3:raise ValueError("Unsupported JSON version")
     authors=doc.get("annotationAuthors",{})
-    files=t.project_sources(doc.get("title","PaperEditer"),doc["thesis"],annotations=doc["blocks"],authors=authors,template=template)
+    files=t.project_sources(doc.get("title","PaperEditer"),doc["thesis"],annotations=doc["blocks"],authors=authors,template=template,layout=layout)
     meta=rec("PEschema",doc["format"],doc["version"])
     if "id" in doc:meta+=rec("PEdocumentid",doc["id"])
     if "title" not in doc:meta+=rec("PEtitleabsent")
@@ -143,7 +143,7 @@ def decode_snapshot(files,private):
     stack=[];notes=[];authors={};paragraphs={}
     for name in paths:
         s=t.decode_section(files[name],t.native_headings(files["main.tex"]))
-        if t.section_path(s.id)!=name or s.level>len(stack)+1:raise ValueError("Invalid section tree")
+        if s.id in stack or any(n["id"]==s.id for n in doc["thesis"]) or s.level>len(stack)+1:raise ValueError("Invalid section tree")
         stack=stack[:s.level-1]
         n=dict(id=s.id,title=s.title,level=s.level,numbered=s.numbered,parent=stack[-1] if stack else None,
                order=len(doc["thesis"]),body=s.body)
@@ -159,6 +159,7 @@ def decode_snapshot(files,private):
             elif macro=="PEparagraph":paragraphs[s.id].append(dict(id=a[0],hash=a[1]))
             else:raise ValueError("Invalid section metadata")
         doc["thesis"].append(n)
+    if list(t.section_paths(doc["thesis"],t.project_layout(files["main.tex"])).values())!=paths:raise ValueError("Invalid section layout")
     for name,source in files.items():
         if not name.startswith("annotations/"):continue
         h=t.decode_annotation_header(source)

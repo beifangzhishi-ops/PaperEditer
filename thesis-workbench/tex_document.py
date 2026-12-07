@@ -12,6 +12,7 @@ from urllib.parse import quote, unquote
 from pathlib import Path
 import re
 import subprocess
+import unicodedata
 
 from pe_tex_parser import (
     parse, Text, Macro, Math, Environment, Group, ParseError,
@@ -701,14 +702,89 @@ def project_template(main):
 def native_headings(main):
     return TEMPLATES[project_template(main)][1]
 
-INCLUDE = re.compile(r"\\input\{(sections/sec-[a-z0-9._-]+\.tex)\}\n")
+LAYOUT_MARKER = "% PE-layout: numbered-v1\n"
+# Only portable project-relative paths. No TeX metacharacters or traversal.
+SECTION_FILE = re.compile(r"sections/(?:[\w.-]+/)*[\w.-]+\.tex",re.UNICODE)
+INCLUDE = re.compile(r"\\input\{(sections/[^{}\r\n]+\.tex)\}\n")
 
 
-def project_sources(title, sections, *, annotations=(), authors=None, template='legacy-book'):
+def section_file(name):
+    return bool(SECTION_FILE.fullmatch(name)) and all(
+        part not in (".","..") and not part.endswith(".")
+        for part in name.split("/"))
+
+
+def project_layout(main):
+    return "numbered" if "\n\\maketitle\n"+LAYOUT_MARKER in main else "legacy"
+
+
+def title_slug(title):
+    title=unicodedata.normalize("NFC",title.casefold())
+    slug=re.sub(r"-+","-","".join(c if c.isalnum() else "-" for c in title)).strip("-")
+    # Bound filename length even for deep trees and Windows temporary names.
+    slug=slug[:36].strip("-") or "section"
+    if slug in {"index","con","prn","aux","nul",*(f"com{i}" for i in range(1,10)),*(f"lpt{i}" for i in range(1,10))}:
+        slug="section-"+slug
+    return slug
+
+
+def section_paths(sections,layout="numbered"):
+    if layout=="legacy":return {n["id"]:section_path(n["id"]) for n in sections}
+    if layout!="numbered":raise ValueError("Unknown section layout")
+    children={}
+    for n in sections:children.setdefault(n.get("parent"),[]).append(n)
+    result={}
+    def visit(parent,directory,prefix,numbered):
+        siblings=children.get(parent,[])
+        counts={}
+        entries=[]
+        index=0
+        for n in siblings:
+            formal=numbered and n.get("numbered",True)
+            if formal:index+=1
+            number=(*prefix,index) if formal else ()
+            slug=title_slug(n["title"])
+            stem=(".".join(f"{x:02d}" for x in number)+"-" if number else "")+slug
+            counts[stem]=counts.get(stem,0)+1
+            entries.append((n,stem,number))
+        used=set()
+        for n,stem,number in entries:
+            if counts[stem]>1:
+                stem+="--"+hashlib.sha256(n["id"].encode("utf-8")).hexdigest()[:12]
+            if stem in used or n["id"] in result:raise ValueError("Duplicate section path or identity")
+            used.add(stem)
+            base=directory+"/"+stem
+            has_children=bool(children.get(n["id"]))
+            result[n["id"]]=base+("/index.tex" if has_children else ".tex")
+            if has_children:visit(n["id"],base,number,bool(number))
+    visit(None,"sections",(),True)
+    if len(result)!=len(sections):raise ValueError("Invalid section tree")
+    return result
+
+
+def included_paths(main):
+    return ProjectReader(Path("."))._entry(main)[1]
+
+
+def paths_by_id(files):
+    main=files["main.tex"]
+    if isinstance(main,bytes):main=main.decode("utf-8")
+    result={}
+    for name in included_paths(main):
+        source=files[name]
+        if isinstance(source,bytes):source=source.decode("utf-8")
+        ident=decode_header(source,native_headings(main)).id
+        if ident in result:raise ValueError("Duplicate section ID")
+        result[ident]=name
+    return result
+
+
+def project_sources(title, sections, *, annotations=(), authors=None, template='legacy-book', layout='numbered'):
     prefix,headings,suffix=TEMPLATES[template]
     paths, files, stack = [], {}, []
+    mapping=section_paths(sections,layout)
     for node in sections:
-        path = section_path(node["id"])
+        path = mapping[node["id"]]
         level = node["level"]
         if path in files or level < 1 or level > len(stack)+1:
             raise ValueError("Invalid section tree")
@@ -720,6 +796,7 @@ def project_sources(title, sections, *, annotations=(), authors=None, template='
         paths.append(path)
         files[path] = encode_section(node,headings)
     main = prefix + "\\title{" + encode_title(title) + "}\n\\maketitle\n"
+    if layout=="numbered":main+=LAYOUT_MARKER
     main += "".join("\\input{" + path + "}\n" for path in paths) + suffix
     authors=authors or {}
     notes=[]
@@ -832,13 +909,15 @@ class ProjectReader:
         if not rest.startswith("\n\\maketitle\n"):
             raise ValueError("Invalid document entry")
         rest = rest[len("\n\\maketitle\n"):]
+        layout=project_layout(main)
+        if layout=="numbered":rest=rest[len(LAYOUT_MARKER):]
         paths, seen, at = [], set(), 0
         for match in INCLUDE.finditer(rest):
-            if match.start() != at or match[1] in seen:
+            if match.start() != at or match[1].casefold() in seen or not section_file(match[1]):
                 raise ValueError("Invalid section list")
             at = match.end()
             paths.append(match[1])
-            seen.add(match[1])
+            seen.add(match[1].casefold())
         if at != len(rest):
             raise ValueError("Invalid section list")
         return title, paths
@@ -860,7 +939,7 @@ class ProjectReader:
                     new._body = p._body
                 p = new
             sec = p.header
-            if section_path(sec.id) != name or sec.level > len(stack)+1:
+            if sec.level > len(stack)+1 or any(row["id"]==sec.id for row,_ in result):
                 raise ValueError("Invalid section path or level")
             stack = stack[:sec.level-1]
             row = dict(id=sec.id,title=sec.title,level=sec.level,numbered=sec.numbered,
@@ -868,7 +947,9 @@ class ProjectReader:
             result.append((row,p))
             stack.append(sec.id)
             cache[name] = p
-            digest.update(name.encode("ascii") + b"\0" + source.encode("utf-8"))
+            digest.update(name.encode("utf-8") + b"\0" + source.encode("utf-8"))
+        expected=section_paths([row for row,_ in result],project_layout(main))
+        if list(expected.values())!=paths:raise ValueError("Section paths do not match document outline")
         notes=[]
         directory=self.root/"annotations"
         if directory.exists():
@@ -913,7 +994,7 @@ class ProjectReader:
             encoded = encode_body(body)
             if self.snapshot().revision != expected:
                 raise ValueError("Project revision changed")
-            path = self.root / (annotation_path(ident) if isinstance(p.header,AnnotationHeader) else section_path(ident))
+            path = self.root / (annotation_path(ident) if isinstance(p.header,AnnotationHeader) else next(name for name,value in self._cache.items() if value is p))
             replace_bytes(path, (p.header.header + encoded).encode("utf-8"))
             snapshot = self.snapshot()
             # encode_body already proved the round trip. Cache only the exact

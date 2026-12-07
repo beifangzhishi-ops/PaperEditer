@@ -75,14 +75,14 @@ class CodecTests(unittest.TestCase):
             changed = tex.update_body(root,"chapter-one","First.\n\nChanged.\n",state["revision"])
             self.assertNotEqual(changed["revision"],state["revision"])
             self.assertEqual([p for p,b in before.items() if p.read_bytes()!=b],
-                             [root / tex.section_path("chapter-one")])
+                             [root / tex.section_paths(sections)["chapter-one"]])
             diff = git("diff","--").decode()
             self.assertIn("-Second.",diff)
             self.assertIn("+Changed.",diff)
             with self.assertRaisesRegex(ValueError,"revision"):
                 tex.update_body(root,"chapter-one","Stale",state["revision"])
             # External source edits are visible through the same read API.
-            target = root / tex.section_path("chapter-two")
+            target = root / tex.section_paths(sections)["chapter-two"]
             target.write_bytes(target.read_bytes().replace(b"Results.\n",b"New result.\n"))
             self.assertEqual(tex.read_project(root)["thesis"][2]["body"],"New result.\n")
 
@@ -140,7 +140,7 @@ class CodecTests(unittest.TestCase):
                 self.assertIs(reader.snapshot(),first)
                 first.section("a")
                 self.assertEqual(decode.call_count,2)
-                p = root / tex.section_path("b")
+                p = root / tex.section_paths(sections)["b"]
                 p.write_bytes(p.read_bytes().replace(b"b body.",b"b changed."))
                 second = reader.snapshot()
                 self.assertNotEqual(first.revision,second.revision)
@@ -150,7 +150,7 @@ class CodecTests(unittest.TestCase):
                 self.assertEqual(decode.call_count,4)
                 second.section("c")
                 self.assertEqual(decode.call_count,4)
-                p = root / tex.section_path("a")
+                p = root / "sections/01-a.tex"
                 p.write_bytes(p.read_bytes().replace(b"\\chapter{a}",b"\\chapter{A}"))
                 third = reader.snapshot()
                 self.assertEqual(third.section("a")["title"],"A")
@@ -184,7 +184,7 @@ class CodecTests(unittest.TestCase):
             tex.create_project(root,"Example",[
                 dict(id="a",title="A",level=1,parent=None,body="Valid.")
             ],git=False)
-            p = root / tex.section_path("a")
+            p = root / "sections/01-a.tex"
             p.write_bytes(p.read_bytes().replace(b"Valid.",b"\\unsupported{"))
             snapshot = tex.ProjectReader(root).snapshot()
             self.assertEqual(snapshot.outline()["thesis"][0]["title"],"A")

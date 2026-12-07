@@ -88,7 +88,7 @@ class NativeHistory(History):
                 if "node" in value:owner=value["node"]["id"]
                 else:owner=value["owner"]
                 if value["space"]=="thesis":
-                    p=tex.section_path(owner)
+                    p=tex.paths_by_id(self._text_files(oid))[owner]
                     m=section_meta_path(owner)
                 else:
                     p=tex.annotation_path(owner)
@@ -161,6 +161,7 @@ class NativeHistory(History):
                 raise ValueError("Historical resource hash mismatch: "+name)
             changes[path]=data;before[path]=previous
         self.storage.commit(changes,before)
+        self.storage.prune_section_dirs(changes)
         return past
 
     def current(self,head=None):
