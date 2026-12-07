@@ -40,71 +40,101 @@ class RecoveryTests(unittest.TestCase):
 
     def test_cross_user_branch_and_refresh(self):
         base=self.doc.state()
-        self.assertEqual(self.write(ALICE,base,"Alice.\n\nSecond.\n")[0],200)
-        code,r=self.write(BOB,base,"Bob.\n\nSecond.\n")
-        self.assertEqual(code,200,r);self.assertTrue(r["collaborationBranch"])
+        self.assertFalse(self.doc.branches.listing())
+        with patch("document.merge_content",side_effect=AssertionError("no cross-user merge")):
+            self.assertTrue(self.write(ALICE,base,"Alice.\n\nSecond.\n")[1]["collaborationBranch"])
+            code,r=self.write(BOB,base,"Bob.\n\nSecond.\n")
+            self.assertEqual(code,200,r);self.assertTrue(r["collaborationBranch"])
+        self.assertEqual(self.doc.state()["revision"],base["revision"])
         self.assertEqual(self.read(ALICE)["thesis"][0]["body"],"Alice.\n\nSecond.\n")
         bob=self.read(BOB)
-        self.assertTrue(bob["collaborationBranch"])
-        self.assertEqual(bob["thesis"][0]["body"],"Bob.\n\nSecond.\n")
         self.assertEqual(self.write(BOB,bob,"Bob.\n\nMore.\n")[0],200)
-        self.assertEqual(self.read(BOB)["thesis"][0]["body"],"Bob.\n\nMore.\n")
         reopened=type(self.doc)(self.doc.filename,server.validate_document_state)
         with collaboration.as_actor(BOB):
             self.assertEqual(reopened.state()["thesis"][0]["body"],"Bob.\n\nMore.\n")
             self.assertGreaterEqual(reopened.history_list()["total"],3)
-        key=collab_branches.account_key(BOB)
-        self.assertEqual(len(self.doc.branches.listing()),1)
-        case=self.doc.branches.cases(key)[0]
-        self.assertEqual(self.doc.branches.case(key,case["id"])["snapshots"]["local"]["state"]["thesis"][0]["body"],"Bob.\n\nSecond.\n")
-        preview=self.doc.review_branch(key)
+        ka,kb=map(collab_branches.account_key,(ALICE,BOB))
+        self.assertEqual(len(self.doc.branches.listing()),2)
+        self.assertEqual(self.doc.retry_branches(),[])
+        self.assertEqual(self.doc.review_branch(ka,automatic=True)["status"],"manual-required")
+        self.assertEqual(self.doc.state()["revision"],base["revision"])
+        preview=self.doc.review_branch(ka)
+        self.assertFalse(preview["conflicts"])
+        self.assertEqual(self.doc.state()["revision"],base["revision"])
+        self.assertEqual(self.doc.review_branch(ka,{},preview["versions"])["status"],"merged")
+        self.assertFalse(self.doc.branches.active(ka))
+        self.assertEqual(self.read(BOB)["thesis"][0]["body"],"Bob.\n\nMore.\n")
+        preview=self.doc.review_branch(kb)
         self.assertTrue(preview["conflicts"])
         choices={x["key"]:"remote" for x in preview["conflicts"]}
-        result=self.doc.review_branch(key,choices,preview["versions"])
-        self.assertEqual(result["status"],"merged",result)
-        self.assertFalse(self.doc.branches.active(key))
+        self.assertEqual(self.doc.review_branch(kb,choices,preview["versions"])["status"],"merged")
         self.assertEqual(self.read(BOB)["thesis"][0]["body"],"Alice.\n\nMore.\n")
         self.assertEqual(self.read(ALICE)["thesis"][0]["body"],"Alice.\n\nMore.\n")
-        self.assertGreaterEqual(len(self.doc.branches.cases(key)),2)
+        self.assertGreaterEqual(len(self.doc.branches.cases(kb)),2)
 
-    def test_same_user_conflict_archived_no_branch(self):
+    def test_same_user_conflict_archived(self):
         base=self.doc.state()
         self.assertEqual(self.write(ALICE,base,"Alice one.\n\nSecond.\n")[0],200)
         code,r=self.write(ALICE,base,"Alice two.\n\nSecond.\n")
         self.assertEqual(code,409);self.assertIn("recoveryCase",r)
-        self.assertFalse(self.doc.branches.listing())
+        self.assertEqual(len(self.doc.branches.listing()),1)
         key=collab_branches.account_key(ALICE)
         c=self.doc.branches.case(key,r["recoveryCase"])
         self.assertEqual(c["outcome"]["status"],"self-conflict")
         self.assertEqual(c["snapshots"]["local"]["state"]["thesis"][0]["body"],"Alice two.\n\nSecond.\n")
+        self.assertEqual(self.doc.state()["revision"],base["revision"])
 
-    def test_merge_exception_does_not_block_cross_user(self):
+    def test_merge_exception_does_not_block_different_accounts(self):
         base=self.doc.state()
-        self.assertEqual(self.write(ALICE,base,"Alice.\n\nSecond.\n")[0],200)
         with patch("document.merge_content",side_effect=RuntimeError("forced merge failure")):
+            self.assertEqual(self.write(ALICE,base,"Alice.\n\nSecond.\n")[0],200)
             code,r=self.write(BOB,base,"Bob.\n\nSecond.\n")
-        self.assertEqual(code,200,r)
-        self.assertTrue(r["collaborationBranch"])
-        bob=self.read(BOB)
-        self.assertEqual(self.write(BOB,bob,"Bob.\n\nAgain.\n")[0],200)
+            self.assertEqual(code,200,r);self.assertTrue(r["collaborationBranch"])
+            bob=self.read(BOB)
+            self.assertEqual(self.write(BOB,bob,"Bob.\n\nAgain.\n")[0],200)
+            self.assertEqual(self.doc.state()["revision"],base["revision"])
+            key=collab_branches.account_key(BOB)
+            preview=self.doc.review_branch(key)
+            self.assertIn("forced merge failure",preview["error"])
+            self.assertTrue(self.doc.branches.active(key))
         self.assertEqual(self.read(BOB)["thesis"][0]["body"],"Bob.\n\nAgain.\n")
-        key=collab_branches.account_key(BOB)
-        c=self.doc.branches.cases(key)[0]
-        self.assertIn("forced merge failure",self.doc.branches.case(key,c["id"])["outcome"]["error"])
 
-    def test_concurrent_auto_merge_archives_original(self):
+    def test_only_same_account_auto_merges(self):
         base=self.doc.state()
         self.assertEqual(self.write(ALICE,base,"Alice.\n\nSecond.\n")[0],200)
-        code,r=self.write(BOB,base,"First.\n\nBob.\n")
-        self.assertEqual(code,200,r);self.assertFalse(r["collaborationBranch"])
-        self.assertEqual(self.doc.state()["thesis"][0]["body"],"Alice.\n\nBob.\n")
+        code,r=self.write(ALICE,base,"First.\n\nAlice other tab.\n")
+        self.assertEqual(code,200,r);self.assertTrue(r["collaborationBranch"])
+        self.assertEqual(self.read(ALICE)["thesis"][0]["body"],"Alice.\n\nAlice other tab.\n")
+        with patch("document.merge_content",side_effect=AssertionError("must not auto merge")):
+            code,r=self.write(BOB,base,"First.\n\nBob.\n")
+            self.assertEqual(code,200,r);self.assertTrue(r["collaborationBranch"])
+        self.assertEqual(self.read(BOB)["thesis"][0]["body"],"First.\n\nBob.\n")
+        self.assertEqual(self.doc.state()["revision"],base["revision"])
+
+    def test_stale_first_edit_keeps_exact_baseline_and_admin_direct(self):
+        base=self.doc.state()
+        with collab_branches.editor_scope(True):
+            self.assertEqual(self.doc.edit([{"op":"update","id":"sec","body":"Admin.\n\nSecond.\n"}],base["revision"])[0],200)
+        new=self.doc.state()
+        self.assertFalse(self.doc.branches.listing())
+        with patch("document.merge_content",side_effect=AssertionError("must not merge first save")):
+            code,r=self.write(BOB,base,"First.\n\nBob.\n")
+            self.assertEqual(code,200,r);self.assertTrue(r["collaborationBranch"])
+        self.assertEqual(self.doc.state()["revision"],new["revision"])
+        self.assertEqual(self.read(BOB)["thesis"][0]["body"],"First.\n\nBob.\n")
         key=collab_branches.account_key(BOB)
-        c=self.doc.branches.cases(key)[0]
-        self.assertEqual(self.doc.branches.case(key,c["id"])["snapshots"]["local"]["state"]["thesis"][0]["body"],"First.\n\nBob.\n")
+        self.assertEqual(self.doc.branches.active(key)["base"],base["revision"])
+        preview=self.doc.review_branch(key)
+        self.assertFalse(preview["conflicts"])
+        self.assertEqual(self.doc.review_branch(key,{},preview["versions"])["status"],"merged")
+        self.assertEqual(self.read(BOB)["thesis"][0]["body"],"Admin.\n\nBob.\n")
+        # A new edit after publication creates a new head for the same user.
+        self.assertEqual(self.write(BOB,self.read(BOB),"Admin.\n\nBob again.\n")[0],200)
+        self.assertEqual(len(self.doc.branches.listing()),1)
+        self.assertEqual(self.doc.state()["thesis"][0]["body"],"Admin.\n\nBob.\n")
 
     def test_branch_stale_second_tab_and_review_cas(self):
         base=self.doc.state()
-        self.write(ALICE,base,"Alice.\n\nSecond.\n")
         self.write(BOB,base,"Bob.\n\nSecond.\n")
         key=collab_branches.account_key(BOB)
         preview=self.doc.review_branch(key)
@@ -117,12 +147,17 @@ class RecoveryTests(unittest.TestCase):
 
     def test_mcp_edit_uses_same_branch(self):
         base=self.doc.state()
-        self.write(ALICE,base,"Alice.\n\nSecond.\n")
         with collaboration.as_actor(BOB):
             code,r=self.doc.edit([{"op":"update","id":"sec","body":"Bob.\n\nSecond.\n"}],base["revision"])
             self.assertEqual(code,200,r);self.assertTrue(r["collaborationBranch"])
             self.assertEqual(self.doc.edit([{"op":"update","id":"sec","body":"Bob next.\n"}],r["revision"])[0],200)
             self.assertEqual(self.doc.state()["thesis"][0]["body"],"Bob next.\n")
-        self.assertEqual(self.doc.state()["thesis"][0]["body"],"Alice.\n\nSecond.\n")
+        self.assertEqual(self.doc.state()["revision"],base["revision"])
+
+    def test_read_and_noop_do_not_create_branch(self):
+        base=self.read(BOB)
+        self.assertFalse(base.get("collaborationBranch"))
+        self.assertEqual(self.write(BOB,base,base["thesis"][0]["body"])[0],200)
+        self.assertFalse(self.doc.branches.listing())
 
 if __name__=="__main__":unittest.main()

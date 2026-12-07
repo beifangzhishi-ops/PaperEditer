@@ -74,7 +74,7 @@ class IntegrationTests(unittest.TestCase):
                         self.assertEqual(response.status, 200)
                     self.assertEqual(master.state()["thesis"][0]["body"], "First.\n\nSecond.\n")
                     self.assertEqual(coordinator.sync(master.id, local, remote)["status"], "synced")
-                    self.assertEqual(master.state()["thesis"][0]["body"], "First.\n\nPublic.\n")
+                    self.assertEqual(master.state()["thesis"][0]["body"], "First.\n\nSecond.\n")
                     # History is user-visible, and public MCP uses the same
                     # backend. Exercise both while still inside AppContainer.
                     ident=master.id
@@ -85,14 +85,21 @@ class IntegrationTests(unittest.TestCase):
                     def save_public(body):
                         st=webstate();st["thesis"][0]["body"]=body
                         return json.loads(req("/api/save",st,cookie,scope)[0])
+                    def publish():
+                        branches=control.call("branch-list")["items"]
+                        item=next(x for x in branches if x["document"]==ident and x["active"] and x["actor"]["id"]==account)
+                        args={"id":ident,"key":item["key"]}
+                        self.assertEqual(control.call("branch-retry",id=ident),{"merged":[]})
+                        preview=control.call("branch-review",**args)
+                        self.assertFalse(preview["conflicts"],preview)
+                        self.assertEqual(control.call("branch-review",**args,versions=preview["versions"],choices={})["status"],"merged")
                     history=json.loads(req(hurl,cookie=cookie)[0])["items"]
                     self.assertEqual(history[0]["authorId"],account)
                     self.assertGreaterEqual(len(history),2)
-                    self.assertEqual(history,master.history_list()['items'][:len(history)])
                     self.assertNotIn(private_version,[r['id'] for r in history])
                     with self.assertRaises(urllib.error.HTTPError):
                         req('/api/history/item?id='+private_version+'&workspace='+ident+'&doc='+ident,cookie=cookie)
-                    previous=original
+                    previous=history[-1]["id"]
                     req("/api/history/tag",{"id":history[0]["id"],"name":"Reviewed"},cookie,scope)
                     self.assertEqual(json.loads(req(hurl,cookie=cookie)[0])["items"][0]["tag"]["name"],"Reviewed")
                     past=json.loads(req("/api/history/item?id="+previous+"&workspace="+ident+"&doc="+ident,cookie=cookie)[0])
@@ -109,18 +116,30 @@ class IntegrationTests(unittest.TestCase):
                     self.assertFalse(result.get("isError"),result)
                     self.assertEqual(webstate()["thesis"][0]["body"],"First.\n\nMCP.\n")
                     self.assertEqual(coordinator.sync(ident,local,remote)["status"],"synced")
-                    # Both sides can edit while the document is paused.
+                    self.assertEqual(master.state()["thesis"][0]["body"],"First.\n\nSecond.\n")
+                    # The personal branch survives a real worker restart.
+                    supervisor.stop()
+                    control=supervisor.start(cfg)
+                    control.call("visibility",ids=[ident])
+                    remote=RemoteEndpoint(control,ident,master.filename.name,server.validate_document_state)
+                    self.assertTrue(webstate()["collaborationBranch"])
+                    self.assertEqual(webstate()["thesis"][0]["body"],"First.\n\nMCP.\n")
+                    publish()
+                    self.assertEqual(coordinator.sync(ident,local,remote)["status"],"synced")
+                    self.assertEqual(master.state()["thesis"][0]["body"],"First.\n\nMCP.\n")
+                    # A new personal edit remains isolated from later master edits.
+                    save_public("First.\n\nRemote revised.\n")
                     a=master.state();a["thesis"][0]["body"]="Local.\n\nMCP.\n";self.assertEqual(master.save(a)[0],200)
-                    save_public("Remote.\n\nMCP.\n")
-                    self.assertEqual(coordinator.sync(ident,local,remote)["status"],"paused")
-                    save_public("Remote revised.\n\nMCP.\n")
-                    self.assertEqual(coordinator.sync(ident,local,remote)["status"],"paused")
-                    plan=coordinator.preview(ident,local,remote)
-                    self.assertEqual(coordinator.sync(ident,local,remote,choices={c["key"]:"remote" for c in plan["conflicts"]},expected=plan["versions"])["status"],"synced")
-                    self.assertEqual(master.state()["thesis"][0]["body"],"Remote revised.\n\nMCP.\n")
-                    # Restore inside the worker, then propagate restoration.
-                    req("/api/history/restore",{"id":previous,"revision":webstate()["revision"]},cookie,scope)
+                    self.assertEqual(coordinator.sync(ident,local,remote)["status"],"synced")
+                    self.assertEqual(webstate()["thesis"][0]["body"],"First.\n\nRemote revised.\n")
+                    self.assertEqual(master.state()["thesis"][0]["body"],"Local.\n\nMCP.\n")
+                    publish()
+                    self.assertEqual(coordinator.sync(ident,local,remote)["status"],"synced")
+                    self.assertEqual(master.state()["thesis"][0]["body"],"Local.\n\nRemote revised.\n")
+                    # Restore shared history privately, then publish explicitly.
+                    req("/api/history/restore",{"id":original,"revision":webstate()["revision"]},cookie,scope)
                     self.assertEqual(webstate()["thesis"][0]["body"],"First.\n\nSecond.\n")
+                    publish()
                     self.assertEqual(coordinator.sync(ident,local,remote)["status"],"synced")
                     a=master.state();a["thesis"][0]["body"]="Master changed.\n\nSecond.\n";self.assertEqual(master.save(a)[0],200)
                     self.assertEqual(coordinator.sync(ident,local,remote)["status"],"synced")
@@ -142,6 +161,9 @@ class IntegrationTests(unittest.TestCase):
                     self.assertEqual(json.loads(req("/api/workspaces",cookie=cookie)[0])["files"],[])
                     with self.assertRaises(urllib.error.HTTPError):webstate()
                     with self.assertRaises(urllib.error.HTTPError):req(hurl,cookie=cookie)
+                    self.assertEqual(coordinator.sync(ident,local,remote)["status"],"synced")
+                    self.assertEqual(master.state()["thesis"][0]["body"],"Master changed.\n\nSecond.\n")
+                    publish()
                     self.assertEqual(coordinator.sync(ident,local,remote)["status"],"synced")
                     self.assertEqual(master.state()["thesis"][0]["body"],"Unsynced edit.\n")
                     a=master.state();a["thesis"][0]["body"]="Hidden local edit.\n";self.assertEqual(master.save(a)[0],200)

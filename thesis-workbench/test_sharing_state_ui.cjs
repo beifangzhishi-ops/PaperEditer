@@ -36,7 +36,7 @@ async function main(){
         const sync=await fetch(local+'/api/collaboration',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'sync-now'})});
         assert(sync.ok,await sync.text());
         const master=await fetch(local+'/api/state?doc='+id);
-        assert.equal((await master.json()).title,'Keep this public title');
+        assert.notEqual((await master.json()).title,'Keep this public title');
         await toggle.click();
         await page.waitForFunction(()=>document.querySelector('.shareState input').checked&&!document.querySelector('.shareState input').disabled);
         assert.equal(await listed(),true);

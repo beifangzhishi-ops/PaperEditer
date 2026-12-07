@@ -47,7 +47,12 @@ async function main(){
             await owner.goto(local+'/?doc='+first);await ready(owner);
             await owner.evaluate(()=>serviceSettingsDialog());
             const panel=owner.locator('.networkSettingsSection').filter({has:owner.getByRole('heading',{name:'\u7528\u6237\u72ec\u7acb\u7248\u672c',exact:true})});
-            await panel.getByRole('button',{name:'\u5904\u7406',exact:true}).click({timeout:30000});
+            await panel.locator('.networkAddressRow').filter({hasText:'Alice'}).getByRole('button',{name:'\u5904\u7406',exact:true}).click({timeout:30000});
+            await owner.getByRole('button',{name:'\u786e\u8ba4\u5408\u5e76',exact:true}).click();
+            await alice.waitForFunction(()=>!db.collaborationBranch);
+            assert(await bob.evaluate(()=>db.collaborationBranch&&find('demo-start').body.startsWith('Bob independent edit.')));
+            await owner.evaluate(()=>serviceSettingsDialog());
+            await panel.locator('.networkAddressRow').filter({hasText:'Bob'}).getByRole('button',{name:'\u5904\u7406',exact:true}).click({timeout:30000});
             await owner.locator('.conflictItem select').first().waitFor();
             for(const select of await owner.locator('.conflictItem select').all())await select.selectOption('local');
             await owner.getByRole('button',{name:'\u786e\u8ba4\u5408\u5e76',exact:true}).click();
@@ -121,7 +126,7 @@ async function main(){
         await alice.waitForFunction(()=>!dirty&&!saving&&find('demo-start').body.includes('Browser collaboration smoke.'),null,{timeout:25000});
         const history=await alice.evaluate(()=>api(historyURL('/api/history',{limit:1})));
         assert.equal(history.items[0].author,'Alice');
-        await choose(bob,first);assert(await bob.evaluate(()=>find('demo-start').body.includes('Browser collaboration smoke.')));
+        await choose(bob,first);assert(await bob.evaluate(()=>!find('demo-start').body.includes('Browser collaboration smoke.')));
         await owner.locator('#shortcutSettings').click();await owner.getByRole('button',{name:'网络服务',exact:true}).click();
         const anon=owner.getByLabel('允许匿名查看及批注',{exact:true});await anon.waitFor();assert(!await anon.isChecked());
         const portRow=owner.locator('.networkPortRow'),copyAddress=owner.getByRole('button',{name:'复制外部访问地址',exact:true});

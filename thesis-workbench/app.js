@@ -740,8 +740,8 @@ async function reconcile(remote,base=syncBase,local=editableSnapshot(),respectFo
         }catch(e){
             if(e.status!==409)throw e;
             if(at!==version){syncNeeded=true;return}
-            if(e.detail?.recoveryCase){
-                conflict=true;dirty=true;syncConflict={remote,base,local};persistDraft();syncStatus();
+            if(e.detail?.recoveryCase||e.detail?.missingBase){
+                conflict=true;dirty=true;syncConflict={remote,base,local,missingBase:!!e.detail?.missingBase};persistDraft();syncStatus();
                 return;
             }
         }
@@ -797,6 +797,10 @@ function showSyncConflict(){
     const d=showDialog('处理并发修改');d.append(el('p','small','双方草稿均保留。选择每个冲突项的版本，其他不冲突的修改会自动合并。目录或回收站冲突以完整操作为单位。'));
     const legend=el('p','conflictLegend');legend.append(el('span','conflictAdded','绿色：本地新增或修改'),el('span','conflictRemoved','红色：服务器独有或被本地替换'),el('span','small','对比方向：服务器 → 本地'));d.append(legend);
     const backups=el('div','');backups.append(btn('导出本地草稿',()=>downloadSyncDraft('local-draft',{base,local,revision:db.revision,clipboardAssets:db.clipboardAssets||{}})),btn('导出服务器版本',()=>downloadSyncDraft('server-draft',server)));d.append(backups);
+    if(syncConflict.missingBase){
+        d.append(el('p','muted','\u670d\u52a1\u5668\u7f3a\u5c11\u8349\u7a3f\u57fa\u7ebf\uff0c\u5df2\u4fdd\u7559\u8349\u7a3f\u3002\u8bf7\u5bfc\u51fa\u8349\u7a3f\u4ea4\u7531\u7ba1\u7406\u5458\u6062\u590d\uff0c\u4e0d\u4f1a\u731c\u6d4b\u5408\u5e76\u3002'));
+        return;
+    }
     const fields=el('div');d.append(fields);let plan=null,generation=0;
     const done=btn('确认合并并保存',()=>{if(!plan||plan.conflicts.length)return;dialog.close();applySynced(remote,plan.state)});d.append(done);
     async function draw(){
@@ -4776,7 +4780,7 @@ function recoveryBranchesPanel(){
             if(!r.items.length)list.append(el('p','small','\u6682\u65e0\u72ec\u7acb\u7248\u672c\u6216\u5f02\u5e38\u8bb0\u5f55\u3002'));
         }catch(e){msg.textContent=e.message}
     };
-    panel.append(el('h3','','\u7528\u6237\u72ec\u7acb\u7248\u672c'),el('p','small','\u81ea\u52a8\u5408\u5e76\u5c5e\u4e8e\u6d4b\u8bd5\u529f\u80fd\u3002\u8de8\u7528\u6237\u51b2\u7a81\u4e0d\u963b\u65ad\u4fdd\u5b58\uff0c\u7531\u7ba1\u7406\u5458\u5904\u7406\u3002'),btn('\u5237\u65b0',refresh),msg,list);
+    panel.append(el('h3','','\u7528\u6237\u72ec\u7acb\u7248\u672c'),el('p','small','\u5404\u8d26\u53f7\u72ec\u7acb\u7f16\u8f91\uff0c\u4e0d\u81ea\u52a8\u5408\u5165\u5171\u4eab\u7248\u672c\u3002\u7531\u7ba1\u7406\u5458\u786e\u8ba4\u53d1\u5e03\u3002'),btn('\u5237\u65b0',refresh),msg,list);
     refresh();return panel;
 }
 async function serviceSettingsDialog(){

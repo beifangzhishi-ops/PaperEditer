@@ -1783,15 +1783,30 @@ class Document:
             return None,self.branch_history(key).find_revision(expected)
         return None,None
 
-    def _cross_user(self,oid):
-        if getattr(self.local,"branch",None):return False
-        if not oid:return True
-        actor=collab_branches.actor()["id"]
-        for commit,_,_,_,email,source in self.history.log_rows(self.history.head()):
-            if commit==oid:return False
-            if email!=actor+"@paperediter.local" or source.strip() in ("replica-sync","public-sync","external","recovery-merge"):
-                return True
-        return True
+    def _needs_personal_branch(self):
+        return (collab_branches.enabled()
+                and collab_branches.actor()["id"] != collaboration.ADMIN_ID
+                and not getattr(self.local,"branch",None))
+
+    def _commit_personal(self,base,local,main,*,message,source):
+        """Create a personal head from the exact revision the editor saw.
+        This path intentionally never invokes the merge algorithm.
+        The document lock protects the one-head-per-account invariant.
+        """
+        if local == base:
+            return 200,self._save_result(main,source=source,submitted=local if main!=base else None)
+        case=self.branches.attempt(base,local,main,source=source)
+        self.branches.activate(case,local,message=message,source=source)
+        self.branches.finish(case,result=local,status="branched")
+        return 200,self._save_result(local,source=source,branch=True,submitted=local)
+
+    def _commit_change(self,doc,next_doc,*,message,source):
+        if self._needs_personal_branch():
+            return self._commit_personal(doc,next_doc,doc,message=message,source=source)
+        if next_doc!=doc:
+            self.replace(self.local.raw,next_doc)
+            self.record(next_doc,message,source)
+        return 200,self._save_result(next_doc,source=source,branch=bool(getattr(self.local,"branch",None)))
 
     def _merge_full(self,base,local,remote,choices=None):
         choices=choices or {}
@@ -1849,10 +1864,6 @@ class Document:
             conflicts=[]
             error=traceback.format_exc()
         if conflicts or error:
-            if self._cross_user(oid):
-                self.branches.activate(case,local)
-                self.branches.finish(case,result=local,conflicts=conflicts,error=error,status="branched")
-                return 200,self._save_result(local,source=source,branch=True,submitted=local)
             self.branches.finish(case,conflicts=conflicts,error=error,status="self-conflict")
             return 409,{"error":"Concurrent edit conflict; original submission retained","conflicts":conflicts,"recoveryCase":case["id"]}
         if result!=doc:
@@ -1864,44 +1875,46 @@ class Document:
     def save(self, payload, message="Automatic save", source="editor", asset_resolver=None, concurrent=True):
         with self.transaction(True) as doc:
             if payload.get("revision") != revision(doc):
-                if not concurrent or not collab_branches.enabled() or source!="editor":
+                # Older clients cannot adopt an arbitrary merged response.
+                # The first personal save is exact, so no cross-user merge is
+                # needed even if the shared head moved since the page opened.
+                personal=self._needs_personal_branch()
+                if not collab_branches.enabled() or source!="editor" or (not concurrent and not personal):
                     return 409, {"error": "Document revision changed"}
                 oid,base=self._base_for_submission(payload.get("revision"))
                 if base is None:
-                    return 409, {"error":"Unknown document revision; original browser draft retained"}
+                    return 409, {"error":"Unknown document revision; original browser draft retained","missingBase":True}
                 local=self._prepare_save(base,payload,source,asset_resolver)
+                if personal:
+                    if not concurrent and local==base:
+                        return 409,{"error":"Document revision changed"}
+                    return self._commit_personal(base,local,doc,message=message,source=source)
                 return self._submit_concurrent(oid,base,local,doc,message=message,source=source)
             next_doc=self._prepare_save(doc,payload,source,asset_resolver)
-            if doc!=next_doc:
-                self.replace(self.local.raw,next_doc)
-                self.record(next_doc,message,source)
-            return 200,self._save_result(next_doc,source=source,branch=bool(getattr(self.local,"branch",None)))
+            return self._commit_change(doc,next_doc,message=message,source=source)
 
     def review_branch(self,key,choices=None,versions=None,*,automatic=False):
+        if automatic:
+            return {"status":"manual-required"}
         with collab_branches.editor_scope(False),self.transaction(True) as main:
             head=self.branches.active(key)
             if not head:raise ValueError("No active user recovery branch")
             local=check_document(json.loads(self.branches.document_path(key).read_bytes()),self.validator)
             base=self.branches.get_snapshot(head["base"],key)
             current=[revision(local),revision(main)]
-            if automatic and head.get("lastTried")==current:
-                return {"status":"unchanged","versions":current}
             if choices is not None and versions!=current:
                 return {"status":"changed","versions":current}
-            case=self.branches.attempt(base,local,main,source="branch-review" if choices is None and not automatic else "branch-merge",key=key)
+            case=self.branches.attempt(base,local,main,source="branch-review" if choices is None else "branch-merge",key=key)
             try:
                 merged,conflicts=self._merge_full(base,local,main,choices)
                 error=None
             except Exception:
                 merged=None;conflicts=[];error=traceback.format_exc()
-            if choices is None and not automatic:
+            if choices is None:
                 self.branches.finish(case,result=merged if not conflicts and not error else None,conflicts=conflicts,error=error,status="preview",key=key)
                 return {"status":"review","versions":current,"conflicts":conflicts,"error":error}
             if conflicts or error:
                 self.branches.finish(case,conflicts=conflicts,error=error,status="conflict",key=key)
-                if automatic:
-                    from local_runtime import write_json
-                    write_json(self.branches.folder(key)/"head.json",{**head,"lastTried":current})
                 return {"status":"conflict","versions":current,"conflicts":conflicts,"error":error}
             if merged!=main:
                 self.replace(self.local.raw,merged)
@@ -1911,15 +1924,9 @@ class Document:
             return {"status":"merged","revision":revision(merged)}
 
     def retry_branches(self):
-        merged=[]
-        for item in self.branches.listing():
-            try:
-                if self.review_branch(item["key"],automatic=True)["status"]=="merged":
-                    merged.append(item["key"])
-            except (OSError,ValueError,RuntimeError):
-                # One damaged branch cannot stop shared synchronization.
-                continue
-        return merged
+        # Compatibility with older management clients: never publish without
+        # an explicit administrator review and version-checked confirmation.
+        return []
 
     def edit(self, operations, expected, message=None):
         with self.transaction(True) as doc:
@@ -1937,6 +1944,8 @@ class Document:
                     check_document(local,self.validator)
                     validate_annotation_locations(local)
                     reject_encoding_loss(base,local)
+                    if self._needs_personal_branch():
+                        return self._commit_personal(base,local,doc,message=message or "Agent edit",source="agent")
                     return self._submit_concurrent(oid,base,local,doc,message=message or "Agent edit",source="agent")
                 base = self.history.find_revision(expected)
                 if not base:
@@ -1960,10 +1969,7 @@ class Document:
             check_document(next_doc, self.validator)
             validate_annotation_locations(next_doc)
             reject_encoding_loss(doc, next_doc)
-            if next_doc != doc:
-                self.replace(self.local.raw, next_doc)
-                self.record(next_doc, message or "Agent edit", "agent")
-            return 200, {"revision": revision(next_doc)}
+            return self._commit_change(doc,next_doc,message=message or "Agent edit",source="agent")
 
     def restore(self, oid, expected, object_id=None):
         with self.transaction(True) as doc:
@@ -2008,10 +2014,7 @@ class Document:
             collaboration.stamp_annotations(doc,next_doc)
             check_document(next_doc, self.validator)
             validate_annotation_locations(next_doc)
-            if next_doc != doc:
-                self.replace(self.local.raw, next_doc)
-                self.record(next_doc, "Restore " + (object_id + " " if object_id else "") + oid[:12], "restore")
-            return 200, {"revision": revision(next_doc)}
+            return self._commit_change(doc,next_doc,message="Restore " + (object_id + " " if object_id else "") + oid[:12],source="restore")
 
     def upload(self, name, data):
         if not ASSET.fullmatch(name) or Path(name).suffix.lower() not in IMAGE_TYPES:
@@ -2035,8 +2038,7 @@ class Document:
             next_doc = copy.deepcopy(doc)
             next_doc["assets"][name] = str(target.resolve())
             next_doc.setdefault("assetHashes", {})[name] = digest(data)
-            self.replace(self.local.raw, next_doc)
-            self.record(next_doc, "Register image", "editor")
+            self._commit_change(doc,next_doc,message="Register image",source="editor")
 
     def stage_upload(self, name, data):
         """Durably stage bytes without changing the document revision.
@@ -2139,6 +2141,8 @@ class Document:
         with self.transaction() as doc:
             if expected and expected != revision(doc):
                 raise ValueError("Document revision changed; synchronize before tagging")
+            if self._needs_personal_branch():
+                raise ValueError("Save your own edits before naming a version; shared history is administrator-managed")
             return self.history.tag(oid or self.history.head(), name, clear)
 
     def scan(self, lock_timeout=15):

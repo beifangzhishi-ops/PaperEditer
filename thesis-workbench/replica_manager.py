@@ -319,14 +319,8 @@ class Manager:
                 return
             try:
                 endpoints=self.endpoints(ident)
-                # Retry each recovery head separately. Failure must not affect
-                # the regular private/public synchronization transaction.
-                if isinstance(endpoints[0],DocumentEndpoint):
-                    try:
-                        if endpoints[0].document.retry_branches():self.notify()
-                        if ident in remote_ids:control.call("branch-retry",id=ident)
-                    except (OSError,ValueError,RuntimeError):
-                        pass
+                # Synchronize only the published shared heads. Personal
+                # branches are never automatically reviewed or published.
                 before=self.coordinator.status(ident)
                 record = self.coordinator.sync(ident, *endpoints)
                 self.statuses[ident] = {"status": record["status"], "conflicts": len(record.get("conflicts", [])), "updated": time.time(), **({'history':record['history']} if 'history' in record else {})}

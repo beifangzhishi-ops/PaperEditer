@@ -169,7 +169,7 @@ class Store:
             info["error"] = error
         write_json(folder/"cases"/(case["id"]+".result.json"),info)
 
-    def activate(self, case, local, key=None):
+    def activate(self, case, local, key=None, *, message="Original user submission", source="recovery"):
         from document import History
         key=account_key(actor()) if key is None else key
         if self.active(key):
@@ -178,7 +178,7 @@ class Store:
         history=History(self.history_path(key))
         base=self.get_snapshot(case["revisions"]["base"],key)
         history.append(base,"Recovery common baseline","recovery-base")
-        history.append(local,"Original user submission","recovery")
+        history.append(local,message,source)
         write_json(self.document_path(key),local)
         write_json(folder/"head.json",dict(active=True,actor=actor(),
                    base=case["revisions"]["base"],case=case["id"],time=now()))

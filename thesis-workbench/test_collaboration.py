@@ -149,7 +149,7 @@ class CollaborationTests(unittest.TestCase):
         old=state['revision'];state['thesis'][0]['body']+='\nAlice addition.\n';state['blocks'][0]['body']+='\nAlice note.'
         code,saved,_=self.req('/api/save',state,cookie=a,headers={'X-PaperEditer-Workspace':self.first['id']})
         self.assertEqual(code,200,saved);self.assertEqual(saved['annotationAuthors'][state['blocks'][0]['id']]['modified']['id'],self.alice)
-        self.assertEqual(self.req('/api/save',state,cookie=b,headers={'X-PaperEditer-Workspace':self.first['id']})[0],409)
+        self.assertNotIn('Alice addition',self.req('/api/state?doc='+self.first['id'],cookie=b)[1]['thesis'][0]['body'])
         key=self.req('/api/account',cookie=b)[1]['key']
         self.assertEqual(self.rpc(key,'initialize',{'protocolVersion':'2025-11-25'})[1]['result']['protocolVersion'],'2025-11-25')
         self.assertEqual(self.rpc(key,'notifications/initialized',ident=None)[0],202)
@@ -163,16 +163,19 @@ class CollaborationTests(unittest.TestCase):
             self.assertEqual(note['body'],full['value']['node']['body'])
         failed,result=self.tool(key,'edit',{'document':self.first['id'],'revision':old,'operations':[{'op':'update','id':state['thesis'][1]['id'],'body':state['thesis'][1]['body']+'\nBob addition.'}]})
         self.assertFalse(failed,result)
-        latest=self.req('/api/state?doc='+self.first['id'],cookie=a)[1]
-        self.assertIn('Alice addition',latest['thesis'][0]['body']);self.assertIn('Bob addition',latest['thesis'][1]['body'])
+        latest=self.req('/api/state?doc='+self.first['id'],cookie=b)[1]
+        self.assertNotIn('Alice addition',latest['thesis'][0]['body']);self.assertIn('Bob addition',latest['thesis'][1]['body'])
+        alice=self.req('/api/state?doc='+self.first['id'],cookie=a)[1]
+        self.assertIn('Alice addition',alice['thesis'][0]['body']);self.assertNotIn('Bob addition',alice['thesis'][1]['body'])
         failed,history=self.tool(key,'history',{'document':self.first['id']})
-        self.assertFalse(failed);self.assertEqual([r['author'] for r in history['items'][:2]],['Bob','Alice'])
-        self.assertEqual([r['authorId'] for r in history['items'][:2]],[self.bob,self.alice])
+        self.assertFalse(failed);self.assertEqual(history['items'][0]['author'],'Bob')
+        self.assertEqual(history['items'][0]['authorId'],self.bob)
         failed,result=self.tool(key,'edit',{'document':self.first['id'],'revision':latest['revision'],'operations':[{'op':'resource','name':'private.png','path':self.first['path']}]})
         self.assertTrue(failed,result)
         failed,result=self.tool(key,'status',{'document':self.first['path']});self.assertTrue(failed)
         failed,result=self.tool(key,'export_start',{'document':self.first['id'],'format':'pdf','revision':latest['revision']});self.assertTrue(failed);self.assertIn('Unknown tool',result['error'])
-        self.assertEqual(self.req('/api/history/item?id='+history['items'][0]['id']+'&workspace='+self.first['id'],cookie=a)[0],200)
+        self.assertNotEqual(self.req('/api/history/item?id='+history['items'][0]['id']+'&workspace='+self.first['id'],cookie=a)[0],200)
+        self.assertEqual(self.req('/api/history/item?id='+history['items'][0]['id']+'&workspace='+self.first['id'],cookie=b)[0],200)
         newkey=self.req('/api/account/rotate',{},cookie=b)[1]['key'];self.assertNotEqual(newkey,key)
         self.assertEqual(self.rpc(key,'tools/list')[0],401);self.assertEqual(self.rpc(newkey,'tools/list')[0],200)
         self.assertEqual(self.req('/api/collaboration',{'action':'update','id':self.bob,'password':'New-password-123'},local=True)[0],200)
@@ -323,7 +326,12 @@ class CollaborationTests(unittest.TestCase):
         self.assertNotEqual(self.req('/api/collaboration',{'action':'branch-list'},cookie=b)[0],200)
         code,listing,_=self.req('/api/collaboration',{'action':'branch-list'},local=True)
         self.assertEqual(code,200,listing)
-        item=next(x for x in listing['items'] if x['document']==ident and x['active'])
+        item=next(x for x in listing['items'] if x['document']==ident and x['active'] and x['actor']['id']==self.bob)
+        alice=next(x for x in listing['items'] if x['document']==ident and x['active'] and x['actor']['id']==self.alice)
+        alice_request={'side':alice['side'],'id':ident,'key':alice['key'],'action':'branch-review'}
+        _,ap,_=self.req('/api/collaboration',alice_request,local=True)
+        self.assertFalse(ap['conflicts'])
+        self.assertEqual(self.req('/api/collaboration',{**alice_request,'versions':ap['versions'],'choices':{}},local=True)[1]['status'],'merged')
         self.assertEqual(item['actor']['id'],self.bob)
         request={'side':item['side'],'id':ident,'key':item['key']}
         _,cases,_=self.req('/api/collaboration',{**request,'action':'branch-cases'},local=True)

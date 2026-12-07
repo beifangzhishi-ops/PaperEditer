@@ -23,14 +23,14 @@ def tool(name, description, properties=None, required=(), scoped=True):
 TOOLS = [
     tool('get_rules', 'Read global administrator-configured AI rules before document work; once per session.', scoped=False),
     tool('documents', 'List registered shared documents and their opaque IDs.', scoped=False),
-    tool('status', 'Read current document revision and latest commit.', {}),
+    tool('status', 'Read your current document revision and latest commit; unpublished personal edits are visible only to your account.', {}),
     tool('list', 'List stable object IDs. Use the returned revision for edits.', {'space': {'type':'string','enum':['thesis','blocks']}}),
     tool('search', 'Search document objects for text.', {'query':TEXT,'space':{'type':'string','enum':['thesis','blocks']}}, ('query',)),
     tool('read', 'Read an object by stable ID with its anchored annotations (full bodies); optionally from a historical commit.', {'id':TEXT,'version':TEXT}, ('id',)),
-    tool('edit', 'Apply an atomic batch of content operations. Read the revision first. Supported operations: create, update, move, bind, delete, rename-document (title). Section create/update accepts boolean numbered (false omits numbering for the section and its descendants). '+REFERENCE_GUIDANCE+' '+IMAGE_GUIDANCE+' Before editing, call get_rules once per session.', {'revision':TEXT,'operations':{'type':'array','items':{'type':'object'},'minItems':1,'maxItems':1000},'message':TEXT}, ('revision','operations')),
+    tool('edit', 'Apply an atomic batch of content operations to the personal version of your account (created on first edit); an administrator must publish it before other accounts see it. Read the revision first. Supported operations: create, update, move, bind, delete, rename-document (title). Section create/update accepts boolean numbered (false omits numbering for the section and its descendants). '+REFERENCE_GUIDANCE+' '+IMAGE_GUIDANCE+' Before editing, call get_rules once per session.', {'revision':TEXT,'operations':{'type':'array','items':{'type':'object'},'minItems':1,'maxItems':1000},'message':TEXT}, ('revision','operations')),
     tool('history', 'List commits with author, timestamp, and optional object filter.', {'id':TEXT,'offset':NUMBER,'limit':NUMBER}),
     tool('diff', 'Compare a commit against current or another commit.', {'version':TEXT,'other':TEXT,'object':TEXT}, ('version',)),
-    tool('tag', 'Name or clear a historical version tag.', {'version':TEXT,'name':TEXT,'clear':BOOL,'revision':TEXT}),
+    tool('tag', 'Name or clear a tag in your own personal version history after the first edit.', {'version':TEXT,'name':TEXT,'clear':BOOL,'revision':TEXT}),
     tool('restore', 'Restore a document or object from history as a new revision.', {'version':TEXT,'revision':TEXT,'object':TEXT}, ('version','revision')),
 ]
 SCHEMAS = {x['name']:x['inputSchema'] for x in TOOLS}
