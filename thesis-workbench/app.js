@@ -513,7 +513,7 @@ const texTarget=t=>!!t&&spaceOf(t.owner)==='thesis'&&!!(t.kind==='node'||t.numbe
 function showToast(t){$('toast').textContent=t;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,3000)}
 function status(t){const node=$('status');if(node.textContent!==t)node.textContent=t}
 async function api(url,body,signal){
-    let r;try{r=await fetch(appURL(url),body===undefined?{signal}:{method:'POST',headers:{'Content-Type':'application/json',...documentHeaders(/^\/api\/(?:workspaces\/|settings\/|collaboration|shortcuts|auth\/|account\/|access\/)/.test(url)?null:currentWorkspace?.id)},body:JSON.stringify(body),signal})}catch(e){throw Object.assign(e,{temporary:true})}
+    let r;try{r=await fetch(body===undefined?appURL(url):mountedURL(url),body===undefined?{signal}:{method:'POST',headers:{'Content-Type':'application/json',...documentHeaders(/^\/api\/(?:workspaces\/|settings\/|collaboration|shortcuts|auth\/|account\/|access\/)/.test(url)?null:currentWorkspace?.id)},body:JSON.stringify(body),signal})}catch(e){throw Object.assign(e,{temporary:true})}
     let v;try{v=await r.json()}catch(e){throw Object.assign(new Error('HTTP '+r.status),{status:r.status,temporary:r.ok||[502,503,504].includes(r.status)})}
     if(!r.ok)throw Object.assign(new Error(v.error||'HTTP '+r.status),{status:r.status,temporary:[502,503,504].includes(r.status)});return v
 }

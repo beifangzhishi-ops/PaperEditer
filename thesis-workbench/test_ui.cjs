@@ -39,6 +39,17 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
     p.on('dialog',d=>{if(d.message().startsWith('未完成审阅：')&&shared?.reviewTest){shared.reviewPrompts=(shared.reviewPrompts||0)+1;return shared.cancelReviewPrompt?d.dismiss():d.accept()}if(d.type()!=='beforeunload'&&!(shared?.allowRestore&&d.message().startsWith('恢复整个文档至此版本？')))errors.push('Unexpected dialog: '+d.message());d.accept()});
     await p.route(origin+'/**',async r=>{
         const u=new URL(r.request().url()),name=u.pathname;
+        if(shared?.exportTest&&name.startsWith('/api/exports')){
+            const request=r.request(),id=shared.workspace.id;
+            if(request.method()==='POST'){
+                assert.equal(u.search,'','POST export routes must have no query string');
+                assert.equal(request.headers()['x-paperediter-document'],id);
+                assert.equal(request.headers()['x-paperediter-workspace'],id);
+            }else{
+                assert.equal(u.searchParams.get('doc'),id);
+                assert.equal(u.searchParams.get('workspace'),id);
+            }
+        }
         if(name==='/api/exports/download/previous-pdf'&&shared?.exportTest)return r.continue();
         if(name==='/api/exports/cancel'&&shared?.exportTest){
             const job=shared.exportJobs.find(j=>j.id===r.request().postDataJSON().job);

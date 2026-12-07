@@ -153,3 +153,5 @@ Use the dev source launcher for the owner's daily running instance. After a veri
 - 全局 AI 行为规则由管理员在设置中编辑，默认迁移批注反馈、主动插图及公式正体偏好。仅本地管理员可写，规则随宿主配置通过控制通道单向送达公网隔离副本，不属于文档或个人设置。接口语法及校验约定留在工具帮助，文档专属要求由所属项目规则承担。
 
 - 正文、批注及历史公式菜单提供「复制为 MathML」，使用 KaTeX 生成独立 MathML XML，公式内部有选区时导出选区；仅写入系统剪贴板，不改变普通公式复制、文档模型或历史。
+
+- Browser document API requests: GET and native download links carry the document ID in the query string; POST uses document/workspace headers and the mounted route without appended query parameters.

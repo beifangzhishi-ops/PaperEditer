@@ -18,6 +18,8 @@ python local_runtime.py
 
 ## 后台导出
 
+Export API: GET listing and download links carry the document ID in the query; POST start and cancel use document/workspace request headers.
+
 整页加载时，顶部栏先显示统一加载提示；首次工作区响应同时包含导出能力与已有任务，待本地控件和工作区布局准备好后一次显示全部适用按钮。公式组件准备和快捷键请求并行，不再等待下一轮导出查询才显示入口。
 单文件文档在右上角显示「导入」与「导出」；所有文档可导出 PaperEditer 文档包、PDF 或 LaTeX 压缩包。内置 Article 通用期刊和上海交通大学博士学位论文模板，安装 TeX Live 后即可编译 PDF；LaTeX 包生成不要求本机安装 TeX。模板与文档映射见 [LaTeX 模板说明](latex_templates/README.md)。提交前保存当前编辑内容；服务端核对 revision 并生成只读快照，后台子进程编译或压缩。关闭下拉面板后仍可编辑、保存，顶部显示进度；重新打开面板可查看阶段、错误、版本和下载文件。刷新网页不会中断同一服务内的任务。一次只运行一个导出任务，避免同时编译争用资源。
 
