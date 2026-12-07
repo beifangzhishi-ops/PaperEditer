@@ -385,6 +385,7 @@ def check(nodes,space):
         if not re.fullmatch(r'[\w:.-]{1,160}',n.get('id','')) or n['id'] in ids:raise ValueError('Duplicate or invalid ID')
         ids.add(n['id'])
         if space=='thesis' and (not isinstance(n.get('title'),str) or len(n['title'])>500):raise ValueError('Invalid title')
+        if 'deletedAt' in n and (space!='blocks' or not isinstance(n['deletedAt'],str) or not n['deletedAt'] or len(n['deletedAt'])>64):raise ValueError('Invalid annotation deletion timestamp')
         if 'numbered' in n and (space!='thesis' or type(n['numbered']) is not bool):raise ValueError('Invalid section numbering')
         if not isinstance(n.get('body'),str) or len(n['body'])>3000000:raise ValueError('Invalid body')
         for match in OBJECT.finditer(n['body']):
@@ -1066,7 +1067,7 @@ def public_catalog(actor):
 
 
 def validate_public_operations(operations):
-    allowed={'create','update','delete','move','bind','rename-document'}
+    allowed={'create','update','delete','restore-annotation','purge-annotation','move','bind','rename-document'}
     if not isinstance(operations,list) or any(not isinstance(op,dict) or op.get('op') not in allowed for op in operations):
         raise ValueError('Only document-content operations are available through the public service')
 

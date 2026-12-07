@@ -415,12 +415,21 @@ async function checkTrashReferences(p){
         other.freePlacements=[{id:'trash-placement',pageId:'demo-note',x:0,y:0},...other.freePlacements];
         change(true);window.beforeTrash=JSON.stringify(editableSnapshot());deleteNode(note);
     });
-    await p.waitForFunction(()=>!find('demo-note')&&db.trash.length===1);
-    assert.equal(await p.evaluate(()=>all().some(n=>/\[\[(?:ref|eqref|embed):(?:demo-note|trash-eq|trash-fig|trash-sub)\]\]/.test(n.body))),false);
+    await p.waitForFunction(()=>deletedAnnotation('demo-note')&&trashEntries().length===1);
+    assert.equal(await p.evaluate(()=>{
+        const before=JSON.parse(window.beforeTrash),after=editableSnapshot();
+        delete after.blocks.find(n=>n.id==='demo-note').deletedAt;
+        return syncEqual(before,after)
+    }),true);
+    await p.evaluate(()=>{select('demo-start');});
+    assert.equal(await p.locator('.pane .inlineAnnotation[data-note-id="demo-note"]').count(),0);
+    assert(await p.locator('.pane [data-token="[[embed:demo-note]]"]').count()>0);
+    await p.evaluate(()=>restoreTrash(trashEntries()[0]));
+    assert.equal(await p.evaluate(()=>syncEqual(JSON.parse(window.beforeTrash),editableSnapshot())),true);
+    await p.evaluate(()=>{closeWorkbenchDialog();deleteNode(find('demo-note'));});
+    await p.evaluate(()=>{window.confirm=()=>true;purgeTrash(trashEntries()[0])});
+    assert.equal(await p.evaluate(()=>!find('demo-note')&&!trashEntries().length&&!find('demo-start').body.includes('[[embed:demo-note]]')),true);
     assert.equal(await p.evaluate(()=>find('demo-start').body.includes('[[cite:demo-note]]')&&find('demo-start').body.includes('[[eqref:demo-eq]]')),true);
-    assert.equal(await p.evaluate(()=>find('demo-free').objectBindings.length===1&&!find('demo-free').annotation&&find('demo-free').freePlacements.length===1),true);
-    await p.evaluate(()=>restoreTrash(db.trash[0]));
-    assert.equal(await p.evaluate(()=>{const before=JSON.parse(window.beforeTrash),after=editableSnapshot();return before.thesis.every(n=>after.thesis.find(x=>x.id===n.id).body===n.body)&&before.blocks.every(n=>after.blocks.some(a=>a.body===n.body))&&after.blocks.every(n=>annotationLocations(n).length<=1)&&!after.trash.length}),true);
 }
 async function checkMixedRange(browser,mobile){
     const {p,context,errors}=await fixture(browser,mobile);
@@ -924,7 +933,7 @@ async function checkRangeAnnotations(browser){
     await paste();await p.waitForFunction(()=>find('demo-method').body.includes(':::equation drag-eq'));
     assert(await p.evaluate(ids=>db.blocks.length===4&&ids.every(id=>annotationLocations(find(id)).length===1)&&resolve(find('bound-note').objectBindings[0].targetId)?.owner==='demo-method',ids));
     await p.evaluate(()=>{undo(false);undo(false);select('demo-start');for(const card of document.querySelectorAll('.pane .visualCard:not(.part-text):not(.part-embed)'))card._setFolded(true,false)});
-    await drag();await p.keyboard.press('Delete');await p.waitForFunction(()=>db.trash.length===4&&db.blocks.length===0);
+    await drag();await p.keyboard.press('Delete');await p.waitForFunction(()=>trashEntries().length===4&&activeAnnotations().length===0);
     await p.evaluate(()=>undo(false));assert.equal(await p.evaluate(()=>find('demo-start').body),raw);assert.equal(await p.evaluate(()=>db.blocks.length),4);
     assert.deepEqual(errors,[]);await context.close();
 }
@@ -1167,12 +1176,12 @@ async function checkAnnotationSelection(browser,mobile){
     await p.keyboard.press('Control+C');await p.waitForFunction(()=>annotationClipboardValue(localClipboard)?.id==='demo-note');
     await click(p.locator('#dialog .richText').first());assert.equal(await handle.evaluate(e=>e.classList.contains('selectedNoteLabel')),false);assert.equal(await original.getAttribute('aria-pressed'),'false');await p.keyboard.press('Backspace');assert(await p.evaluate(()=>!!find('demo-note')));
     await click(handle);await p.waitForFunction(()=>document.querySelector('#dialog .noteWindowHandle.selectedNoteLabel'));
-    await p.keyboard.press('Delete');await p.waitForFunction(()=>!find('demo-note')&&db.trash.length===1&&!dialog.open);
+    await p.keyboard.press('Delete');await p.waitForFunction(()=>deletedAnnotation('demo-note')&&trashEntries().length===1&&!dialog.open);
     await p.evaluate(()=>{const n={...clone(find('demo-free')),id:'test-object-note',file:'blocks/test-object-note.md',body:'Object note',parent:null,order:db.blocks.length};clearAnnotationPlacement(n);n.objectBindings=[{targetId:'demo-eq'}];db.blocks.push(n);change(true)});
-    const object=p.locator('.objectNoteMarker[data-note-id="test-object-note"]');await selected(object);await p.keyboard.press('Delete');await p.waitForFunction(()=>!find('test-object-note'));
-    const free=p.locator('.freeNoteMarker[data-note-id="demo-free"]');await selected(free);await p.keyboard.press('Backspace');await p.waitForFunction(()=>!find('demo-free'));
+    const object=p.locator('.objectNoteMarker[data-note-id="test-object-note"]');await selected(object);await p.keyboard.press('Delete');await p.waitForFunction(()=>deletedAnnotation('test-object-note'));
+    const free=p.locator('.freeNoteMarker[data-note-id="demo-free"]');await selected(free);await p.keyboard.press('Backspace');await p.waitForFunction(()=>deletedAnnotation('demo-free'));
     await p.evaluate(()=>setView('blocks'));assert.equal(await p.locator('.pane h1').innerText(),'批注一览');assert.equal(await p.locator('.graph,.blockNetwork').count(),0);
-    assert.equal(await p.evaluate(()=>db.trash.length),3);assert.deepEqual(errors,[]);await context.close();
+    assert.equal(await p.evaluate(()=>trashEntries().length),3);assert.deepEqual(errors,[]);await context.close();
 }
 async function checkAnnotationNavDoubleClick(browser){
     const {p,context,errors}=await fixture(browser);
@@ -1251,47 +1260,47 @@ async function checkAnnotationListDelete(p){
     await p.evaluate(()=>toggleEditMode());
     await row('demo-note').click({position:{x:3,y:3}});
     await p.keyboard.press('Delete');
-    assert.equal(await p.evaluate(()=>db.blocks.length===2&&!db.trash.length),true);
+    assert.equal(await p.evaluate(()=>db.blocks.length===2&&!trashEntries().length),true);
     await p.evaluate(()=>toggleEditMode());
     await row('demo-note').click({position:{x:3,y:3}});
     await p.keyboard.press('Delete');
-    await p.waitForFunction(()=>!find('demo-note')&&db.trash.length===1);
-    assert.equal(await p.evaluate(()=>find('demo-start').body.includes('[[embed:demo-note]]')),false);
+    await p.waitForFunction(()=>deletedAnnotation('demo-note')&&trashEntries().length===1);
+    assert.equal(await p.evaluate(()=>find('demo-start').body.includes('[[embed:demo-note]]')),true);
     await p.keyboard.press('Delete');
     assert.equal(await row('demo-free').count(),1);
     await p.evaluate(()=>undo(false));
-    await p.waitForFunction(()=>find('demo-note')&&!db.trash.length&&find('demo-start').body.includes('[[embed:demo-note]]'));
+    await p.waitForFunction(()=>find('demo-note')&&!trashEntries().length&&find('demo-start').body.includes('[[embed:demo-note]]'));
     await row('demo-free').focus();
     await p.keyboard.press('Delete');
-    await p.waitForFunction(()=>!find('demo-free')&&db.trash.length===1);
+    await p.waitForFunction(()=>deletedAnnotation('demo-free')&&trashEntries().length===1);
     await p.locator('#search').focus();
     await p.keyboard.press('Delete');
     assert.equal(await row('demo-note').count(),1);
     await p.evaluate(()=>undo(false));
-    await p.waitForFunction(()=>db.blocks.length===2&&!db.trash.length);
+    await p.waitForFunction(()=>db.blocks.length===2&&!trashEntries().length);
     await navRow('demo-note').locator('.navlabel').click();
     assert.equal(await navRow('demo-note').evaluate(e=>document.activeElement===e),true);
     await p.evaluate(()=>renderNav());
     assert.equal(await navRow('demo-note').evaluate(e=>document.activeElement===e),true);
     await p.evaluate(()=>toggleEditMode());
     await p.keyboard.press('Delete');
-    assert.equal(await p.evaluate(()=>db.blocks.length===2&&!db.trash.length),true);
+    assert.equal(await p.evaluate(()=>db.blocks.length===2&&!trashEntries().length),true);
     await p.evaluate(()=>toggleEditMode());
     await p.keyboard.press('Delete');
-    await p.waitForFunction(()=>!find('demo-note')&&db.trash.length===1);
+    await p.waitForFunction(()=>deletedAnnotation('demo-note')&&trashEntries().length===1);
     await p.keyboard.press('Delete');
     assert.equal(await p.evaluate(()=>!!find('demo-free')),true);
     await p.evaluate(()=>undo(false));
-    await p.waitForFunction(()=>db.blocks.length===2&&!db.trash.length);
+    await p.waitForFunction(()=>db.blocks.length===2&&!trashEntries().length);
     await p.locator('#blockTab').click();
     await row('demo-free').locator('.annotationExcerpt').click();
     assert.equal(await navRow('demo-free').evaluate(e=>document.activeElement===e),true);
     await p.locator('.pane .richText').first().click();
     await p.keyboard.press('Delete');
-    assert.equal(await p.evaluate(()=>!!find('demo-free')&&!db.trash.length),true);
+    assert.equal(await p.evaluate(()=>!!find('demo-free')&&!trashEntries().length),true);
     await navRow('demo-free').locator('.navlabel').click();
     await p.keyboard.press('Delete');
-    await p.waitForFunction(()=>!find('demo-free')&&db.trash.length===1);
+    await p.waitForFunction(()=>deletedAnnotation('demo-free')&&trashEntries().length===1);
 }
 async function checkUndoLocation(browser,mobile){
     const {p,context,errors}=await fixture(browser,mobile);
@@ -3248,14 +3257,14 @@ async function run(){
                 await press(p.locator('.pane .inlineAnnotation[data-note-id="demo-note"]').first());
                 await p.waitForFunction(()=>document.querySelector('#floatingTools [data-tool="删除批注"]').getAttribute('aria-disabled')==='false');
                 await press(del);
-                await p.waitForFunction(()=>!find('demo-note')&&db.trash.length===1&&!find('demo-start').body.includes('[[embed:demo-note]]'));
+                await p.waitForFunction(()=>deletedAnnotation('demo-note')&&trashEntries().length===1&&find('demo-start').body.includes('[[embed:demo-note]]'));
                 await p.evaluate(()=>undo(false));
-                await p.waitForFunction(()=>find('demo-note')&&!db.trash.length);
+                await p.waitForFunction(()=>find('demo-note')&&!trashEntries().length);
                 await p.evaluate(()=>setView('blocks'));
                 await p.locator('.annotationRow[data-note-id="demo-note"]').focus();
                 await p.waitForFunction(()=>document.querySelector('#floatingTools [data-tool="删除批注"]').getAttribute('aria-disabled')==='false');
                 await press(del);
-                await p.waitForFunction(()=>!find('demo-note')&&db.trash.length===1&&!!find('demo-free'));
+                await p.waitForFunction(()=>deletedAnnotation('demo-note')&&trashEntries().length===1&&!!find('demo-free'));
                 assert.deepEqual(errors,[]);await context.close();
             }
             console.log('PASS: desktop/mobile annotation deletion toolbar, adjacency, disabled state, trash and undo');return
@@ -5779,19 +5788,19 @@ async function run(){
         await p.locator('.pane .inlineAnnotation').first().click();
         await contextAt(p,p.locator('#dialog .richText').first());
         await menu(p,'删除批注').click();
-        await p.waitForFunction(()=>!find('demo-note')&&!find('demo-start').body.includes('[[embed:demo-note]]'));
-        await p.waitForFunction(()=>db.trash.length===1);
+        await p.waitForFunction(()=>deletedAnnotation('demo-note')&&find('demo-start').body.includes('[[embed:demo-note]]'));
+        await p.waitForFunction(()=>trashEntries().length===1);
         assert.equal(await p.locator('#sideTools .trashButton').count(),0);
         assert.equal(await p.locator('.pane .trashButton').count(),0);
         await p.locator('#blockTab').click();
         await p.locator('.pane .blockOverviewActions').getByRole('button',{name:'回收站 (1)',exact:true}).click();
         await p.locator('#dialog').getByRole('button',{name:'恢复',exact:true}).click();
-        await p.waitForFunction(()=>find('demo-note')&&find('demo-start').body.includes('[[embed:demo-note]]')&&!db.trash.length);
+        await p.waitForFunction(()=>find('demo-note')&&find('demo-start').body.includes('[[embed:demo-note]]')&&!trashEntries().length);
         await p.locator('#closeDialog').click();
         await p.evaluate(()=>undo(false));
-        await p.waitForFunction(()=>!find('demo-note')&&db.trash.length===1);
+        await p.waitForFunction(()=>deletedAnnotation('demo-note')&&trashEntries().length===1);
         await p.evaluate(()=>undo(true));
-        await p.waitForFunction(()=>find('demo-note')&&!db.trash.length);
+        await p.waitForFunction(()=>find('demo-note')&&!trashEntries().length);
         await checkNetwork(p);
         await p.evaluate(()=>deleteNode(find('demo-note')));
         await p.evaluate(()=>select('demo-free'));
@@ -5800,8 +5809,8 @@ async function run(){
         await p.evaluate(()=>setView('blocks'));
         await contextAt(p,p.locator('.annotationRow').first());
         await menu(p,'删除批注').click();
-        await p.waitForFunction(()=>db.blocks.length===0);
-        assert.equal(await p.evaluate(()=>db.trash.length),2);
+        await p.waitForFunction(()=>activeAnnotations().length===0);
+        assert.equal(await p.evaluate(()=>trashEntries().length),2);
         await p.locator('#headerActions').click();
         const desktopTool=p.locator('#floatingTools [data-tool="复制"]');
         await desktopTool.hover();

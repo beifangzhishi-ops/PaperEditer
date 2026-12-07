@@ -140,7 +140,7 @@ function buildReviewUnits(oldDoc,newDoc,notes,alignments){
             source:b,destination:a,visualIndex:b.visualIndex},[a.signature,b.signature])
     }
     if(notes){
-        const a=new Map((oldDoc.blocks||[]).map(n=>[n.id,n])),b=new Map((newDoc.blocks||[]).map(n=>[n.id,n]));
+        const a=new Map(activeAnnotations(oldDoc).map(n=>[n.id,n])),b=new Map(activeAnnotations(newDoc).map(n=>[n.id,n]));
         const movedNotes=historyMovedAnnotations([...a.values()],[...b.values()],[...oldNodes,...a.values()],[...newNodes,...b.values()],alignments);
         for(const id of new Set([...b.keys(),...a.keys()])){
             const x=a.get(id),y=b.get(id);

@@ -26,7 +26,7 @@ ID = re.compile(r"[0-9a-f]{32}")
 HASH = re.compile(r"[0-9a-f]{64}")
 FIELDS = {"id", "title", "parent", "level", "order", "number", "numbered",
           "file", "source", "body", "annotation", "textBindings",
-          "objectBindings", "freePlacements"}
+          "objectBindings", "freePlacements", "deletedAt"}
 
 
 def node_projection(node, space):
@@ -40,7 +40,7 @@ def project(doc):
     state = content(doc)
     for space in ("thesis", "blocks"):
         state[space] = [node_projection(n, space) for n in state[space]]
-    # Do not publish pre-sharing deleted notes or their contents.
+    # Legacy trash is local; soft-delete state travels with the original nodes.
     state["trash"] = []
     state.setdefault("title", "")
     return state

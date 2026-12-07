@@ -40,6 +40,27 @@ class BundleTests(unittest.TestCase):
         s=doc.state();s["thesis"][0]["body"]=body
         self.assertEqual(doc.save(s)[0],200)
 
+    def test_soft_deleted_annotations_are_not_exported_and_survive_import(self):
+        state = self.doc.state()
+        self.assertEqual(self.doc.edit([dict(op="create", space="blocks", id="hidden-note", body="Private recycled note")], state["revision"])[0], 200)
+        state = self.doc.state()
+        raw = "First. [[embed:hidden-note]]Second."
+        state["thesis"][0]["body"] = raw
+        self.assertEqual(self.doc.save(state)[0], 200)
+        state = self.doc.state()
+        self.assertEqual(self.doc.edit([dict(op="delete", id="hidden-note")], state["revision"])[0], 200)
+        deleted = self.doc.state()
+        path = self.export(self.doc, "soft.zip")
+        with zipfile.ZipFile(path) as archive:
+            manifest = json.loads(archive.read(bundles.MANIFEST))
+        self.assertEqual(manifest["state"]["blocks"], [])
+        self.assertNotIn("hidden-note", manifest["state"]["thesis"][0]["body"])
+        code, _ = bundles.plan_import(self.doc, path, "replace", expected=deleted["revision"], commit=True)
+        self.assertEqual(code, 200)
+        restored = self.doc.state()
+        self.assertEqual(restored["blocks"], deleted["blocks"])
+        self.assertEqual(restored["thesis"][0]["body"], raw)
+
     def test_merge_replace_cancel_and_stale(self):
         original=self.export(self.doc,"original.zip")
         peer=bundles.open_bundle(original,self.root/"peer.json",server.validate_document_state)

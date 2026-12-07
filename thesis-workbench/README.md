@@ -380,3 +380,7 @@ trial installer may trigger Windows SmartScreen.
 `read` 默认在 `value` 之外返回 `annotations` 数组，按正文位置排列，含批注 ID、类型、完整 Markdown 正文和定位信息。段落返回相交的范围批注及段内位置批注；对象返回范围批注和对象绑定批注（图组含子图绑定）；章节及批注正文返回自身范围内的批注，包含标题绑定和自由放置批注。文字批注的 `start`、`end` 是所属节点原始正文中包含锚点的 Unicode 字符偏移（左闭右开），`anchor` 为范围内文字。历史读取使用所选快照。无批注返回空数组。CLI 与 MCP 行为一致。
 
 公式右键菜单提供「复制为 MathML」，将完整公式或公式内选区转换为带 MathML 命名空间的 XML，写入系统剪贴板；普通复制仍采用 PE 公式格式。
+
+### Annotation recycle bin
+
+Annotations are soft-deleted in place by setting `deletedAt` on their original `blocks` node. Anchors and bindings remain in the document; ordinary annotation views and CLI/MCP reads omit deleted annotations. The recycle bin supports restore (remove the timestamp) and permanent deletion from the current version (remove the node and references). Existing `trash` entries retain their original restoration behavior. CLI/MCP edit operations `restore-annotation` and `purge-annotation` take the annotation ID. Collaboration snapshots preserve the deletion marker; portable document bundles omit deleted annotations. Git history is unchanged.

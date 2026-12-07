@@ -220,8 +220,10 @@ class CLITests(unittest.TestCase):
         self.assertEqual(self.run_cli("read","note")["value"]["node"]["body"],"原始笔记")
         rev6 = self.batch(rev5,[{"op":"update","id":"child","body":body+"\n\n[[embed:note]]"},{"op":"delete","id":"note"}])["revision"]
         disk = json.loads(self.file.read_bytes())
-        self.assertEqual(disk["trash"][0]["nodes"][0]["id"],"note")
-        self.assertNotIn("[[embed:note]]",self.run_cli("read","child")["value"]["node"]["body"])
+        self.assertTrue(next(n for n in disk["blocks"] if n["id"]=="note")["deletedAt"])
+        self.assertEqual(disk["trash"],[])
+        self.assertIn("[[embed:note]]",self.run_cli("read","child")["value"]["node"]["body"])
+        self.assertEqual(self.run_cli("read","child")["annotations"],[])
         # Delete paragraph/object/section, then restore whole document.
         self.run_cli("read","note",success=False)
         rev7 = self.batch(rev6,[{"op":"delete","id":"eq-test"},{"op":"delete","id":"child"}])["revision"]
