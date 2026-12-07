@@ -113,9 +113,9 @@ def decode_nodes(source, items, *, body=False):
                 parts.append(ESCAPED[value])
             elif name in ("textbf", "emph"):
                 mark = "**" if name == "textbf" else "*"
-                parts.append(mark + decode_prose(argument(source, node)) + mark)
+                parts.append(mark + decode_arg(source, node) + mark)
             elif name == "PEhidden":
-                parts.append("<!--"+decode_prose(argument(source,node))+"-->")
+                parts.append("<!--"+decode_arg(source,node)+"-->")
             elif name in ("ref", "eqref", "cite", "PEanchor", "PEendanchor"):
                 kind = {"PEanchor": "embed", "PEendanchor": "endembed"}.get(name, name)
                 parts.append("[[" + kind + ":" + argument(source, node) + "]]")
@@ -141,11 +141,46 @@ def decode_nodes(source, items, *, body=False):
     return "".join(parts)
 
 
+PLAIN_TEX = re.compile(r"[\\{}$%]")
+ESCAPE_ALTERNATION = "|".join(re.escape(k) for k in sorted(ESCAPED,key=len,reverse=True))
+LITERAL_ESCAPE = re.compile(ESCAPE_ALTERNATION)
+LITERAL_REMAINDER = re.compile(r"[\\{}$%]")
+
+def literal_projection(source):
+    """Fast path only for escaped literal text, not general TeX."""
+    if not PLAIN_TEX.search(source):
+        return source
+    result=[]
+    at=0
+    for match in LITERAL_ESCAPE.finditer(source):
+        gap=source[at:match.start()]
+        if LITERAL_REMAINDER.search(gap):
+            return None
+        result.extend((gap,ESCAPED[match[0]]))
+        at=match.end()
+    gap=source[at:]
+    if LITERAL_REMAINDER.search(gap):
+        return None
+    result.append(gap)
+    return "".join(result)
+
+
 def decode_prose(source):
+    literal=literal_projection(source)
+    if literal is not None:return literal
     return decode_nodes(source, nodes(source))
 
 
+def decode_arg(source,node,i=0):
+    arg=node.nodeargd.argnlist[i]
+    if not isinstance(arg,LatexGroupNode):
+        raise ValueError("Expected braced argument")
+    return decode_nodes(source,arg.nodelist)
+
+
 def decode_body(source):
+    literal=literal_projection(source)
+    if literal is not None:return literal
     return decode_nodes(source, nodes(source), body=True)
 
 
@@ -219,30 +254,30 @@ def encode_figure(ident, body):
 
 
 def decode_figure(source,node):
-    cap, labels, content=args(source,node)
-    ident=argument(labels,next(macros(nodes(labels),"label")))
-    inside=nodes(content)
-    shape=argument(content,one(inside,"PEfigshape"))
+    cap, labels, content=node.nodeargd.argnlist
+    ident=argument(source,next(macros(labels.nodelist,"label")))
+    inside=content.nodelist
+    shape=argument(source,one(inside,"PEfigshape"))
     image_rows=[]
     for row in macros(inside,"PEfigurerow"):
-        data=argument(content,row)
-        row_nodes=nodes(data)
+        row_nodes=row.nodeargd.argnlist[0].nodelist
         image_nodes=list(macros(row_nodes,"PEimage"))
         caption_nodes=list(macros(row_nodes,"PEsubcaption"))
         caps=iter(caption_nodes)
         marks=[]
         for im in image_nodes:
-            alt,meta,present,graphic=args(data,im)
-            alt,meta=decode_prose(alt),decode_prose(meta)
-            g=one(nodes(graphic),"includegraphics")
-            path=argument(graphic,g,1)
+            alt,meta=decode_arg(source,im,0),decode_arg(source,im,1)
+            present=argument(source,im,2)
+            graphic=im.nodeargd.argnlist[3]
+            g=one(graphic.nodelist,"includegraphics")
+            path=argument(source,g,1)
             if not path.startswith("figures/"):
                 raise ValueError("Invalid figure asset path")
             key=path[len("figures/"):]
             if not re.fullmatch(r"[A-Za-z0-9_.-]+",key) or key in (".",".."):
                 raise ValueError("Invalid asset name")
             if "wb-caption:" in meta:
-                caption=decode_prose(argument(data,next(caps)))
+                caption=decode_arg(source,next(caps))
                 encoded=quote(caption,safe="~!*'()-._")
                 meta=meta.replace("wb-caption:","wb-caption:"+encoded,1)
             marks.append("!["+alt+"](/assets/"+key+(' "'+meta+'"' if present=="1" else "")+")")
@@ -250,7 +285,7 @@ def decode_figure(source,node):
             raise ValueError("Unexpected subcaption")
         image_rows.append(" ".join(marks))
     note_nodes=list(macros(inside,"PEfignote"))
-    notes=decode_prose(argument(content,note_nodes[0])).split("\n") if note_nodes else []
+    notes=decode_arg(source,note_nodes[0]).split("\n") if note_nodes else []
     if len(note_nodes)>1:
         raise ValueError("Duplicate figure note")
     im_iter, note_iter=iter(image_rows),iter(notes)
@@ -262,7 +297,7 @@ def decode_figure(source,node):
         else:raise ValueError("Invalid figure row shape")
     if next(im_iter,None) is not None or next(note_iter,None) is not None:
         raise ValueError("Incomplete figure row shape")
-    return ":::figure "+ident+"\n"+decode_prose(cap)+"\n"+"\n".join(lines)+"\n:::"
+    return ":::figure "+ident+"\n"+decode_arg(source,node,0)+"\n"+"\n".join(lines)+"\n:::"
 
 
 class TableCodec:
@@ -350,7 +385,7 @@ def decode_table(source,node):
     cells={}
     for n in macros(items,"PEcell"):
         i,r,c,rs,cs,a,v,e,text=args(source,n)
-        cell=dict(id=i,r=int(r),c=int(c),rs=int(rs),cs=int(cs),text=decode_prose(text),align=a,valign=v)
+        cell=dict(id=i,r=int(r),c=int(c),rs=int(rs),cs=int(cs),text=decode_arg(source,n,8),align=a,valign=v)
         if e.startswith("+"):
             cell["edges"]={k:number(w) for k,w in (x.split("=") for x in e[1:].split(",") if x)}
         elif e!="-":raise ValueError("Invalid cell edges")
@@ -361,11 +396,11 @@ def decode_table(source,node):
         raise ValueError("Invalid table cell order")
     note_nodes=list(macros(items,"PEtablenote"))
     if len(note_nodes)>1:raise ValueError("Duplicate table note")
-    note=decode_prose(argument(source,note_nodes[0])) if note_nodes else ""
+    note=decode_arg(source,note_nodes[0]) if note_nodes else ""
     model=dict(v=1,rows=rows,cols=cols,header=int(header),width=number(width),style=style,
                note=note,cells=[cells[i] for i in cell_ids])
     tables.validate(model)
-    cap=decode_prose(argument(source,one(items,"caption")))
+    cap=decode_arg(source,one(items,"caption"))
     ident=argument(source,one(items,"label"))
     old=list(macros(items,"PElegacygrid"))
     if old:
@@ -501,7 +536,7 @@ def read_offset(x,y):
     return {"floatOffset":result}
 
 
-def encode_annotation(note, author=None):
+def encode_annotation(note, author=None, *, _body_tex=None):
     fields={"id","parent","order","level","body","annotation","objectBindings",
             "freePlacements","number","file","source"}
     if set(note)-fields:
@@ -533,7 +568,7 @@ def encode_annotation(note, author=None):
                 safe_id(a["id"]),safe_id(a["pageId"]),meta_number(a["x"]),meta_number(a["y"])]
             lines.append(command(macro,*v,*offset_args(a)))
     lines.append(command("PEbody",""))
-    result="\n".join(lines)+"\n"+encode_body(note["body"])
+    result="\n".join(lines)+"\n"+(encode_body(note["body"]) if _body_tex is None else _body_tex)
     h=decode_annotation_header(result)
     if dict(h.metadata,body=note["body"])!=note or h.author!=author:
         raise ValueError("Annotation metadata cannot be represented losslessly")
@@ -549,6 +584,27 @@ class AnnotationHeader:
     body_tex: str
 
 
+ANNOTATION_ARITY = {"PEannotation":4,"PEbody":1,"PElegacyfield":2,
+                    "PEauthor":3,"PEtextplacement":3,"PEemptyplacement":1,
+                    "PEobjectplacement":3,"PEfreeplacement":6}
+ANNOTATION_ARG = r"\{((?:[^\\{}$%\r\n]|"+ESCAPE_ALTERNATION+r")*)\}"
+ANNOTATION_RECORD = {name:re.compile(r"\\"+name+ANNOTATION_ARG*arity+r"\Z")
+                     for name,arity in ANNOTATION_ARITY.items()}
+ANNOTATION_NAME = re.compile(r"\\([A-Za-z]+)")
+
+
+def annotation_record(line):
+    match=ANNOTATION_NAME.match(line)
+    pattern=ANNOTATION_RECORD.get(match[1]) if match else None
+    record=pattern.fullmatch(line) if pattern else None
+    if record:return match[1],list(record.groups())
+    items=nodes(line)
+    if len(items)!=1 or not isinstance(items[0],LatexMacroNode):
+        raise ValueError("Invalid annotation metadata line")
+    n=items[0]
+    return n.macroname,args(line,n)
+
+
 def decode_annotation_header(source):
     at=0
     note=None
@@ -558,40 +614,36 @@ def decode_annotation_header(source):
         end=source.find("\n",at)
         if end<0:break
         line=source[at:end]
-        items=nodes(line)
-        if len(items)!=1 or not isinstance(items[0],LatexMacroNode):
-            raise ValueError("Invalid annotation metadata line")
-        n=items[0]
-        v=args(line,n)
+        macro,v=annotation_record(line)
         at=end+1
-        if n.macroname=="PEannotation" and note is None:
+        if macro=="PEannotation" and note is None:
             ident,parent,order,level=v
             note=dict(id=safe_id(ident),parent=safe_id(parent) if parent else None,order=int(order),level=int(level))
             if note["order"]<0 or note["level"]<1:raise ValueError("Invalid annotation hierarchy")
             continue
         if note is None:raise ValueError("Missing annotation identity")
-        if n.macroname=="PEbody" and v==[""]:
+        if macro=="PEbody" and v==[""]:
             if author and set(author)!={"created","modified"}:raise ValueError("Incomplete attribution")
             return AnnotationHeader(note["id"],note,author or None,source[:at],source[at:])
-        if n.macroname=="PElegacyfield":
+        if macro=="PElegacyfield":
             k,value=v
             if k not in ("file","source","number") or k in note:raise ValueError("Invalid legacy field")
             note[k]=decode_prose(value)
-        elif n.macroname=="PEauthor":
+        elif macro=="PEauthor":
             role,i,name=v
             if role not in ("created","modified") or role in author:raise ValueError("Invalid author role")
             author[role]=dict(id=decode_prose(i),name=decode_prose(name))
-        elif n.macroname=="PEtextplacement":
+        elif macro=="PEtextplacement":
             if "annotation" in note:raise ValueError("Duplicate text placement")
             owner,x,y=v
             note["annotation"]=dict(owner=safe_id(owner),**read_offset(x,y))
-        elif n.macroname=="PEemptyplacement":
+        elif macro=="PEemptyplacement":
             k=v[0]
             if k not in ("objectBindings","freePlacements") or k in note:raise ValueError("Invalid empty placement")
             note[k]=[]
             empty.add(k)
-        elif n.macroname in ("PEobjectplacement","PEfreeplacement"):
-            if n.macroname=="PEobjectplacement":
+        elif macro in ("PEobjectplacement","PEfreeplacement"):
+            if macro=="PEobjectplacement":
                 target,x,y=v
                 k="objectBindings"
                 a=dict(targetId=safe_id(target),**read_offset(x,y))

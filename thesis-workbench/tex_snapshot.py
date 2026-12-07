@@ -120,7 +120,8 @@ def encode_deleted(note,author,entry,index,entry_order):
         # before being made an active, compilable annotation.
         prefix+=rec("PElegacybody",source["body"])
         source["body"]=""
-    return prefix+t.encode_annotation(source,author)
+        body=""
+    return prefix+t.encode_annotation(source,author,_body_tex=body)
 
 
 def split_note(source):
