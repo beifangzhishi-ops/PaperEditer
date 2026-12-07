@@ -1001,6 +1001,14 @@ class Handler(BaseHTTPRequestHandler):
 class WorkbenchServer(ThreadingHTTPServer):
     request_queue_size=128
     daemon_threads=True
+    if NATIVE_LOCAL_ONLY and os.name=="nt":
+        allow_reuse_address=False
+
+    def server_bind(self):
+        if NATIVE_LOCAL_ONLY and os.name=="nt":
+            self.socket.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
+        return super().server_bind()
+
 
 
 def registered_documents():
