@@ -26,7 +26,69 @@ def chunks(raw):
     return out
 
 
+ANCHOR = re.compile(r"\[\[(?:embed|endembed):([^\]]+)\]\]")
+
+
+def merge_added_anchors(base, local, remote):
+    """Independent annotation insertions need not conflict inside one paragraph."""
+    original = {m[1] for m in ANCHOR.finditer(base)}
+    def additions(raw):
+        ids, gaps, parts, end, size = set(), {}, [], 0, 0
+        for m in ANCHOR.finditer(raw):
+            if m[1] in original:
+                continue
+            part = raw[end:m.start()]
+            parts.append(part)
+            size += len(part)
+            ids.add(m[1])
+            gaps.setdefault(size, []).append(m[0])
+            end = m.end()
+        parts.append(raw[end:])
+        return (ids, gaps) if ''.join(parts) == base else (None, None)
+    a, left = additions(local)
+    b, right = additions(remote)
+    if a is None or b is None or a & b:
+        return None
+    parts, end = [], 0
+    for at in sorted(left.keys() | right.keys()):
+        parts.extend([base[end:at], *left.get(at, []), *right.get(at, [])])
+        end = at
+    return ''.join(parts) + base[end:]
+
+
+def merge_added_nodes(original, mine, theirs):
+    """Merge disjoint insertions while preserving each side's existing layout."""
+    base = {n['id']: n for n in original}
+    layout = lambda seq: [(n['id'], n.get('parent') or None) for n in seq]
+    def additions(seq):
+        if layout([n for n in seq if n['id'] in base]) != layout(original):
+            return None
+        gaps, at = {}, 0
+        for n in seq:
+            if n['id'] in base:
+                at += 1
+            else:
+                gaps.setdefault(at, []).append(n)
+        return gaps
+    left, right = additions(mine), additions(theirs)
+    if left is None or right is None:
+        return None
+    ids = lambda gaps: {n['id'] for seq in gaps.values() for n in seq}
+    if ids(left) & ids(right):
+        return None
+    result = []
+    for at in range(len(original) + 1):
+        result.extend(left.get(at, []))
+        result.extend(right.get(at, []))
+        if at < len(original):
+            result.append(original[at])
+    return result
+
+
 def merge_body(base, local, remote, choose):
+    anchors = merge_added_anchors(base, local, remote)
+    if anchors is not None:
+        return anchors
     original, a, b = chunks(base), chunks(local), chunks(remote)
     if max(len(original), len(a), len(b)) > 3000:
         return choose("body", local, remote, base)
@@ -111,7 +173,10 @@ def merge_content(base, local, remote, choices=None):
         ol, ll, rl = map(layout, (original, mine, theirs))
         delete_edit = any((id not in lm and id in rm and node_content(n) != node_content(rm[id])) or
                           (id not in rm and id in lm and node_content(n) != node_content(lm[id])) for id, n in om.items())
-        if delete_edit or (ol != ll and ol != rl and ll != rl):
+        additions = merge_added_nodes(original, mine, theirs) if space == 'blocks' and not delete_edit else None
+        if additions is not None and ol != ll and ol != rl and ll != rl:
+            selected = additions
+        elif delete_edit or (ol != ll and ol != rl and ll != rl):
             selected = choose("structure:" + space, ("文档树" if space == "thesis" else "知识块") + "：目录结构或删除冲突", mine, theirs, original)
         else:
             selected = theirs if ol == ll else mine
