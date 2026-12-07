@@ -115,7 +115,7 @@ class Store:
         # supplied by the browser. Store content-addressed bytes once per doc.
         from document import ASSET, IMAGE_TYPES
         refs = re.compile(r'/assets/([\w.-]+)(?=[\s)])')
-        nodes = doc["thesis"] + doc["blocks"] + [n for e in doc["trash"] for n in e["nodes"]]
+        nodes = doc["thesis"] + doc["blocks"]
         names = {name for n in nodes for name in refs.findall(n["body"])}
         result = {}
         for name in sorted(names):

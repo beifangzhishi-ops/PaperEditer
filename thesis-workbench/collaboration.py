@@ -132,8 +132,7 @@ def stamp_annotations(old, new):
     if old.get('remoteEdited') or (ACTOR.get() is not None and old != new):
         new['remoteEdited'] = True
     def notes(doc):
-        return {**{n['id']: ('trash', n) for e in doc.get('trash', []) for n in e['nodes']},
-                **{n['id']: ('active', n) for n in doc['blocks']}}
+        return {n['id']: n for n in doc['blocks']}
     before, after = notes(old), notes(new)
     authors = dict(old.get('annotationAuthors', {}))
     historical = new.get('annotationAuthors', {})

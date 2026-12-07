@@ -380,25 +380,26 @@ class WorkspaceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             server.path({"file": "../outside.md"}, "thesis")
 
-    def test_trash_persists_in_paper_and_restores(self):
+    def test_soft_deleted_annotation_persists_and_restores(self):
         server.initialize_data()
         package=pack(self.data,Path(self.tmp.name)/"trash.json")
         with patch.object(server,"PACKAGE",package):
             s=server.state()
-            n=dict(id='note',title='Note',parent=None,level=1,order=0,file='blocks/note.md',body='Content')
+            n=dict(id='note',parent=None,level=1,order=0,file='blocks/note.md',body='Content')
             s['blocks']=[n]
             self.assertEqual(server.save(s)[0],200)
-            s=server.state();s['trash']=[dict(id='deleted',deletedAt='2026-11-25T00:00:00Z',nodes=s['blocks'],anchors=[dict(owner='demo-start',at=0,left='',right='',token='[[ref:note]][[eqref:note-eq]][[embed:note]]')],bindings=[dict(owner='other-note',field='objectBindings',values=[dict(targetId='note-eq')])])]
-            s['blocks']=[]
+            s=server.state()
+            s['blocks'][0]['deletedAt']='2026-12-07T00:00:00Z'
             self.assertEqual(server.save(s)[0],200)
         with patch.object(server,"PACKAGE",Package(package.filename)):
-            s=server.state();self.assertEqual(s['trash'][0]['nodes'][0]['body'],'Content')
-            self.assertEqual(s['trash'][0]['anchors'][0]['token'],'[[ref:note]][[eqref:note-eq]][[embed:note]]')
-            self.assertEqual(s['trash'][0]['bindings'][0]['values'],[{'targetId':'note-eq'}])
-            s['blocks']=s['trash'][0]['nodes'];s['trash']=[]
+            s=server.state()
+            self.assertEqual(s['blocks'][0]['deletedAt'],'2026-12-07T00:00:00Z')
+            self.assertEqual(s['trash'],[])
+            with self.assertRaisesRegex(ValueError,"Legacy recycle-bin"):
+                server.save(dict(s,trash=[{"id":"old"}]))
+            del s['blocks'][0]['deletedAt']
             self.assertEqual(server.save(s)[0],200)
             self.assertEqual(server.state()['blocks'][0]['id'],'note')
-            self.assertEqual(server.state()['trash'],[])
 
     def test_package_save_and_round_trip(self):
         server.initialize_data()

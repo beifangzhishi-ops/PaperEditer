@@ -542,10 +542,7 @@ class DocumentEndpoint:
                 next_doc["title"] = state["title"]
             else:
                 next_doc.pop("title", None)
-            # The sender cannot purge or replace the local recycle bin.
-            # Reviving a deleted annotation removes its obsolete trash entry.
-            active = {n["id"] for space in ("thesis", "blocks") for n in next_doc[space]}
-            next_doc["trash"] = [e for e in old["trash"] if not active.intersection(n["id"] for n in e["nodes"])]
+            next_doc["trash"] = []
             next_doc["paragraphs"] = copy.deepcopy(snapshot["paragraphs"])
             hashes = next_doc.setdefault("assetHashes", {})
             if not self.incoming_public:

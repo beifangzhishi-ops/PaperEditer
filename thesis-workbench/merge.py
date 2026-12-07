@@ -138,9 +138,8 @@ def block_label(body):
 def strip_annotation_titles(state):
     for n in state["blocks"]:
         n.pop("title", None)
-    for entry in state.get("trash", []):
-        for n in entry["nodes"]:
-            n.pop("title", None)
+    # Version-3 wire compatibility only. Old recycle-bin entries are retired.
+    if "trash" in state:state["trash"]=[]
     return state
 
 
@@ -205,29 +204,7 @@ def merge_content(base, local, remote, choices=None):
                     if v is not MISSING:
                         value[field] = v
             result[space].append(dict(value, parent=n.get("parent") or None, order=i, level=n["level"]))
-    lt, rt = base["trash"] != local["trash"], base["trash"] != remote["trash"]
-    def intersects(transaction, other):
-        old, a, b = ({n["id"]: n for space in SPACES for n in s[space]} for s in (base, transaction, other))
-        touched = {id for id in old.keys() | a.keys() if node_content(old.get(id)) != node_content(a.get(id))}
-        removed = set()
-        for id, n in old.items():
-            if id not in a:
-                removed.add(id)
-                removed.update(m[2] for m in OBJECT.finditer(n["body"]))
-                removed.update(re.findall(r'wb-id:([^\s"]+)', n["body"]))
-        for id in old.keys() | b.keys():
-            if node_content(old.get(id)) != node_content(b.get(id)):
-                if id in touched:
-                    return True
-                n = b.get(id)
-                if n and any(":" + r + "]]" in n["body"] or r in str([n.get("annotation"), n.get("objectBindings"), n.get("freePlacements")]) for r in removed):
-                    return True
-        return any(c["key"] == "structure:blocks" for c in conflicts)
-    if (lt and rt) or (lt and intersects(local, remote)) or (rt and intersects(remote, local)):
-        conflicts.clear()
-        state = choose("trash-transaction", "回收站及关联引用操作冲突", local, remote, base)
-        return {"state": state, "conflicts": conflicts}
-    result["trash"] = select("trash", "回收站", base["trash"], local["trash"], remote["trash"])
+    result["trash"] = []
     def identities(s):
         counts = collections.Counter()
         for space in SPACES:

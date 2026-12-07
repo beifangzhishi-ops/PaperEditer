@@ -108,14 +108,14 @@ New deletions add one PEdeleted{timestamp} line to the existing note fragment,
 without changing the owner source, ID or bindings. This corresponds exactly
 to blocks[].deletedAt on dev: the full GUI projection retains the node and
 the GUI filters deleted annotations. Restoring removes only that line.
-Old trash entries remain separate, identified by PElegacydeleted, and keep
-original removed-anchor contexts, binding recovery data
-and old placement fields; restoring those needs the existing context
-recovery semantics. Older Markdown tables retain their spacing/alignment
+Old trash entries are deliberately omitted from migration, by user decision.
+No legacy deleted note fragments or removed-anchor contexts are written.
+The v3 projection retains an empty trash array for interface compatibility.
+Prior Git history is not rewritten. Older Markdown tables retain their spacing/alignment
 template and use native longtable cells, with deterministic synthesized IDs,
 without a second copy of cell text.
 
-The full snapshot codec has been verified for exact dictionary equality
+Before legacy trash retirement, the full snapshot codec was verified for exact dictionary equality
 on the six current local document snapshots, including 104 thesis nodes,
 39 active notes and 258 deleted notes in the largest document. All 20
 codec/table tests passed, including complete snapshot round-trip, legacy
@@ -145,11 +145,13 @@ math, figures/tables and XeLaTeX compilation). Full encode-time lossless
 verification is still enabled.
 
 Largest current snapshot: 1,047,888 JSON bytes, 104 sections, 41 annotation
-nodes (2 soft deleted), 256 legacy trash entries. Initial full in-memory
-encode/decode: 122/78 ms. Ten further runs: median 132.21/81.45 ms,
-ranges 125.18-167.24/75.50-93.98 ms. Host load varied across other
-measurements. These timings exclude disk I/O, resource copying, Git,
-network and PDF compilation. They are not live editor open/save timings.
+nodes (2 soft deleted), 256 legacy trash entries. With old trash included,
+ten runs measured median 132.21/81.45 ms. After retirement, all six current
+snapshots match their source JSON except for the intentionally cleared
+trash field. Ten runs of the largest snapshot measured median 101.9/66.5 ms
+encode/decode and produced 294 source/private files instead of 550.
+These timings exclude disk I/O, resource copying, Git, network and PDF
+compilation. They are not live editor open/save timings.
 
 ## Remaining integration
 
@@ -157,7 +159,7 @@ This is the text conversion boundary, not yet the live backend. The
 Document transaction layer must use the full codec, keep the per-file
 cache and preserve unchanged source/metadata, validate ownership and
 guest permissions, retain the existing dev GUI's hidden-anchor behavior, and
-handle historical restores without rewriting unrelated files. Real asset
+handle version restores without rewriting unrelated files. Real asset
 copying/portable naming, bibliography and document template selection,
 atomic multi-file writes, history migration, branch publication and
 replica transport remain integration work. No existing user document,

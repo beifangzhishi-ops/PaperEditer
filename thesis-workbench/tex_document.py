@@ -506,7 +506,7 @@ def read_offset(x,y):
     return {"floatOffset":result}
 
 
-def encode_annotation(note, author=None, *, _body_tex=None):
+def encode_annotation(note, author=None):
     fields={"id","parent","order","level","body","annotation","objectBindings",
             "freePlacements","number","file","source","deletedAt"}
     if set(note)-fields:
@@ -541,7 +541,7 @@ def encode_annotation(note, author=None, *, _body_tex=None):
                 safe_id(a["id"]),safe_id(a["pageId"]),meta_number(a["x"]),meta_number(a["y"])]
             lines.append(command(macro,*v,*offset_args(a)))
     lines.append(command("PEbody",""))
-    result="\n".join(lines)+"\n"+(encode_body(note["body"]) if _body_tex is None else _body_tex)
+    result="\n".join(lines)+"\n"+encode_body(note["body"])
     h=decode_annotation_header(result)
     if dict(h.metadata,body=note["body"])!=note or h.author!=author:
         raise ValueError("Annotation metadata cannot be represented losslessly")
@@ -858,10 +858,6 @@ class ProjectReader:
             for path in sorted(directory.glob("*.tex")):
                 name="annotations/"+path.name
                 source=self._source(name)
-                # Only pre-soft-delete trash is separate from blocks.
-                if source.startswith(r"\PElegacydeleted{"):
-                    digest.update(name.encode("ascii")+b"\0"+source.encode("utf-8"))
-                    continue
                 p=self._cache.get(name)
                 if p is None or p.source!=source:
                     header=decode_annotation_header(source)

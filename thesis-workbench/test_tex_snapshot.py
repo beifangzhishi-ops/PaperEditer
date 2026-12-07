@@ -31,12 +31,12 @@ class SnapshotTests(unittest.TestCase):
     def test_complete_snapshot(self):
         original=fixture()
         files,local=codec.encode_snapshot(original)
-        self.assertEqual(codec.decode_snapshot(files,local),original)
-        self.assertEqual(codec.encode_snapshot(original),(files,local))
+        self.assertEqual(codec.decode_snapshot(files,local),dict(original,trash=[]))
+        self.assertEqual(codec.encode_snapshot(dict(original,trash=[])),(files,local))
         self.assertNotIn("private", "\n".join(files.values()))
-        self.assertIn(r"\PElegacydeleted{", files[tex.annotation_path("b")])
+        self.assertNotIn(tex.annotation_path("b"),files)
         self.assertNotIn("annotations/",files["main.tex"])
-        self.assertIn(r"\PElegacyanchor",files[tex.annotation_path("b")])
+        self.assertNotIn(r"\PElegacyanchor","".join(files.values()))
 
     def test_soft_delete_only_changes_note(self):
         original=fixture()
@@ -48,7 +48,7 @@ class SnapshotTests(unittest.TestCase):
         projected=codec.decode_snapshot(files,local)
         self.assertEqual(projected["thesis"],original["thesis"])
         self.assertEqual(projected["blocks"],[dict(original["blocks"][0],deletedAt="2026-02-01T00:00:00Z")])
-        self.assertEqual(projected["trash"],original["trash"])
+        self.assertEqual(projected["trash"],[])
         self.assertEqual(codec.encode_snapshot(projected),(files,local))
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -57,8 +57,8 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual(tex.ProjectReader(root).snapshot().state()["blocks"],projected["blocks"])
         files[path]=codec.unmark_deleted(files[path])
         self.assertEqual(files[path],active)
-        self.assertEqual(codec.decode_snapshot(files,local),original)
-        with self.assertRaises(ValueError):codec.unmark_deleted(files[tex.annotation_path("b")])
+        self.assertEqual(codec.decode_snapshot(files,local),dict(original,trash=[]))
+        with self.assertRaises(ValueError):codec.unmark_deleted(active)
 
     def test_legacy_markdown_table(self):
         raw=":::table tbl:a\nCaption\n\n|  A | B |\n| --- | :---: |\n| x | y |\n|  | z |\n:::\n"

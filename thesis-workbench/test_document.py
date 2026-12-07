@@ -68,11 +68,9 @@ class AnnotationAnchorTests(unittest.TestCase):
         self.assertEqual(result["value"]["raw"], "Second[[endembed:range]] text")
         self.assertRaisesRegex(ValueError, "Object not found", read_object, doc, "missing")
 
-    def test_trash_anchor_token_validation(self):
-        for token in ('[[ref:note]][[eqref:eq]][[embed:note]][[endembed:note]]', '[[endembed:note]]'):
-            self.assertTrue(server.valid_trash_token(token), token)
-        for token in ('', '[[cite:note]]', '[[embed:note]]text[[endembed:note]]', '[[endembed:]]', '[[unknown:note]]'):
-            self.assertFalse(server.valid_trash_token(token), token)
+    def test_legacy_trash_payload_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Legacy recycle-bin"):
+            server.validate_document_state(dict(thesis=[],blocks=[],trash=[{"id":"old"}]))
 
     def test_cli_range_anchor_replacement(self):
         raw = "Before [[embed:note]]old words[[endembed:note]] after"
@@ -240,35 +238,40 @@ class DocumentTests(unittest.TestCase):
         self.assertFalse(any(n["id"]=="soft-note" for n in purged["blocks"]))
         self.assertNotIn("soft-note", purged["thesis"][0]["body"])
 
-    def test_range_annotation_trash_save_and_restore(self):
+    def test_retire_legacy_trash_preserves_history_and_soft_deleted_notes(self):
         state = self.doc.state()
-        owner = state['thesis'][0]['id']
-        self.assertEqual(self.doc.edit([dict(op='create', space='blocks', id='range-note', title='Range note', body='Note')], state['revision'])[0], 200)
+        self.assertEqual(self.doc.edit([dict(op='create', space='blocks', id='range-note', body='Note')], state['revision'])[0], 200)
         state = self.doc.state()
-        start, end = '[[embed:range-note]]', '[[endembed:range-note]]'
-        original = 'Before ' + start + 'selected text' + end + ' after.'
+        original = 'Before [[embed:range-note]]selected text[[endembed:range-note]] after.'
         state['thesis'][0]['body'] = original
         self.assertEqual(self.doc.save(state)[0], 200)
         state = self.doc.state()
-        note = next(n for n in state['blocks'] if n['id'] == 'range-note')
-        state['blocks'].remove(note)
-        plain = 'Before selected text after.'
-        state['thesis'][0]['body'] = plain
-        anchors = [dict(owner=owner, at=at, left=plain[:at], right=plain[at:], token=token)
-                   for at, token in [(7, start), (20, end)]]
-        state['trash'].append(dict(id='deleted-range', deletedAt='2026-11-29T00:00:00Z', nodes=[note], anchors=anchors, bindings=[]))
-        self.assertEqual(self.doc.save(state)[0], 200)
-        reopened = Document(self.file, server.validate_document_state)
-        state = reopened.state()
-        self.assertEqual(state['trash'][-1]['anchors'], anchors)
-        self.assertEqual(state['thesis'][0]['body'], plain)
-        restored = state['trash'].pop()
-        state['blocks'].extend(restored['nodes'])
-        state['thesis'][0]['body'] = original
-        self.assertEqual(reopened.save(state)[0], 200)
-        self.assertEqual(reopened.state()['thesis'][0]['body'], original)
-        self.assertFalse(reopened.state()['trash'])
-        self.assertEqual(len(annotation_locations(reopened.state())['range-note']), 1)
+        state['blocks'][0]['deletedAt']='2026-12-07T00:00:00Z'
+        self.assertEqual(self.doc.save(state)[0],200)
+        state=self.doc.state()
+        with self.assertRaisesRegex(ValueError, "Legacy recycle-bin"):
+            self.doc.save(dict(state,trash=[{"id":"old"}]))
+        # Inject a genuine pre-upgrade document into the synthetic workspace.
+        old=json.loads(self.file.read_bytes())
+        old["trash"]=[dict(id="old",deletedAt="2026-11-29T00:00:00Z",
+                           nodes=[dict(old["blocks"][0],id="old-note")],anchors=[])]
+        readonly(self.file,False)
+        self.file.write_text(json.dumps(old,ensure_ascii=False),encoding="utf-8")
+        readonly(self.file)
+        reopened=Document(self.file,server.validate_document_state)
+        current=reopened.state()
+        self.assertEqual(current["trash"],[])
+        self.assertEqual(json.loads(self.file.read_bytes())["trash"],[])
+        self.assertEqual(current["thesis"][0]["body"],original)
+        self.assertEqual(current["blocks"],state["blocks"])
+        # Old Git versions remain readable byte-for-byte, not re-written.
+        prior=reopened.history.find_revision(revision(old))
+        self.assertIsNotNone(prior)
+        self.assertEqual(prior["trash"],old["trash"])
+        restored=current
+        del restored["blocks"][0]["deletedAt"]
+        self.assertEqual(reopened.save(restored)[0],200)
+        self.assertEqual(reopened.state()["thesis"][0]["body"],original)
 
     def test_explicit_blank_lines_roundtrip(self):
         state = self.doc.state()

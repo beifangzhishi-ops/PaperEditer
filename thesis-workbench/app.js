@@ -116,7 +116,6 @@ function subfigureCaptionLine(index,value){
 }
 let db, view='thesis', panes=[makePane({id:null,edit:false})], active=0, homeLayout=null, open=new Set(), targets=new Map(), numbers=new Map(), aliases=new Map(), search='', dragging=null, timer, saving=false, dirty=false, conflict=false, version=0, toastTimer, longTimer;
 let undoStack=[], redoStack=[];
-let trashSupported=false;
 let syncBase=null,syncBusy=false,syncNeeded=false,syncConflict=null,syncLoading=false,workspaceChanged=false,reconnecting=false;
 let syncSignalPending=false,syncRetryTimer=null,lastEditorInput=0,editorComposing=false,editorPointer=false,imageUploads=0;
 const SYNC_IDLE_MS=650;
@@ -450,7 +449,7 @@ let deletedAnnotationTargets=new Set();
 function deletedTargets(doc){return new Set(doc.blocks.filter(n=>n.deletedAt).flatMap(n=>[n.id,...objectIds(n)]))}
 function visibleAnnotationBody(raw,targets){return raw.replace(refPattern(),(m,k,id)=>k!=='cite'&&targets.has(id)?'':m)}
 function visibleHistoryNode(n,targets){const body=visibleAnnotationBody(n.body,targets);return body===n.body?n:{...n,body}}
-const trashEntries=()=>guestEditor?[]:[...db.blocks.filter(n=>n.deletedAt).map(n=>({id:n.id,deletedAt:n.deletedAt,nodes:[n],soft:true})),...db.trash].sort((a,b)=>b.deletedAt.localeCompare(a.deletedAt));
+const trashEntries=()=>guestEditor?[]:db.blocks.filter(n=>n.deletedAt).map(n=>({id:n.id,deletedAt:n.deletedAt,nodes:[n]})).sort((a,b)=>b.deletedAt.localeCompare(a.deletedAt));
 const all=()=>[...db.thesis,...db.blocks];
 const find=id=>all().find(x=>x.id===id);
 const spaceOf=id=>id===DOCUMENT_ROOT||db.thesis.some(n=>n.id===id)?'thesis':'blocks';
@@ -573,8 +572,8 @@ async function api(url,body,signal){
     let v;try{v=await r.json()}catch(e){throw Object.assign(new Error('HTTP '+r.status),{status:r.status,temporary:r.ok||[502,503,504].includes(r.status)})}
     if(!r.ok)throw Object.assign(new Error(v.error||'HTTP '+r.status),{status:r.status,detail:v,temporary:[502,503,504].includes(r.status)});return v
 }
-function stripAnnotationTitles(state){for(const n of state.blocks||[])delete n.title;for(const e of state.trash||[])for(const n of e.nodes)delete n.title;return state}
-function snapshotContent(s){return clone({thesis:s.thesis,blocks:s.blocks,trash:s.trash||[],...(s.title?{title:s.title}:{})})}
+function stripAnnotationTitles(state){for(const n of state.blocks||[])delete n.title;if(Object.hasOwn(state,"trash"))state.trash=[];return state}
+function snapshotContent(s){return clone({thesis:s.thesis,blocks:s.blocks,trash:[],...(s.title?{title:s.title}:{})})}
 function editableSnapshot(){return snapshotContent(db)}
 function durableCollaboration(){return !!(currentWorkspace?.history||publicEditor)}
 // Three-way reconciliation. Stable node IDs, not whole-document last-writer-wins.
@@ -675,24 +674,7 @@ function mergeSnapshots(base,local,remote,choices={}){
             return {...value,parent:n.parent||null,order:i,level:n.level};
         });
     }
-    // Trash operations also modify references and block membership. Do not
-    // independently merge them with concurrent structural changes/deletions.
-    const changed=(a,b)=>!syncEqual(a,b),lt=changed(base.trash,local.trash),rt=changed(base.trash,remote.trash);
-    function trashIntersects(transaction,other){
-        const old=new Map([...base.thesis,...base.blocks].map(n=>[n.id,n])),a=new Map([...transaction.thesis,...transaction.blocks].map(n=>[n.id,n])),b=new Map([...other.thesis,...other.blocks].map(n=>[n.id,n]));
-        const touched=new Set([...new Set([...old.keys(),...a.keys()])].filter(id=>changed(nodeContent(old.get(id)),nodeContent(a.get(id)))));
-        const removed=new Set();for(const [id,n] of old)if(!a.has(id)){removed.add(id);for(const m of n.body.matchAll(objectPattern()))removed.add(m[2]);for(const m of n.body.matchAll(/wb-id:([^\s"]+)/g))removed.add(m[1])}
-        for(const id of new Set([...old.keys(),...b.keys()]))if(changed(nodeContent(old.get(id)),nodeContent(b.get(id)))){
-            if(touched.has(id))return true;const n=b.get(id);if(n&&[...removed].some(r=>n.body.includes(':'+r+']]')||JSON.stringify([n.annotation,n.objectBindings,n.freePlacements]).includes(JSON.stringify(r))))return true;
-        }
-        return conflicts.some(c=>c.key==='structure:blocks');
-    }
-    if(changed(local,remote)&&((lt&&rt)||(lt&&trashIntersects(local,remote))||(rt&&trashIntersects(remote,local)))){
-        const k='trash-transaction';
-        if(!choices[k])return {state:local,conflicts:[{key:k,label:'回收站及关联引用操作冲突',local,remote}]};
-        return {state:choices[k]==='remote'?remote:local,conflicts:[]};
-    }
-    result.trash=select('trash','回收站',base.trash,local.trash,remote.trash);
+    result.trash=[];
     // Moving an explicitly identified object can appear as a deletion plus
     // insertion in a textual diff. Never introduce duplicate stable IDs.
     function identityCounts(s){const counts=new Map(),add=id=>counts.set(id,(counts.get(id)||0)+1);for(const n of [...s.thesis,...s.blocks]){add(n.id);for(const m of n.body.matchAll(objectPattern()))add(m[2]);for(const m of n.body.matchAll(/wb-id:([^\s"]+)/g))add(m[1])}return counts}
@@ -718,7 +700,7 @@ function persistDraft(){
 function syncStatus(){status(workspaceChanged?'工作区已切换 · 请刷新':conflict?'保存冲突 · 点击刷新处理':reconnecting?(dirty?'等待重连 · 草稿保留':'等待重连'):dirty?'待保存':db?.collaborationBranch?'已保存 · 独立版本':'已同步')}
 function waitForReconnect(){reconnecting=true;syncNeeded=true;persistDraft();syncStatus()}
 function applySynced(remote,merged,preserveEditor=false){
-    const before=editableSnapshot();syncBase=clone({thesis:remote.thesis,blocks:remote.blocks,trash:remote.trash||[],...(remote.title?{title:remote.title}:{})});
+    const before=editableSnapshot();syncBase=clone({thesis:remote.thesis,blocks:remote.blocks,trash:[],...(remote.title?{title:remote.title}:{})});
     const local=clone(merged),redraw=!syncEqual(before,local);
     const caret=redraw&&!preserveEditor?captureSyncCaret():null;
     if(redraw&&preserveEditor){for(const space of ['thesis','blocks'])for(let i=0;i<db[space].length;i++){const n=db[space][i],next=local[space][i];if(!syncEqual(n,next)){for(const k of Object.keys(n))if(!Object.hasOwn(next,k))delete n[k];Object.assign(n,next)}}db.trash=local.trash}
@@ -734,7 +716,7 @@ async function mergePlan(base,local,remote,choices={}){
     return api('/api/merge',{base,local,remote,choices});
 }
 async function reconcile(remote,base=syncBase,local=editableSnapshot(),respectFocus=false){
-    const remoteData={thesis:remote.thesis,blocks:remote.blocks,trash:remote.trash||[],...(remote.title?{title:remote.title}:{})},at=version,workspace=currentWorkspace?.id;
+    const remoteData={thesis:remote.thesis,blocks:remote.blocks,trash:[],...(remote.title?{title:remote.title}:{})},at=version,workspace=currentWorkspace?.id;
     // Preserve the actual submission before experimental reconciliation.
     // A same-account conflict is still reviewed by that account.
     if(durableCollaboration()&&!syncEqual(base,local)){
@@ -800,7 +782,7 @@ function conflictDiff(c,bundle=false){
 }
 function showSyncConflict(){
     if(!syncConflict)return;
-    const {remote,base}=syncConflict,local=editableSnapshot(),server={thesis:remote.thesis,blocks:remote.blocks,trash:remote.trash||[],...(remote.title?{title:remote.title}:{})},choices={};
+    const {remote,base}=syncConflict,local=editableSnapshot(),server={thesis:remote.thesis,blocks:remote.blocks,trash:[],...(remote.title?{title:remote.title}:{})},choices={};
     const d=showDialog('处理并发修改');d.append(el('p','small','双方草稿均保留。选择每个冲突项的版本，其他不冲突的修改会自动合并。目录或回收站冲突以完整操作为单位。'));
     const legend=el('p','conflictLegend');legend.append(el('span','conflictAdded','绿色：本地新增或修改'),el('span','conflictRemoved','红色：服务器独有或被本地替换'),el('span','small','对比方向：服务器 → 本地'));d.append(legend);
     const backups=el('div','');backups.append(btn('导出本地草稿',()=>downloadSyncDraft('local-draft',{base,local,revision:db.revision,clipboardAssets:db.clipboardAssets||{}})),btn('导出服务器版本',()=>downloadSyncDraft('server-draft',server)));d.append(backups);
@@ -2161,7 +2143,7 @@ async function load(force=false,renderReady=null){
                 pageFoldStates=JSON.parse(localStorage.getItem(workspaceStorageKey(PAGE_FOLD_KEY))||'{}')||{}
             }catch{pageFoldStates={}}
         }
-        stripAnnotationTitles(result);db=clone(result);updateDocumentIdentity();trashSupported=Array.isArray(result.trash);db.trash=db.trash||[];dirty=false;conflict=false;undoStack=[];redoStack=[];
+        stripAnnotationTitles(result);db=clone(result);updateDocumentIdentity();db.trash=[];dirty=false;conflict=false;undoStack=[];redoStack=[];
         updateHistoryControls();
         bootstrapExports(nextWorkspace,initialExports);
         syncBase=editableSnapshot();syncConflict=null;syncNeeded=false;workspaceChanged=false;reconnecting=false;
@@ -3481,7 +3463,6 @@ function deleteNode(n){
     if(!requireEditMode())return;
     if(!n)return;
     const s=spaceOf(n.id),kids=s==='blocks'?[]:descendants(s,n.id);
-    if(s==='blocks'&&!trashSupported){showToast('请先重启工作台服务以启用回收站');return}
     const nodeIds=new Set([n.id,...kids.map(x=>x.id)]);
     if(s==='blocks'&&dialog.open&&nodeIds.has(dialog._noteId))closeWorkbenchDialog();
     const ids=new Set([...nodeIds,...[n,...kids].flatMap(objectIds),...[...targets.values(),...aliases.values()].filter(t=>nodeIds.has(t.owner)).map(t=>t.id)]);
@@ -3500,51 +3481,23 @@ function deleteNode(n){
 }
 function restoreTrash(entry){
     if(!requireEditMode())return;
-    if(entry.soft){const n=find(entry.id);if(!n?.deletedAt)return;checkpoint();delete n.deletedAt;change(true);showTrash();return}
-    if(entry.nodes.some(n=>find(n.id))){showToast('存在同 ID 的节点，无法恢复');return}
-    checkpoint();
-    const nodes=clone(entry.nodes),ids=new Set(nodes.map(n=>n.id));
-    for(const n of nodes){if(n.parent&&!ids.has(n.parent)&&!db.blocks.some(x=>x.id===n.parent))n.parent=null;db.blocks.splice(Math.min(n.order,db.blocks.length),0,n)}
-    normalizeOrder('blocks');
-    let missed=0;
-    // Resolve all original positions before inserting any markers in an owner.
-    for(const owner of new Set(entry.anchors.map(a=>a.owner))){
-        const n=find(owner),anchors=entry.anchors.filter(a=>a.owner===owner),positions=[];
-        for(const a of anchors){
-            if(!n){missed++;continue}
-            const context=a.left+a.right,at=a.at-a.left.length;
-            let pos=-1;
-            if(n.body.slice(at,at+context.length)===context&&(context||!n.body))pos=a.at;
-            else if(context){const i=n.body.indexOf(context);if(i>=0&&n.body.indexOf(context,i+1)<0)pos=i+a.left.length}
-            if(pos<0)missed++;else positions.push({pos,token:a.token});
-        }
-        if(n)for(const a of positions.sort((a,b)=>b.pos-a.pos))n.body=n.body.slice(0,a.pos)+a.token+n.body.slice(a.pos);
-    }
-    for(const b of entry.bindings||[]){
-        const n=find(b.owner);if(!n){missed++;continue}
-        if(b.field==='annotation'){if(!n.annotation)n.annotation=clone(b.values[0]);else missed++;continue}
-        const current=n[b.field]||[],key=b.field==='objectBindings'?'targetId':'id';
-        n[b.field]=[...current,...clone(b.values.filter(v=>!current.some(x=>x[key]===v[key])))];
-    }
-    db.trash=db.trash.filter(x=>x.id!==entry.id);splitLegacyAnnotationPlacements();change(true);showTrash();
-    if(missed)showToast('批注已恢复，'+missed+' 处引用或绑定位置已变化，请重新关联');
+    const n=find(entry.id);if(!n?.deletedAt)return;
+    checkpoint();delete n.deletedAt;change(true);showTrash()
 }
 function purgeTrash(entry){
     if(!requireEditMode()||!confirm('永久删除该批注及其关联锚点？'))return;
     checkpoint();
-    if(entry.soft){
-        const n=find(entry.id);if(!n?.deletedAt)return;
-        const ids=new Set([n.id,...objectIds(n)]);
-        db.blocks=db.blocks.filter(x=>x!==n);
-        for(const x of all()){
-            x.body=visibleAnnotationBody(x.body,ids);
-            if(x.parent===n.id)x.parent=null;
-            if(x.objectBindings)x.objectBindings=x.objectBindings.filter(b=>!ids.has(b.targetId));
-            if(x.freePlacements)x.freePlacements=x.freePlacements.filter(p=>p.pageId!==n.id);
-            if(x.annotation?.owner===n.id)delete x.annotation
-        }
-        normalizeOrder('blocks')
-    }else db.trash=db.trash.filter(x=>x.id!==entry.id);
+    const n=find(entry.id);if(!n?.deletedAt)return;
+    const ids=new Set([n.id,...objectIds(n)]);
+    db.blocks=db.blocks.filter(x=>x!==n);
+    for(const x of all()){
+        x.body=visibleAnnotationBody(x.body,ids);
+        if(x.parent===n.id)x.parent=null;
+        if(x.objectBindings)x.objectBindings=x.objectBindings.filter(b=>!ids.has(b.targetId));
+        if(x.freePlacements)x.freePlacements=x.freePlacements.filter(p=>p.pageId!==n.id);
+        if(x.annotation?.owner===n.id)delete x.annotation
+    }
+    normalizeOrder('blocks')
     change(true);showTrash()
 }
 function showTrash(){

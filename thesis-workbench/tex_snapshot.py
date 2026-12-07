@@ -5,10 +5,8 @@ authorization API. Machine-local paths/provenance are deliberately returned
 in a separate private map and MUST NOT be published or committed to the
 portable project repository. No document JSON is written.
 """
-import copy
 import re
 from pathlib import Path
-from collections import defaultdict
 
 import tex_document as t
 
@@ -20,10 +18,7 @@ ARITY = {
     "PEreportstring":2,"PEreportint":2,"PEreportlist":1,"PEreportitem":2,
     "PEasset":2,"PEsource":2,"PEassethash":2,"PEsourcehash":2,
     "PEresourcegroup":1,"PEupload":1,"PEremoteedited":1,
-    "PEattribution":5,"PEdeleted":1,"PElegacydeleted":4,"PElegacyanchor":5,"PElegacybindings":0,
-    "PElegacybinding":2,"PElegacyvalue":2,"PElegacyoffset":3,
-    "PElegacytext":2,"PElegacysegment":2,"PElegacysize":2,
-    "PElegacybody":1,"PElegacyemptysegments":0,
+    "PEattribution":5,"PEdeleted":1,
 }
 # Metadata strings are literal, not editor prose. Decode only known escapes
 # and our three whitespace escapes; do not interpret arbitrary macros.
@@ -63,105 +58,6 @@ def section_meta_path(ident):
     return t.section_path(ident).replace("sections/","metadata/",1)
 
 
-def encode_placement(owner,field,values):
-    result=rec("PElegacybinding",owner,field)
-    if field not in ("annotation","objectBindings","freePlacements"):raise ValueError("Unknown legacy binding")
-    for v in values:
-        # Explicit keys for the historical placement records; no untyped payload.
-        result+=rec("PElegacyvalue","begin","")
-        for k,x in v.items():
-            if k=="floatOffset":
-                if set(x)!={"x","y"}:raise ValueError("Unsupported offset")
-                result+=rec("PElegacyoffset",k,t.meta_number(x["x"]),t.meta_number(x["y"]))
-            elif k in ("x","y"):
-                result+=rec("PElegacyvalue",k,t.meta_number(x))
-            elif k in ("owner","targetId","pageId","id","mode","quote","mathQuote"):
-                result+=rec("PElegacyvalue",k,x)
-            else:raise ValueError("Unsupported historical binding field "+k)
-    return result
-
-
-def encode_deleted(note,author,entry,index,entry_order):
-    """Deleted notes keep their identity/path; only legacy imports need extra recovery metadata."""
-    source=copy.deepcopy(note)
-    prefix=rec("PElegacydeleted",entry["id"],entry["deletedAt"],entry_order,index)
-    if index==0:
-        if "bindings" in entry:prefix+=rec("PElegacybindings")
-        for a in entry["anchors"]:
-            if set(a)!={"owner","at","token","left","right"}:raise ValueError("Unsupported old anchor")
-            prefix+=rec("PElegacyanchor",a["owner"],a["at"],a["token"],a["left"],a["right"])
-        for b in entry.get("bindings",[]):
-            if set(b)!={"owner","field","values"}:raise ValueError("Unsupported old binding")
-            prefix+=encode_placement(b["owner"],b["field"],b["values"])
-    if "floatSize" in source:
-        size=source.pop("floatSize")
-        if set(size)!={"width","height"}:raise ValueError("Invalid legacy size")
-        prefix+=rec("PElegacysize",size["width"],size["height"])
-    if "annotation" in source:
-        a=source["annotation"]
-        for k in ("mode","quote","mathQuote"):
-            if k in a:prefix+=rec("PElegacytext",k,a.pop(k))
-        if "segments" in a:
-            segments=a.pop("segments")
-            if not segments:prefix+=rec("PElegacyemptysegments")
-            for seg in segments:
-                if set(seg)!={"partOffset","quote"}:raise ValueError("Unsupported old segment")
-                prefix+=rec("PElegacysegment",seg["partOffset"],seg["quote"])
-    try:
-        body=t.encode_body(source["body"])
-    except (ValueError,KeyError,StopIteration):
-        # Preserve unsupported historical editor syntax as escaped literal,
-        # never silently drop it. It remains deleted and must be normalized
-        # before being made an active, compilable annotation.
-        prefix+=rec("PElegacybody",source["body"])
-        source["body"]=""
-        body=""
-    return prefix+t.encode_annotation(source,author,_body_tex=body)
-
-
-def split_note(source):
-    """The deleted header is separate from the regular annotation header/body."""
-    if not source.startswith(r"\PElegacydeleted{"):
-        h=t.decode_annotation_header(source)
-        return dict(h.metadata,body=t.decode_body(h.body_tex)),h.author,None
-    at=source.find("\n"+r"\PEannotation{")
-    if at<0:raise ValueError("Missing deleted annotation")
-    h=t.decode_annotation_header(source[at+1:])
-    note=dict(h.metadata,body=t.decode_body(h.body_tex))
-    entry=None; index=None; order=None; binding=None; value=None
-    for name,a in records(source[:at+1]):
-        if name=="PElegacydeleted" and entry is None:
-            ident,date,order,index=a
-            order,index=int(order),int(index)
-            entry=dict(id=ident,deletedAt=date,nodes=[],anchors=[])
-        elif entry is None:raise ValueError("Missing deletion metadata")
-        elif name=="PElegacyanchor":
-            owner,pos,token,left,right=a
-            entry["anchors"].append(dict(owner=owner,at=int(pos),token=token,left=left,right=right))
-        elif name=="PElegacybindings":entry["bindings"]=[]
-        elif name=="PElegacybinding":
-            owner,field=a
-            binding=dict(owner=owner,field=field,values=[])
-            entry.setdefault("bindings",[]).append(binding)
-        elif name=="PElegacyvalue":
-            k,x=a
-            if k=="begin":
-                value={};binding["values"].append(value)
-            else:value[k]=t.number(x) if k in ("x","y") else x
-        elif name=="PElegacyoffset":
-            k,x,y=a;value[k]=dict(x=t.number(x),y=t.number(y))
-        elif name=="PElegacysize":note["floatSize"]=dict(width=t.number(a[0]),height=t.number(a[1]))
-        elif name=="PElegacytext":note["annotation"][a[0]]=a[1]
-        elif name=="PElegacyemptysegments":note["annotation"]["segments"]=[]
-        elif name=="PElegacysegment":
-            note["annotation"].setdefault("segments",[]).append(dict(partOffset=int(a[0]),quote=a[1]))
-        elif name=="PElegacybody":
-            if note["body"]:raise ValueError("Duplicate deleted body")
-            note["body"]=a[0]
-        else:raise ValueError("Invalid deleted metadata")
-    return note,h.author,(entry,order,index)
-
-
 def mark_deleted(source,deleted_at):
     """New JSON soft deletion: only the timestamp changes."""
     if not source.startswith(r"\PEannotation{"):raise ValueError("Not an active note")
@@ -170,7 +66,7 @@ def mark_deleted(source,deleted_at):
 
 def unmark_deleted(source):
     if not source.startswith(r"\PEdeleted{"):
-        raise ValueError("Not a soft-deleted note; legacy recovery is separate")
+        raise ValueError("Not a soft-deleted note")
     line,sep,rest=source.partition("\n")
     if not sep or not rest.startswith(r"\PEannotation{"):
         raise ValueError("Invalid soft deletion")
@@ -209,14 +105,6 @@ def encode_snapshot(doc):
         if "numbered" not in n:m+=rec("PEsectionfield","numbered","absent")
         files[section_meta_path(n["id"])]=m
     by_id={n["id"] for n in doc["blocks"]}
-    for i,e in enumerate(doc["trash"]):
-        if set(e)-{"id","deletedAt","nodes","anchors","bindings"} or not e["nodes"]:
-            raise ValueError("Unsupported deletion record")
-        for j,n in enumerate(e["nodes"]):
-            name=t.annotation_path(n["id"])
-            if name in files:raise ValueError("Duplicate active/deleted annotation identity")
-            files[name]=encode_deleted(n,authors.get(n["id"]),e,j,i)
-            by_id.add(n["id"])
     for ident,a in authors.items():
         if ident not in by_id:
             meta+=rec("PEattribution",ident,a["created"]["id"],a["created"]["name"],a["modified"]["id"],a["modified"]["name"])
@@ -252,7 +140,7 @@ def decode_snapshot(files,private):
     """Full legacy in-memory projection, with no filesystem or network reads."""
     title,paths=t.ProjectReader(Path("."))._entry(files["main.tex"])
     doc=dict(title=title,thesis=[],blocks=[],trash=[])
-    stack=[];notes=[];authors={};deleted=defaultdict(list);paragraphs={}
+    stack=[];notes=[];authors={};paragraphs={}
     for name in paths:
         s=t.decode_section(files[name])
         if t.section_path(s.id)!=name or s.level>len(stack)+1:raise ValueError("Invalid section tree")
@@ -273,28 +161,17 @@ def decode_snapshot(files,private):
         doc["thesis"].append(n)
     for name,source in files.items():
         if not name.startswith("annotations/"):continue
-        n,a,d=split_note(source)
+        h=t.decode_annotation_header(source)
+        n=dict(h.metadata,body=t.decode_body(h.body_tex))
         if t.annotation_path(n["id"])!=name:raise ValueError("Invalid annotation filename")
-        if a is not None:authors[n["id"]]=a
-        if d is None:
-            notes.append((n,None))
-            m=files.get(name.replace("annotations/","metadata/",1),"")
-            for macro,v in records(m):
-                if macro=="PEparagraphs":paragraphs[n["id"]]=[]
-                elif macro=="PEparagraph":paragraphs[n["id"]].append(dict(id=v[0],hash=v[1]))
-                else:raise ValueError("Invalid annotation paragraph metadata")
-        else:
-            e,order,index=d;deleted[e["id"]].append((order,index,e,n))
+        if h.author is not None:authors[n["id"]]=h.author
+        notes.append((n,None))
+        m=files.get(name.replace("annotations/","metadata/",1),"")
+        for macro,v in records(m):
+            if macro=="PEparagraphs":paragraphs[n["id"]]=[]
+            elif macro=="PEparagraph":paragraphs[n["id"]].append(dict(id=v[0],hash=v[1]))
+            else:raise ValueError("Invalid annotation paragraph metadata")
     doc["blocks"]=[n for n,p in t.annotation_order(notes,{n["id"] for n in doc["thesis"]})]
-    entries=[]
-    for group in deleted.values():
-        group.sort(key=lambda item:item[1])
-        order,index,e,n=group[0]
-        if index!=0 or [x[1] for x in group]!=list(range(len(group))):raise ValueError("Invalid deletion group")
-        if any(x[0]!=order or x[2]["deletedAt"]!=e["deletedAt"] for x in group):raise ValueError("Inconsistent deletion metadata")
-        e["nodes"]=[x[3] for x in group]
-        entries.append((order,e["id"],e))
-    doc["trash"]=[e for _,_,e in sorted(entries)]
     for macro,v in records(files["metadata/document.tex"]):
         if macro=="PEschema":doc.update(format=v[0],version=int(v[1]))
         elif macro=="PEdocumentid":doc["id"]=v[0]

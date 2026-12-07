@@ -259,8 +259,7 @@ def plan_import(document, path, mode, base=None, choices=None, expected=None, co
         validate_annotation_locations(remote)
         mine = content(local)
         # The sender's recycle bin is deliberately absent from the package.
-        # Keep local trash unless its IDs are revived by the incoming content.
-        remote["trash"] = copy.deepcopy(mine["trash"])
+        remote["trash"] = []
         incoming_ids = {n["id"] for n in remote["blocks"]}
         hidden = [n for n in mine["blocks"] if n.get("deletedAt") and n["id"] not in incoming_ids]
         if hidden:
@@ -301,13 +300,11 @@ def plan_import(document, path, mode, base=None, choices=None, expected=None, co
             remote["paragraphs"] = rebuild(local, remote)
         if mode == "merge":
             original = content(base_doc)
-            original["trash"] = copy.deepcopy(mine["trash"])
             merged = merge_content(original, mine, content(remote), choices)
             state, conflicts = merged["state"], merged["conflicts"] + resource_conflicts
         else:
             state, conflicts = content(remote), []
-        active = {n["id"] for n in state["thesis"] + state["blocks"]}
-        state["trash"] = [e for e in state["trash"] if not active.intersection(n["id"] for n in e["nodes"])]
+        state["trash"] = []
         # Sources are logical registrations. Conflicting bytes at one key
         # must be selected explicitly, rather than silently overwriting.
         sources = dict(manifest["sources"])

@@ -105,7 +105,7 @@ Windows user data defaults to `%LOCALAPPDATA%/PaperEditer`, outside the checkout
 
 同步图片范围为文档所在目录及该文档专用的公网回传资源目录；其他绝对路径仍可在内网使用，公网仅保留正文图片引用。
 
-- 批注采用软删除：原位保留锚点和绑定，恢复无需重新定位。回收站同时支持旧删除记录。
+- 批注采用软删除：原位保留锚点和绑定，恢复无需重新定位。回收站仅展示新软删除记录；旧记录不再迁移，原 Git 历史保留。
 
 ### PE TeX backend development
 

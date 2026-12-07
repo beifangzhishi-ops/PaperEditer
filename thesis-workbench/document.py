@@ -34,7 +34,7 @@ COPY_REF = re.compile(r'!\[[^\]\n]*\]\(/assets/(pe-copy-[0-9a-f]{32}--[\w.-]+)(?
 
 
 def copied_asset_names(doc):
-    nodes = doc["thesis"] + doc["blocks"] + [n for entry in doc.get("trash", []) for n in entry["nodes"]]
+    nodes = doc["thesis"] + doc["blocks"]
     return {name for node in nodes for name in COPY_REF.findall(node["body"])}
 
 UPLOADED_ASSET = re.compile(r"[0-9a-f]{24}\.(?:png|jpg|webp|gif)")
@@ -339,7 +339,7 @@ def create_document(filename, validator, initial=None, *, record_id=None):
                    thesis=[], blocks=[], trash=[], originalLabels={}, importReport={},
                    assets={}, sources={}, uploadDirectory=str(filename.with_name(filename.stem + "-assets")))
         if initial is not None:
-            for key in (*SPACES, "title", "trash", "originalLabels", "importReport", "assets", "sources", "assetHashes", "sourceHashes"):
+            for key in (*SPACES, "title", "originalLabels", "importReport", "assets", "sources", "assetHashes", "sourceHashes"):
                 if key in initial:
                     doc[key] = copy.deepcopy(initial[key])
         strip_annotation_titles(doc)
@@ -1504,7 +1504,7 @@ class Document:
             strip_annotation_titles(doc)
             if doc != original:
                 self.replace(self.filename.read_bytes(), doc)
-                self.record(doc, "Remove annotation titles", "migration")
+                self.record(doc, "Normalize annotations and retire legacy trash", "migration")
             original = copy.deepcopy(doc)
             migrated = split_annotation_locations(doc)
             if migrate_current_annotation_ranges(doc) or migrated:
@@ -1641,6 +1641,13 @@ class Document:
                 self.local.doc,self.local.raw=doc,raw
                 try:
                     self.record(doc,"Recovered user branch save","recovery")
+                    normalized=strip_annotation_titles(copy.deepcopy(doc))
+                    if normalized!=doc:
+                        self.replace(raw,normalized)
+                        self.record(normalized,"Retire legacy trash","migration")
+                        doc=normalized
+                        self.local.doc=doc
+                        self.local.raw=target.read_bytes()
                     yield doc
                 finally:
                     self.local.doc=self.local.raw=self.local.branch=self.local.branch_path=self.local.branch_history=None
@@ -1662,9 +1669,10 @@ class Document:
                 original = copy.deepcopy(doc)
                 strip_annotation_titles(doc)
                 if doc != original:
+                    self.record(original, "Before normalizing annotations", "external")
                     self.replace(raw, doc)
                     raw = self.filename.read_bytes()
-                    self.record(doc, "Remove annotation titles", "migration")
+                    self.record(doc, "Normalize annotations and retire legacy trash", "migration")
                 original = copy.deepcopy(doc)
                 migrated = split_annotation_locations(doc)
                 if migrate_current_annotation_ranges(doc) or migrated:
@@ -1715,7 +1723,9 @@ class Document:
             return result
 
     def _prepare_save(self, doc, payload, source, asset_resolver):
-        next_doc = {**copy.deepcopy(doc), **{k: copy.deepcopy(payload.get(k, doc[k])) for k in (*SPACES, "trash")}}
+        if payload.get("trash"):
+            raise ValueError("Legacy recycle-bin writes are no longer supported; refresh the editor")
+        next_doc = {**copy.deepcopy(doc), **{k: copy.deepcopy(payload.get(k, doc[k])) for k in SPACES}, "trash":[] }
         if "title" in payload:
             if payload["title"] is None:next_doc.pop("title", None)
             else:next_doc["title"]=payload["title"]
@@ -1723,7 +1733,6 @@ class Document:
         if actor and actor.get('guest'):
             if source!='editor' or payload.get('trash'):raise ValueError('Visitors cannot restore or delete content')
             validate_guest_save(doc,next_doc,actor)
-            next_doc['trash']=copy.deepcopy(doc['trash'])
         if source == "review":
             # Rejecting prose is not rejecting its annotations. Re-map
             # existing anchors; never resurrect historical annotations.
@@ -1849,7 +1858,7 @@ class Document:
                 if v is not missing:merged[name]=v
             if merged or field in result:result[field]=merged
         def notes(d):
-            return {n["id"]:{k:v for k,v in n.items() if k!="order"} for n in d["blocks"]+[n for e in d["trash"] for n in e["nodes"]]}
+            return {n["id"]:{k:v for k,v in n.items() if k!="order"} for n in d["blocks"]}
         old,a,b=map(notes,(base,local,remote))
         authors=dict(remote.get("annotationAuthors",{}))
         for ident,value in local.get("annotationAuthors",{}).items():
@@ -2090,7 +2099,7 @@ class Document:
         return target, data, h
 
     def register_staged_images(self, doc):
-        nodes = doc['thesis'] + doc['blocks'] + [n for entry in doc['trash'] for n in entry['nodes']]
+        nodes = doc['thesis'] + doc['blocks']
         names = {name for node in nodes for name in UPLOADED_REF.findall(node['body'])}
         missing = names - doc['assets'].keys()
         if not missing:

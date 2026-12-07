@@ -374,7 +374,7 @@ def state():
         out={}
         for space in ['thesis','blocks']:
             out[space]=[dict(n,body=read(path(n,space))) for n in load(idx(space))]
-        out['trash']=load(DATA/'trash.json') if exists(DATA/'trash.json') else []
+        out['trash']=[]
         strip_annotation_titles(out)
         out['revision']=sha(json.dumps(out,sort_keys=True,ensure_ascii=False))
         return out
@@ -402,30 +402,12 @@ def check(nodes,space):
             if par not in byid or par in seen:raise ValueError('Invalid parent/cycle')
             seen.add(par);par=byid[par].get('parent')
     return ids
-def valid_trash_token(token):
-    matches=list(REF.finditer(token))
-    return bool(matches) and ''.join(m[0] for m in matches)==token and all(m[1]!='cite' for m in matches)
-
 def validate_document_state(payload):
         title=payload.get("title")
         if title is not None and (not isinstance(title,str) or not title.strip() or len(title)>1000 or any(c in title for c in "\r\n")):raise ValueError("Invalid document title")
         active_ids=check(payload['thesis'],'thesis');block_ids=check(payload['blocks'],'blocks')
         if active_ids&block_ids:raise ValueError('Duplicate cross-space ID')
-        trash=payload.get('trash',[])
-        if not isinstance(trash,list) or len(trash)>4000:raise ValueError('Invalid trash')
-        seen=active_ids|block_ids;entry_ids=set()
-        for entry in trash:
-            if not isinstance(entry,dict) or not isinstance(entry.get('id'),str) or entry['id'] in entry_ids or not isinstance(entry.get('deletedAt'),str):raise ValueError('Invalid trash entry')
-            entry_ids.add(entry['id'])
-            nodes=entry.get('nodes')
-            if not isinstance(nodes,list) or not nodes:raise ValueError('Invalid trash nodes')
-            ids={n['id'] for n in nodes}
-            if seen&check([dict(n,parent=n.get('parent') if n.get('parent') in ids else None) for n in nodes],'blocks'):raise ValueError('Duplicate trash node')
-            seen|=ids
-            anchors=entry.get('anchors')
-            if not isinstance(anchors,list) or any(not isinstance(a,dict) or not all(isinstance(a.get(k),str) for k in ('owner','left','right','token')) or type(a.get('at')) is not int or a['at']<len(a['left']) or not valid_trash_token(a['token']) for a in anchors):raise ValueError('Invalid trash anchors')
-            bindings=entry.get('bindings',[])
-            if not isinstance(bindings,list) or any(not isinstance(b,dict) or not isinstance(b.get('owner'),str) or b.get('field') not in ('annotation','objectBindings','freePlacements') or not isinstance(b.get('values'),list) or not b['values'] or any(not isinstance(v,dict) for v in b['values']) or (b['field']=='annotation' and len(b['values'])!=1) for b in bindings):raise ValueError('Invalid trash bindings')
+        if payload.get('trash',[]) != []:raise ValueError('Legacy recycle-bin writes are no longer supported')
 
 def copied_asset_registration(name):
     match=COPY_ASSET.fullmatch(name)
@@ -450,9 +432,8 @@ def save_legacy(payload):
         old=state()
         if old['revision']!=payload.get('revision'):
             return 409,{'error':'其他网页或 Agent 已修改文件。请复制当前草稿，刷新后合并。'}
-        trash=payload.get('trash',old['trash'])
-        strip_annotation_titles({**payload,'trash':trash})
-        validate_document_state({**payload,'trash':trash})
+        validate_document_state(payload)
+        strip_annotation_titles(payload)
         validate_annotation_locations(payload)
         for space in ['thesis','blocks']:
             prior={n['id']:n for n in old[space]}
@@ -461,10 +442,9 @@ def save_legacy(payload):
                 if prev and prev['file']!=n['file']:raise ValueError('Existing path cannot change')
                 if not prev and exists(path(n,space)):
                     # Allow restoring previously removed node from history, but never overwrite unrelated ID.
-                    from_trash=space=='blocks' and any(x['id']==n['id'] and x['file']==n['file'] for e in old['trash'] for x in e['nodes'])
-                    if not from_trash and not any(any(x['id']==n['id'] and x['file']==n['file'] for x in load(h)[space]) for h in glob_data(DATA/'history','*.json')):
+                    if not any(any(x['id']==n['id'] and x['file']==n['file'] for x in load(h)[space]) for h in glob_data(DATA/'history','*.json')):
                         raise ValueError('Existing file conflict')
-        if all(old[s]==payload[s] for s in ['thesis','blocks']) and old['trash']==trash:return 200,{'revision':old['revision']}
+        if all(old[s]==payload[s] for s in ['thesis','blocks']):return 200,{'revision':old['revision']}
         stamp=now().replace(':','-')+'-'+uuid.uuid4().hex[:8]
         dump(DATA/'history'/(stamp+'.json'),old)
         for space in ['thesis','blocks']:
@@ -473,7 +453,6 @@ def save_legacy(payload):
                 n['order']=i
                 if n['id'] not in prior or prior[n['id']]['body']!=n['body']:atomic(path(n,space),n['body'])
             dump(idx(space),[{k:v for k,v in n.items() if k!='body'} for n in payload[space]])
-        if old['trash']!=trash:dump(DATA/'trash.json',trash)
         return 200,{'revision':state()['revision']}
 class Handler(BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
