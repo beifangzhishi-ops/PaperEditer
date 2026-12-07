@@ -248,3 +248,32 @@ placeholders only. Native project name defaults to its folder, with the
 editable document title preferred for the editor heading.
 The legacy example.json remains a regression fixture and stable-backend
 compatibility resource, not a new native project template.
+
+
+## Native history comparison and restore
+
+The source comparison endpoint uses Git's diff and numstat for verified
+reachable commits and managed source paths only. The native CLI diff
+returns that patch plus changed-file statistics; an object scope selects
+the owning section/annotation files (including its metadata), not an
+isolated paragraph/figure patch. Explicit commits support read-only
+queries, while current-worktree comparisons require a saved PE version.
+The browser history context menu exposes source comparison to the current
+saved version. Patches exceeding 2 MiB are explicitly truncated in the API;
+the complete patch is available in the local project via Git.
+
+The visual Diff and incremental review continue to compare decoded
+semantic objects, retaining the existing formula/table/annotation
+presentation. The legacy semantic per-object history index is still used.
+Whole-project native restores now restore source files, template,
+bibliography, private historical metadata and registered image bytes
+through the recoverable storage journal, creating a new commit without
+resetting Git. Unregistered resources and Git configuration remain in
+place. Partial object restores still use the existing semantic operation.
+
+Focused tests passed for scoped source diff, identical versions,
+invalid commits, read-only snapshot queries, bibliography-only changes,
+restoring bibliography/template, and existing native version history.
+A real JFM comparison of its initial and Article-template commits
+reported 29 changed files, including main.tex and refs.bib, with a
+12,124-character patch (0.371 seconds on that run).

@@ -1997,6 +1997,36 @@ async function restoreHistory(entry){
         dialog.close();await syncNow(true);showToast('已恢复历史版本');
     }catch(e){showToast(e.message)}
 }
+async function showNativeSourceDiff(entry){
+    const workspace=currentWorkspace?.id;
+    if(!currentWorkspace?.native||!workspace)return;
+    try{
+        if(!await flushDocument()||workspace!==currentWorkspace?.id)return;
+        const d=showDialog('\u6e90\u6587\u4ef6\u5dee\u5f02');
+        const generation=dialogPlacementVersion;
+        const status=el('p','small','\u6b63\u5728\u8bfb\u53d6 Git Diff\u2026');d.append(status);
+        const result=await api(historyURL('/api/history/source-diff',{base:entry.id}));
+        if(generation!==dialogPlacementVersion||workspace!==currentWorkspace?.id)return;
+        status.textContent=result.base.slice(0,8)+' \u2192 '+result.target.slice(0,8)+' \u00b7 '+result.files.length+' \u4e2a\u6587\u4ef6';
+        const controls=el('div','historyControls');
+        controls.append(btn('\u8fd4\u56de\u5386\u53f2',showHistory),btn('\u590d\u5236 Diff',()=>copy(result.diff)));
+        d.append(controls);
+        if(result.truncated)d.append(el('p','small','Diff \u8fc7\u957f\uff0c\u4ec5\u663e\u793a\u524d 2 MiB\u3002\u5b8c\u6574\u5dee\u5f02\u53ef\u5728\u9879\u76ee\u5185\u7528 Git \u67e5\u770b\u3002'));
+        const files=el('div','nativeDiffFiles');
+        for(const f of result.files){
+            const row=el('div','nativeDiffFile');
+            row.append(el('code','',f.path),el('span','small',f.added===null?'binary':'+'+f.added+' / -'+f.removed));
+            files.append(row);
+        }
+        d.append(files);
+        const patch=el('pre','nativeDiffPatch');
+        for(const line of (result.diff||'\u6ca1\u6709\u6e90\u6587\u4ef6\u53d8\u66f4').split('\n')){
+            const kind=line.startsWith('diff --git')||line.startsWith('@@')||line.startsWith('+++')||line.startsWith('---')?'header':line.startsWith('+')?'add':line.startsWith('-')?'remove':'';
+            patch.append(el('span',kind?'nativeDiff-'+kind:'',line));
+        }
+        d.append(patch);
+    }catch(e){showToast(e.message)}
+}
 async function showHistory(){
     if(!currentWorkspace?.history||!db)return;
     const workspace=currentWorkspace.id,d=showDialog('历史版本');
@@ -2066,7 +2096,7 @@ async function showHistory(){
             input.onkeydown=e=>{e.stopPropagation();if(e.key==='Enter'){e.preventDefault();const value=input.value.trim();if(value)setName(value);else showToast('请输入版本名称')}else if(e.key==='Escape'){e.preventDefault();input.replaceWith(name)}};
             input.onblur=()=>{if(input.isConnected)input.replaceWith(name)};
         }
-        const menu=()=>[['查看差异',()=>preview(entry,false,true)],['复制版本 ID',()=>copy(entry.id)],['恢复版本',()=>restoreHistory(entry)],['设置版本名称',rename],...(entry.tag?[['清除版本名称',()=>setName(null,true)]]:[])];
+        const menu=()=>[...(currentWorkspace?.native?[['\u6e90\u6587\u4ef6\u5dee\u5f02',()=>showNativeSourceDiff(entry)]]:[]),['查看差异',()=>preview(entry,false,true)],['复制版本 ID',()=>copy(entry.id)],['恢复版本',()=>restoreHistory(entry)],['设置版本名称',rename],...(entry.tag?[['清除版本名称',()=>setName(null,true)]]:[])];
         context(r,menu,null,true);
         r.append(btn('⋯',e=>menuAt(e,menu()),'historyMore'));if(entry.tag||entry.exportTags?.length)r.classList.add('named');return r;
     }

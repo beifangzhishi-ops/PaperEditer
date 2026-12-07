@@ -139,6 +139,59 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(Document(entry,server.validate_document_state).history_list()["total"],3)
 
 
+    def test_native_source_diff(self):
+        from tex_document import section_path
+        entry=self.root/"native-diff"/"main.tex"
+        doc=create_document(entry,server.validate_document_state,server.example_content(),template="article")
+        first=doc.history.head()
+        state=doc.state()
+        owner=state["thesis"][0]["id"]
+        other=state["thesis"][1]["id"]
+        state["thesis"][0]["body"]+="\n\nNative Git difference.\n"
+        state["thesis"][1]["body"]+="\n\nOther chapter difference.\n"
+        self.assertEqual(doc.save(state)[0],200)
+        second=doc.history.head()
+        result=doc.source_diff(first)
+        self.assertEqual(result["format"],"tex")
+        self.assertEqual(result["target"],second)
+        self.assertIn("+Native Git difference.",result["diff"])
+        self.assertIn("Other chapter difference.",result["diff"])
+        self.assertNotIn("document.json",result["diff"])
+        self.assertNotIn(".pe-local",result["diff"])
+        self.assertTrue(any(f["path"]==section_path(owner) for f in result["files"]))
+        scoped=doc.source_diff(first,second,owner)
+        self.assertIn("Native Git difference.",scoped["diff"])
+        self.assertNotIn("Other chapter difference.",scoped["diff"])
+        self.assertNotIn(section_path(other),scoped["diff"])
+        self.assertEqual(doc.source_diff(second,second)["files"],[])
+        with self.assertRaises(ValueError):doc.source_diff("HEAD")
+        with self.assertRaises(ValueError):doc.source_diff("0"*40)
+        snapshot=SnapshotDocument(entry,server.validate_document_state)
+        self.assertEqual(snapshot.source_diff(first,second),result)
+        self.assertEqual(snapshot.source_diff(first),result)
+        # Source-only bibliography edits must be visible even if the
+        # legacy editor projection has the same revision.
+        with doc.transaction(True) as saved:
+            (entry.parent/"refs.bib").write_text("@article{native, title={Native reference}}\n",encoding="utf-8")
+            doc.record(saved,"Bibliography edit","external")
+        third=doc.history.head()
+        self.assertNotEqual(third,second)
+        self.assertIn("Native reference",doc.source_diff(second,third)["diff"])
+        # Whole-project restore includes source-only changes, not merely
+        # the editor projection.
+        self.assertEqual(doc.restore(second,doc.state()["revision"])[0],200)
+        self.assertNotIn("Native reference",(entry.parent/"refs.bib").read_text(encoding="utf-8"))
+        self.assertNotEqual(doc.history.head(),third)
+        self.assertFalse(doc.source_diff(second)["diff"])
+        with doc.transaction(True) as saved:
+            self.assertTrue(doc._tex.change_template(saved,"book"))
+            doc.record(saved,"Book template","migration")
+        self.assertTrue((entry).read_text(encoding="utf-8").startswith(tex.BOOK_PREAMBLE))
+        self.assertEqual(doc.restore(second,doc.state()["revision"])[0],200)
+        self.assertEqual(tex.project_template(entry.read_text(encoding="utf-8")),"article")
+
+
+
     def test_rollback_and_external_edit(self):
         entry=self.root/"native"/"main.tex"
         doc=create_document(entry,server.validate_document_state,server.example_content())

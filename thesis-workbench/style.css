@@ -65,3 +65,5 @@ dialog.guestLogin{width:360px;max-width:calc(100vw - 32px)}dialog.guestLogin::ba
 
 .shareSettings select{width:100%;min-width:0;min-height:40px}.sharePreview{display:grid;gap:6px;padding:12px;border:1px solid var(--pe-border);border-radius:8px;min-width:0}.sharePreview p,.shareSettings p{margin:0}.shareAddress{overflow-wrap:anywhere;user-select:text;color:var(--pe-link)}
 .shareState{padding:10px 0;border-bottom:1px solid var(--pe-border)}.workspaceSharedMark{color:var(--pe-link);font-weight:normal}
+
+.nativeDiffFiles{max-height:9rem;overflow:auto;margin:.6rem 0}.nativeDiffFile{display:flex;justify-content:space-between;gap:1rem;padding:.25rem 0}.nativeDiffFile code{overflow-wrap:anywhere}.nativeDiffPatch{max-height:50vh;overflow:auto;padding:.6rem;border:1px solid var(--border,#aaa);border-radius:.4rem;font:12px/1.55 monospace;white-space:pre;tab-size:4}.nativeDiffPatch span{display:block;white-space:pre;min-height:1.55em}.nativeDiffPatch .nativeDiff-add{background:rgba(22,163,74,.13)}.nativeDiffPatch .nativeDiff-remove{background:rgba(220,38,38,.13)}.nativeDiffPatch .nativeDiff-header{font-weight:bold;opacity:.8}

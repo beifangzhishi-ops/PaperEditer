@@ -5,10 +5,13 @@ Private local metadata is stored beside Git objects, not in the tree.
 The existing History read/list/tag API is reused; no JSON snapshot repo.
 """
 from pathlib import Path
+import hashlib
 import uuid
 
 import collaboration
-from document import History, OID, revision
+import tex_document as tex
+from tex_snapshot import section_meta_path
+from document import History, OID, revision, object_value
 from tex_storage import TexStorage, TEXT_NAME, LOCAL, ASSET_NAME
 from workspace import replace_bytes
 
@@ -53,11 +56,112 @@ class NativeHistory(History):
     def _snapshot(self,oid):
         return self.storage.project_doc(self._text_files(oid))
 
-    def item(self,oid):
+    def require_commit(self,oid,reachable=None):
         if not isinstance(oid,str) or not OID.fullmatch(oid):raise ValueError("Invalid history commit")
-        if oid not in self.run("rev-list",self.ref).decode().splitlines():
-            raise ValueError("Unknown native history commit")
-        return self._snapshot(oid)
+        if reachable is None:reachable=set(self.run("rev-list",self.ref).decode().splitlines())
+        if oid not in reachable:raise ValueError("Unknown native history commit")
+        return oid
+
+    def item(self,oid):
+        return self._snapshot(self.require_commit(oid))
+
+    def visible_rows(self):
+        # Native projects have no replica archive or JSON history mirror.
+        return self.log_rows(self.head())
+
+    def source_diff(self,base,target=None,object_id=None):
+        """Git patch + file changes over committed, portable project sources."""
+        target=target or self.head()
+        reachable=set(self.run("rev-list",self.ref).decode().splitlines())
+        self.require_commit(base,reachable)
+        self.require_commit(target,reachable)
+        paths=set(self._tree(base))|set(self._tree(target))
+        paths={p for p in paths if TEXT_NAME.fullmatch(p) or
+               p in (".gitignore",".gitattributes") or
+               (p.startswith("figures/") and ASSET_NAME.fullmatch(p[8:]))}
+        scope=None
+        if object_id:
+            owners=set()
+            for oid in (base,target):
+                value=object_value(self._snapshot(oid),object_id)
+                if value is None:continue
+                if "node" in value:owner=value["node"]["id"]
+                else:owner=value["owner"]
+                if value["space"]=="thesis":
+                    p=tex.section_path(owner)
+                    m=section_meta_path(owner)
+                else:
+                    p=tex.annotation_path(owner)
+                    m=p.replace("annotations/","metadata/",1)
+                owners.update((p,m))
+            if not owners:raise ValueError("Object missing in both versions")
+            paths.intersection_update(owners)
+            scope={"object":object_id,"files":sorted(paths)}
+        result={"format":"tex","base":base,"target":target,"scope":scope,
+                "files":[],"diff":"","truncated":False}
+        if not paths:return result
+        # Explicit paths with literal pathspecs. No external diff helpers or
+        # filters; do not expose unrelated private files from a Git tree.
+        env=dict(self.env,GIT_LITERAL_PATHSPECS="1")
+        args=["diff","--no-ext-diff","--no-textconv","--no-renames",
+              "--no-color","--src-prefix=a/","--dst-prefix=b/"]
+        # Use directory paths for the full native project only if they
+        # contain exclusively the verified managed files. Explicit paths
+        # also avoid accidental disclosure of future unmanaged files.
+        # Windows command lines have a finite length; use batches of paths.
+        changed=self.run("diff","--name-only","-z","--no-ext-diff","--no-textconv","--no-renames",
+                         base,target,"--")
+        selected=sorted(paths.intersection(p.decode("utf-8") for p in changed.split(b"\0") if p))
+        patches=[]
+        for start in range(0,len(selected),64):
+            batch=selected[start:start+64]
+            suffix=[base,target,"--",*batch]
+            raw=self.run(*args,"--numstat","-z",*suffix,env=env)
+            for line in raw.split(b"\0"):
+                if not line:continue
+                added,removed,path=line.split(b"\t",2)
+                result["files"].append({"path":path.decode("utf-8"),
+                    "added":int(added) if added!=b"-" else None,
+                    "removed":int(removed) if removed!=b"-" else None})
+            if raw:patches.append(self.run(*args,"--patch",*suffix,env=env))
+        patch=b"".join(patches)
+        limit=2*1024*1024
+        result["truncated"]=len(patch)>limit
+        result["diff"]=patch[:limit].decode("utf-8",errors="replace")
+        return result
+
+    def restore_files(self,oid,expected):
+        """Restore the managed source tree and registered image bytes.
+
+        The caller holds the Document lock and has validated the historical
+        projection. Unregistered files are left alone; Git history is never
+        reset or rewritten. Journal rollback covers text and image changes.
+        """
+        self.require_commit(oid)
+        target=self._text_files(oid)
+        past=self.storage.project_doc(target)
+        if self.storage.text_map()!=expected:
+            raise ValueError("Native project changed before restore")
+        changes={n:target.get(n) for n in set(expected)|set(target) if expected.get(n)!=target.get(n)}
+        before={n:expected.get(n) for n in changes}
+        tree=self._tree(oid)
+        for name in past["assets"]:
+            path="figures/"+name
+            f=self.storage.path(path)
+            previous=f.read_bytes() if f.exists() else None
+            blob=tree.get(path)
+            if not blob:raise ValueError("Missing historical resource: "+name)
+            if previous is not None:
+                h=hashlib.sha1() if len(blob)==40 else hashlib.sha256()
+                h.update(("blob "+str(len(previous))+"\0").encode("ascii"));h.update(previous)
+                if h.hexdigest()==blob:continue
+            data=self.run("cat-file","blob",blob)
+            digest=past.get("assetHashes",{}).get(name)
+            if digest and hashlib.sha256(data).hexdigest()!=digest:
+                raise ValueError("Historical resource hash mismatch: "+name)
+            changes[path]=data;before[path]=previous
+        self.storage.commit(changes,before)
+        return past
 
     def current(self,head=None):
         head=self.head() if head is None else head

@@ -539,7 +539,7 @@ class History:
             raise ValueError("PaperEditer history must not have remote repositories")
 
     def run(self, *args, data=None, bare=True, allowed=(0,), env=None):
-        if self.read_only and args[0] not in ('rev-parse', 'remote', 'rev-list', 'show', 'cat-file', 'for-each-ref', 'log', 'ls-tree'):
+        if self.read_only and args[0] not in ('rev-parse', 'remote', 'rev-list', 'show', 'cat-file', 'for-each-ref', 'log', 'ls-tree', 'diff'):
             raise ValueError('Read-only history operation')
         if ISOLATED_HISTORY:
             from replica_history import run
@@ -1519,6 +1519,17 @@ class SnapshotDocument:
         return strip_annotation_titles(self.existing_history().item(oid))
 
 
+    def source_diff(self,base,target=None,object_id=None):
+        if self.filename.name!="main.tex":raise ValueError("Source diff requires a PE-TeX project")
+        history=self.existing_history()
+        if target is None:
+            head=history.head()
+            if history.storage.pending.exists() or history.storage.text_map()!=history._text_files(head):
+                raise ValueError("Native worktree is not committed; open it in PE or compare explicit commits")
+            target=head
+        return history.source_diff(base,target,object_id)
+
+
 def document_state(doc):
     result = content(doc)
     result['revision'] = revision(doc)
@@ -2105,6 +2116,18 @@ class Document:
             if expected != revision(doc):
                 return 409, {"error": "Document revision changed; synchronize before restoring"}
             past = strip_annotation_titles(self.history.item(oid))
+            if self._tex is not None and not object_id:
+                # Whole-project restore is an exact native source restore,
+                # including preamble/template and bibliography changes that
+                # the legacy editor projection cannot represent.
+                check_document(past,self.validator)
+                validate_annotation_locations(past)
+                if not paragraph_index_valid(past):
+                    raise ValueError("Invalid historical paragraph index")
+                restored=self.history.restore_files(oid,self._tex_data)
+                if restored!=past:raise RuntimeError("Historical projection changed")
+                self.record(restored,"Restore native project "+oid[:12],"restore")
+                return 200,self._save_result(restored,source="restore")
             if object_id:
                 old, current = object_value(past, object_id), object_value(doc, object_id)
                 if not old or not current:
@@ -2266,6 +2289,13 @@ class Document:
     def history_item(self, oid):
         with self.transaction():
             return strip_annotation_titles(self.history.item(oid))
+
+    def source_diff(self,base,target=None,object_id=None):
+        if self._tex is None:raise ValueError("Source diff requires a PE-TeX project")
+        with self.transaction():
+            history=self.history
+            target=target or history.head()
+        return history.source_diff(base,target,object_id)
 
     def tag(self, oid=None, name=None, clear=False, expected=None):
         with self.transaction() as doc:

@@ -63,10 +63,10 @@ class Client:
                     filename = server.settings_load().get("workspace")
                 except PermissionError as exc:
                     if read_only:
-                        raise PermissionError('Cannot discover the current document; specify --workspace with its absolute JSON path') from exc
+                        raise PermissionError('Cannot discover the current document; specify --workspace with its absolute PE project main.tex or legacy JSON path') from exc
                     raise
             if not filename:
-                raise ValueError("Specify --workspace with an absolute JSON path")
+                raise ValueError("Specify --workspace with an absolute PE project main.tex or legacy JSON path")
             if not read_only and not user_dir().exists():
                 prepare_profile(user_dir())
             cls = SnapshotDocument if read_only else Document
@@ -117,6 +117,11 @@ class Client:
     def item(self, oid):
         if self.scoped:return self.scoped_request("item", version=oid)
         return self.doc.history_item(oid) if self.doc else self.query("/api/history/item", id=oid)
+
+    def source_diff(self,base,target=None,object_id=None):
+        if self.scoped:return self.scoped_request("source-diff",base=base,target=target,object=object_id)
+        if self.doc:return self.doc.source_diff(base,target,object_id)
+        return self.query("/api/history/source-diff",base=base,target=target,object=object_id)
 
     def edit(self, operations, expected, message):
         if self.scoped:return self.scoped_request("edit", operations=operations, revision=expected, message=message)
@@ -388,7 +393,7 @@ def _main():
     p.add_argument("--choices", help="JSON file of conflict choices")
     p.add_argument("--revision", help="Revision from preview; required to apply")
     p.add_argument("--apply", action="store_true")
-    p.add_argument("--target", help="New absolute JSON path for independent import")
+    p.add_argument("--target", help="New absolute PE project main.tex or legacy JSON path for independent import")
     p = sub.add_parser("export-status", help="List export jobs or query one job")
     p.add_argument("job", nargs="?")
     p = sub.add_parser("export-cancel", help="Cancel a running export and its compiler processes")
@@ -551,6 +556,8 @@ def _main():
         emit(c.edit(operations, expected, args.message))
     elif cmd == "history":
         emit(c.history(max(0, args.offset), min(200, max(1, args.limit)), args.id))
+    elif cmd == "diff" and Path(c.info["path"]).name=="main.tex":
+        emit(c.source_diff(args.version,args.other,args.object))
     elif cmd == "diff":
         a, b = c.item(args.version), c.item(args.other) if args.other else c.state()
         if args.object:
