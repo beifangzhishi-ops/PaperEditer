@@ -39,6 +39,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
     p.on('dialog',d=>{if(d.message().startsWith('未完成审阅：')&&shared?.reviewTest){shared.reviewPrompts=(shared.reviewPrompts||0)+1;return shared.cancelReviewPrompt?d.dismiss():d.accept()}if(d.type()!=='beforeunload'&&!(shared?.allowRestore&&d.message().startsWith('恢复整个文档至此版本？')))errors.push('Unexpected dialog: '+d.message());d.accept()});
     await p.route(origin+'/**',async r=>{
         const u=new URL(r.request().url()),name=u.pathname;
+        if(name==='/api/settings/replica-status'&&shared?.replicaTest)return r.fulfill({json:shared.replicaTest});
         if(shared?.exportTest&&name.startsWith('/api/exports')){
             const request=r.request(),id=shared.workspace.id;
             if(request.method()==='POST'){
@@ -1439,6 +1440,32 @@ async function checkCloseSecondPane(browser,mobile){
 async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
+    if(process.argv.includes('--replica-sync-only')){
+        try{
+            const workspace={...data.state.workspace,history:true},shared={workspace,state:structuredClone(data.state),reading:{},recent:[workspace]};
+            const replicaTest=shared.replicaTest={enabled:true,documents:[{id:workspace.id,name:'Example'}],replica:{paused:false,documents:{[workspace.id]:{status:'retrying'}}}};
+            const {p,context,errors}=await fixture(browser,false,shared);
+            const poll=async()=>{await p.waitForFunction(()=>!replicaPollBusy);await p.evaluate(()=>pollReplicaStatus())};
+            await poll();assert.equal(await p.locator('#status').evaluate(n=>n.classList.contains('replicaStatusWarning')),false);assert.equal(await p.evaluate(()=>dialog.open),false);
+            replicaTest.replica.documents[workspace.id]={status:'synced',history:{done:false,remaining:2,total:3}};
+            await poll();assert.equal(await p.evaluate(()=>replicaWarning),'');assert.equal(await p.evaluate(()=>dialog.open),false);
+            replicaTest.replica.documents[workspace.id]={status:'error'};
+            await poll();assert.equal(await p.evaluate(()=>replicaWarning),'');assert.equal(await p.evaluate(()=>dialog.open),false);
+            await p.evaluate(id=>replicaIssueSince.set(id+':error',Date.now()-31000),workspace.id);
+            await poll();assert.equal(await p.evaluate(()=>dialog.open),true);assert.match(await p.locator('#dialogBody').textContent(),/同步失败/);
+            replicaTest.replica.documents[workspace.id]={status:'synced'};await poll();assert.equal(await p.evaluate(()=>replicaWarning),'');assert.equal(await p.evaluate(()=>dialog.open),false);
+            replicaTest.replica.documents[workspace.id]={status:'paused'};await poll();assert.equal(await p.evaluate(()=>dialog.open),true);assert.match(await p.locator('#dialogBody').textContent(),/待处理冲突/);
+            const merged=await p.evaluate(()=>{
+                const n=(id,body)=>({id,body,parent:null,level:1,order:0});
+                const base={thesis:[n('sec','First.')],blocks:[],trash:[]};
+                const a={...base,thesis:[n('sec','[[embed:block-a]]First.')],blocks:[n('block-a','A')]};
+                const b={...base,thesis:[n('sec','First[[embed:block-b]].')],blocks:[n('block-b','B')]};
+                return mergeSnapshots(base,a,b);
+            });
+            assert.deepEqual(merged.conflicts,[]);assert.deepEqual(merged.state.blocks.map(n=>n.id),['block-a','block-b']);assert.equal(merged.state.thesis[0].body,'[[embed:block-a]]First[[embed:block-b]].');
+            assert.deepEqual(errors,[]);await context.close();console.log('PASS: automatic retry and history stay silent, persistent error and conflict prompt, independent annotations merge');return;
+        }finally{await browser.close()}
+    }
     if(process.argv.includes('--full-document-only')){
         try{
             for(const mobile of [false,true]){

@@ -117,10 +117,47 @@ class ReplicaTests(unittest.TestCase):
         change(self.local, "Mine.\n\nSecond.\n")
         change(self.remote, "First.\n\nTheirs.\n")
         self.remote.fail = lambda: change(self.remote, "Fresh edit.\n")
-        self.assertEqual(self.sync()["status"], "interrupted")
-        self.assertEqual(self.sync()["status"], "interrupted")
+        self.assertEqual(self.sync()["status"], "retrying")
+        self.assertEqual(self.sync()["status"], "paused")
         self.assertEqual(self.remote.value["state"]["thesis"][0]["body"], "Fresh edit.\n")
         self.assertEqual(self.local.value["state"]["thesis"][0]["body"], "Mine.\n\nTheirs.\n")
+
+    def test_partial_write_retry_preserves_new_edit_and_revert(self):
+        for fresh in ('First.\n\nNew remote edit.\n', 'First.\n\nSecond.\n'):
+            with self.subTest(fresh=fresh):
+                change(self.local, 'Mine.\n\nSecond.\n')
+                change(self.remote, 'First.\n\nTheirs.\n')
+                self.remote.fail = lambda: change(self.remote, fresh)
+                self.assertEqual(self.sync()['status'], 'retrying')
+                self.assertEqual(self.sync()['status'], 'synced')
+                self.assertEqual(self.local.value, self.remote.value)
+                self.assertEqual(self.local.value['state']['thesis'][0]['body'], fresh.replace('First.', 'Mine.'))
+                change(self.local, 'First.\n\nSecond.\n')
+                self.assertEqual(self.sync()['status'], 'synced')
+
+    def test_conflict_disappears_automatically(self):
+        change(self.local, 'Mine.\n\nSecond.\n')
+        change(self.remote, 'Theirs.\n\nSecond.\n')
+        self.assertEqual(self.sync()['status'], 'paused')
+        change(self.remote, 'First.\n\nChanged second.\n')
+        self.assertEqual(self.sync()['status'], 'synced')
+        self.assertEqual(self.local.value['state']['thesis'][0]['body'], 'Mine.\n\nChanged second.\n')
+        self.assertEqual(self.local.value, self.remote.value)
+
+    def test_independent_annotations_on_same_paragraph(self):
+        for endpoint, ident, body in [(self.local, 'block-a', '[[embed:block-a]]First.\n\nSecond.\n'),
+                                      (self.remote, 'block-b', 'First[[embed:block-b]].\n\nSecond.\n')]:
+            old = endpoint.read()
+            change(endpoint, body)
+            state = endpoint.value['state']
+            state['blocks'].append(rs.node_projection(dict(id=ident, parent=None, level=1, order=0,
+                                                           body=ident, file='blocks/note.md', source=''), 'blocks'))
+            endpoint.value['paragraphs'] = rebuild({**old['state'], 'paragraphs': old['paragraphs']}, state)
+        self.assertEqual(self.sync()['status'], 'synced')
+        self.assertEqual(self.local.value, self.remote.value)
+        state = self.local.value['state']
+        self.assertEqual([n['id'] for n in state['blocks']], ['block-a', 'block-b'])
+        self.assertEqual(state['thesis'][0]['body'], '[[embed:block-a]]First[[embed:block-b]].\n\nSecond.\n')
 
     def test_missing_or_uninitialized_replica_not_overwritten(self):
         self.remote.value = None

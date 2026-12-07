@@ -511,7 +511,7 @@ function referenceLabel(kind,id){
 }
 const texTarget=t=>!!t&&spaceOf(t.owner)==='thesis'&&!!(t.kind==='node'||t.number||db.originalLabels?.[t.id]||db.thesis.some(n=>[...n.body.matchAll(refPattern())].some(m=>['ref','eqref'].includes(m[1])&&m[2]===t.id)));
 function showToast(t){$('toast').textContent=t;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,3000)}
-let savedStatus='加载中',replicaStatusData=null,replicaWarning='',replicaPollBusy=false,replicaShown=new Set();
+let savedStatus='加载中',replicaStatusData=null,replicaWarning='',replicaPollBusy=false,replicaShown=new Set(),replicaIssueSince=new Map(),replicaIssueDialogGeneration=null;
 function status(t){savedStatus=t;renderReplicaStatus()}
 function renderReplicaStatus(){
     const node=$('status'),value=savedStatus+(replicaWarning?' · '+replicaWarning:'');
@@ -527,11 +527,15 @@ function replicaIssues(data){
     for(const doc of data.documents||[]){const state=data.replica.documents[doc.id];if(labels[state?.status])issues.push({key:doc.id+':'+state.status,id:doc.id,name:doc.name,label:labels[state.status],status:state.status})}
     return issues;
 }
+function actionableReplicaIssues(issues,now=Date.now()){
+    return issues.filter(i=>['paused','interrupted'].includes(i.status)||now-(replicaIssueSince.get(i.key)??now)>=30000);
+}
 function showReplicaIssues(){
-    const issues=replicaIssues(replicaStatusData);
+    const issues=actionableReplicaIssues(replicaIssues(replicaStatusData));
     if(!issues.length)return serviceSettingsDialog();
     for(const issue of issues)replicaShown.add(issue.key);
     const d=showDialog('公网同步异常');
+    replicaIssueDialogGeneration=dialogPlacementVersion;
     d.append(el('p','small','文档仍可在两侧保存。请处理以下同步问题，以恢复内网与公网之间的更新。'));
     for(const issue of issues){
         const row=el('div','networkAddressRow');row.append(el('span','',issue.name+' · '+issue.label));
@@ -544,11 +548,15 @@ async function pollReplicaStatus(){
     replicaPollBusy=true;
     try{
         replicaStatusData=await api('/api/settings/replica-status');
-        const issues=replicaIssues(replicaStatusData),keys=new Set(issues.map(i=>i.key));
+        const observed=replicaIssues(replicaStatusData),now=Date.now();
+        const observedKeys=new Set(observed.map(i=>i.key));
+        for(const key of replicaIssueSince.keys())if(!observedKeys.has(key))replicaIssueSince.delete(key);
+        for(const issue of observed)if(!replicaIssueSince.has(issue.key))replicaIssueSince.set(issue.key,now);
+        const issues=actionableReplicaIssues(observed,now),keys=new Set(issues.map(i=>i.key));
         replicaShown=new Set([...replicaShown].filter(k=>keys.has(k)));
-        const history=Object.values(replicaStatusData.replica?.documents||{}).some(s=>s.status==='synced'&&s.history&&!s.history.done);
-        replicaWarning=issues.length?'公网同步异常（'+issues.length+'）':history?'公网历史同步中':'';
+        replicaWarning=issues.length?'公网同步异常（'+issues.length+'）':'';
         renderReplicaStatus();
+        if(!issues.length&&dialog.open&&replicaIssueDialogGeneration===dialogPlacementVersion)dialog.close();
         if(issues.some(i=>!replicaShown.has(i.key))&&!dialog.open&&!document.querySelector('dialog[open]'))showReplicaIssues();
     }catch(e){/* Local save/reconnect status is independent of replica polling. */}
     finally{replicaPollBusy=false}
@@ -567,7 +575,37 @@ function syncEqual(a,b){
     const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&syncEqual(a[k],b[k]));
 }
 function nodeContent(n){if(!n)return undefined;const {parent,order,level,...content}=n;return content}
+function mergeAddedAnchors(base,local,remote){
+    const pattern=/\[\[(?:embed|endembed):([^\]]+)\]\]/g,original=new Set([...base.matchAll(pattern)].map(m=>m[1]));
+    function additions(raw){
+        const ids=new Set(),gaps=new Map(),parts=[];let end=0,size=0;
+        for(const m of raw.matchAll(pattern)){
+            if(original.has(m[1]))continue;
+            const part=raw.slice(end,m.index);parts.push(part);size+=part.length;ids.add(m[1]);
+            if(!gaps.has(size))gaps.set(size,[]);gaps.get(size).push(m[0]);end=m.index+m[0].length;
+        }
+        parts.push(raw.slice(end));return parts.join('')===base?{ids,gaps}:null;
+    }
+    const a=additions(local),b=additions(remote);if(!a||!b||[...a.ids].some(id=>b.ids.has(id)))return null;
+    const parts=[];let end=0;
+    for(const at of [...new Set([...a.gaps.keys(),...b.gaps.keys()])].sort((x,y)=>x-y)){
+        parts.push(base.slice(end,at),...(a.gaps.get(at)||[]),...(b.gaps.get(at)||[]));end=at;
+    }
+    return parts.join('')+base.slice(end);
+}
+function mergeAddedNodes(original,mine,theirs){
+    const ids=new Set(original.map(n=>n.id)),layout=seq=>seq.map(n=>[n.id,n.parent||null]);
+    function additions(seq){
+        if(!syncEqual(layout(seq.filter(n=>ids.has(n.id))),layout(original)))return null;
+        const gaps=new Map();let at=0;
+        for(const n of seq){if(ids.has(n.id))at++;else{if(!gaps.has(at))gaps.set(at,[]);gaps.get(at).push(n)}}return gaps;
+    }
+    const a=additions(mine),b=additions(theirs);if(!a||!b)return null;
+    const added=new Set([...a.values()].flat().map(n=>n.id));if([...b.values()].flat().some(n=>added.has(n.id)))return null;
+    const result=[];for(let at=0;at<=original.length;at++){result.push(...(a.get(at)||[]),...(b.get(at)||[]));if(at<original.length)result.push(original[at])}return result;
+}
 function mergeBody(base,local,remote,resolveConflict){
+    const anchors=mergeAddedAnchors(base,local,remote);if(anchors!==null)return anchors;
     // Paragraphs and explicit equation/figure/table blocks are indivisible units.
     // Preserve the exact original Markdown including blank lines.
     if(!window.Diff?.diffArrays)return null;
@@ -601,10 +639,11 @@ function mergeSnapshots(base,local,remote,choices={}){
         const layout=list=>list.map(n=>[n.id,n.parent||null]);
         const ol=layout(original),ll=layout(mine),rl=layout(theirs);
         const deleteEdit=original.some(n=>(!lm.has(n.id)&&rm.has(n.id)&&!syncEqual(nodeContent(n),nodeContent(rm.get(n.id))))||(!rm.has(n.id)&&lm.has(n.id)&&!syncEqual(nodeContent(n),nodeContent(lm.get(n.id)))));
-        const structureConflict=deleteEdit||(!syncEqual(ol,ll)&&!syncEqual(ol,rl)&&!syncEqual(ll,rl));
+        const additions=space==='blocks'&&!deleteEdit?mergeAddedNodes(original,mine,theirs):null;
+        const structureConflict=deleteEdit||(!additions&&!syncEqual(ol,ll)&&!syncEqual(ol,rl)&&!syncEqual(ll,rl));
         const key='structure:'+space;
         if(structureConflict&&!choices[key])conflicts.push({key,label:(space==='thesis'?'文档树':'批注')+'：目录结构或删除冲突',local:mine,remote:theirs});
-        const selected=structureConflict?(choices[key]==='remote'?theirs:mine):syncEqual(ol,ll)?theirs:mine;
+        const selected=structureConflict?(choices[key]==='remote'?theirs:mine):syncEqual(ol,ll)?theirs:syncEqual(ol,rl)||syncEqual(ll,rl)?mine:additions||mine;
         result[space]=selected.map((n,i)=>{
             const o=om.get(n.id),a=lm.get(n.id),b=rm.get(n.id);let value;
             if(!a||!b)value=nodeContent(n);
@@ -4611,7 +4650,12 @@ async function reviewReplica(id){
     const call=payload=>api('/api/collaboration',payload);
     try{
         const preview=await call({action:'sync-review',id});
+        if(!preview.conflicts.length&&preview.status==='paused'){
+            await call({action:'sync-review',id,versions:preview.versions,choices:{}});
+            pollReplicaStatus();return;
+        }
         const d=showDialog('处理公网副本冲突'),choices={},rows=el('div'),msg=el('p','small','请选择保留哪一侧的修改。无冲突修改将自动合并。');
+        if(preview.status==='interrupted'&&!preview.conflicts.length)msg.textContent='上次写入结果无法确认，请核对文档后确认恢复同步。';
         d.append(msg,rows);
         const save=btn('应用合并',async()=>{
             save.disabled=true;
@@ -4623,7 +4667,7 @@ async function reviewReplica(id){
         d.append(save);
         for(const c of preview.conflicts){
             const item=el('div','conflictItem'),diff=conflictDiff(c);
-            item.append(el('h4','',c.key),diff.grid);
+            item.append(el('h4','',c.label||c.key),diff.grid);
             const select=el('select');select.append(new Option('请选择',''),new Option('保留内网','local'),new Option('保留公网','remote'));
             diff.views.local.panel.querySelector('h4').textContent='内网本体';diff.views.remote.panel.querySelector('h4').textContent='公网副本';
             select.onchange=()=>{choices[c.key]=select.value;save.disabled=preview.conflicts.some(c=>!choices[c.key])};item.append(select);rows.append(item);
@@ -4700,7 +4744,7 @@ async function serviceSettingsDialog(){
                     btn(r.paused?'恢复同步':'暂停同步',()=>refresh({action:r.paused?'sync-resume':'sync-pause'})));
                 info.replaceChildren(el('p','small',r.error?'运行错误：'+r.error:r.paused?'同步已暂停':syncState.running?'自动同步已启用':'公网服务未启动'));
                 for(const doc of syncState.documents){
-                    const state=r.documents[doc.id],labels={synced:'已同步',paused:'待处理冲突',interrupted:'同步中断',missing:'副本缺失',uninitialized:'等待初始化',error:'同步失败'};
+                    const state=r.documents[doc.id],labels={synced:'已同步',retrying:'自动重试中',paused:'待处理冲突',interrupted:'同步中断',missing:'副本缺失',uninitialized:'等待初始化',error:'同步失败'};
                     const row=el('div','networkAddressRow');
                     const h=state?.history,history=h&&!h.done?' · 历史同步中'+(Number.isInteger(h.remaining)&&h.total?'（'+(h.total-h.remaining)+'/'+h.total+'）':''):'';
                     row.append(el('span','small',doc.name+(doc.shared===false?' · 未共享':'')+' · '+(labels[state?.status]||'等待同步')+history));

@@ -133,7 +133,8 @@ class Coordinator:
     Endpoints implement read(), compare_and_swap(expected, snapshot, image),
     and image(hash). They must validate and atomically apply the snapshot.
     A partial transaction never advances the baseline until both sides
-    acknowledge it. Any intervening edit stops that document for review.
+    acknowledge it. A known concurrent edit is retried from the appropriate
+    common baseline; only conflicts or uncertain transaction outcomes need review.
     """
     def __init__(self, directory, validator):
         self.directory = Path(directory)
@@ -158,13 +159,42 @@ class Coordinator:
     def _finish(self, ident, record, local, remote):
         pending = record["pending"]
         desired = pending["desired"]
-        if set(desired["images"]) & local.blocked_images():
-            return self._save(ident, {**record, "status": "interrupted"})
         desired_token = token(desired)
         sides = ((local, pending["local"]), (remote, pending["remote"]))
         observed = [token(endpoint.read()) for endpoint, _ in sides]
-        if any(current not in (previous, desired_token) for current, (_, previous) in zip(observed, sides)):
-            return self._save(ident, {**record, "status": "interrupted"})
+        # Recover a confirmed write after a process/transport interruption.
+        # If the in-flight write may have succeeded and then been edited, its
+        # ancestry is unknowable from tokens alone: retain the journal for review.
+        written = set(pending.get("written", []))
+        inflight = pending.get("inflight")
+        if inflight is not None:
+            if observed[inflight] == desired_token:
+                written.add(inflight)
+            elif observed[inflight] != sides[inflight][1]:
+                return self._save(ident, {**record, "status": "interrupted"})
+            pending.pop("inflight", None)
+        for i, (_, previous) in enumerate(sides):
+            if previous != desired_token and observed[i] == desired_token:
+                written.add(i)
+        pending["written"] = sorted(written)
+        def retry():
+            # After one successful CAS, the untouched side's original snapshot
+            # is the baseline: its subsequent edit must not be mistaken for
+            # a conflict with its own change already copied to the other side.
+            sources = pending.get("sources")
+            if sources is None:
+                return self._save(ident, {**record, "status": "interrupted"})
+            base = record.get("base")
+            if len(written) == 1:
+                base = sources[1 - next(iter(written))]
+            elif len(written) == 2:
+                base = desired
+            return self._save(ident, {"status": "retrying", "base": base})
+        if set(desired["images"]) & local.blocked_images():
+            return retry()
+        if any(current not in (previous, desired_token) or (i in written and current != desired_token)
+               for i, (current, (_, previous)) in enumerate(zip(observed, sides))):
+            return retry()
         def image(digest):
             for endpoint, _ in sides:
                 data = endpoint.image(digest)
@@ -173,12 +203,19 @@ class Coordinator:
                         raise ValueError("Invalid replica resource bytes")
                     return data
             raise ValueError("Missing replica image")
-        try:
-            for (endpoint, _), current in zip(sides, observed):
-                if current != desired_token:
+        for i, ((endpoint, _), current) in enumerate(zip(sides, observed)):
+            if current != desired_token:
+                pending["inflight"] = i
+                self._save(ident, record)
+                try:
                     endpoint.compare_and_swap(current, desired, image)
-        except StaleReplica:
-            return self._save(ident, {**record, "status": "interrupted"})
+                except StaleReplica:
+                    pending.pop("inflight", None)
+                    return retry()
+                written.add(i)
+                pending["written"] = sorted(written)
+                pending.pop("inflight", None)
+                self._save(ident, record)
         return self._save(ident, {"status": "synced", "base": desired})
 
     def sync(self, ident, local, remote, *, choices=None, expected=None):
@@ -211,7 +248,7 @@ class Coordinator:
             versions = [token(a), token(b)]
             if expected is not None and expected != versions:
                 raise StaleReplica("Document changed during conflict review")
-            if record["status"] == "paused" and choices is None:
+            if record["status"] == "paused" and choices is None and record.get("versions") == versions:
                 return record
             if choices is not None and expected is None:
                 raise ValueError("Conflict choices require both preview versions")
@@ -230,7 +267,8 @@ class Coordinator:
                 desired, conflicts = reconcile(base, a, b, self.validator, choices, blocked_images=local.blocked_images())
                 if conflicts:
                     return self._save(ident, {"status": "paused", "base": base, "versions": versions, "conflicts": conflicts})
-            pending = {"local": versions[0], "remote": versions[1], "desired": desired}
+            pending = {"local": versions[0], "remote": versions[1], "desired": desired,
+                       "sources": [a, b], "written": []}
             record = self._save(ident, {"status": "applying", "base": base, "pending": pending})
             return self._finish(ident, record, local, remote)
 
@@ -241,7 +279,8 @@ class Coordinator:
                 raise ValueError("Document has no reviewable common baseline")
             a, b = local.read(), remote.read()
             desired, conflicts = reconcile(record["base"], a, b, self.validator, blocked_images=local.blocked_images())
-            return {"versions": [token(a), token(b)], "conflicts": conflicts, "automatic": desired}
+            return {"versions": [token(a), token(b)], "conflicts": conflicts, "automatic": desired,
+                    "status": record["status"]}
 
 def image_bytes(data, digest, name):
     """Validate bytes before materializing any remote resource on the host."""
