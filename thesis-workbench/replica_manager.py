@@ -51,6 +51,13 @@ def public_source():
     frozen=migration_freeze()
     root=Path(frozen["publicSource"]).resolve() if frozen else ROOT
     if not root.is_dir():raise RuntimeError("Pinned stable public source is unavailable")
+    if frozen:
+        names=(*PUBLIC_PY,*PUBLIC_STATIC,*(f"node_modules/{n}/package.json" for n in VENDORS))
+        fingerprints=frozen.get("publicFiles")
+        if not isinstance(fingerprints,dict) or set(fingerprints)!=set(names):
+            raise RuntimeError("Invalid pinned public file inventory")
+        if any(hashlib.sha256((root/name).read_bytes()).hexdigest()!=fingerprints[name] for name in names):
+            raise RuntimeError("Stable public source changed during native migration")
     return root
 
 
