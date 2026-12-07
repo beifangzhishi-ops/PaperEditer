@@ -5,6 +5,8 @@ project contains compilable TeX, never a serialized editor document.
 """
 from dataclasses import dataclass, field
 import hashlib
+import copy
+import math
 import json
 from urllib.parse import quote, unquote
 from pathlib import Path
@@ -48,6 +50,11 @@ CONTEXT.add_context_category("pe", macros=[
     MacroSpec("PEcol", "{{"), MacroSpec("PEcell", "{{{{{{{{{"),
     MacroSpec("PEtablenote", "{"), MacroSpec("PEcellbreak", "{"),
     MacroSpec("PEcellhtmlbreak", "{"), MacroSpec("PEcellpipe", "{"),
+    MacroSpec("PEannotation", "{{{{"),
+    MacroSpec("PEauthor", "{{{"), MacroSpec("PElegacyfield", "{{"),
+    MacroSpec("PEtextplacement", "{{{"), MacroSpec("PEobjectplacement", "{{{"),
+    MacroSpec("PEfreeplacement", "{{{{{{"), MacroSpec("PEemptyplacement", "{"),
+    MacroSpec("PEbody", "{"),
 ], environments=[EnvironmentSpec("equation"), EnvironmentSpec("equation*"), EnvironmentSpec("PEtable")])
 
 ANCHOR = re.compile(r"\[\[(embed|endembed):([A-Za-z0-9_.:-]+)\]\]|<!--.*?-->", re.S)
@@ -412,6 +419,164 @@ def decode_section(source):
                    h.header, h.body_tex)
 
 
+
+def annotation_path(ident):
+    return section_path(ident).replace("sections/sec-", "annotations/note-", 1)
+
+
+def meta_text(value):
+    if not isinstance(value,str) or "\n" in value or "\r" in value:
+        raise ValueError("Expected single-line annotation metadata")
+    return escape(value)
+
+
+def meta_number(value):
+    if type(value) not in (int,float) or not math.isfinite(value):
+        raise ValueError("Invalid annotation coordinate")
+    return str(value)
+
+
+def offset_args(meta):
+    if "floatOffset" not in meta:
+        return "-", "-"
+    o=meta["floatOffset"]
+    if set(o)!={"x","y"}:
+        raise ValueError("Invalid annotation offset")
+    return meta_number(o["x"]),meta_number(o["y"])
+
+
+def read_offset(x,y):
+    if (x,y)==("-","-"):
+        return {}
+    result={"x":number(x),"y":number(y)}
+    for v in result.values():meta_number(v)
+    return {"floatOffset":result}
+
+
+def encode_annotation(note, author=None):
+    fields={"id","parent","order","level","body","annotation","objectBindings",
+            "freePlacements","number","file","source"}
+    if set(note)-fields:
+        raise ValueError("Unsupported annotation fields")
+    if type(note["order"]) is not int or note["order"]<0 or type(note["level"]) is not int or note["level"]<1:
+        raise ValueError("Invalid annotation order or level")
+    lines=[command("PEannotation",safe_id(note["id"]),safe_id(note["parent"]) if note["parent"] is not None else "",
+                   note["order"],note["level"])]
+    for k in ("number","file","source"):
+        if k in note:lines.append(command("PElegacyfield",k,meta_text(note[k])))
+    if author is not None:
+        if set(author)!={"created","modified"}:
+            raise ValueError("Invalid annotation attribution")
+        for role in ("created","modified"):
+            a=author[role]
+            if set(a)!={"id","name"}:raise ValueError("Invalid author")
+            lines.append(command("PEauthor",role,meta_text(a["id"]),meta_text(a["name"])))
+    if "annotation" in note:
+        a=note["annotation"]
+        if set(a)-{"owner","floatOffset"}:raise ValueError("Unsupported text binding")
+        lines.append(command("PEtextplacement",safe_id(a["owner"]),*offset_args(a)))
+    for field,macro,keys in (("objectBindings","PEobjectplacement",{"targetId","floatOffset"}),
+                             ("freePlacements","PEfreeplacement",{"id","pageId","x","y","floatOffset"})):
+        if field not in note:continue
+        if not note[field]:lines.append(command("PEemptyplacement",field))
+        for a in note[field]:
+            if set(a)-keys:raise ValueError("Unsupported annotation binding")
+            v=[safe_id(a["targetId"])] if field=="objectBindings" else [
+                safe_id(a["id"]),safe_id(a["pageId"]),meta_number(a["x"]),meta_number(a["y"])]
+            lines.append(command(macro,*v,*offset_args(a)))
+    lines.append(command("PEbody",""))
+    result="\n".join(lines)+"\n"+encode_body(note["body"])
+    h=decode_annotation_header(result)
+    if dict(h.metadata,body=note["body"])!=note or h.author!=author:
+        raise ValueError("Annotation metadata cannot be represented losslessly")
+    return result
+
+
+@dataclass(frozen=True)
+class AnnotationHeader:
+    id: str
+    metadata: dict
+    author: dict | None
+    header: str
+    body_tex: str
+
+
+def decode_annotation_header(source):
+    at=0
+    note=None
+    author={}
+    empty=set()
+    while at<len(source):
+        end=source.find("\n",at)
+        if end<0:break
+        line=source[at:end]
+        items=nodes(line)
+        if len(items)!=1 or not isinstance(items[0],LatexMacroNode):
+            raise ValueError("Invalid annotation metadata line")
+        n=items[0]
+        v=args(line,n)
+        at=end+1
+        if n.macroname=="PEannotation" and note is None:
+            ident,parent,order,level=v
+            note=dict(id=safe_id(ident),parent=safe_id(parent) if parent else None,order=int(order),level=int(level))
+            if note["order"]<0 or note["level"]<1:raise ValueError("Invalid annotation hierarchy")
+            continue
+        if note is None:raise ValueError("Missing annotation identity")
+        if n.macroname=="PEbody" and v==[""]:
+            if author and set(author)!={"created","modified"}:raise ValueError("Incomplete attribution")
+            return AnnotationHeader(note["id"],note,author or None,source[:at],source[at:])
+        if n.macroname=="PElegacyfield":
+            k,value=v
+            if k not in ("file","source","number") or k in note:raise ValueError("Invalid legacy field")
+            note[k]=decode_prose(value)
+        elif n.macroname=="PEauthor":
+            role,i,name=v
+            if role not in ("created","modified") or role in author:raise ValueError("Invalid author role")
+            author[role]=dict(id=decode_prose(i),name=decode_prose(name))
+        elif n.macroname=="PEtextplacement":
+            if "annotation" in note:raise ValueError("Duplicate text placement")
+            owner,x,y=v
+            note["annotation"]=dict(owner=safe_id(owner),**read_offset(x,y))
+        elif n.macroname=="PEemptyplacement":
+            k=v[0]
+            if k not in ("objectBindings","freePlacements") or k in note:raise ValueError("Invalid empty placement")
+            note[k]=[]
+            empty.add(k)
+        elif n.macroname in ("PEobjectplacement","PEfreeplacement"):
+            if n.macroname=="PEobjectplacement":
+                target,x,y=v
+                k="objectBindings"
+                a=dict(targetId=safe_id(target),**read_offset(x,y))
+            else:
+                i,page,px,py,x,y=v
+                k="freePlacements"
+                a=dict(id=safe_id(i),pageId=safe_id(page),x=number(px),y=number(py),**read_offset(x,y))
+                meta_number(a["x"]);meta_number(a["y"])
+            if k in empty:raise ValueError("Contradictory placement metadata")
+            note.setdefault(k,[]).append(a)
+        else:raise ValueError("Unknown annotation metadata")
+    raise ValueError("Missing annotation body delimiter")
+
+
+def annotation_order(entries, section_ids):
+    """Order independent note files without a shared, merge-prone manifest."""
+    by_id={row["id"]:(row,p) for row,p in entries}
+    if len(by_id)!=len(entries) or section_ids.intersection(by_id):
+        raise ValueError("Duplicate annotation identity")
+    children={}
+    for row,p in entries:
+        parent=row["parent"]
+        if parent is not None and parent not in by_id:raise ValueError("Missing annotation parent")
+        children.setdefault(parent,[]).append((row,p))
+    result=[]
+    def walk(parent,level):
+        for row,p in sorted(children.get(parent,[]),key=lambda item:(item[0]["order"],item[0]["id"])):
+            if row["level"]!=level:raise ValueError("Invalid annotation level")
+            result.append((row,p));walk(row["id"],level+1)
+    walk(None,1)
+    if len(result)!=len(entries):raise ValueError("Cyclic annotation hierarchy")
+    return result
+
 PREAMBLE = r"""% PaperEditer TeX v1
 \documentclass{ctexbook}
 \usepackage{amsmath,graphicx,subcaption,booktabs,longtable,multirow,array}
@@ -440,7 +605,7 @@ END = "\\end{document}\n"
 INCLUDE = re.compile(r"\\input\{(sections/sec-[a-z0-9._-]+\.tex)\}\n")
 
 
-def project_sources(title, sections):
+def project_sources(title, sections, *, annotations=(), authors=None):
     paths, files, stack = [], {}, []
     for node in sections:
         path = section_path(node["id"])
@@ -456,6 +621,14 @@ def project_sources(title, sections):
         files[path] = encode_section(node)
     main = PREAMBLE + "\\title{" + encode_title(title) + "}\n\\maketitle\n"
     main += "".join("\\input{" + path + "}\n" for path in paths) + END
+    authors=authors or {}
+    notes=[]
+    for note in annotations:
+        path=annotation_path(note["id"])
+        if path in files:raise ValueError("Duplicate annotation path")
+        files[path]=encode_annotation(note,authors.get(note["id"]))
+        notes.append((note,None))
+    annotation_order(notes,{n["id"] for n in sections})
     return {"main.tex": main, "figure-layout.tex": read_text(ROOT / "figure-layout.tex").replace("\r\n","\n"), **files}
 
 
@@ -463,10 +636,10 @@ def read_text(path):
     return path.read_bytes().decode("utf-8")
 
 
-def create_project(root, title, sections, *, git=True):
+def create_project(root, title, sections, *, git=True, annotations=(), authors=None):
     """Create only a new project; validate the projection before any write."""
     root = Path(root)
-    files = project_sources(title, sections)
+    files = project_sources(title, sections, annotations=annotations, authors=authors)
     root.mkdir(parents=True, exist_ok=True)
     if any(root.iterdir()):
         raise FileExistsError("Target project directory must be empty")
@@ -501,18 +674,20 @@ class ProjectSnapshot:
     Reading an outline does not decode any body. Requesting a body never
     substitutes an empty placeholder for unloaded content.
     """
-    def __init__(self, title, revision, entries):
+    def __init__(self, title, revision, entries, annotations=()):
         self.title, self.revision = title, revision
         self._entries = tuple(entries)
-        self._by_id = {row["id"]: (row, projection) for row, projection in entries}
+        self._notes=tuple(annotations)
+        self._by_id = {row["id"]: (row, projection) for row, projection in (*entries,*annotations)}
 
     def outline(self):
         return dict(title=self.title, revision=self.revision,
-                    thesis=[dict(row) for row, _ in self._entries])
+                    thesis=[dict(row) for row, _ in self._entries],
+                    blocks=[copy.deepcopy(row) for row,_ in self._notes])
 
     def section(self, ident):
         row, projection = self._by_id[ident]
-        return dict(row, body=projection.body())
+        return dict(copy.deepcopy(row), body=projection.body())
 
     def read(self, ids):
         """Return a revision-tagged batch, in requested priority order."""
@@ -520,7 +695,10 @@ class ProjectSnapshot:
 
     def state(self):
         return dict(title=self.title, revision=self.revision,
-                    thesis=[dict(row, body=p.body()) for row, p in self._entries])
+                    thesis=[dict(row, body=p.body()) for row, p in self._entries],
+                    blocks=[self.section(row["id"]) for row,_ in self._notes],
+                    annotationAuthors={row["id"]:copy.deepcopy(p.header.author) for row,p in self._notes
+                                       if p.header.author is not None})
 
 
 class ProjectReader:
@@ -592,11 +770,30 @@ class ProjectReader:
             stack.append(sec.id)
             cache[name] = p
             digest.update(name.encode("ascii") + b"\0" + source.encode("utf-8"))
+        notes=[]
+        directory=self.root/"annotations"
+        if directory.exists():
+            if not directory.resolve().is_relative_to(self.root) or not directory.is_dir():
+                raise ValueError("Invalid annotations directory")
+            for path in sorted(directory.glob("*.tex")):
+                name="annotations/"+path.name
+                source=self._source(name)
+                p=self._cache.get(name)
+                if p is None or p.source!=source:
+                    header=decode_annotation_header(source)
+                    new=SectionProjection(source,header)
+                    if p is not None and p.header.body_tex==header.body_tex:new._body=p._body
+                    p=new
+                if annotation_path(p.header.id)!=name:raise ValueError("Invalid annotation path")
+                notes.append((p.header.metadata,p))
+                cache[name]=p
+                digest.update(name.encode("ascii")+b"\0"+source.encode("utf-8"))
+        notes=annotation_order(notes,{row["id"] for row,p in result})
         revision = digest.hexdigest()
         if self._snapshot is not None and self._snapshot.revision == revision:
             return self._snapshot
         self._cache, self._main, self._entry_cache = cache, main, (title, paths)
-        self._snapshot = ProjectSnapshot(title, revision, result)
+        self._snapshot = ProjectSnapshot(title, revision, result, notes)
         return self._snapshot
 
     def update_body(self, ident, body, expected, *, full=False):
@@ -617,7 +814,7 @@ class ProjectReader:
             encoded = encode_body(body)
             if self.snapshot().revision != expected:
                 raise ValueError("Project revision changed")
-            path = self.root / section_path(ident)
+            path = self.root / (annotation_path(ident) if isinstance(p.header,AnnotationHeader) else section_path(ident))
             replace_bytes(path, (p.header.header + encoded).encode("utf-8"))
             snapshot = self.snapshot()
             # encode_body already proved the round trip. Cache only the exact

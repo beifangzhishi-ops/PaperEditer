@@ -61,10 +61,39 @@ measurements, not end-to-end save or open timings. Synthetic tests include
 native Git merges, cache invalidation, figure/table compilation and
 existing table-renderer regressions.
 
+## Independent annotations
+
+Each active annotation is a separate `annotations/note-<encoded-id>.tex`
+fragment, discovered by filename rather than a shared manifest. The fragment
+begins with PEannotation (identity, parent, order, level), optional PEauthor
+(created/modified attribution), PEtextplacement, PEobjectplacement or
+PEfreeplacement metadata, and PEbody to delimit the ordinary TeX body.
+Text placement remains anchored in its owning source, while the annotation
+file preserves its owner and popup offset. Object/free placements live only
+in the annotation file. Unbound notes have no placement command.
+
+Order is reconstructed from parent/order with stable ID tie-breaking,
+allowing independent additions without a shared manifest conflict.
+Legacy annotation file/source/number strings are preserved as metadata,
+not interpreted as paths or commands. Unknown metadata fails closed.
+Author records in this prototype are historical data, not authentication
+or authorization; future server integration must enforce server-owned
+attribution and existing guest edit permissions.
+
+The project revision and exact-source cache include annotation files.
+The reader can retrieve either a section or annotation by ID; updating a
+note body does not rewrite its owner or other notes. Annotation fragments
+are not input by main.tex and do not appear in the paper PDF.
+
+Local validation: all 39 active annotation records and their available
+attribution round-tripped exactly; a temporary project built from all 104
+thesis nodes and 39 annotations preserved every body and active annotation
+record. Native Git successfully merged independent edits to a section and
+its annotation. All 16 codec/table tests passed.
+
 ## Remaining integration
 
-Independent annotation documents and their attribution/placement,
-paragraph identities, resource registration,
+Paragraph identities, resource registration,
 template selection and deletion records need reversible native encodings.
 Then the Document transaction layer, history, branch publication, replica
 transport and GUI/agent interfaces can be connected to this backend.
@@ -72,6 +101,8 @@ Versioned source and annotation files belong in the project repository;
 accounts, private resource paths and runtime state do not. Public sharing
 must continue to isolate replicas and must not expose the private .git
 directory or pre-sharing history. Existing JSON histories are not migrated
-as part of the codec milestone.
+as part of the codec milestone. Non-active annotation attribution belongs
+with the future trash/history migration; it is not discarded from existing
+JSON documents.
 
 The prototype is not the live document backend.
