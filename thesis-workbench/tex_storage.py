@@ -220,5 +220,5 @@ class TexStorage:
         changes={**assets,**files}
         store.commit(changes,{n:None for n in changes})
         replace_bytes(root/".gitignore",IGNORE)
-        replace_bytes(root/".gitattributes",b"*.tex text eol=lf\n")
+        replace_bytes(root/".gitattributes",b"*.tex -text diff merge\n")
         return store.entry

@@ -96,10 +96,11 @@ class NativeStorageTests(unittest.TestCase):
         state=doc.state()
         first_body=state["thesis"][0]["body"]
         owner=state["thesis"][0]["id"]
-        state["thesis"][0]["body"]+="\n\nNew Git edit.\n"
+        state["thesis"][0]["body"]+="\n\nNew Git edit.\r\nPreserve line endings.\r\n"
         self.assertEqual(doc.save(state)[0],200)
         second=history.head()
         self.assertNotEqual(first,second)
+        self.assertEqual(history.item(second)["thesis"][0]["body"],state["thesis"][0]["body"])
         self.assertEqual(history.item(first)["thesis"][0]["body"],first_body)
         self.assertEqual(doc.history_list()["total"],2)
         self.assertEqual(doc.tag(second,"Native version")["name"],"Native version")

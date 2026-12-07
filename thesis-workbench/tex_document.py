@@ -728,7 +728,7 @@ def create_project(root, title, sections, *, git=True, annotations=(), authors=N
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(source.encode("utf-8"))
     if git:
-        (root / ".gitattributes").write_bytes(b"*.tex text eol=lf\n*.bib text eol=lf\n")
+        (root / ".gitattributes").write_bytes(b"*.tex -text diff merge\n*.bib -text diff merge\n")
         (root / ".gitignore").write_bytes(b"/main.aux\n/main.log\n/main.out\n/main.toc\n/main.pdf\n/main.xdv\n/main.fls\n/main.fdb_latexmk\n/main.synctex.gz\n")
         subprocess.run(["git", "init", "--initial-branch=main", str(root)],
                        check=True, capture_output=True)
