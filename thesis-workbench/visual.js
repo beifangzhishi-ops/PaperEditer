@@ -380,6 +380,7 @@ function visualRef(kind,id){
     const chip=el('span','visualRef');chip.contentEditable='false';chip.dataset.token='[['+kind+':'+id+']]';
     if(kind==='cite')chip.classList.add('citationRef');
     if(kind==='endembed'){chip.className='annotationEnd';chip.hidden=true;return chip}
+    if(kind!=='cite'&&deletedAnnotationTargets.has(id)){chip.className='hiddenAnnotationToken';chip.hidden=true;return chip}
     if(kind==='embed'){const n=find(id);chip.textContent='※';chip.classList.add('inlineAnnotation');chip.setAttribute('aria-label','批注');chip.title='批注不存在';if(n)setupNoteLabel(chip,id,e=>{const current=find(id);if(current)openAnnotationNote(current,chip,e)},()=>{
         const area=chip.closest('.richText');if(!area)return;
         annotationEdit(()=>{const note=find(id);if(note)clearAnnotationPlacement(note);const root=chip.closest('.visualDocument');if(root?._detachRangeAnnotation)root._detachRangeAnnotation(id);else{chip.remove();area.dispatchEvent(new Event('input',{bubbles:true}))}});
@@ -835,11 +836,11 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                 }else continue;
             }
             for(const m of raw.matchAll(refPattern()))if(m[1]==='embed'&&!isRangeNote(m[2])){
-                const note=db.blocks.find(n=>n.id===m[2]);if(note)selected.set(note.id,{note,piece});
+                const note=activeAnnotations().find(n=>n.id===m[2]);if(note)selected.set(note.id,{note,piece});
             }
             if(!piece.local)for(const id of objectIds({body:raw}))ids.add(id);
         }
-        if(ids.size)for(const note of db.blocks)for(const binding of objectNoteBindings(note))if(ids.has(binding.targetId)&&!selected.has(note.id))selected.set(note.id,{note,binding});
+        if(ids.size)for(const note of activeAnnotations())for(const binding of objectNoteBindings(note))if(ids.has(binding.targetId)&&!selected.has(note.id))selected.set(note.id,{note,binding});
         // Free annotations have no text anchor. Include only markers whose
         // page coordinates lie between the selected range endpoints.
         const page=root.closest('.page'),first=pieces[0],last=pieces.at(-1);
@@ -1234,7 +1235,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     function mixedClipboard(r,cut){
         const pieces=selectedPieces(r,true),notes=selectedRangeNotes(r,pieces),map=new Map();
         const raw=pieces.map(p=>{
-            const main=p.raw.replace(refPattern(),(m,k,id)=>k==='endembed'||k==='embed'&&isRangeNote(id)?'':m);
+            const main=p.raw.replace(refPattern(),(m,k,id)=>k==='endembed'||k==='embed'&&(isRangeNote(id)||deletedAnnotation(id))?'':m);
             return [main,...notes.filter(n=>n.free&&n.piece===p).map(n=>'[[embed:'+n.note.id+']]')].filter(x=>x.trim()).join('\n\n')
         }).filter(Boolean).join('\n\n');
         return objectTransferClipboard(rangeNoteClipboard(cut?raw:remapCopiedObjects(raw,owner,true,map),notes,cut,map))
@@ -1984,6 +1985,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             card.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('application/x-workbench-part'))e.preventDefault()});
             card.addEventListener('drop',e=>{if(!e.dataTransfer.types.includes('application/x-workbench-part'))return;e.preventDefault();const from=+e.dataTransfer.getData('application/x-workbench-part'),to=parts.indexOf(p);if(from!==to&&parts[from]){const a=parts.splice(from,1)[0];parts.splice(to,0,a);draw();flush()}});
             if(p.kind==='embed'){
+                if(deletedAnnotation(p.ref))card.hidden=true;
                 const n=find(p.ref),chip=visualRef('embed',p.ref);content.append(chip,el('span','small',' '+(n?blockLabel(n.body):'批注不存在')));
                 if(n){chip._detachNote=()=>annotationEdit(()=>{clearAnnotationPlacement(n);removePart(p)});extra=noteLabelMenu(chip)}
             }else if(p.kind==='text'){
@@ -2415,7 +2417,7 @@ function refreshObjectAnnotations(scope=document,refreshText=true){
         const parent=object.matches('.visualCard')?object.querySelector(':scope > .visualCardHead'):object;
         if(!parent)continue;
         const privateObject=!object.matches('.editableHeading')&&object.closest('.visualDocument')?._internalObjects;
-        const notes=privateObject?[]:db.blocks.flatMap(n=>objectNoteBindings(n).filter(b=>b.targetId===id).map(binding=>({n,binding})));
+        const notes=privateObject?[]:activeAnnotations().flatMap(n=>objectNoteBindings(n).filter(b=>b.targetId===id).map(binding=>({n,binding})));
         let group=parent.querySelector(':scope > .objectNoteMarkers');
         if(!notes.length){group?.remove();continue}
         if(!group){group=el('span','objectNoteMarkers');parent.append(group)}
@@ -2434,7 +2436,7 @@ function refreshFreeNotes(){
     if(!db)return;
     for(const page of paneBox.querySelectorAll('.pane:not(.historicalPane) > .page')){
         const pageId=page.parentElement._readingPane?.id;
-        const notes=db.blocks.flatMap(n=>freeNotePlacements(n).filter(p=>p.pageId===pageId).map(placement=>({n,placement})));
+        const notes=activeAnnotations().flatMap(n=>freeNotePlacements(n).filter(p=>p.pageId===pageId).map(placement=>({n,placement})));
         let layer=page.querySelector(':scope > .freeNoteLayer');
         if(!notes.length){layer?.remove();continue}
         if(!layer){layer=el('div','freeNoteLayer');page.append(layer)}
@@ -2451,6 +2453,7 @@ function refreshFreeNotes(){
     }
 }
 function openAnnotationNote(n,chip,e,objectBinding=null,freePlacement=null){
+    if(n?.deletedAt)return;
     if(dialog.open&&dialog._noteId===n.id)return;
     const diffContext=reviewNoteDiffFor(chip,n.id);if(diffContext)reviewSelect(reviewKey('note',n.id),panes.indexOf(diffContext.pane));
     const owner=chip.closest('.visualDocument')?._owner,pane=chip.closest('.pane');

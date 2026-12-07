@@ -10,7 +10,7 @@ from datetime import datetime
 
 from document import (ASSET, IMAGE_TYPES, content, revision, digest,
                       check_document, validate_annotation_locations, create_document,
-                      reject_encoding_loss)
+                      reject_encoding_loss, purge_annotations, preserve_range_anchors, annotation_targets, annotation_locations)
 from merge import merge_content
 from paragraphs import rebuild, paragraph_index_valid
 from collections import Counter
@@ -62,6 +62,10 @@ def write_bundle(doc, output, oid, timestamp, cancelled=lambda: False, progress=
     state = content(doc)
     state["trash"] = []
     state["paragraphs"] = copy.deepcopy(doc.get("paragraphs", {}))
+    deleted = {n["id"] for n in state["blocks"] if n.get("deletedAt")}
+    if deleted:
+        purge_annotations(state, deleted)
+        state["paragraphs"] = rebuild(doc, state)
     # Paragraph indexes are kept only for active nodes.
     active = {n["id"] for n in state["thesis"] + state["blocks"]}
     state["paragraphs"] = {k:v for k,v in state["paragraphs"].items() if k in active}
@@ -257,6 +261,44 @@ def plan_import(document, path, mode, base=None, choices=None, expected=None, co
         # The sender's recycle bin is deliberately absent from the package.
         # Keep local trash unless its IDs are revived by the incoming content.
         remote["trash"] = copy.deepcopy(mine["trash"])
+        incoming_ids = {n["id"] for n in remote["blocks"]}
+        hidden = [n for n in mine["blocks"] if n.get("deletedAt") and n["id"] not in incoming_ids]
+        if hidden:
+            hidden_ids = {n["id"] for n in hidden}
+            hidden_targets = annotation_targets(hidden)
+            for n in hidden:
+                remote["blocks"].insert(min(n["order"], len(remote["blocks"])), copy.deepcopy(n))
+            incoming_ids.update(hidden_ids)
+            prior = {n["id"]: n for n in mine["thesis"] + mine["blocks"]}
+            for n in remote["thesis"] + remote["blocks"]:
+                old = prior.get(n["id"])
+                if old and n["id"] not in hidden_ids:
+                    n["body"] = preserve_range_anchors(old["body"], old["body"], n["body"], point_ids=hidden_ids, only_ids=hidden_ids, ref_ids=hidden_targets)
+                    if old.get("parent") in hidden_ids and not n.get("parent"):
+                        n["parent"] = old["parent"]
+            locations = annotation_locations(remote)
+            for n in remote["blocks"]:
+                old = prior.get(n["id"])
+                if not old or n["id"] in hidden_ids or locations.get(n["id"]):
+                    continue
+                for field, key, targets in (("objectBindings", "targetId", hidden_targets), ("freePlacements", "pageId", hidden_ids)):
+                    related = [b for b in old.get(field, []) if b.get(key) in targets]
+                    if related:
+                        n[field] = copy.deepcopy(related)
+                if old.get("annotation", {}).get("owner") in hidden_ids:
+                    n["annotation"] = copy.deepcopy(old["annotation"])
+            by_id = {n["id"]: n for n in remote["blocks"]}
+            for i, n in enumerate(remote["blocks"]):
+                if n.get("parent") and n["parent"] not in incoming_ids:
+                    n["parent"] = None
+                n["order"] = i
+                level, parent, seen = 1, n.get("parent"), {n["id"]}
+                while parent in by_id and parent not in seen:
+                    seen.add(parent)
+                    level += 1
+                    parent = by_id[parent].get("parent")
+                n["level"] = level
+            remote["paragraphs"] = rebuild(local, remote)
         if mode == "merge":
             original = content(base_doc)
             original["trash"] = copy.deepcopy(mine["trash"])

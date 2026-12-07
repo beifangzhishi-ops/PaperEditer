@@ -199,6 +199,47 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(self.doc.history_item(before)["thesis"][0]["body"],"New [[embed:review-note]]text.")
         self.assertEqual(self.doc.save(state,source="review")[0],409)
 
+    def test_annotation_soft_delete_restore_merge_and_purge(self):
+        from merge import merge_content
+        from replica_sync import project
+        from document import objects
+        state = self.doc.state()
+        owner = state["thesis"][0]["id"]
+        self.assertEqual(self.doc.edit([dict(op="create", space="blocks", id="soft-note", body="Note")], state["revision"])[0], 200)
+        state = self.doc.state()
+        original = "Before [[embed:soft-note]]selected[[endembed:soft-note]] after."
+        state["thesis"][0]["body"] = original
+        self.assertEqual(self.doc.save(state)[0], 200)
+        base = self.doc.state()
+        self.assertEqual(self.doc.edit([dict(op="delete", id="soft-note")], base["revision"])[0], 200)
+        deleted = self.doc.state()
+        self.assertEqual(deleted["thesis"][0]["body"], original)
+        self.assertEqual(deleted["trash"], base["trash"])
+        note = next(n for n in deleted["blocks"] if n["id"]=="soft-note")
+        self.assertTrue(note["deletedAt"])
+        self.assertFalse(any(n["id"]=="soft-note" for n in objects(deleted)))
+        self.assertFalse(read_object(deleted, owner)["annotations"])
+        self.assertRaises(ValueError, read_object, deleted, "soft-note")
+        peer = json.loads(json.dumps(base))
+        next(n for n in peer["blocks"] if n["id"]=="soft-note")["body"] = "Peer edit"
+        merged = merge_content(content(base), content(deleted), content(peer))
+        self.assertEqual(merged["conflicts"], [])
+        merged_note = next(n for n in merged["state"]["blocks"] if n["id"]=="soft-note")
+        self.assertEqual(merged_note["body"], "Peer edit")
+        self.assertEqual(merged_note["deletedAt"], note["deletedAt"])
+        self.assertEqual(next(n for n in project(deleted)["blocks"] if n["id"]=="soft-note")["deletedAt"], note["deletedAt"])
+        self.assertEqual(self.doc.edit([dict(op="update", id=owner, body="Before revised after.")], deleted["revision"])[0], 200)
+        changed = self.doc.state()
+        self.assertIn("[[embed:soft-note]]", changed["thesis"][0]["body"])
+        self.assertEqual(self.doc.edit([dict(op="restore-annotation", id="soft-note")], changed["revision"])[0], 200)
+        restored = self.doc.state()
+        self.assertEqual(restored["thesis"], changed["thesis"])
+        self.assertEqual([n["id"] for n in read_object(restored, owner)["annotations"]], ["soft-note"])
+        self.assertEqual(self.doc.edit([dict(op="delete", id="soft-note"), dict(op="purge-annotation", id="soft-note")], restored["revision"])[0], 200)
+        purged = self.doc.state()
+        self.assertFalse(any(n["id"]=="soft-note" for n in purged["blocks"]))
+        self.assertNotIn("soft-note", purged["thesis"][0]["body"])
+
     def test_range_annotation_trash_save_and_restore(self):
         state = self.doc.state()
         owner = state['thesis'][0]['id']

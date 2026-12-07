@@ -130,10 +130,12 @@ def split_annotation_locations(doc):
     validate_annotation_locations(doc)
     return True
 
-def preserve_range_anchors(owner_body, old, replacement, *, include_points=False):
+def preserve_range_anchors(owner_body, old, replacement, *, include_points=False, point_ids=(), only_ids=None, ref_ids=()):
     """Map omitted range anchors through one CLI text replacement."""
-    paired = {m[2] for m in REF.finditer(owner_body) if m[1] == "endembed" or include_points and m[1] == "embed"}
-    if not paired:
+    paired = {m[2] for m in REF.finditer(owner_body) if m[1] == "endembed" or m[1] == "embed" and (include_points or m[2] in point_ids)}
+    if only_ids is not None:
+        paired &= set(only_ids)
+    if not paired and not ref_ids:
         return replacement
 
     def extract(text):
@@ -141,7 +143,7 @@ def preserve_range_anchors(owner_body, old, replacement, *, include_points=False
         removed = 0
         def strip(m):
             nonlocal removed
-            if m[1] not in ("embed", "endembed") or m[2] not in paired:
+            if not (m[1] in ("embed", "endembed") and m[2] in paired or m[1] in ("ref", "eqref") and m[2] in ref_ids):
                 return m[0]
             marks.append((m.start() - removed, m[1], m[2], m[0]))
             removed += len(m[0])
@@ -384,6 +386,8 @@ def validate_guest_save(old, new, actor):
     if [n['id'] for n in new['blocks'] if n['id'] in before]!=[n['id'] for n in old['blocks']]:raise ValueError('Visitors cannot reorder annotations')
     for ident,node in before.items():
         changed=after[ident]
+        if node.get('deletedAt') != changed.get('deletedAt') or node.get('deletedAt') and node != changed:
+            raise ValueError('Visitors cannot delete, restore or edit deleted annotations')
         if ident not in owned:
             if protected(node)!=protected(changed):raise ValueError('Visitors cannot edit other authors\' annotations')
         else:
@@ -391,6 +395,8 @@ def validate_guest_save(old, new, actor):
             if foreign_markers(node['body'])!=foreign_markers(changed['body']):raise ValueError('Visitors cannot move other authors\' annotation anchors')
     for ident in after.keys()-before.keys():
         n=after[ident]
+        if n.get('deletedAt'):
+            raise ValueError('Visitors cannot create deleted annotations')
         if not ident.startswith('block-') or n.get('file')!='blocks/'+ident+'.md' or n.get('source','') or any(m[1] not in owned for m in marker.finditer(n['body'])):
             raise ValueError('Invalid visitor annotation')
 
@@ -905,10 +911,45 @@ def object_value(doc, object_id):
     return None
 
 
+def annotation_targets(nodes):
+    targets = {n["id"] for n in nodes}
+    targets.update(m[2] for n in nodes for m in OBJECT.finditer(n["body"]))
+    targets.update(m[1] for n in nodes for m in re.finditer(r'wb-id:([^\s"]+)', n["body"]))
+    return targets
+
+
+def purge_annotations(doc, ids):
+    """Remove selected annotation nodes and their references, not history."""
+    ids = set(ids)
+    targets = annotation_targets([n for n in doc["blocks"] if n["id"] in ids])
+    doc["blocks"] = [n for n in doc["blocks"] if n["id"] not in ids]
+    for n in doc["thesis"] + doc["blocks"]:
+        n["body"] = REF.sub(lambda m: "" if m[1] != "cite" and m[2] in targets else m[0], n["body"])
+        if n.get("parent") in ids:
+            n["parent"] = None
+        for field, key, selected in (("objectBindings", "targetId", targets), ("freePlacements", "pageId", ids)):
+            if field in n:
+                n[field] = [b for b in n[field] if b.get(key) not in selected]
+        if n.get("annotation", {}).get("owner") in ids:
+            n.pop("annotation")
+    by_id = {n["id"]: n for n in doc["blocks"]}
+    for i, n in enumerate(doc["blocks"]):
+        n["order"] = i
+        level, parent = 1, n.get("parent")
+        while parent in by_id:
+            level += 1
+            parent = by_id[parent].get("parent")
+        n["level"] = level
+
+
+def active_annotations(doc):
+    return [n for n in doc["blocks"] if not n.get("deletedAt")]
+
+
 def read_object(doc, object_id, historical=False):
     """Read an object and the full annotations visible in its reading scope."""
     value = object_value(doc, object_id)
-    if value is None:
+    if value is None or (value["space"] == "blocks" and not any(n["id"] == value.get("owner", object_id) for n in active_annotations(doc))):
         raise ValueError("Object not found")
     paragraph = paragraph_value(doc, object_id) if value.get("kind") == "paragraph" else None
     owner_id = value.get("owner", object_id)
@@ -930,7 +971,7 @@ def read_object(doc, object_id, historical=False):
                     subfigure = re.search(r'(?:^|\s)wb-id:([^\s"]+)', img[3] or "")
                     if subfigure:
                         targets[subfigure[1]] = obj.start() + img.start()
-    notes = {n["id"]: n for n in doc["blocks"]}
+    notes = {n["id"]: n for n in active_annotations(doc)}
     entries = []
     markers = list(REF.finditer(body))
     ends = {m[2]: m for m in markers if m[1] == "endembed"}
@@ -974,9 +1015,11 @@ def section_numbered(node):
     return node.get('numbered', not node['id'].startswith(('abstract-', 'front-', 'back-')))
 
 
-def objects(doc):
+def objects(doc, *, include_deleted=False):
     for space in SPACES:
         for n in doc[space]:
+            if space == "blocks" and n.get("deletedAt") and not include_deleted:
+                continue
             yield {"id": n["id"], "kind": "section" if space == "thesis" else "block", "space": space, **({"title": n["title"], "numbered": section_numbered(n)} if space == "thesis" else {}), "parent": n.get("parent"), "body": n["body"]}
             for m in OBJECT.finditer(n["body"]):
                 yield {"id": m[2], "kind": m[1], "owner": n["id"], "space": space, "body": m[0]}
@@ -1029,7 +1072,7 @@ def apply_operations(doc, operations):
             n = next(n for n in doc[para["space"]] if n["id"] == para["owner"])
             replacement = op["body"] if kind == "update" else ""
             if op.get("preserveAnchors", True):
-                replacement = preserve_range_anchors(n["body"], n["body"][para["start"]:para["end"]], replacement)
+                replacement = preserve_range_anchors(n["body"], n["body"][para["start"]:para["end"]], replacement, point_ids={x["id"] for x in doc["blocks"] if x.get("deletedAt")})
             n["body"] = n["body"][:para["start"]] + replacement + n["body"][para["end"]:]
             n["body"] = collapse_empty_annotation_ranges(n["body"])
             doc["paragraphs"] = rebuild(before, doc)
@@ -1039,7 +1082,7 @@ def apply_operations(doc, operations):
             if space not in SPACES:
                 raise ValueError("Invalid space")
             id = op.get("id") or ("sec-" if space == "thesis" else "block-") + uuid.uuid4().hex
-            if any(x["id"] == id for x in objects(doc)):
+            if any(x["id"] == id for x in objects(doc, include_deleted=True)):
                 raise ValueError("Duplicate object ID")
             body = op.get("body", "")
             n = dict(id=id,
@@ -1100,7 +1143,7 @@ def apply_operations(doc, operations):
                         if k in op and (k != "title" or space == "thesis"):
                             value = copy.deepcopy(op[k])
                             if k == "body" and op.get("preserveAnchors", True):
-                                value = preserve_range_anchors(n["body"], n["body"], value)
+                                value = preserve_range_anchors(n["body"], n["body"], value, point_ids={x["id"] for x in doc["blocks"] if x.get("deletedAt")})
                             n[k] = collapse_empty_annotation_ranges(value) if k == "body" else value
             elif kind == "move" and m is None:
                 n["parent"] = op.get("parent")
@@ -1123,53 +1166,28 @@ def apply_operations(doc, operations):
                 bindings = n.setdefault("objectBindings", [])
                 if not any(b.get("targetId") == target for b in bindings):
                     bindings.append({"targetId": target})
+            elif kind == "restore-annotation" and m is None and space == "blocks":
+                n.pop("deletedAt", None)
+            elif kind == "purge-annotation" and m is None and space == "blocks":
+                if not n.get("deletedAt"):
+                    raise ValueError("Delete the annotation before purging it")
+                purge_annotations(doc, {n["id"]})
             elif kind == "delete":
                 if m:
                     n["body"] = n["body"][:m.start()] + n["body"][m.end():]
                     doc["paragraphs"] = rebuild(before, doc)
                     continue
+                if space == "blocks":
+                    if not n.get("deletedAt"):
+                        n["deletedAt"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    continue
                 ids = {n["id"]}
-                while space != "blocks":
+                while True:
                     more = {x["id"] for x in doc[space] if x.get("parent") in ids}
                     if more <= ids:
                         break
                     ids |= more
-                removed = [x for x in doc[space] if x["id"] in ids]
                 doc[space] = [x for x in doc[space] if x["id"] not in ids]
-                if space == "blocks":
-                    for x in doc[space]:
-                        if x.get("parent") in ids:
-                            x["parent"] = None
-                    targets = ids | {m[2] for x in removed for m in OBJECT.finditer(x["body"])}
-                    targets |= {m[1] for x in removed for m in re.finditer(r'wb-id:([^\s"]+)', x["body"])}
-                    entry = dict(id=uuid.uuid4().hex, deletedAt=datetime.datetime.now(datetime.timezone.utc).isoformat(), nodes=removed, anchors=[], bindings=[])
-                    for x in doc["thesis"] + doc["blocks"]:
-                        marks = []
-                        removed_length = 0
-                        def drop(match):
-                            nonlocal removed_length
-                            if match[1] == "cite" or match[2] not in targets:
-                                return match[0]
-                            at = match.start() - removed_length
-                            removed_length += len(match[0])
-                            if marks and marks[-1]["at"] == at:
-                                marks[-1]["token"] += match[0]
-                            else:
-                                marks.append({"at": at, "token": match[0]})
-                            return ""
-                        x["body"] = REF.sub(drop, x["body"])
-                        for mark in marks:
-                            at = mark["at"]
-                            entry["anchors"].append(dict(mark, owner=x["id"], left=x["body"][max(0, at - 64):at], right=x["body"][at:at + 64]))
-                        for field, key, selected in (("objectBindings", "targetId", targets), ("freePlacements", "pageId", ids)):
-                            values = x.get(field, [])
-                            gone = [b for b in values if b.get(key) in selected]
-                            if gone:
-                                entry["bindings"].append(dict(owner=x["id"], field=field, values=gone))
-                                x[field] = [b for b in values if b.get(key) not in selected]
-                        if x.get("annotation", {}).get("owner") in ids:
-                            entry["bindings"].append(dict(owner=x["id"], field="annotation", values=[x.pop("annotation")]))
-                    doc["trash"].insert(0, entry)
                 normalize(space)
             else:
                 raise ValueError("Unsupported operation: " + str(kind))

@@ -162,3 +162,5 @@ Use the dev source launcher for the owner's daily running instance. After a veri
 - Browser document API requests: GET and native download links carry the document ID in the query string; POST uses document/workspace headers and the mounted route without appended query parameters.
 
 - 关键词为摘要正文末尾的普通段落，使用「关键词：」或「Keywords:」，参与正文历史和协作；导出器仅从已映射的摘要段落提取关键词，按模板排版且不重复输出，不再从导出元数据设置读取。
+
+- 批注软删除仅在 blocks 原对象记录 deletedAt，保留正文锚点、对象及自由位置绑定；恢复仅移除标记，回收站统一展示软删除与旧 trash。永久删除清理当前版本关联锚点及引用，不重写历史。GUI、CLI、MCP 默认批注视图隐藏已删除对象，编辑序列化保留隐藏锚点；文档包不导出回收站，协作同步保留软删除状态。
