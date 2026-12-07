@@ -21,7 +21,7 @@ async function main(){
         await owner.getByRole('button',{name:'复制分享信息',exact:true}).click();
         await owner.waitForFunction(id=>window.__copiedCredentials?.includes('https://new.example.test/pe/?doc='+id)&&window.__copiedCredentials.includes('Alice-password-123'),second);
         await owner.getByRole('button',{name:'复制 AI 协作邀请',exact:true}).click();
-        await owner.waitForFunction(id=>window.__copiedCredentials?.includes('document ID：'+id)&&window.__copiedCredentials.includes('https://new.example.test/pe/mcp')&&window.__copiedCredentials.includes('tools/list')&&window.__copiedCredentials.includes('Alice-password-123'),second);
+        await owner.waitForFunction(id=>window.__copiedCredentials?.includes('document ID：'+id)&&window.__copiedCredentials.includes('https://new.example.test/pe/mcp')&&window.__copiedCredentials.includes('tools/list')&&window.__copiedCredentials.includes('User-Agent: PaperEditer-Agent/1.0')&&window.__copiedCredentials.includes('Alice-password-123'),second);
         assert.equal(await owner.locator('#aiCollaborationButton').isHidden(),true);
         await owner.evaluate(()=>dialog.close());
         const loginHome=await page();
@@ -36,16 +36,19 @@ async function main(){
         assert(invitation.includes('document ID：'+first));
         const config=JSON.parse(invitation.split('MCP 配置：\n')[1]).mcpServers.PaperEditer;
         assert.equal(config.url,remote+'/mcp');
+        assert.equal(config.headers['User-Agent'],'PaperEditer-Agent/1.0');
+        assert(invitation.includes('User-Agent: PaperEditer-Agent/1.0'));
         const rpc=async (body)=>{
             const r=await fetch(config.url,{method:'POST',headers:{...config.headers,'Content-Type':'application/json','Accept':'application/json, text/event-stream'},body:JSON.stringify(body)});
             assert(r.ok);return r.status===202?null:await r.json();
         };
-        const calls=invitation.split('\n').filter(line=>/^(initialize|通知|发现工具|工具调用示例)：/.test(line)).map(line=>JSON.parse(line.slice(line.indexOf('：')+1).split('（HTTP')[0]));
-        assert.equal(calls.length,4);
+        const calls=invitation.split('\n').filter(line=>/^(initialize|通知|发现工具|先读取全局 AI 规则|工具调用示例)：/.test(line)).map(line=>JSON.parse(line.slice(line.indexOf('：')+1).split('（HTTP')[0]));
+        assert.equal(calls.length,5);
         const initialized=await rpc(calls[0]);assert.equal(initialized.result.protocolVersion,'2025-03-26');
         await rpc(calls[1]);
         const tools=await rpc(calls[2]);assert(tools.result.tools.some(t=>t.name==='edit'));
-        const status=await rpc(calls[3]);assert.equal(status.result.isError,false);assert.equal(JSON.parse(status.result.content[0].text).document,first);
+        const rules=await rpc(calls[3]);assert.equal(rules.result.isError,false);
+        const status=await rpc(calls[4]);assert.equal(status.result.isError,false);assert.equal(JSON.parse(status.result.content[0].text).document,first);
         await loginDoc.evaluate(()=>dialog.close());
         await loginDoc.locator('#shareButton').click();
         await loginDoc.getByRole('button',{name:'复制分享信息',exact:true}).waitFor();

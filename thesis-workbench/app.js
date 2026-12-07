@@ -4335,6 +4335,7 @@ function accountPasswordField(value=''){
     inputRow.append(field.input,visibility,generate);return field
 }
 function documentShareURL(base,id){return base?base.replace(/\/+$/,'')+'/?'+new URLSearchParams({doc:id}):''}
+const AGENT_USER_AGENT='PaperEditer-Agent/1.0';
 function agentInvitationGuide(base,id,title){
     const endpoint=base.replace(/\/+$/,'')+'/mcp';
     return [
@@ -4343,17 +4344,19 @@ function agentInvitationGuide(base,id,title){
         ...(id?['目标文档：'+JSON.stringify(title),'文档链接：'+documentShareURL(base,id),'document ID：'+id]:['未指定文档，请根据用户要求通过 documents 工具选择。']),
         'MCP 地址：'+endpoint,
         '支持 Streamable HTTP MCP；也可以通过终端的 Python 或 curl 直接发送 JSON-RPC 请求。',
+        '所有 HTTP 请求（包括登录、获取密钥和 MCP）均显式设置 User-Agent: '+AGENT_USER_AGENT+'；Python urllib 不要使用默认 User-Agent。',
         'POST MCP 地址，Authorization: Bearer <MCP key>，Content-Type: application/json，Accept: application/json, text/event-stream。',
         'initialize：'+JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'agent',version:'1.0'}}}),
         '通知：'+JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'（HTTP 202，无正文）。后续请求携带协商后的 MCP-Protocol-Version。',
         '发现工具：'+JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/list',params:{}}),
         '先读取全局 AI 规则：'+JSON.stringify({jsonrpc:'2.0',id:3,method:'tools/call',params:{name:'get_rules',arguments:{}}}),
         '工具调用示例：'+JSON.stringify({jsonrpc:'2.0',id:4,method:'tools/call',params:id?{name:'status',arguments:{document:id}}:{name:'documents',arguments:{}}}),
+        'HTTP 非成功时读取响应正文及响应头；Cloudflare Error 1010 表示请求被公网入口拒绝，401 Invalid MCP key 表示密钥无效。',
         '检查 HTTP 状态、JSON-RPC error 和 result.isError；工具结果为 result.content[0].text 中的 JSON。先 list/search/read 获取对象 ID 和 revision，再按用户要求调用 edit；冲突时重新读取并合并，保存后复读验证。',
         '账号可访问全部已共享文档，本次仅操作用户指定文档。邀请仅供受信任的协作者使用，请勿公开或提交凭据。'
     ].join('\n');
 }
-function mcpConfig(url,key){return JSON.stringify({mcpServers:{PaperEditer:{type:'http',url,headers:{Authorization:'Bearer '+key}}}},null,2)}
+function mcpConfig(url,key){return JSON.stringify({mcpServers:{PaperEditer:{type:'http',url,headers:{Authorization:'Bearer '+key,'User-Agent':AGENT_USER_AGENT}}}},null,2)}
 async function aiCollaborationDialog(){
     if(!publicEditor||guestEditor)return;
     const d=showDialog('AI 协作入口'),generation=dialogPlacementVersion;
