@@ -1958,6 +1958,21 @@ async function run(){
                 await input.fill('1.26a');await result('demo-subfig').click();await p.locator('.pane [data-object="demo-subfig"].highlight').waitFor();
                 await input.fill('\u8868 1.1');await result('demo-table').click();await p.locator('.pane [data-object="demo-table"].highlight').waitFor();
                 await input.fill('\u516c\u5f0f1.1');await result('demo-eq').click();await p.locator('.pane [data-object="demo-eq"].highlight').waitFor();
+                await p.evaluate(()=>{
+                    const n=find('demo-method'),model=newTableData(1,1);
+                    model.cols[0].width=12.5;model.cells[0].text='Measured $2.5$ MPa';model.note='Unique table note';
+                    n.body+='\n\n:::table search-private-table\n'+tableSource('Unique table caption',model)+'\n:::\n\n:::figure search-private-figure\nUnique figure caption\n\n'+figureImageMarkup('hidden filename','/assets/demo.png','wb-width:25 wb-caption:'+encodeURIComponent('Unique subcaption'),'search-private-image')+'\n:::';
+                    reindex();renderNav();renderPanes();
+                });
+                const method=p.locator('#nav [data-node-id="demo-method"]');
+                assert.equal(await p.evaluate(()=>searchBodyText('Measured $2.5$ MPa, uncertainty $6.3\\%$.')),'Measured 2.5 MPa, uncertainty 6.3%.');
+                for(const term of ['wb-table','valign','12.5','search-private-table','wb-width','search-private-image','hidden filename']){
+                    await input.fill(term);assert.equal(await method.count(),0,term);
+                }
+                for(const term of ['Measured 2.5 MPa','Unique table note','Unique table caption','Unique figure caption','Unique subcaption']){
+                    await input.fill(term);assert.equal(await method.count(),1,term);
+                    const excerpt=await method.locator('.searchhit').innerText();assert.ok(excerpt.includes(term),excerpt);assert.ok(!excerpt.includes('wb-table:'),excerpt);
+                }
                 await input.fill('cross-references');assert.equal(await p.locator('#nav [data-node-id="demo-method"]').count(),1);
                 await p.evaluate(()=>{
                     const n=find('demo-method');
@@ -1981,6 +1996,8 @@ async function run(){
                     const past=structuredClone(db);
                     openTestHistory({id:'a'.repeat(40),time:'2026-12-01T10:00:00Z',message:'Search fixture'},past,{entry:null,doc:{thesis:[],blocks:[]}});
                 });
+                await input.fill('valign');assert.equal(await method.count(),0);
+                await input.fill('Measured 2.5 MPa');assert.equal(await method.count(),1);assert.match(await method.locator('.searchhit').innerText(),/Measured 2.5 MPa/);
                 await input.fill('cross-references');await p.locator('#nav [data-node-id="demo-method"]').click();
                 assert.equal(await p.evaluate(()=>[...CSS.highlights.get('paper-search-hit')][0].toString()),'cross-references');
                 assert.ok(await p.evaluate(()=>document.querySelector('.historicalPane.activepane').contains([...CSS.highlights.get('paper-search-hit')][0].startContainer)));
