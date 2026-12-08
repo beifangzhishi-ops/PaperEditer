@@ -462,6 +462,52 @@ class NativeStorageTests(unittest.TestCase):
             self.assertEqual(server.shared_ids(),set())
             self.assertEqual(server.replica_documents(),{})
 
+    def test_native_memory_snapshot_without_source_write(self):
+        entry=self.root/"memory-backup"/"main.tex"
+        info=server.new_workspace(str(entry))
+        doc=server.PACKAGE
+        state=doc.state()
+        original=copy.deepcopy(doc._native_base)
+        state["thesis"][0]["body"]+="\n\nMemory-only recovery edit.\n"
+        state["blocks"][0]["floatSize"]={"width":420,"height":240}
+        code,ack=server.save(state)
+        self.assertEqual(code,200)
+        disk=doc._tex.text_map()
+        doc._native_due=0
+        with patch.object(doc._tex,"save",side_effect=OSError("test disk failure")):
+            doc.scan()
+            self.assertTrue(doc.state()["sourcePending"])
+            self.assertEqual(doc.state()["sourceError"],"test disk failure")
+            with patch.object(doc,"transaction",side_effect=AssertionError("snapshot must not flush")), patch.object(server,"STOPPING",False),server.WorkbenchServer(("127.0.0.1",0),server.Handler) as http:
+                worker=threading.Thread(target=http.serve_forever,daemon=True)
+                worker.start()
+                try:
+                    def post(ident):
+                        c=HTTPConnection("127.0.0.1",http.server_port,timeout=15)
+                        try:
+                            c.request("POST","/api/native-memory-snapshot",body="{}",headers={"Content-Type":"application/json","X-PaperEditer-Document":info["id"],"X-PaperEditer-Workspace":ident})
+                            response=c.getresponse()
+                            return response.status,json.loads(response.read())
+                        finally:c.close()
+                    self.assertEqual(post("0"*32)[0],403)
+                    code,result=post(info["id"])
+                    self.assertEqual(code,200,result)
+                    path=Path(result["path"])
+                    self.assertTrue(path.is_relative_to(self.root/"manual-recovery"/info["id"]))
+                    snapshot=json.loads(path.read_text(encoding="utf-8"))
+                    self.assertEqual(snapshot["document"],doc._native_live)
+                    self.assertEqual(snapshot["base"],original)
+                    self.assertEqual(snapshot["revision"],ack["revision"])
+                    self.assertEqual(snapshot["status"]["sourceError"],"test disk failure")
+                    self.assertTrue(result["sourcePending"])
+                    code,another=post(info["id"])
+                    self.assertEqual(code,200)
+                    self.assertNotEqual(another["path"],result["path"])
+                finally:http.shutdown();worker.join(5)
+        self.assertEqual(doc._tex.text_map(),disk)
+        self.assertTrue(doc.state()["sourcePending"])
+        self.assertEqual(doc.state()["sourceError"],"test disk failure")
+
     def test_native_export_flushes_resized_annotation(self):
         import export_jobs
         entry=self.root/"resized-note"/"main.tex"

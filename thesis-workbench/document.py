@@ -1802,6 +1802,25 @@ class Document:
                     "sourceError":self._native_error,
                     "historyPending":"queued" if self._native_live is not self._native_base else self.history.pending_reason}
 
+    def save_native_memory_snapshot(self):
+        """Explicit local recovery copy; never flush, merge or encode TeX."""
+        if not self._native_buffer:
+            raise ValueError("Not a resident PeTeX document")
+        with self._native_live_lock:
+            live=copy.deepcopy(self._native_live)
+            base=copy.deepcopy(self._native_base)
+            status=self.native_status()
+            captured=datetime.datetime.now(datetime.timezone.utc)
+            entry=str(self.filename)
+        rev=revision(live)
+        stamp=captured.strftime("%Y%m%d-%H%M%S-%f")
+        target=user_dir()/"manual-recovery"/self.id/(stamp+"-"+uuid.uuid4().hex+".json")
+        data=dict(format="petex-memory-snapshot",version=1,documentId=self.id,
+                  source=entry,capturedAt=captured.isoformat(),revision=rev,
+                  status=status,document=live,base=base)
+        replace_bytes(target,json_bytes(data))
+        return dict(path=str(target),revision=rev,capturedAt=data["capturedAt"],**status)
+
     def _native_projection(self):
         # The live model is replaced, never mutated in place. Cache a detached
         # projection by object identity; Git / persistence status stays dynamic.

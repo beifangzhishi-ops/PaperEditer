@@ -800,6 +800,23 @@ function conflictDiff(c,bundle=false,source=false){
     for(const [side,value] of [['local',local],['remote',remote]])if(value==='')views[side].pre.append(el('span','conflictEmpty','（空内容）'));
     return {grid,views,highlighted:!!changes}
 }
+async function saveNativeMemorySnapshot(button,result){
+    if(!currentWorkspace?.native||button.disabled)return;
+    button.disabled=true;
+    result.textContent='正在保存服务端内存快照…';
+    try{
+        const saved=await api('/api/native-memory-snapshot',{});
+        result.textContent='已备份到本机：'+saved.path;
+        showToast('服务端内存快照已保存');
+    }catch(e){result.textContent=e.message}
+    finally{button.disabled=false}
+}
+function nativeMemoryBackupControl(){
+    const box=el('div',''),result=el('p','small');
+    const button=btn('保存内存快照',()=>saveNativeMemorySnapshot(button,result));
+    box.append(button,result);
+    return box;
+}
 async function showNativeSourceReview(){
     if(!currentWorkspace?.native||!await flushDocument())return;
     const workspace=currentWorkspace.id,at=version;
@@ -815,7 +832,7 @@ async function showNativeSourceReview(){
             dialog.close();await syncNow(true);
         }catch(e){fields.replaceChildren(el('p','muted',e.message),btn('重新检查',()=>showNativeSourceReview()))}
     });
-    d.append(fields,done);
+    d.append(nativeMemoryBackupControl(),fields,done);
     async function draw(){
         const request=++generation;done.disabled=true;
         fields.replaceChildren(el('p','small','检查磁盘与内存版本…'));
@@ -5437,7 +5454,8 @@ exportTemplateBox.append(exportTemplateLabel,exportTemplateSelect,exportMappingD
 const exportPdf=btn('导出为 PDF',()=>startExport('pdf'));
 const exportLatex=btn('导出为 LaTeX 包',()=>startExport('latex'));
 const exportBundle=btn('导出为 PaperEditer 文档包',()=>startExport('bundle'));
-const exportOptions=el('div','exportOptions');exportOptions.append(exportPdf,exportLatex,exportBundle);
+const exportMemory=nativeMemoryBackupControl();
+const exportOptions=el('div','exportOptions');exportOptions.append(exportPdf,exportLatex,exportBundle,exportMemory);
 const nativeExport=btn('\u5bfc\u51fa\u4e3a\u901a\u7528 LaTeX',()=>showToast('\u901a\u7528 LaTeX \u5bfc\u51fa\u6682\u672a\u5b9e\u73b0'));nativeExport.id='nativeExportButton';nativeExport.hidden=true;exportButton.before(nativeExport);
 const importButton=btn('导入',()=>currentWorkspace?.native?showToast('\u901a\u7528 LaTeX \u5bfc\u5165\u6682\u672a\u5b9e\u73b0'):showBundleImport());importButton.id='importButton';importButton.hidden=true;exportButton.before(importButton);
 const exportJobs=el('div','exportJobs');
@@ -5487,6 +5505,7 @@ function hideExportPanel(){exportPanel.hidden=true;exportButton.setAttribute('ar
 function exportRender(){
     const native=!!currentWorkspace?.native;
     shareButton.hidden=!currentWorkspace||!db||native;
+    exportMemory.hidden=!native||publicEditor;
     if(publicEditor){exportButton.hidden=importButton.hidden=nativeExport.hidden=true;return}
     exportButton.hidden=!exportEnabled&&!bundleEnabled;importButton.hidden=!bundleEnabled&&!native;
     if(exportButton.hidden)hideExportPanel();

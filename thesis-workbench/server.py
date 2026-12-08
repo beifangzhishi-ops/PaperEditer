@@ -127,7 +127,7 @@ def local_document_scope(handler):
     local=collaboration.ACTOR.get() is None
     editor=local and (path.startswith('/assets/') or path.startswith('/api/history') or
                        path in ('/api/state','/api/save','/api/review',
-                                '/api/annotation-order','/api/upload','/api/merge','/api/native-source-review'))
+                                '/api/annotation-order','/api/upload','/api/merge','/api/native-source-review','/api/native-memory-snapshot'))
     with collab_branches.editor_scope(editor if local else True):
         if not ident or not local or not path.startswith(('/api/','/assets/')):
             yield
@@ -1066,6 +1066,13 @@ class Handler(BaseHTTPRequestHandler):
                     code,result=save_review(payload)
                     if code==200:notify_change()
                     return self.respond(code,result)
+            if self.path=='/api/native-memory-snapshot':
+                doc=current_package()
+                ident=request_document_id(self)
+                if (not self.is_admin() or not isinstance(doc,Document) or not doc._native_buffer
+                    or ident!=doc.id or self.headers.get('X-PaperEditer-Workspace')!=doc.id):
+                    return self.respond(403,{'error':'Local PeTeX document required'})
+                return self.respond(200,doc.save_native_memory_snapshot())
             if self.path=='/api/native-source-review':
                 with LOCK:
                     doc=current_package()
