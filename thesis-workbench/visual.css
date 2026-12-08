@@ -245,6 +245,7 @@ header .navHistoryButton{flex:none;min-width:30px;padding-inline:5px;font-size:1
 @media(max-width:760px){header .navHistoryButton{min-width:26px;width:26px;padding:0;font-size:17px}}
 /* Compact phone header: the overflow panel overlays rather than displaces the document. */
 #headerIdentity[hidden],#headerMore[hidden],#headerMorePanel[hidden]{display:none!important}
+header>#status[role="button"]{flex-shrink:0}
 #exportButton[hidden],#exportPanel[hidden]{display:none!important}
 #exportButton{flex:none;font-variant-numeric:tabular-nums}
 #exportButton[aria-expanded="true"]{background:var(--pe-active,#e6edf5);color:var(--pe-link,#245481)}

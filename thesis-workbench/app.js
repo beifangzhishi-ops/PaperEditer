@@ -530,10 +530,25 @@ function status(t){savedStatus=t;renderReplicaStatus()}
 function renderReplicaStatus(){
     const node=$('status'),value=savedStatus+(replicaWarning?' · '+replicaWarning:'');
     if(node.textContent!==value)node.textContent=value;
-    node.title=db?.sourceError||'';
-    const actionable=!!replicaWarning||!!(currentWorkspace?.native&&db?.sourceError);
-    node.classList.toggle('replicaStatusWarning',actionable);node.style.cursor=actionable?'pointer':'';
+    node.title=db?.sourceError||(currentWorkspace?.native?'查看保存状态':'');
+    const actionable=!!replicaWarning||!!(currentWorkspace?.native&&db);
+    node.classList.toggle('replicaStatusWarning',!!replicaWarning||!!(currentWorkspace?.native&&db?.sourceError));node.style.cursor=actionable?'pointer':'';
     node.tabIndex=actionable?0:-1;
+    if(actionable)node.setAttribute('role','button');else node.setAttribute('role','status');
+    refreshNativeSaveDetails();
+}
+function refreshNativeSaveDetails(){
+    const panel=document.getElementById('nativeSaveDetails');if(!panel||!db)return;
+    const reasons={opening:'正在检查历史',queued:'等待后台提交','staged-changes':'存在外部暂存变更','index-locked':'Git 索引被占用','git-operation':'Git 正在执行其他操作','detached-head':'Git HEAD 未指向分支','head-changed':'Git 版本已变化'};
+    panel.children[0].textContent='浏览器：'+(reconnecting?'等待重连':dirty?(saving?'发送中':'存在未发送修改'):'已同步');
+    panel.children[1].textContent='TeX 源码：'+(db.sourceError?'落盘异常':db.sourcePending?'等待落盘':'已落盘');
+    panel.children[2].textContent='Git 历史：'+(db.sourcePending||db.sourceError?'最新内容尚未提交':db.historyPending==='opening'?'正在检查':db.historyPending?'尚未提交（'+(reasons[db.historyPending]||db.historyPending)+'）':'已提交');
+}
+function showNativeSaveDetails(){
+    if(!currentWorkspace?.native||!db)return;
+    const d=showDialog('保存状态'),panel=el('div');panel.id='nativeSaveDetails';
+    for(let i=0;i<3;i++)panel.append(el('p'));
+    d.append(panel);refreshNativeSaveDetails();
 }
 function replicaIssues(data){
     if(!data?.enabled||!data.replica||data.replica.paused)return [];
@@ -729,6 +744,7 @@ function applySynced(remote,merged,preserveEditor=false){
     acceptAssetPaths(remote.assetPaths);
     dirty=!syncEqual(local,syncBase);conflict=false;syncConflict=null;syncNeeded=false;version++;
     if(redraw){undoStack=[];redoStack=[];panes.forEach(p=>{if(!p.history&&p.id&&p.id!==DOCUMENT_ROOT&&(!find(p.id)||deletedAnnotation(p.id)))p.id=null});reindex();renderNav();if(preserveEditor){refreshObjectLabels();refreshObjectAnnotations();refreshFreeNotes();refreshAnnotationLists()}else{renderPanes();restoreSyncCaret(caret)}}
+    if(!redraw&&view==='blocks')refreshAnnotationLists();
     if(redraw&&preserveEditor)refreshHistoryDiff();if(redraw)reviewDocumentChanged('remote');persistDraft();syncStatus();if(dirty){clearTimeout(timer);timer=setTimeout(save,100)}
 }
 async function mergePlan(base,local,remote,choices={}){
@@ -2304,6 +2320,7 @@ function setView(v){
     const returning=v==='thesis'&&view==='blocks';
     switchView(v);
     if(v==='blocks'){
+        if(annotationTimeOrder)annotationTimeOrder.key=null;
         replacePane(0,null);active=0;
     }
     renderNav();renderPanes();
@@ -4031,9 +4048,10 @@ function sortedAnnotations(index=annotationLocationIndex()){
         if(p.kind==='object')return [...(positions.get(p.targetId)||positions.get(resolve(p.targetId)?.actualId)||owner),0];
         return [owner[0],Infinity,p.placement.y||0];
     };
-    const ranks=new Map((annotationTimeOrder&&annotationTimeOrder.workspace===currentWorkspace?.id?annotationTimeOrder.ids:[]).map((id,i)=>[id,i]));
+    const order=annotationTimeOrder?.workspace===currentWorkspace?.id&&!annotationTimeOrder?.error?annotationTimeOrder:null;
+    const ranks=new Map((order?.ids||[]).map((id,i)=>[id,i]));
     const base=new Map((syncBase?.blocks||[]).map(n=>[n.id,n]));
-    const entries=activeAnnotations().map(n=>({n,pos:location(n),rank:!syncEqual(n,base.get(n.id))?-1:ranks.get(n.id)??Infinity}));
+    const entries=activeAnnotations().map(n=>({n,pos:location(n),rank:!syncEqual(n,base.get(n.id))?-1:ranks.get(n.id)??(currentWorkspace?.native&&order?-1:Infinity)}));
     entries.sort((a,b)=>{
         if(annotationSort==='time'&&a.rank!==b.rank)return a.rank<b.rank?-1:1;
         for(let i=0;i<3;i++)if(a.pos[i]!==b.pos[i])return a.pos[i]<b.pos[i]?-1:1;
@@ -4047,7 +4065,7 @@ function annotationSortControls(){
         const button=btn(label,()=>{
             annotationSort=mode;
             try{localStorage.setItem(accountStoragePrefix+'wb:annotation-sort',mode)}catch{}
-            if(annotationTimeOrder?.error)annotationTimeOrder=null;
+            if(annotationTimeOrder&&(mode==='time'||annotationTimeOrder.error))annotationTimeOrder.key=null;
             renderNav();refreshAnnotationLists()
         },annotationSort===mode?'active':'');
         button.setAttribute('aria-pressed',String(annotationSort===mode));controls.append(button)
@@ -5671,9 +5689,9 @@ function syncCompactHeader(){
 function syncHeaderStatus(){
     const value=$('status').textContent;
     const normal=/^(已加载|已同步|已保存|已保存版本)$/.test(value);
-    $('status').title=db?.sourceError||value;
+    $('status').title=db?.sourceError||(currentWorkspace?.native&&db?'查看保存状态':value);
     headerStatusDetail.textContent=value;
-    const actionable=!!(currentWorkspace?.native&&db?.sourceError)||!!replicaWarning;
+    const actionable=!!(currentWorkspace?.native&&db)||!!replicaWarning;
     headerStatusDetail.tabIndex=actionable?0:-1;
     headerStatusDetail.style.cursor=actionable?'pointer':'';
     if(actionable)headerStatusDetail.setAttribute('role','button');else headerStatusDetail.removeAttribute('role');
@@ -5691,11 +5709,11 @@ function syncHeaderStatus(){
 new MutationObserver(syncHeaderStatus).observe($('status'),{childList:true,characterData:true,subtree:true});
 syncHeaderStatus();syncCompactHeader();
 if(!publicEditor){
-    const handleStatus=()=>{if(currentWorkspace?.native&&db?.sourceError)showNativeSourceReview();else if(replicaWarning)showReplicaIssues()};
+    const handleStatus=()=>{if(currentWorkspace?.native&&db?.sourceError)showNativeSourceReview();else if(replicaWarning)showReplicaIssues();else if(currentWorkspace?.native&&db)showNativeSaveDetails()};
     $('status').addEventListener('click',handleStatus);
-    $('status').addEventListener('keydown',e=>{if((replicaWarning||db?.sourceError)&&(e.key==='Enter'||e.key===' ')){e.preventDefault();handleStatus()}});
+    $('status').addEventListener('keydown',e=>{if((replicaWarning||currentWorkspace?.native&&db)&&(e.key==='Enter'||e.key===' ')){e.preventDefault();handleStatus()}});
     headerStatusDetail.addEventListener('click',()=>{setHeaderMore(false);handleStatus()});
-    headerStatusDetail.addEventListener('keydown',e=>{if((replicaWarning||db?.sourceError)&&(e.key==='Enter'||e.key===' ')){e.preventDefault();setHeaderMore(false);handleStatus()}});
+    headerStatusDetail.addEventListener('keydown',e=>{if((replicaWarning||currentWorkspace?.native&&db)&&(e.key==='Enter'||e.key===' ')){e.preventDefault();setHeaderMore(false);handleStatus()}});
     setInterval(pollReplicaStatus,5000);pollReplicaStatus();
     document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollReplicaStatus()});
 }
