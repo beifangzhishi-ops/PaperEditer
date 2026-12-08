@@ -7,7 +7,7 @@ from document import Document, content, object_value, create_document, EXAMPLE_I
 from merge import merge_content, strip_annotation_titles
 from local_runtime import user_dir, service_settings, validate_port_settings, bind_server, write_json, runtime_path, ensure_git, check_profile, prepare_profile, FROZEN
 import secrets, hmac, socket
-from document import file_lock, COPY_ASSET, IMAGE_TYPES
+from document import file_lock, COPY_ASSET, IMAGE_TYPES, OPEN_TIMING, open_mark
 import export_jobs
 import bundles
 import tables
@@ -86,7 +86,9 @@ def local_document_scope(handler):
         if not ident or not local or not path.startswith(('/api/','/assets/')):
             yield
             return
-        with LOCK:doc=registered_document(ident,local=True)
+        with LOCK:
+            open_mark("registry_service_lock_wait")
+            doc=registered_document(ident,local=True)
         token=REQUEST_DOC.set(doc)
         try:yield
         finally:REQUEST_DOC.reset(token)
@@ -526,7 +528,12 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
     def log_message(self,fmt,*args):print(now(),fmt%args,flush=True)
     def respond(self,code,data,ct='application/json; charset=utf-8',etag=None,cache_control=None):
+        trace=OPEN_TIMING.get()
+        if trace is not None:trace["status"]=code
+        open_mark("response_prepare")
         if not isinstance(data,bytes):data=json.dumps(data,ensure_ascii=False).encode('utf-8')
+        if trace is not None:trace["bytes"]=len(data)
+        open_mark("response_encode")
         self.send_response(code);self.send_header('Content-Type',ct)
         if getattr(self,'session_cookie',None):self.send_header('Set-Cookie',self.session_cookie)
         if code!=304:self.send_header('Content-Length',str(len(data)))
@@ -536,6 +543,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Connection','close');self.close_connection=True
         self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers();self.wfile.write(data)
+        open_mark("response_write")
     def image_response(self,data,name):
         etag='"'+hashlib.sha256(data).hexdigest()+'"'
         if self.headers.get('If-None-Match')==etag:return self.respond(304,b'',etag=etag)
@@ -610,6 +618,24 @@ class Handler(BaseHTTPRequestHandler):
     def is_admin(self):
         return not isinstance(self,PublicHandler) and collaboration.ACTOR.get() is None
     def do_GET(self):
+        u=urlparse(self.path)
+        if u.path!='/api/state' or parse_qs(u.query).get('bootstrap')!=['1']:
+            return self._get_document_scoped()
+        started=time.perf_counter()
+        ident=request_document_id(self)
+        trace={"doc":ident if ident and re.fullmatch(r"[0-9a-f]{32}",ident) else None,
+               "cache":"unknown","status":None,"phases":[],"last":started}
+        token=OPEN_TIMING.set(trace)
+        try:
+            return self._get_document_scoped()
+        finally:
+            open_mark("finish")
+            trace.pop("last")
+            trace["total_ms"]=round((time.perf_counter()-started)*1000,2)
+            OPEN_TIMING.reset(token)
+            print(now(),"Document open:",json.dumps(trace,separators=(',',':')),flush=True)
+
+    def _get_document_scoped(self):
         try:
             with local_document_scope(self):return self.get_scoped()
         except (OSError,ValueError,RuntimeError) as exc:return self.respond(409,{'error':str(exc)})
@@ -665,8 +691,10 @@ class Handler(BaseHTTPRequestHandler):
                 package=current_package()
                 native=isinstance(package,Document) and package._native_buffer
                 with LOCK,(contextlib.nullcontext() if native else workspace_tx()):
+                    open_mark("state_service_lock_wait")
                     if current_error():return self.respond(409,{'error':current_error()})
                     s=package.native_state(metadata=True,response=True) if native else state();q=parse_qs(u.query)
+                    open_mark("state_projection")
                     if isinstance(current_package(),Document) and current_package()._tex is not None:s['assetVersion']=current_package()._native_asset_tree
                     if (collaboration.ACTOR.get() or {}).get('guest'):
                         s['trash']=[]
@@ -675,6 +703,7 @@ class Handler(BaseHTTPRequestHandler):
                     info=workspace_info()
                     prefs=personal_settings()
                     review=prefs.get('reviews',{}).get(info['id'],{'version':0,'state':None})
+                    open_mark("workspace_preferences")
                     if q.get('since')==[s['revision']] and q.get('workspace')==[info['id']]:
                         return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':info,'reviewState':review,'collaborationBranch':bool(s.get('collaborationBranch')),'historyPending':s.get('historyPending'),'sourcePending':s.get('sourcePending',False),'sourceError':s.get('sourceError'),'assetVersion':s.get('assetVersion')})
                     if native:pass
@@ -690,6 +719,7 @@ class Handler(BaseHTTPRequestHandler):
                         try:s['exports']=export_jobs.listing(s['workspace']['id'],doc,include_jobs=not native)
                         except (OSError,ValueError,KeyError,TypeError) as e:
                             s['exports']={'enabled':False,'bundleEnabled':bool(doc),'jobs':[],'error':str(e)}
+                        open_mark("bootstrap_exports")
                 return self.respond(200,s)
             if p=='/api/annotation-order':
                 with LOCK,workspace_tx():
@@ -1068,16 +1098,23 @@ def registered_documents():
 
 def registered_document(ident,local=False):
     filename=(registered_history_paths() if local else registered_documents()).get(ident)
+    open_mark("registry_lookup")
     if not filename:raise ValueError('Unknown registered document')
     if NATIVE_LOCAL_ONLY and Path(filename).name!="main.tex":raise ValueError("Open a PeTeX project directory or main.tex")
     doc=PUBLIC_DOCS.get(ident)
     if doc is None and isinstance(PACKAGE,Document) and path_key(PACKAGE.filename)==path_key(filename) and PACKAGE.id==ident:
         doc=PUBLIC_DOCS[ident]=PACKAGE
-    if doc is None or path_key(doc.filename)!=path_key(filename):
-        doc=Document(workspace_path(filename),validate_document_state,background_history=local and Path(filename).suffix.lower()==".tex")
+    cold=doc is None or path_key(doc.filename)!=path_key(filename)
+    trace=OPEN_TIMING.get()
+    if trace is not None:trace["cache"]="cold" if cold else "resident"
+    if cold:
+        entry=workspace_path(filename)
+        open_mark("workspace_path")
+        doc=Document(entry,validate_document_state,background_history=local and Path(filename).suffix.lower()==".tex")
         if doc.id!=ident:raise ValueError('Document registration changed')
         PUBLIC_DOCS[ident]=doc
     if local and doc._tex is not None:doc.enable_native_buffer()
+    open_mark("resident_setup")
     return doc
 
 

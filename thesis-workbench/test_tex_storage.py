@@ -24,7 +24,7 @@ class NativeStorageTests(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory(prefix=".test-native-",dir=Path(__file__).parent)
         self.addCleanup(self.tmp.cleanup)
         self.root=Path(self.tmp.name)
-        env=patch.dict(os.environ,{"PAPEREDITER_HISTORY_DIR":str(self.root/"history")})
+        env=patch.dict(os.environ,{"PAPEREDITER_HISTORY_DIR":str(self.root/"history"),"PAPEREDITER_USER_DIR":str(self.root)})
         env.start();self.addCleanup(env.stop)
         for key,val in (("CONFIG",self.root/"settings.json"),("PACKAGE",None),
                         ("WORKSPACE_ERROR",None),("DATA",self.root/"data"),("PUBLIC_DOCS",{})):
@@ -149,6 +149,51 @@ class NativeStorageTests(unittest.TestCase):
                     self.assertTrue(result["exports"]["enabled"])
                     self.assertTrue(result["sourcePending"])
                 finally:http.shutdown();th.join(timeout=5)
+
+    def test_document_open_timing_logs_cold_resident_and_error(self):
+        info=server.new_workspace(str(self.root/"timing"/"main.tex"))
+        server.PACKAGE=None
+        server.PUBLIC_DOCS.clear()
+        traces=[]
+        logged=threading.Event()
+        def capture(*args,**kwargs):
+            if len(args)==3 and args[1]=="Document open:":
+                traces.append(json.loads(args[2]))
+                logged.set()
+        with patch.object(server,"print",side_effect=capture,create=True), server.WorkbenchServer(("127.0.0.1",0),server.Handler) as http:
+            th=threading.Thread(target=http.serve_forever,daemon=True);th.start()
+            def get(path):
+                c=HTTPConnection("127.0.0.1",http.server_port,timeout=15)
+                try:
+                    c.request("GET",path)
+                    r=c.getresponse()
+                    return r.status,json.loads(r.read())
+                finally:c.close()
+            def bootstrap(ident,status):
+                logged.clear()
+                code,data=get("/api/state?bootstrap=1&doc="+ident)
+                self.assertEqual(code,status)
+                self.assertTrue(logged.wait(5))
+                return traces[-1],data
+            try:
+                cold,data=bootstrap(info["id"],200)
+                self.assertEqual(cold["cache"],"cold")
+                self.assertEqual(cold["doc"],info["id"])
+                self.assertEqual(cold["status"],200)
+                phases=dict(cold["phases"])
+                self.assertTrue({"registry_service_lock_wait","document_lock_wait","tex_read","tex_decode","git_init","state_projection","response_encode","response_write"}<=phases.keys())
+                self.assertTrue(all(ms>=0 for ms in phases.values()))
+                self.assertGreater(cold["bytes"],0)
+                self.assertAlmostEqual(sum(ms for _,ms in cold["phases"]),cold["total_ms"],delta=1)
+                resident,_=bootstrap(info["id"],200)
+                self.assertEqual(resident["cache"],"resident")
+                self.assertNotIn("tex_decode",dict(resident["phases"]))
+                self.assertEqual(get("/api/state?since="+data["revision"]+"&workspace="+info["id"]+"&doc="+info["id"])[0],200)
+                failed,_=bootstrap("0"*32,409)
+                self.assertEqual(failed["status"],409)
+                self.assertEqual(len(traces),3)
+                self.assertNotIn(str(self.root),json.dumps(traces))
+            finally:http.shutdown();th.join(timeout=5)
 
     def test_buffer_accepts_during_disk_write_and_reopens(self):
         entry=self.root/"buffer"/"main.tex"

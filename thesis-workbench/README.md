@@ -117,6 +117,8 @@ The source application uses the default browser and runs a local
 Python service in the background. Double-click `start_local.pyw` on Windows,
 run `python local_runtime.py`, or launch PaperEditer.exe.
 For login/startup tasks use `python local_runtime.py --background` or PaperEditer.exe --background.
+
+Document bootstrap requests write a single `Document open:` timing record to `logs/server.log` in the active user profile. It reports cold/resident cache status, elapsed milliseconds per phase, HTTP status and response size; ordinary polling is not traced.
 The service discovers a free port, remembers the last working port, and
 advertises the actual port in its user-local runtime record. Use Settings >
 Network services from a locally launched browser to choose automatic or fixed port.
