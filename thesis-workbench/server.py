@@ -783,13 +783,6 @@ class Handler(BaseHTTPRequestHandler):
                         if q.get('workspace')!=[workspace_info()['id']]:return self.respond(409,{'error':'工作区已切换'})
                     else:return self.respond(200,[f.stem for f in sorted(glob_data(DATA/'history','*.json'),reverse=True)][:150])
                 return self.respond(200,package.history_list(max(0,int(q.get('offset',['0'])[0])),min(200,max(1,int(q.get('limit',['100'])[0]))),q.get('object',[None])[0],partial=q.get('partial')==['1'],list_head=q.get('head',[None])[0],refresh_history=q.get('refreshHistory')==['1']))
-            if p=='/api/history/source-diff':
-                if collaboration.ACTOR.get() is not None:raise ValueError("Native source diff is local-only")
-                q=parse_qs(u.query)
-                package=current_package()
-                if not isinstance(package,Document) or q.get('workspace')!=[workspace_info()['id']]:
-                    return self.respond(409,{'error':'Workspace changed'})
-                return self.respond(200,package.source_diff(q.get('base',[''])[0],q.get('target',[None])[0],q.get('object',[None])[0]))
             if p=='/api/history/item':
                 key=parse_qs(u.query).get('id',[''])[0]
                 if not re.fullmatch(r'[\w.+-]+',key):raise ValueError('Invalid history ID')

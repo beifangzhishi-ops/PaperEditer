@@ -87,6 +87,14 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             console.log('PASS: resolve resident/disk conflict in browser');
             return;
         }
+        await page.locator('#historyButton').click();
+        await page.locator('.historyRow').first().waitFor({state:'attached'});
+        await page.evaluate(()=>document.querySelectorAll('.historyGroup').forEach(g=>g.open=true));
+        await page.locator('.historyRow .historyMore').first().click();
+        assert.equal(await page.getByText('\u6e90\u6587\u4ef6\u5dee\u5f02',{exact:true}).count(),0);
+        assert.equal(await page.getByText('\u67e5\u770b\u5dee\u5f02',{exact:true}).count(),1);
+        await page.keyboard.press('Escape');
+        await page.evaluate(()=>dialog.close());
         assert.equal(await page.locator('#aiCollaborationButton').count(),0);
         await page.locator('#shortcutSettings').click();
         assert.equal(await page.getByRole('button',{name:'AI \u89c4\u5219',exact:true}).count(),await page.evaluate(()=>nativeProfile)?1:0);

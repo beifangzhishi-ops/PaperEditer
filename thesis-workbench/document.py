@@ -1544,17 +1544,6 @@ class SnapshotDocument:
         return strip_annotation_titles(self.existing_history().item(oid))
 
 
-    def source_diff(self,base,target=None,object_id=None):
-        if self.filename.name!="main.tex":raise ValueError("Source diff requires a PE-TeX project")
-        history=self.existing_history()
-        if target is None:
-            head=history.head()
-            if history.storage.pending.exists() or history.storage.text_map()!=history._text_files(head):
-                raise ValueError("Native worktree is not committed; open it in PE or compare explicit commits")
-            target=head
-        return history.source_diff(base,target,object_id)
-
-
 def document_state(doc):
     result = content(doc)
     result['revision'] = revision(doc)
@@ -2603,15 +2592,6 @@ class Document:
         if self._native_buffer:return strip_annotation_titles(self.history.item(oid))
         with self.transaction():
             return strip_annotation_titles(self.history.item(oid))
-
-    def source_diff(self,base,target=None,object_id=None):
-        if self._tex is None:raise ValueError("Source diff requires a PE-TeX project")
-        with self.transaction() as doc:
-            history=self.history
-            if target is None and not self.flush_native_history(doc,force=True):
-                raise ValueError("Git history is pending; compare explicit commits or retry")
-            target=target or history.head()
-        return history.source_diff(base,target,object_id)
 
     def tag(self, oid=None, name=None, clear=False, expected=None):
         with self.transaction() as doc:

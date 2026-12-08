@@ -156,15 +156,6 @@ compatibility resource, not a new native project template.
 
 ## Native history comparison and restore
 
-The source comparison endpoint uses Git's diff and numstat for verified
-reachable commits and managed source paths only. The source comparison returns that patch plus changed-file statistics; an object scope selects
-the owning section/annotation files (including its metadata), not an
-isolated paragraph/figure patch. Explicit commits support read-only
-queries, while current-worktree comparisons require a saved PE version.
-The browser history context menu exposes source comparison to the current
-saved version. Patches exceeding 2 MiB are explicitly truncated in the API;
-the complete patch is available in the local project via Git.
-
 The visual Diff and incremental review continue to compare decoded
 semantic objects, retaining the existing formula/table/annotation
 presentation. The semantic per-object history index is used.
@@ -226,8 +217,7 @@ external source stays on disk; sourceError reports the issue. The source review 
 A normal service stop drains pending source writes and rejects shutdown if
 they cannot be completed. Unflushed edits exist only in process memory.
 Git commits are independently coalesced after five seconds of inactivity.
-Naming the current version, restoring history or comparing against the current
-Git version flushes queued source saves first. Direct explicit edit operations
+Naming the current version or restoring history flushes queued source saves first. Direct explicit edit operations
 retain synchronous history recording.
 Concurrent edits to the same source file use revision checks. The Agent
 workflow is specified in the authoring rules.

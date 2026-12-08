@@ -14,8 +14,7 @@ import uuid
 
 import collaboration
 import tex_document as tex
-from tex_snapshot import section_meta_path
-from document import History, OID, revision, object_value, json_bytes
+from document import History, OID, revision, json_bytes
 from tex_storage import TexStorage, TEXT_NAME, LOCAL, ASSET_NAME, RESOURCES, resource_names, resource_records, local_records
 from workspace import replace_bytes
 
@@ -182,67 +181,6 @@ class NativeHistory(History):
         if self.git_operation() or (self.path/"index.lock").exists() or not self.active_ref():return True
         listed=self.run("--work-tree="+str(self.root),"-C",str(self.root),"status","--porcelain=v1","-z","--untracked-files=all","--no-renames","--ignore-submodules=none",env=dict(self.env,GIT_OPTIONAL_LOCKS="0"))
         return any(row and not runtime_path(row[3:]) for row in listed.split(b"\0"))
-
-    def source_diff(self,base,target=None,object_id=None):
-        """Git patch + file changes over committed, portable project sources."""
-        target=target or self.head()
-        reachable=set(self.run("rev-list",self.ref).decode().splitlines())
-        self.require_commit(base,reachable)
-        self.require_commit(target,reachable)
-        paths=set(self._tree(base))|set(self._tree(target))
-        paths={p for p in paths if TEXT_NAME.fullmatch(p) or
-               p in (".gitignore",".gitattributes") or
-               (p.startswith("figures/") and ASSET_NAME.fullmatch(p[8:]))}
-        scope=None
-        if object_id:
-            owners=set()
-            for oid in (base,target):
-                value=object_value(self._snapshot(oid),object_id)
-                if value is None:continue
-                if "node" in value:owner=value["node"]["id"]
-                else:owner=value["owner"]
-                if value["space"]=="thesis":
-                    p=tex.paths_by_id(self._text_files(oid))[owner]
-                    m=section_meta_path(owner)
-                else:
-                    p=tex.annotation_path(owner)
-                    m=p.replace("annotations/","metadata/",1)
-                owners.update((p,m))
-            if not owners:raise ValueError("Object missing in both versions")
-            paths.intersection_update(owners)
-            scope={"object":object_id,"files":sorted(paths)}
-        result={"format":"tex","base":base,"target":target,"scope":scope,
-                "files":[],"diff":"","truncated":False}
-        if not paths:return result
-        # Explicit paths with literal pathspecs. No external diff helpers or
-        # filters; do not expose unrelated private files from a Git tree.
-        env=dict(self.env,GIT_LITERAL_PATHSPECS="1")
-        args=["diff","--no-ext-diff","--no-textconv","--no-renames",
-              "--no-color","--src-prefix=a/","--dst-prefix=b/"]
-        # Use directory paths for the full native project only if they
-        # contain exclusively the verified managed files. Explicit paths
-        # also avoid accidental disclosure of future unmanaged files.
-        # Windows command lines have a finite length; use batches of paths.
-        changed=self.run("diff","--name-only","-z","--no-ext-diff","--no-textconv","--no-renames",
-                         base,target,"--")
-        selected=sorted(paths.intersection(p.decode("utf-8") for p in changed.split(b"\0") if p))
-        patches=[]
-        for start in range(0,len(selected),64):
-            batch=selected[start:start+64]
-            suffix=[base,target,"--",*batch]
-            raw=self.run(*args,"--numstat","-z",*suffix,env=env)
-            for line in raw.split(b"\0"):
-                if not line:continue
-                added,removed,path=line.split(b"\t",2)
-                result["files"].append({"path":path.decode("utf-8"),
-                    "added":int(added) if added!=b"-" else None,
-                    "removed":int(removed) if removed!=b"-" else None})
-            if raw:patches.append(self.run(*args,"--patch",*suffix,env=env))
-        patch=b"".join(patches)
-        limit=2*1024*1024
-        result["truncated"]=len(patch)>limit
-        result["diff"]=patch[:limit].decode("utf-8",errors="replace")
-        return result
 
     def restore_files(self,oid,expected):
         """Restore the managed source tree and registered image bytes.
