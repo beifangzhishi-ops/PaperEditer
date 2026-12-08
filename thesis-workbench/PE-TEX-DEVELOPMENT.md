@@ -220,8 +220,11 @@ The local administrator can explicitly save a recovery snapshot from the
 source-error dialog using POST /api/native-memory-snapshot with the
 document and workspace headers. This copies the full live projection and saved
 base under the live lock, then atomically writes a unique JSON file under the
-private profile's manual-recovery/<document ID>/ directory. It does not flush,
-encode TeX, read the source, modify history, clear errors or acknowledge source
+private profile's manual-recovery/<document ID>/ directory and returns the
+same JSON bytes for a browser download. If the local recovery write fails, the
+browser can still download the snapshot and the dialog reports the backup error.
+The download location follows the browser's normal download settings. It does
+not flush, encode TeX, read the source, modify history, clear errors or acknowledge source
 persistence. Recovery files are manual artifacts, not a second document store;
 they record image paths, not image bytes, and are not loaded automatically.
 Git commits are independently coalesced after five seconds of inactivity.

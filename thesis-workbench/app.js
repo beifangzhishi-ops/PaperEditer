@@ -806,14 +806,21 @@ async function saveNativeMemorySnapshot(button,result){
     result.textContent='正在保存服务端内存快照…';
     try{
         const saved=await api('/api/native-memory-snapshot',{});
-        result.textContent='已备份到本机：'+saved.path;
-        showToast('服务端内存快照已保存');
+        const url=URL.createObjectURL(new Blob([saved.snapshotJson],{type:'application/json'}));
+        const a=el('a');a.href=url;a.download=saved.filename;a.click();
+        setTimeout(()=>URL.revokeObjectURL(url),60000);
+        if(saved.backupError){
+            result.textContent='已发起 JSON 下载；服务器本地备份失败：'+saved.backupError;
+        }else{
+            result.textContent='已发起 JSON 下载；服务器备份：'+saved.path;
+        }
+        showToast('请查看浏览器下载进度');
     }catch(e){result.textContent=e.message}
     finally{button.disabled=false}
 }
 function nativeMemoryBackupControl(){
     const box=el('div',''),result=el('p','small');
-    const button=btn('保存内存快照',()=>saveNativeMemorySnapshot(button,result));
+    const button=btn('下载内存快照 (JSON)',()=>saveNativeMemorySnapshot(button,result));
     box.append(button,result);
     return box;
 }
