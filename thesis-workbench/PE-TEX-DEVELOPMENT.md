@@ -216,8 +216,8 @@ conflict or write failure, the received version stays in memory and the
 external source stays on disk; sourceError reports the issue. The source review API compares the saved base, resident projection and current disk projection. It reuses the three-way merge conflict items and requires a token covering all three versions before applying choices. The browser provides this review through the status, refresh button and compact header menu.
 A normal service stop drains pending source writes and rejects shutdown if
 they cannot be completed. Unflushed edits normally exist only in process memory.
-The local administrator can explicitly save a recovery snapshot from the PDF
-panel or source-error dialog using POST /api/native-memory-snapshot with the
+The local administrator can explicitly save a recovery snapshot from the
+source-error dialog using POST /api/native-memory-snapshot with the
 document and workspace headers. This copies the full live projection and saved
 base under the live lock, then atomically writes a unique JSON file under the
 private profile's manual-recovery/<document ID>/ directory. It does not flush,

@@ -5454,8 +5454,7 @@ exportTemplateBox.append(exportTemplateLabel,exportTemplateSelect,exportMappingD
 const exportPdf=btn('导出为 PDF',()=>startExport('pdf'));
 const exportLatex=btn('导出为 LaTeX 包',()=>startExport('latex'));
 const exportBundle=btn('导出为 PaperEditer 文档包',()=>startExport('bundle'));
-const exportMemory=nativeMemoryBackupControl();
-const exportOptions=el('div','exportOptions');exportOptions.append(exportPdf,exportLatex,exportBundle,exportMemory);
+const exportOptions=el('div','exportOptions');exportOptions.append(exportPdf,exportLatex,exportBundle);
 const nativeExport=btn('\u5bfc\u51fa\u4e3a\u901a\u7528 LaTeX',()=>showToast('\u901a\u7528 LaTeX \u5bfc\u51fa\u6682\u672a\u5b9e\u73b0'));nativeExport.id='nativeExportButton';nativeExport.hidden=true;exportButton.before(nativeExport);
 const importButton=btn('导入',()=>currentWorkspace?.native?showToast('\u901a\u7528 LaTeX \u5bfc\u5165\u6682\u672a\u5b9e\u73b0'):showBundleImport());importButton.id='importButton';importButton.hidden=true;exportButton.before(importButton);
 const exportJobs=el('div','exportJobs');
@@ -5505,7 +5504,6 @@ function hideExportPanel(){exportPanel.hidden=true;exportButton.setAttribute('ar
 function exportRender(){
     const native=!!currentWorkspace?.native;
     shareButton.hidden=!currentWorkspace||!db||native;
-    exportMemory.hidden=!native||publicEditor;
     if(publicEditor){exportButton.hidden=importButton.hidden=nativeExport.hidden=true;return}
     exportButton.hidden=!exportEnabled&&!bundleEnabled;importButton.hidden=!bundleEnabled&&!native;
     if(exportButton.hidden)hideExportPanel();
