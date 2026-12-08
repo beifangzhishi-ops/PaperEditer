@@ -35,6 +35,27 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             return page
         }
         const page=await openDocument('cold');
+        if(process.argv.includes('--source-conflict')){
+            await page.waitForFunction(()=>!!db?.sourceError);
+            await page.locator('#refresh').click();
+            await page.getByText('处理 TeX 落盘异常',{exact:true}).waitFor();
+            await page.locator('#closeDialog').click();
+            await page.setViewportSize({width:390,height:844});
+            await page.locator('#headerMore').click();
+            await page.locator('#headerStatusDetail').click();
+            await page.getByText('处理 TeX 落盘异常',{exact:true}).waitFor();
+            await page.getByText('服务端内存版本',{exact:true}).first().waitFor();
+            await page.getByText('磁盘 TeX 版本',{exact:true}).first().waitFor();
+            while(await page.getByRole('button',{name:'采用磁盘版本',exact:true}).count()){
+                await page.getByRole('button',{name:'采用磁盘版本',exact:true}).first().click();
+                await page.getByText('检查磁盘与内存版本…',{exact:true}).waitFor({state:'hidden'});
+            }
+            await page.getByRole('button',{name:'确认合并并落盘',exact:true}).click();
+            await page.waitForFunction(()=>!db.sourcePending&&!db.sourceError&&db.thesis[0].body.includes('Agent version.'),{},{timeout:15000});
+            assert.deepEqual(errors,[]);
+            console.log('PASS: resolve resident/disk conflict in browser');
+            return;
+        }
         assert.equal(await page.locator('#aiCollaborationButton').count(),0);
         await page.locator('#shortcutSettings').click();
         assert.equal(await page.getByRole('button',{name:'AI \u89c4\u5219',exact:true}).count(),0);

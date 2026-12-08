@@ -125,3 +125,5 @@
 !/thesis-workbench/test_tex_snapshot.py
 !/thesis-workbench/test_tex_document.py
 !/thesis-workbench/PE-TEX.md
+
+!/thesis-workbench/EDITOR-BEHAVIOR.md

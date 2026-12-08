@@ -5,6 +5,7 @@ const btn=(label,fn,cls)=>{const e=el('button',cls,label);e.type='button';e.addE
 const clone=x=>JSON.parse(JSON.stringify(x));
 const uid=()=>crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2);
 const collaborationSession=window.papereditSession||{public:false,user:{id:'admin',name:'Administrator'}};
+const nativeProfile=!!collaborationSession.nativeProfile;
 const publicEditor=collaborationSession.public;
 const guestEditor=!!collaborationSession.user.guest;
 function guestOwnsNote(id){return !guestEditor||!id||db?.annotationAuthors?.[id]?.created?.id===collaborationSession.user.id||!db?.annotationAuthors?.[id]&&!syncBase?.blocks?.some(n=>n.id===id)}
@@ -529,8 +530,9 @@ function renderReplicaStatus(){
     const node=$('status'),value=savedStatus+(replicaWarning?' · '+replicaWarning:'');
     if(node.textContent!==value)node.textContent=value;
     node.title=db?.sourceError||'';
-    node.classList.toggle('replicaStatusWarning',!!replicaWarning);node.style.cursor=replicaWarning?'pointer':'';
-    node.tabIndex=replicaWarning?0:-1;
+    const actionable=!!replicaWarning||!!(currentWorkspace?.native&&db?.sourceError);
+    node.classList.toggle('replicaStatusWarning',actionable);node.style.cursor=actionable?'pointer':'';
+    node.tabIndex=actionable?0:-1;
 }
 function replicaIssues(data){
     if(!data?.enabled||!data.replica||data.replica.paused)return [];
@@ -557,7 +559,7 @@ function showReplicaIssues(){
     d.append(btn('稍后处理',()=>dialog.close()));
 }
 async function pollReplicaStatus(){
-    if(publicEditor||document.hidden||replicaPollBusy)return;
+    if(nativeProfile||publicEditor||document.hidden||replicaPollBusy)return;
     replicaPollBusy=true;
     try{
         replicaStatusData=await api('/api/settings/replica-status');
@@ -762,7 +764,7 @@ async function reconcile(remote,base=syncBase,local=editableSnapshot(),respectFo
 }
 function downloadSyncDraft(name,data){const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'})),a=el('a');a.href=url;a.download=name+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 function conflictVersionText(value){return typeof value==='string'?value:JSON.stringify(value,null,2)??'（不存在）'}
-function conflictDiff(c,bundle=false){
+function conflictDiff(c,bundle=false,source=false){
     const local=conflictVersionText(c.local),remote=conflictVersionText(c.remote);
     const textOnly=typeof c.local==='string'&&typeof c.remote==='string';
     // Compare server -> local. Character-level changes are useful for Chinese
@@ -773,7 +775,7 @@ function conflictDiff(c,bundle=false){
         changes=compare?.(remote,local,{timeout:200})
     }}catch{}
     const grid=el('div','conflictDiffGrid'),views={};
-    for(const [side,title] of bundle?[['local','当前版本'],['remote','导入版本']]:[['local','本地版本'],['remote','服务器版本']]){
+    for(const [side,title] of source?[['local','服务端内存版本'],['remote','磁盘 TeX 版本']]:bundle?[['local','当前版本'],['remote','导入版本']]:[['local','本地版本'],['remote','服务器版本']]){
         const panel=el('div','conflictDiffPanel'),pre=el('pre','conflictDiffText');
         pre.setAttribute('aria-label',title+'内容');pre.tabIndex=0;
         panel.append(el('h4','',title),pre);views[side]={panel,pre};grid.append(panel);
@@ -796,6 +798,41 @@ function conflictDiff(c,bundle=false){
     }else{views.local.pre.textContent=local;views.remote.pre.textContent=remote}
     for(const [side,value] of [['local',local],['remote',remote]])if(value==='')views[side].pre.append(el('span','conflictEmpty','（空内容）'));
     return {grid,views,highlighted:!!changes}
+}
+async function showNativeSourceReview(){
+    if(!currentWorkspace?.native||!await flushDocument())return;
+    const workspace=currentWorkspace.id,at=version;
+    const d=showDialog('处理 TeX 落盘异常');
+    d.append(el('p','small','服务端内存与磁盘源码均已保留。逐项选择冲突内容，其他不冲突的修改会自动合并。'));
+    const fields=el('div'),choices={};let token=null,generation=0;
+    const done=btn('确认合并并落盘',async()=>{
+        if(done.disabled||workspace!==currentWorkspace?.id||at!==version||dirty||saving){showToast('文档已变化，请重新打开冲突处理');return}
+        done.disabled=true;
+        try{
+            await api('/api/native-source-review',{token,choices,apply:true});
+            if(!fields.isConnected)return;
+            dialog.close();await syncNow(true);
+        }catch(e){fields.replaceChildren(el('p','muted',e.message),btn('重新检查',()=>showNativeSourceReview()))}
+    });
+    d.append(fields,done);
+    async function draw(){
+        const request=++generation;done.disabled=true;
+        fields.replaceChildren(el('p','small','检查磁盘与内存版本…'));
+        let plan;
+        try{plan=await api('/api/native-source-review',{token,choices})}
+        catch(e){if(fields.isConnected)fields.replaceChildren(el('p','muted',e.message),btn('重新检查',()=>showNativeSourceReview()));return}
+        if(request!==generation||!fields.isConnected||workspace!==currentWorkspace?.id)return;
+        token=plan.token;fields.replaceChildren();
+        for(const c of plan.conflicts){
+            const row=el('section','conflictItem');row.append(el('h3','',c.label));
+            const {grid,views}=conflictDiff(c,false,true);
+            for(const [side,title] of [['local','内存版本'],['remote','磁盘版本']])views[side].panel.append(btn('采用'+title,()=>{choices[c.key]=side;draw()}));
+            row.append(grid);fields.append(row);
+        }
+        if(!plan.conflicts.length)fields.append(el('p','',plan.pending?'已无未解决冲突，确认后落盘。':'当前没有待落盘修改。'));
+        done.disabled=!plan.pending||!!plan.conflicts.length;
+    }
+    draw();
 }
 function showSyncConflict(){
     if(!syncConflict)return;
@@ -4332,7 +4369,7 @@ $('search').oninput=e=>{clearSearchJump();search=e.target.value;renderNav();if(v
 $('clearSearch').onclick=()=>{const input=$('search');input.value='';input.dispatchEvent(new Event('input'));input.focus({preventScroll:true})};
 $('newNode').onclick=()=>newNode(view);
 $('dual').onclick=()=>{if(view==='blocks')return;captureReading();readingInteracted=true;if(panes.length===1){panes.push(makePane({id:(panes[0].id===DOCUMENT_ROOT||find(panes[0].id))?panes[0].id:defaultHomeLayout().panes[0].id,edit:false}));active=1}else{panes=[panes[active]];active=0}pageLocked=false;renderPanes();renderNav()};
-$('refresh').onclick=()=>{if(dialog._commitNote)closeWorkbenchDialog();if(conflict){showSyncConflict();return}if(workspaceChanged||!db){load();return}syncNow(true)};$('closeDialog').onclick=()=>closeWorkbenchDialog();
+$('refresh').onclick=()=>{if(dialog._commitNote)closeWorkbenchDialog();if(conflict){showSyncConflict();return}if(workspaceChanged||!db){load();return}if(currentWorkspace?.native&&db?.sourceError){showNativeSourceReview();return}syncNow(true)};$('closeDialog').onclick=()=>closeWorkbenchDialog();
 $('saveVersion').onclick=markVersion;$('historyButton').onclick=()=>showHistory();
 $('shortcutSettings').onclick=shortcutSettings;
 async function openWorkspaceDialog(){
@@ -4542,7 +4579,7 @@ function updateReviewShortcutHints(scope=document){
 function settingsTabs(d,active){
     const row=el('div','edittools settingsTabs');
     if(!publicEditor){const service=btn('网络服务',serviceSettingsDialog);service.disabled=active==='service';row.append(service)}
-    const account=btn(guestEditor?'登录':publicEditor?'个人账号':'账号管理',guestEditor?guestLoginDialog:collaborationDialog);account.disabled=active==='collaboration';row.append(account);
+    if(!nativeProfile){const account=btn(guestEditor?'登录':publicEditor?'个人账号':'账号管理',guestEditor?guestLoginDialog:collaborationDialog);account.disabled=active==='collaboration';row.append(account)}
     const shortcut=btn('快捷键',shortcutSettings);shortcut.disabled=active==='shortcuts';row.append(shortcut);
     d.append(row);
 }
@@ -4854,6 +4891,7 @@ async function serviceSettingsDialog(){
         const address='http://127.0.0.1:'+data.port,locationRow=el('div','networkAddressRow');locationRow.append(el('span','small','当前监听：'+address),btn('复制地址',()=>copy(address)));
         local.append(el('p','small','完整管理权限，无需登录。仅监听回环地址，外部访问由独立转发工具控制；不要公开此端口。'),controls,locationRow);
         const localActions=el('div','networkActions');localActions.append(save,msg);local.append(localActions);panel.append(local);
+        if(nativeProfile){const process=el('section','networkSettingsSection');process.append(exit);panel.append(process);return}
         const remote=await api('/api/collaboration');if(!valid())return;
         const cfg=remote.config,section=el('section','networkSettingsSection');section.append(el('h3','','协作服务'));
         const enable=el('input');enable.type='checkbox';enable.checked=cfg.enabled;const line=el('label','accountEnable');line.append(enable,el('span','','启用协作服务'));
@@ -5592,8 +5630,16 @@ function syncCompactHeader(){
 function syncHeaderStatus(){
     const value=$('status').textContent;
     const normal=/^(已加载|已同步|已保存|已保存版本)$/.test(value);
-    $('status').title=value;
+    $('status').title=db?.sourceError||value;
     headerStatusDetail.textContent=value;
+    const actionable=!!(currentWorkspace?.native&&db?.sourceError)||!!replicaWarning;
+    headerStatusDetail.tabIndex=actionable?0:-1;
+    headerStatusDetail.style.cursor=actionable?'pointer':'';
+    if(actionable)headerStatusDetail.setAttribute('role','button');else headerStatusDetail.removeAttribute('role');
+    const sourceError=!!(currentWorkspace?.native&&db?.sourceError);
+    $('refresh').classList.toggle('statusError',sourceError);
+    $('refresh').title=sourceError?'处理 TeX 落盘异常':'重新读取文件';
+    $('refresh').setAttribute('aria-label',$('refresh').title);
     $('status').classList.toggle('statusAttention',!normal);
     $('status').classList.toggle('statusError',/失败|冲突|异常|切换|中断/.test(value));
     headerMore.classList.toggle('statusAttention',!normal);
@@ -5604,8 +5650,11 @@ function syncHeaderStatus(){
 new MutationObserver(syncHeaderStatus).observe($('status'),{childList:true,characterData:true,subtree:true});
 syncHeaderStatus();syncCompactHeader();
 if(!publicEditor){
-    $('status').addEventListener('click',()=>{if(replicaWarning)showReplicaIssues()});
-    $('status').addEventListener('keydown',e=>{if(replicaWarning&&(e.key==='Enter'||e.key===' ')){e.preventDefault();showReplicaIssues()}});
+    const handleStatus=()=>{if(currentWorkspace?.native&&db?.sourceError)showNativeSourceReview();else if(replicaWarning)showReplicaIssues()};
+    $('status').addEventListener('click',handleStatus);
+    $('status').addEventListener('keydown',e=>{if((replicaWarning||db?.sourceError)&&(e.key==='Enter'||e.key===' ')){e.preventDefault();handleStatus()}});
+    headerStatusDetail.addEventListener('click',()=>{setHeaderMore(false);handleStatus()});
+    headerStatusDetail.addEventListener('keydown',e=>{if((replicaWarning||db?.sourceError)&&(e.key==='Enter'||e.key===' ')){e.preventDefault();setHeaderMore(false);handleStatus()}});
     setInterval(pollReplicaStatus,5000);pollReplicaStatus();
     document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollReplicaStatus()});
 }
