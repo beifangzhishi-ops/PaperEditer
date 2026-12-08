@@ -206,15 +206,16 @@ function attachReviewNoteDiff(doc,context){
     projectReviewNote(false);
     paintReviewAdditions(true,[...doc.root.querySelectorAll('.visualCard')])
 }
-function releaseReviewNoteRanges(){
+function releaseReviewCardRanges(cards){
     const registry=CSS.highlights,highlight=registry?.get('paper-review-added');
     if(!highlight)return;
-    for(const card of dialog.querySelectorAll('.visualCard')){
+    for(const card of cards){
         for(const range of card._reviewRanges||[])highlight.delete(range);
         delete card._reviewRanges
     }
     if(!highlight.size)registry.delete('paper-review-added')
 }
+function releaseReviewNoteRanges(){releaseReviewCardRanges(dialog.querySelectorAll('.visualCard'))}
 function reviewNoteDraftChanged(value,edit,localText){
     const doc=dialog.querySelector('.visualDocument');
     if(!doc?._reviewNoteContext||!liveDiff)return;
@@ -833,7 +834,7 @@ function projectReviewBody(doc,cards,u,unit,additionsOnly,onlyCards=null){
         const card=p.b?cards.get(p.b.visualIndex):cards.get(u.visualIndex);
         if(onlyCards&&!onlyCards.has(card))continue;
         if(additionsOnly&&(!p.b||!card))continue;
-        if(p.b&&card)(card._reviewPairKeys||=[]).push(reviewPaintPairKey(p));
+        if(p.b&&card)(card._reviewPairKeys||=[]).push(reviewPaintPairKey(p,card));
         if(card&&tableSameStructure(p.a,p.b)){
             const fields=tableChangedFields(p.a,p.b);card._reviewTablePaint=fields.map(field=>({...field,unit}));
             for(const field of fields){const dest=field.key==='caption'?card.querySelector('.tableCaption'):field.key==='note'?card.querySelector('.academicTableNote'):[...card.querySelectorAll('[data-cell]')].find(c=>c.dataset.cell===field.key);if(dest&&!additionsOnly)reviewMark(dest,unit)}
@@ -850,12 +851,12 @@ function projectReviewBody(doc,cards,u,unit,additionsOnly,onlyCards=null){
         if(p.b&&card){
             if(!additionsOnly)reviewMark(card,unit);
             if(p.b.kind==='text'){
-                (card._reviewPaint||=[]).push({group,part:p.b,unit})
+                (card._reviewPaint||=[]).push({group,index:p.b.visualIndex-card._reviewVisualStart,unit})
             }else if(group.querySelector('.historyAdded'))card.classList.add('reviewGreen')
         }
     }
 }
-function reviewPaintPairKey(pair){return JSON.stringify([pair.a?.raw,pair.b?.raw,pair.b?.visualIndex])}
+function reviewPaintPairKey(pair,card){return JSON.stringify([pair.a?.raw,pair.b?.raw,pair.b?.visualIndex-card._reviewVisualStart])}
 // The full projection establishes a baseline for all visible cards. Native
 // prose edits only realign their own chapter (or note draft); unchanged cards
 // retain their rendered diff, ranges and existing deletion ghosts.
@@ -887,7 +888,7 @@ function projectLocalReviewAdditions(edited){
             byCard.get(card).push(pair)
         }
         for(const card of new Set(cards.values())){
-            const next=byCard.get(card)||[],keys=next.map(reviewPaintPairKey),previous=card._reviewPairKeys||[];
+            const next=byCard.get(card)||[],keys=next.map(pair=>reviewPaintPairKey(pair,card)),previous=card._reviewPairKeys||[];
             if(!keys.length&&!previous.length)continue;
             if(card._reviewPaintRaw===card._part.raw&&keys.length===previous.length&&keys.every((key,i)=>key===previous[i]))continue;
             delete card._reviewPaint;delete card._reviewTablePaint;delete card._reviewPairKeys;
@@ -963,7 +964,7 @@ function projectLoadedChapter(doc){
     if(!doc.isConnected||!liveDiff||view!=='thesis')return;
     const pi=[...paneBox.children].indexOf(doc.closest('.pane'));
     if(pi<0||reviewPaneMode(pi)==='normal')return;
-    if(editorComposing||editorPointer||Date.now()-lastEditorInput<650&&doc.contains(document.activeElement)){queueReviewProjection(doc);return}
+    if(editorComposing||editorPointer||reviewInputNavTimer!==null||Date.now()-lastEditorInput<650&&doc.contains(document.activeElement)){queueReviewProjection(doc);return}
     refreshReviewProjection(false,doc)
 }
 // Paint only the newly mounted cards. Navigation still comes from the full
@@ -972,6 +973,7 @@ function projectChapterBatch(doc,batch){
     if(!doc.isConnected||!liveDiff||view!=='thesis'||!batch.length)return;
     const pane=doc.closest('.pane'),pi=[...paneBox.children].indexOf(pane),mode=reviewPaneMode(pi);
     if(pi<0||mode==='normal')return;
+    if(reviewInputNavTimer!==null&&canProjectLocalReview(doc)){queueReviewProjection(doc);return}
     const previous=pane._chapterReviewUnits;
     const comparison=paneLiveComparison(pi);
     if(!previous||previous.version!==version||previous.diff!==comparison||previous.mode!==mode||mode==='review')pane._chapterReviewUnits={version,diff:comparison,mode,units:currentReviewUnits(pi)};
@@ -1166,7 +1168,7 @@ function paintReviewAdditions(inlineDeletions=true,onlyCards=null){
         const source={text:'',runs:[]},removed=[];
         const parts=liveCardParts(card);
         for(const [i,p] of parts.entries()){
-            const hit=card._reviewPaint.find(x=>x.part.visualIndex===card._reviewVisualStart+i);
+            const hit=card._reviewPaint.find(x=>x.index===i);
             const layout=historyLiveRuns(hit?.group||historyRenderedPart(p),true),offset=source.text.length;
             source.text+=layout.text;source.runs.push(...layout.runs.map(r=>({...r,start:r.start+offset,end:r.end+offset,added:!!hit&&r.added})));
             if(hit)for(const deletion of layout.removed)if(reviewInlineDeletion(deletion.node))removed.push({...deletion,offset:offset+deletion.offset,unit:hit.unit})

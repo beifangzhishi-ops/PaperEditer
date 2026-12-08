@@ -1799,10 +1799,12 @@ async function run(){
                     reindex();select(root.id,0);const pane=paneBox.firstElementChild,doc=pane.querySelector('.visualDocument');
                     const before=doc.querySelectorAll('.visualCard').length,expected=visualParts(root.body).length;
                     if(!editingEnabled)toggleEditMode();const area=doc.querySelector('.richText');area.focus();const r=document.createRange();r.selectNodeContents(area.querySelector('p'));r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r);document.execCommand('insertText',false,' EARLY');
-                    return {before,expected,pending:!!doc._finishChapterLoading,children:pane.querySelectorAll('details.child[data-loaded]').length,tail:root.body.endsWith('Final unmounted paragraph.\n'),text:root.body.includes(' EARLY')}
+                    const atom=area.querySelector('.inlineMathAtom'),cut=document.createRange();cut.selectNode(atom);getSelection().removeAllRanges();getSelection().addRange(cut);
+                    const data=new DataTransfer();area.dispatchEvent(new ClipboardEvent('cut',{bubbles:true,cancelable:true,clipboardData:data}));
+                    return {before,expected,pending:!!doc._finishChapterLoading,children:pane.querySelectorAll('details.child[data-loaded]').length,tail:root.body.endsWith('Final unmounted paragraph.\n'),text:root.body.includes(' EARLY'),cut:data.getData('text/plain'),removed:!root.body.includes('$x_0$')}
                 });
                 console.log('Initial progressive render:',JSON.stringify(first));
-                assert(first.pending&&first.before<first.expected&&first.children===0&&first.tail&&first.text);
+                assert(first.pending&&first.before<first.expected&&first.children===0&&first.tail&&first.text&&first.removed);assert.equal(first.cut,'$x_0$');
                 assert(await p.evaluate(async()=>await flushDocument()));
                 assert(shared.state.thesis[0].body.includes('Final unmounted paragraph.'));
                 await p.waitForFunction(()=>!paneBox.querySelector('.chapterLoading'),null,{timeout:30000});
@@ -2332,6 +2334,57 @@ async function run(){
                 }finally{await context.close()}
             }
             console.log('PASS: green-only view, deleted notes, independent panes and persistence (desktop/mobile)');return
+        }
+        if(process.argv.includes('--mixed-cut-performance-only')){
+            for(const mode of ['diff','additions']){
+                const past=structuredClone(data.state),now=structuredClone(data.state);
+                const paragraphs=Array.from({length:32},(_,i)=>`Paragraph ${i}: NEW $x_${i}$ tail.`);
+                const original=paragraphs.join('\n\n')+'\n';
+                now.thesis[0].body=original;
+                // Exact context anchors distinguish the removed paragraphs from
+                // unrelated changed paragraphs whose absolute indices shift.
+                past.thesis[0].body=paragraphs.map((s,i)=>i%3===0?s:s.replace('NEW','OLD')).join('\n\n')+'\n';
+                for(const doc of [past,now])for(const note of doc.blocks){delete note.freePlacements;delete note.annotation;delete note.textBindings;delete note.objectBindings}
+                const entry={id:'a'.repeat(40),time:'2026-12-02T00:00:00Z',message:'Before',source:'editor'};
+                const shared={workspace:{...data.state.workspace,history:true},state:now,reading:{},recent:[],reviewTest:true,history:[entry],versions:{[entry.id]:past}};
+                const {p,context,errors}=await fixture(browser,false,shared);
+                try{
+                    await p.evaluate(async ({entry,mode})=>{select('demo-start',0);openLiveDiff(entry,await historySnapshot(currentWorkspace.id,entry.id));setReviewMode(mode);if(!editingEnabled)toggleEditMode()}, {entry,mode});
+                    await p.waitForFunction(()=>!paneBox.querySelector('.chapterLoading')&&paneBox.querySelectorAll('.part-text math-field').length>=32);
+                    for(const cross of [false,true]){
+                        const result=await p.evaluate(async cross=>{
+                            const doc=paneBox.querySelector('.visualDocument'),cards=[...doc.querySelectorAll('.part-text')],a=cards[1].querySelector('.richText'),b=cards[cross?2:1].querySelector('.richText');
+                            const unchanged=cards[4],formula=unchanged.querySelector('math-field');
+                            a.focus({preventScroll:true});const r=document.createRange();
+                            if(cross){r.setStart(a.querySelector('p'),0);r.setEnd(b.querySelector('p'),b.querySelector('p').childNodes.length)}
+                            else{r.setStart(a.querySelector('p').firstChild,0);r.setEndAfter(a.querySelector('.inlineMathAtom'))}
+                            getSelection().removeAllRanges();getSelection().addRange(r);
+                            refreshReviewProjection();
+                            const h=CSS.highlights.get('paper-review-added'),retained=[...h].find(r=>unchanged.contains(r.startContainer));
+                            const units=buildReviewUnits,pair=reviewPairDOM,counts={units:0,pairs:0};
+                            buildReviewUnits=(...args)=>{counts.units++;return units(...args)};reviewPairDOM=(...args)=>{counts.pairs++;return pair(...args)};
+                            try{
+                                const data=new DataTransfer(),t=performance.now();a.dispatchEvent(new ClipboardEvent('cut',{bubbles:true,cancelable:true,clipboardData:data}));
+                                const ms=performance.now()-t,syncUnits=counts.units;
+                                await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
+                                return {ms,syncUnits,counts,clipboard:data.getData('text/plain'),body:find('demo-start').body,retained:CSS.highlights.get('paper-review-added')?.has(retained),sameCard:unchanged.isConnected,sameFormula:formula.isConnected&&unchanged.querySelector('math-field')===formula,navPending:reviewInputNavTimer!==null}
+                            }finally{buildReviewUnits=units;reviewPairDOM=pair}
+                        },cross);
+                        console.log('MIXED CUT '+mode+' cross='+cross+' '+JSON.stringify({...result,body:undefined}));
+                        assert.equal(result.clipboard,cross?paragraphs.slice(1,3).join('\n\n'):paragraphs[1].replace(' tail.',''));
+                        const expected=paragraphs.slice();if(cross)expected.splice(1,2);else expected[1]=' tail.';
+                        assert.equal(result.body,expected.join('\n\n')+'\n');
+                        assert(result.sameCard&&result.sameFormula&&result.retained);assert.equal(result.syncUnits,0);assert.equal(result.counts.units,0);assert(result.navPending);assert(result.counts.pairs<=2);
+                        await p.evaluate(()=>undo(false));await p.waitForFunction(raw=>find('demo-start').body===raw,original);
+                        await p.evaluate(()=>undo(true));await p.waitForFunction(raw=>find('demo-start').body===raw,result.body);
+                        await p.evaluate(()=>undo(false));await p.waitForFunction(raw=>find('demo-start').body===raw,original);
+                        await p.waitForFunction(()=>!paneBox.querySelector('.chapterLoading'));
+                        await p.waitForFunction(()=>reviewProjectionTimer===null);
+                    }
+                    assert.deepEqual(errors,[]);
+                }finally{await context.close()}
+            }
+            console.log('PASS: mixed cut only replaces affected cards, preserves MathLive and unchanged highlights, defers global navigation, undo/redo');return;
         }
         if(process.argv.includes('--diff-input-performance-only')){
             for(const mode of ['diff','additions']){
@@ -4810,7 +4863,7 @@ async function run(){
                 const areas=p.locator('.pane .part-text .richText'),from=areas.first(),dest=areas.nth(1);
                 await from.evaluate(a=>{a.focus();const r=document.createRange();r.selectNodeContents(a.querySelector('p'));getSelection().removeAllRanges();getSelection().addRange(r)});
                 if(mobile)await p.locator('#floatingTools [data-tool="\u590d\u5236"]').tap();else await p.keyboard.press('Control+c');
-                await p.waitForFunction(source=>localClipboard===source,source);
+                await p.waitForFunction(source=>!!localClipboard&&(objectTransferValue(localClipboard)?.raw||localClipboard)===source,source);
                 await dest.evaluate(a=>{a.focus();const r=document.createRange();r.selectNodeContents(a.querySelector('p'));r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r)});
                 if(mobile)await p.locator('#floatingTools [data-tool="\u7c98\u8d34"]').tap();else await p.keyboard.press('Control+v');
                 await p.waitForFunction(source=>find('demo-start').body.includes('Destination'+source),source);
