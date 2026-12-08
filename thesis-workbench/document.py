@@ -1884,6 +1884,37 @@ class Document:
             if pending:
                 with self.transaction(True):pass
 
+    def native_source_review(self, token=None, choices=None, apply=False):
+        """Review and resolve a live/disk conflict without a second store."""
+        if not self._native_buffer:
+            raise ValueError("Not a resident PeTeX document")
+        with self.lock, self._native_live_lock:
+            with self._disk_transaction(True) as disk:
+                base,live=self._native_base,self._native_live
+                current=hashlib.sha256(json_bytes([self._native_generation,base,live,disk])).hexdigest()
+                if token is not None and token!=current:
+                    raise ValueError("Versions changed; reopen the source conflict review")
+                if apply and token is None:
+                    raise ValueError("Review the current source versions first")
+                if live is base:
+                    return {"token":current,"conflicts":[],"pending":False}
+                if choices is None:choices={}
+                if not isinstance(choices,dict) or any(v not in ("local","remote") for v in choices.values()):
+                    raise ValueError("Invalid source conflict choices")
+                candidate,conflicts=self._merge_full(base,live,disk,choices) if disk!=base else (live,[])
+                if not apply:
+                    return {"token":current,"conflicts":conflicts,"pending":True}
+                if conflicts:
+                    raise ValueError("Unresolved source conflicts")
+                if candidate!=disk:
+                    self.replace(self.local.raw,candidate)
+                    self.queue_native_history("Resolve source conflict","editor")
+                self._native_live=self._native_base=copy.deepcopy(candidate)
+                self._native_first=None
+                self._native_error=None
+                self._native_generation+=1
+                return {"pending":False,"conflicts":[]}
+
     @contextlib.contextmanager
     def transaction(self, write=False, lock_timeout=15):
         if not self._native_buffer or getattr(self.local,"doc",None) is not None:

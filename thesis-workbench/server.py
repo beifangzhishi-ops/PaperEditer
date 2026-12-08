@@ -81,7 +81,7 @@ def local_document_scope(handler):
     local=collaboration.ACTOR.get() is None
     editor=local and (path.startswith('/assets/') or path.startswith('/api/history') or
                        path in ('/api/state','/api/save','/api/review',
-                                '/api/annotation-order','/api/upload','/api/merge'))
+                                '/api/annotation-order','/api/upload','/api/merge','/api/native-source-review'))
     with collab_branches.editor_scope(editor if local else True):
         if not ident or not local or not path.startswith(('/api/','/assets/')):
             yield
@@ -119,6 +119,7 @@ def settings_save(settings):
 
 def shared_ids():
     """Private, stable document identities; never stored in document history."""
+    if NATIVE_LOCAL_ONLY:return set()
     with LOCK:
         path=CONFIG.with_name('document-sharing.json')
         registry=registered_history_paths()
@@ -133,6 +134,7 @@ def shared_documents():
 
 def replica_documents():
     """Once provisioned, keep synchronizing even with public access closed."""
+    if NATIVE_LOCAL_ONLY:return {}
     with LOCK:
         path=CONFIG.with_name('document-replicas.json')
         shared=shared_ids()
@@ -252,7 +254,7 @@ def workspace_catalog():
     favorites=settings.get('favorites',[])
     sharing=shared_ids()
     for filename in dict.fromkeys(favorites+settings.get('recent',[])):
-        if isinstance(filename,str):
+        if isinstance(filename,str) and (not NATIVE_LOCAL_ONLY or Path(filename).name=="main.tex"):
             ident=settings.get('recordIds',{}).get(path_key(filename))
             files.append({'id':ident,'path':filename,'name':workspace_name(filename),**workspace_kind(filename),'title':catalog_title(filename),'active':current_package() is not None and path_key(filename)==path_key(current_package().filename),'favorite':filename in favorites,'availability':path_status(filename),'shared':ident in sharing})
     return {'files':files,'current':workspace_info(),'error':current_error(),'nativeProfile':NATIVE_LOCAL_ONLY}
@@ -299,6 +301,7 @@ def reorder_favorites(paths):
     return workspace_catalog()
 def register_workspace(filename,attach_from=None,new_copy=False):
     p=workspace_path(filename)
+    if NATIVE_LOCAL_ONLY and p.name!="main.tex":raise ValueError("Open a PeTeX project directory or main.tex")
     candidate=next((d for d in PUBLIC_DOCS.values() if path_key(d.filename)==path_key(p)),None) if p.suffix.lower()==".tex" and not (attach_from or new_copy) else None
     if candidate is None:
         candidate=Document(p,validate_document_state,attach_from,new_copy,background_history=p.suffix.lower()==".tex")
@@ -310,6 +313,7 @@ def register_workspace(filename,attach_from=None,new_copy=False):
 def open_workspace(filename,remember=True,attach_from=None,new_copy=False):
     global PACKAGE,WORKSPACE_ERROR
     p=workspace_path(filename)
+    if NATIVE_LOCAL_ONLY and p.name!="main.tex":raise ValueError("Open a PeTeX project directory or main.tex")
     candidate=next((d for d in PUBLIC_DOCS.values() if path_key(d.filename)==path_key(p)),None) if p.suffix.lower()==".tex" and not (attach_from or new_copy) else None
     if candidate is None:candidate=Document(p,validate_document_state,attach_from,new_copy,background_history=p.suffix.lower()==".tex")
     if candidate._tex is not None:
@@ -619,6 +623,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200,{'instance':RUNTIME['instance'],'proof':proof})
             if STOPPING and p.startswith('/api/'):
                 return self.respond(503,{'error':'Service is stopping'})
+            if NATIVE_LOCAL_ONLY and p in ('/api/share','/api/collaboration','/api/collaboration/credentials','/api/settings/replica-status'):
+                return self.respond(404,{'error':'Not found'})
             if p=='/api/settings/service':
                 with LOCK:return self.respond(200,service_status(self))
             if p=='/api/settings/replica-status':
@@ -755,7 +761,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.do_GET()
         self.send_response(405);self.send_header('Content-Length','0');self.end_headers()
     def session_script(self,public,actor):
-        data=json.dumps({'public':public,'user':actor,'basePath':self.base_path() if public else ''},ensure_ascii=True).replace('<','\\u003c')
+        data=json.dumps({'public':public,'user':actor,'basePath':self.base_path() if public else '', 'nativeProfile':NATIVE_LOCAL_ONLY},ensure_ascii=True).replace('<','\\u003c')
         bootstrap=";(()=>{const id=new URLSearchParams(location.search).get('doc');if(id){const u=window.papereditSession.basePath+'/api/state?'+new URLSearchParams({bootstrap:'1',doc:id});window.papereditBootstrap={id,promise:fetch(u).then(r=>r.ok?r.json():null).catch(()=>null)}}})();"
         return self.respond(200,('window.papereditSession='+data+bootstrap).encode('utf-8'),'text/javascript; charset=utf-8')
     def upload_image(self,data,staged=False):
@@ -819,6 +825,8 @@ class Handler(BaseHTTPRequestHandler):
                 if origin.netloc.lower()!=self.headers.get('Host','').lower():return self.respond(403,{'error':'Origin mismatch'})
             n=int(self.headers.get('Content-Length',0))
             ct=self.headers.get('Content-Type','').split(';')[0]
+            if NATIVE_LOCAL_ONLY and self.path in ('/api/share','/api/collaboration','/api/bundle/upload','/api/bundle/import'):
+                return self.respond(404,{'error':'Not found'})
             if self.path=='/api/upload' and ct=='application/octet-stream':
                 if not 0<n<=20*1024*1024:return self.respond(413,{'error':'Invalid request size'})
                 return self.upload_image(self.rfile.read(n),staged=True)
@@ -979,6 +987,18 @@ class Handler(BaseHTTPRequestHandler):
                     code,result=save_review(payload)
                     if code==200:notify_change()
                     return self.respond(code,result)
+            if self.path=='/api/native-source-review':
+                with LOCK:
+                    doc=current_package()
+                    if not self.is_admin() or not isinstance(doc,Document) or self.headers.get('X-PaperEditer-Workspace')!=workspace_info()['id']:
+                        return self.respond(403,{'error':'Local document required'})
+                    token=payload.get('token')
+                    if token is not None and not isinstance(token,str):
+                        raise ValueError("Invalid source review token")
+                    apply=payload.get('apply') is True
+                    result=doc.native_source_review(token,payload.get('choices'),apply)
+                    if apply:notify_change()
+                    return self.respond(200,result)
             if self.path=='/api/save':
                 started=time.perf_counter()
                 with LOCK:
@@ -1016,6 +1036,7 @@ class WorkbenchServer(ThreadingHTTPServer):
 
     def server_bind(self):
         if NATIVE_LOCAL_ONLY and os.name=="nt":
+            self.allow_reuse_address=False
             self.socket.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
         return super().server_bind()
 
@@ -1040,6 +1061,7 @@ def registered_documents():
 def registered_document(ident,local=False):
     filename=(registered_history_paths() if local else registered_documents()).get(ident)
     if not filename:raise ValueError('Unknown registered document')
+    if NATIVE_LOCAL_ONLY and Path(filename).name!="main.tex":raise ValueError("Open a PeTeX project directory or main.tex")
     doc=PUBLIC_DOCS.get(ident)
     if doc is None and isinstance(PACKAGE,Document) and path_key(PACKAGE.filename)==path_key(filename) and PACKAGE.id==ident:
         doc=PUBLIC_DOCS[ident]=PACKAGE
@@ -1514,12 +1536,12 @@ def run_service():
                 else:WORKSPACE_ERROR='尚未打开文档，请输入服务器上的 .json 文件路径。'
             write_json(runtime_path(),RUNTIME)
             print(f'PaperEditer 127.0.0.1:{port}',flush=True)
-            from replica_manager import Manager
             def replica_catalog():
                 return replica_documents()
             def replica_document(ident):
                 with LOCK:return registered_document(ident,local=True)
             if not NATIVE_LOCAL_ONLY:
+                from replica_manager import Manager
                 PUBLIC_MANAGER=Manager(replica_catalog,replica_document,validate_document_state,notify_change,visibility=shared_documents)
                 PUBLIC_MANAGER.start_background()
             threading.Thread(target=scan_workspaces,daemon=True).start()

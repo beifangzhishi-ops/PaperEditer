@@ -136,7 +136,7 @@ staged changes and stages only worktree changes. Historical image reads use Git 
 restoring historical resources whose logical names collide with newer
 bytes still requires explicit validation.
 
-The local PeTeX source service uses `PAPEREDITER_NATIVE_LOCAL_ONLY=1`, with its own `PAPEREDITER_USER_DIR` and `PAPEREDITER_HISTORY_DIR`, separate from the stable JSON management/public service. `PAPEREDITER_VENDOR_DIR` may point to the installed frontend dependencies. PeTeX projects are local-only; public JSON collaboration remains on the stable backend. The migration freeze prevents old replica sync against native projects; do not resume it against the native projects. Archived JSON snapshots and public user branches remain available for explicit content integration.
+The local PeTeX source service uses `PAPEREDITER_NATIVE_LOCAL_ONLY=1`, with its own `PAPEREDITER_USER_DIR` and `PAPEREDITER_HISTORY_DIR`, separate from the stable JSON management/public service. `PAPEREDITER_VENDOR_DIR` may point to the installed frontend dependencies. PeTeX projects are local-only; public JSON collaboration remains on the stable backend. The native profile filters legacy registrations without deleting them, rejects legacy opens and bundle/collaboration requests, and does not initialize or poll replica state. The migration freeze prevents old replica sync against native projects; do not resume it against the native projects. Archived JSON snapshots and public user branches remain available for explicit content integration.
 
 ## Native templates and compilation
 
@@ -214,7 +214,7 @@ after two seconds of continuous edits, subject to the scan interval and I/O.
 Ordinary editor state reads and saves do not take the background disk lock.
 Nonconflicting external TeX edits are merged against the saved base. On
 conflict or write failure, the received version stays in memory and the
-external source stays on disk; sourceError reports the issue.
+external source stays on disk; sourceError reports the issue. The source review API compares the saved base, resident projection and current disk projection. It reuses the three-way merge conflict items and requires a token covering all three versions before applying choices. The browser provides this review through the status, refresh button and compact header menu.
 A normal service stop drains pending source writes and rejects shutdown if
 they cannot be completed. Unflushed edits exist only in process memory.
 Git commits are independently coalesced after five seconds of inactivity.

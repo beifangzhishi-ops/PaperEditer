@@ -265,6 +265,79 @@ class NativeStorageTests(unittest.TestCase):
         self.assertIsNone(doc.state()["sourceError"])
         self.assertIn("Persist on stop.",doc._tex.project_doc(doc._tex.text_map())["thesis"][0]["body"])
 
+    def test_source_review_requires_current_versions_and_preserves_other_edits(self):
+        entry=self.root/"source-review"/"main.tex"
+        server.new_workspace(str(entry))
+        doc=server.PACKAGE
+        state=doc.state()
+        state["thesis"][0]["body"]="GUI version.\n"
+        state["thesis"][1]["body"]="Other GUI edit.\n"
+        self.assertEqual(server.save(state)[0],200)
+        agent=Document(entry,server.validate_document_state)
+        a=agent.state()
+        self.assertEqual(agent.edit([dict(op="update",id=a["thesis"][0]["id"],body="Agent version.\n")],a["revision"])[0],200)
+        doc._native_due=0
+        doc.scan()
+        preview=doc.native_source_review()
+        self.assertTrue(preview["conflicts"])
+        choices={c["key"]:"remote" for c in preview["conflicts"]}
+        with self.assertRaisesRegex(ValueError,"Unresolved"):
+            doc.native_source_review(preview["token"],{},True)
+        a=agent.state()
+        self.assertEqual(agent.edit([dict(op="update",id=a["thesis"][0]["id"],body="Agent updated.\n")],a["revision"])[0],200)
+        with self.assertRaisesRegex(ValueError,"Versions changed"):
+            doc.native_source_review(preview["token"],choices,True)
+        preview=doc.native_source_review()
+        self.assertTrue(doc.native_source_review(preview["token"],{c["key"]:"remote" for c in preview["conflicts"]})["pending"])
+        doc.native_source_review(preview["token"],{c["key"]:"remote" for c in preview["conflicts"]},True)
+        self.assertFalse(doc.state()["sourcePending"])
+        self.assertIsNone(doc.state()["sourceError"])
+        saved=doc._tex.project_doc(doc._tex.text_map())
+        self.assertEqual(saved["thesis"][0]["body"],"Agent updated.\n")
+        self.assertEqual(saved["thesis"][1]["body"],"Other GUI edit.\n")
+
+    @unittest.skipUnless(os.environ.get("PE_NATIVE_BROWSER_MODULES"),"Optional browser test needs installed node modules")
+    def test_source_conflict_browser_review(self):
+        entry=self.root/"source-browser"/"main.tex"
+        info=server.new_workspace(str(entry))
+        doc=server.PACKAGE
+        state=doc.state()
+        state["thesis"][0]["body"]="GUI version.\n"
+        state["thesis"][1]["body"]="Other GUI edit.\n"
+        self.assertEqual(server.save(state)[0],200)
+        agent=Document(entry,server.validate_document_state)
+        a=agent.state()
+        self.assertEqual(agent.edit([dict(op="update",id=a["thesis"][0]["id"],body="Agent version.\n")],a["revision"])[0],200)
+        doc._native_due=0
+        doc.scan()
+        self.assertTrue(doc.state()["sourceError"])
+        script=Path(__file__).with_name("test_tex_browser.cjs")
+        with patch.object(server,"NATIVE_LOCAL_ONLY",True), patch.object(server,"VENDOR_ROOT",Path(os.environ["PE_NATIVE_BROWSER_MODULES"]).resolve()), patch.dict(os.environ,{"PAPEREDITER_USER_DIR":str(self.root)}), server.WorkbenchServer(("127.0.0.1",0),server.Handler) as http:
+            thread=threading.Thread(target=http.serve_forever,daemon=True)
+            thread.start()
+            try:
+                subprocess.run(["node",str(script),f"http://127.0.0.1:{http.server_port}",info["id"],"--source-conflict"],check=True,timeout=90)
+            finally:
+                http.shutdown();thread.join(timeout=5)
+        self.assertFalse(doc.state()["sourcePending"])
+        saved=doc._tex.project_doc(doc._tex.text_map())
+        self.assertEqual(saved["thesis"][0]["body"],"Agent version.\n")
+        self.assertEqual(saved["thesis"][1]["body"],"Other GUI edit.\n")
+
+    def test_native_profile_does_not_open_legacy_documents(self):
+        legacy=self.root/"legacy.json"
+        server.new_workspace(str(legacy))
+        ident=server.PACKAGE.id
+        with patch.object(server,"NATIVE_LOCAL_ONLY",True):
+            for open_fn in (server.open_workspace,server.register_workspace):
+                with self.assertRaisesRegex(ValueError,"PeTeX"):
+                    open_fn(str(legacy))
+            with self.assertRaisesRegex(ValueError,"PeTeX"):
+                server.registered_document(ident,local=True)
+            self.assertEqual(server.workspace_catalog()["files"],[])
+            self.assertEqual(server.shared_ids(),set())
+            self.assertEqual(server.replica_documents(),{})
+
     def test_article_template_and_native_compile_input(self):
         import export_jobs
         from tex_document import project_template,section_paths
