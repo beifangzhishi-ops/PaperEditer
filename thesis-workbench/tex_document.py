@@ -216,7 +216,7 @@ class FigureCodec(Converter):
 
 def encode_figure(ident, body):
     cap, sep, rest=body.partition("\n")
-    if not sep or not rest.endswith("\n"):
+    if not sep or (rest and not rest.endswith("\n")):
         raise ValueError("Invalid figure body")
     shape="".join("I" if IMAGE.search(line) else "N" if line.strip() else "B"
                   for line in rest.splitlines())
@@ -256,7 +256,8 @@ def decode_figure(source,node):
             marks.append("!["+alt+"](/assets/"+key+(' "'+meta+'"' if present=="1" else "")+")")
         if next(caps,None) is not None:
             raise ValueError("Unexpected subcaption")
-        image_rows.append(" ".join(marks))
+        if marks:
+            image_rows.append(" ".join(marks))
     note_nodes=list(macros(inside,"PEfignote"))
     notes=decode_arg(source,note_nodes[0]).split("\n") if note_nodes else []
     if len(note_nodes)>1:
@@ -270,7 +271,7 @@ def decode_figure(source,node):
         else:raise ValueError("Invalid figure row shape")
     if next(im_iter,None) is not None or next(note_iter,None) is not None:
         raise ValueError("Incomplete figure row shape")
-    return ":::figure "+ident+"\n"+decode_arg(source,node,0)+"\n"+"\n".join(lines)+"\n:::"
+    return ":::figure "+ident+"\n"+decode_arg(source,node,0)+"\n"+"".join(line+"\n" for line in lines)+":::"
 
 
 class TableCodec:

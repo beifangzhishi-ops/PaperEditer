@@ -81,7 +81,7 @@ E=mc^2
 
 图和表具有 PeTeX 编辑语义，不能仅用裸 `figure`、`tabular` 或 `longtable` 替换。
 
-- 图使用 `\PEfigure{题注}{标签}{内容}`，图内保留 `\PEfigurerow{...}`、`\PEimage{alt}{布局元数据}{元数据存在标记}{图像布局}`、`\PEfigshape{形状}`、子图标签、`\PEsubcaption{...}` 和 `\PEfignote{...}`。`\includegraphics` 路径形如 `figures/diagram.png`。沿用当前文件或 GUI 创建的同类图件结构，不自行简化宏。图文件名使用 ASCII 字母、数字、点、连字符或下划线。添加图片后保留实体文件；GUI 会发现 `figures/` 中的新资源。
+- 图使用 `\PEfigure{题注}{标签}{内容}`，图内保留 `\PEfigurerow{...}`、`\PEimage{alt}{布局元数据}{元数据存在标记}{图像布局}`、`\PEfigshape{形状}`、子图标签、`\PEsubcaption{...}` 和 `\PEfignote{...}`。空图是合法编辑状态，保留图题、标签、编号及 `\PEfigshape`，无图像时不生成 `\includegraphics`。`\includegraphics` 路径形如 `figures/diagram.png`。沿用当前文件或 GUI 创建的同类图件结构，不自行简化宏。图文件名使用 ASCII 字母、数字、点、连字符或下划线。添加图片后保留实体文件；GUI 会发现 `figures/` 中的新资源。
 - 表使用 `\begin{PEtable}`、`\PEtablemeta{表头行数}{宽度}{样式}{单元格ID顺序}`、`\PErow{行ID}{高度}`、`\PEcol{列ID}{宽度}`、带题注和标签的原生 `longtable` 以及 `\PEcell{ID}{行}{列}{跨行数}{跨列数}{水平对齐}{垂直对齐}{边线}{内容}`，最后 `\end{PEtable}`。保留行、列、单元格 ID 和布局；增删行列时同步调整单元格序号、跨行跨列及 ID 顺序。单元格内换行用 `\PEcellbreak{}`，表注用 `\PEtablenote{...}`。新增复杂图表可先通过 GUI 生成可验证的同类结构。
 
 ## 批注

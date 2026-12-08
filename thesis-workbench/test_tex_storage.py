@@ -30,6 +30,20 @@ class NativeStorageTests(unittest.TestCase):
                         ("WORKSPACE_ERROR",None),("DATA",self.root/"data"),("PUBLIC_DOCS",{})):
             ctx=patch.object(server,key,val);ctx.start();self.addCleanup(ctx.stop)
 
+    def test_save_empty_figure_and_reopen(self):
+        from petex import check
+        entry=self.root/"empty-figure"/"main.tex"
+        server.new_workspace(str(entry))
+        doc=server.PACKAGE
+        state=server.state()
+        body="Figure [[ref:fig-empty]].\n\n:::figure fig-empty\nPending image\n\n\n:::\n"
+        state["thesis"][0]["body"]=body
+        code,saved=server.save(state)
+        self.assertEqual(code,200,saved)
+        doc.flush_native_source()
+        self.assertEqual(check(entry),[])
+        self.assertEqual(Document(entry,server.validate_document_state).state()["thesis"][0]["body"],body)
+
     def test_create_gui_save_core_edit_and_reopen(self):
         entry=self.root/"native"/"main.tex"
         info=server.new_workspace(str(entry))

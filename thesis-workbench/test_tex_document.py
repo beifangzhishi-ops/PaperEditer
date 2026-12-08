@@ -25,12 +25,20 @@ class CodecTests(unittest.TestCase):
         self.assertEqual(tex.decode_body(encoded), body)
 
     def test_unsupported_does_not_silently_drop(self):
-        with self.assertRaises(ValueError):
-            tex.encode_body(":::figure fig:one\nCaption\n:::\n")
         self.assertEqual(tex.decode_body(tex.encode_body("before <!-- hidden --> after")),
                          "before <!-- hidden --> after")
         with self.assertRaises(ValueError):
             tex.decode_body(r"\unknown{test}")
+
+    def test_empty_figure_roundtrip(self):
+        for content in ("", "\n", "\n\n", "\nA note.\n\nSecond note.\n"):
+            for caption in ("Caption", ""):
+                with self.subTest(content=content,caption=caption):
+                    body=":::figure fig:one\n"+caption+"\n"+content+":::\n"
+                    encoded=tex.encode_body(body)
+                    self.assertIn(r"\label{fig:one}",encoded)
+                    self.assertNotIn(r"\includegraphics",encoded)
+                    self.assertEqual(tex.decode_body(encoded),body)
 
     def test_pe_parser_opaque_math_and_boundaries(self):
         raw = ("Inline $\\frac{a_{i}}{b}$ and \\(\\text{\\$}\\).\n\n"
@@ -206,7 +214,7 @@ class CodecTests(unittest.TestCase):
                 '![Image A](/assets/a.png "wb-width:42 wb-id:sub-a wb-caption:First") '
                 '![Image B](/assets/b.png "wb-caption:Second wb-width:42 wb-id:sub-b")\n\n'
                 '![Image A](/assets/a.png "wb-id:sub-c")\n:::\n')
-        body=figure+"\n:::table table:one\n"+table+":::\n"
+        body=figure+"\n:::figure fig:empty\nPending image\n\nA note.\n:::\n\nSee [[ref:fig:empty]].\n\n:::table table:one\n"+table+":::\n"
         encoded=tex.encode_body(body)
         self.assertIn(r"\includegraphics",encoded)
         self.assertIn(r"\begin{longtable}",encoded)

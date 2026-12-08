@@ -206,9 +206,10 @@ class Converter:
                 rows.append(marks)
             elif line.strip():
                 notes.append(line)
-        require(rows,'Figure has no images: '+ident)
         count=sum(len(row) for row in rows)
         result=[]; aliases=[]; image_index=0
+        if not rows and notes:
+            result.append(r'\PEfigurerow{\par\small '+(codec.note('\n'.join(notes)) if codec is not None else prose('\n'.join(notes)))+'}')
         for ri,row in enumerate(rows):
             widths=[]
             for mark in row:
