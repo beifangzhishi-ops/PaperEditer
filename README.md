@@ -6,7 +6,7 @@
 
 ## PeTeX
 
-PeTeX 以项目目录中的 LaTeX 源文件与图片为权威数据，Agent 直接编辑项目文件，GUI 使用同一 Git 仓库记录历史。编写前运行 `petex rules`，编辑后运行 `petex check main.tex`，通过后使用 Git 提交。源码环境可用 `python petex.py rules` 和 `python petex.py check <main.tex>`（脚本位于 `thesis-workbench`）。两条命令均不修改文档。详见 [编写规范](thesis-workbench/PE-TEX.md)；软件开发和运行配置见 [开发文档](thesis-workbench/PE-TEX-DEVELOPMENT.md)。
+PeTeX 以项目目录中的 LaTeX 源文件与图片为权威数据，Agent 直接编辑项目文件，GUI 使用同一 Git 仓库记录历史。编写前运行 `petex rules`，在文档根目录编辑后运行 `petex check`，通过后使用 Git 提交。设置中的「AI 规则」可编辑全局编写行为，保存后 `petex rules` 同时输出固定源码规范和这些行为规则。源码环境可用 `python petex.py rules` 和 `python petex.py check <main.tex>`（脚本位于 `thesis-workbench`，使用与 GUI 相同的用户配置目录）。两条命令均不修改文档。详见 [编写规范](thesis-workbench/PE-TEX.md)；软件开发和运行配置见 [开发文档](thesis-workbench/PE-TEX-DEVELOPMENT.md)。
 
 ## 功能
 

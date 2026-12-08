@@ -34,6 +34,29 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             console.log('OPEN '+label+' '+JSON.stringify(metrics));
             return page
         }
+        if(process.argv.includes('--ai-rules-only')){
+            const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
+            await page.goto(process.argv[2]+'/');
+            await page.waitForFunction(()=>typeof nativeProfile!=='undefined'&&nativeProfile&&!document.querySelector('header').hasAttribute('data-initializing'));
+            await page.locator('#closeDialog').click();
+            await page.locator('#shortcutSettings').click();
+            await page.getByRole('button',{name:'AI \u89c4\u5219',exact:true}).click();
+            const rules=page.getByRole('textbox',{name:'AI \u89c4\u5219',exact:true});
+            await page.waitForFunction(()=>!document.querySelector('textarea[aria-label="AI \u89c4\u5219"]').disabled);
+            await rules.fill('Browser test rule.');
+            await page.getByRole('button',{name:'保存',exact:true}).click();
+            await page.getByText('已保存。',{exact:true}).waitFor();
+            await page.getByRole('button',{name:'快捷键',exact:true}).click();
+            await page.getByRole('button',{name:'AI \u89c4\u5219',exact:true}).click();
+            await page.waitForFunction(()=>document.querySelector('textarea[aria-label="AI \u89c4\u5219"]')?.value==='Browser test rule.');
+            await page.getByRole('button',{name:'恢复默认',exact:true}).click();
+            assert.notEqual(await rules.inputValue(),'Browser test rule.');
+            await page.getByRole('button',{name:'保存',exact:true}).click();
+            await page.getByText('已保存。',{exact:true}).waitFor();
+            assert.deepEqual(errors,[]);
+            console.log('PASS: AI rules settings save, reopen and reset');
+            return;
+        }
         const page=await openDocument('cold');
         if(process.argv.includes('--source-conflict')){
             assert.equal(await page.evaluate(()=>nativeProfile),true);
@@ -66,7 +89,7 @@ const {chromium}=require(path.join(modules,'playwright-core'));
         }
         assert.equal(await page.locator('#aiCollaborationButton').count(),0);
         await page.locator('#shortcutSettings').click();
-        assert.equal(await page.getByRole('button',{name:'AI \u89c4\u5219',exact:true}).count(),0);
+        assert.equal(await page.getByRole('button',{name:'AI \u89c4\u5219',exact:true}).count(),await page.evaluate(()=>nativeProfile)?1:0);
         await page.evaluate(()=>dialog.close());
         await page.evaluate(()=>{select(db.thesis[0].id);if(!editingEnabled)toggleEditMode()});
         const editor=page.locator('.pane .visualDocument .richText[contenteditable="true"]').first();

@@ -1,8 +1,8 @@
 # PeTeX backend development
 
-This document describes implementation, runtime, and maintenance. The sole
-authoring specification for document agents is [PE-TEX.md](PE-TEX.md),
-also printed by `petex rules`.
+This document describes implementation, runtime, and maintenance. The fixed
+source-format specification for document agents is [PE-TEX.md](PE-TEX.md),
+printed by `petex rules` together with the user's writing behavior rules.
 
 ## Architecture
 
@@ -226,7 +226,12 @@ workflow is specified in the authoring rules.
 
 ## Read-only command interface
 
-`petex rules` prints the authoring specification verbatim. `petex check`
+`petex rules` prints the fixed authoring specification followed by the
+editable global AI writing behavior rules. The latter are stored as UTF-8
+in `petex-ai-rules.md` within the same `PAPEREDITER_USER_DIR` as the GUI;
+the source CLI launcher must select that profile too. The local PeTeX
+settings page reads and atomically saves this file; public and legacy
+routes do not expose it. `petex check`
 collects independent file diagnostics, then uses the existing native
 codec and GUI document validation for a complete source projection.
 `TexStorage.portable_candidate` computes the same resource projection as

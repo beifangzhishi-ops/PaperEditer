@@ -627,6 +627,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(404,{'error':'Not found'})
             if p=='/api/settings/service':
                 with LOCK:return self.respond(200,service_status(self))
+            if p=='/api/settings/ai-rules':
+                if not NATIVE_LOCAL_ONLY or not self.is_admin():return self.respond(404,{'error':'Not found'})
+                from petex import ai_rules
+                with LOCK:return self.respond(200,ai_rules())
             if p=='/api/settings/replica-status':
                 if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
                 return self.respond(200,replica_status())
@@ -862,6 +866,10 @@ class Handler(BaseHTTPRequestHandler):
             if ct!='application/json':return self.respond(415,{'error':'JSON required'})
             if not 0<n<=32*1024*1024:return self.respond(413,{'error':'Invalid request size'})
             payload=json.loads(self.rfile.read(n))
+            if self.path=='/api/settings/ai-rules':
+                if not NATIVE_LOCAL_ONLY or not self.is_admin():return self.respond(404,{'error':'Not found'})
+                from petex import save_ai_rules
+                with LOCK:return self.respond(200,save_ai_rules(payload))
             if self.path=='/api/collaboration':
                 if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
                 if payload.get('action') in ('branch-list','branch-cases','branch-case','branch-review','branch-retry','branch-image'):

@@ -1,8 +1,16 @@
 import contextlib
 import io
+import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
+import threading
 import unittest
+from unittest.mock import patch
+from urllib.request import urlopen, Request
+from urllib.error import HTTPError
 
 import petex
 import tex_document as tex
@@ -15,6 +23,8 @@ class PeTeXCommandTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(dir=Path(__file__).parent)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
+        env = patch.dict(os.environ, {'PAPEREDITER_USER_DIR': str(self.root/'profile')})
+        env.start(); self.addCleanup(env.stop)
         self.entry = self.root / 'main.tex'
         self.section = dict(id='sec:method', title='Method', level=1, parent=None, order=0, file='thesis/sec-method.md',
                             body='Text [[embed:note]]here[[endembed:note]].\n')
@@ -34,8 +44,56 @@ class PeTeXCommandTests(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(petex.main(['rules']), 0)
-        self.assertEqual(out.getvalue(), petex.RULES.read_text(encoding='utf-8'))
+        self.assertTrue(out.getvalue().startswith(petex.RULES.read_text(encoding='utf-8').rstrip()+'\n\n'))
+        self.assertIn(petex.DEFAULT_AI_RULES, out.getvalue())
         self.assertNotIn('PAPEREDITER_NATIVE_LOCAL_ONLY', out.getvalue())
+        self.assertFalse(petex.ai_rules_path().exists())
+
+    def test_rule_api_and_cli_use_same_profile(self):
+        import server
+        with patch.object(server, 'NATIVE_LOCAL_ONLY', True), server.WorkbenchServer(('127.0.0.1', 0), server.Handler) as http:
+            thread = threading.Thread(target=http.serve_forever, daemon=True)
+            thread.start()
+            url = 'http://127.0.0.1:'+str(http.server_port)+'/api/settings/ai-rules'
+            try:
+                with urlopen(url, timeout=10) as response:
+                    self.assertEqual(json.load(response)['rules'], petex.DEFAULT_AI_RULES)
+                self.assertFalse(petex.ai_rules_path().exists())
+                value = '自定义测试规则：保留符号。'
+                def save(payload):
+                    return urlopen(Request(url, data=json.dumps(payload).encode(), headers={'Content-Type':'application/json'}), timeout=10)
+                with save({'rules':value}) as response:
+                    self.assertEqual(json.load(response)['rules'], value)
+                result = subprocess.check_output([sys.executable, '-X', 'utf8', '-B', str(Path(petex.__file__)), 'rules'], encoding='utf-8')
+                self.assertIn(value, result)
+                self.assertNotIn(petex.DEFAULT_AI_RULES, result)
+                for invalid in ({'rules':1}, {'rules':'x'*32769}, {'rules':'ok','extra':True}):
+                    with self.assertRaises(HTTPError) as err: save(invalid)
+                    self.assertIn(err.exception.code, (400, 409))
+                self.assertEqual(petex.ai_rules()['rules'], value)
+                with save({'rules':''}): pass
+                self.assertEqual(petex.ai_rules()['rules'], '')
+                with save({'rules':petex.DEFAULT_AI_RULES}): pass
+                self.assertEqual(petex.ai_rules()['rules'], petex.DEFAULT_AI_RULES)
+                with patch.object(server, 'NATIVE_LOCAL_ONLY', False):
+                    with self.assertRaises(HTTPError) as err: urlopen(url, timeout=10)
+                    self.assertEqual(err.exception.code, 404)
+                    with self.assertRaises(HTTPError) as err: save({'rules':value})
+                    self.assertEqual(err.exception.code, 404)
+            finally:
+                http.shutdown(); thread.join(timeout=5)
+
+    @unittest.skipUnless(os.environ.get('PE_NATIVE_BROWSER_MODULES'), 'Optional browser test needs installed node modules')
+    def test_ai_rules_browser(self):
+        import server
+        with patch.object(server, 'NATIVE_LOCAL_ONLY', True), patch.object(server, 'CONFIG', self.root/'profile'/'settings.json'), patch.object(server, 'PACKAGE', None), patch.object(server, 'WORKSPACE_ERROR', None), patch.object(server, 'VENDOR_ROOT', Path(os.environ['PE_NATIVE_BROWSER_MODULES']).resolve()), server.WorkbenchServer(('127.0.0.1', 0), server.Handler) as http:
+            thread = threading.Thread(target=http.serve_forever, daemon=True)
+            thread.start()
+            try:
+                subprocess.run(['node', str(Path(__file__).with_name('test_tex_browser.cjs')), f'http://127.0.0.1:{http.server_port}', '--ai-rules-only'], check=True, timeout=65)
+                self.assertEqual(petex.ai_rules_path().read_text(encoding='utf-8'), petex.DEFAULT_AI_RULES)
+            finally:
+                http.shutdown(); thread.join(timeout=5)
 
     def test_check_is_read_only_and_discovers_resources(self):
         (self.root/'metadata/resources.tex').unlink()

@@ -4581,7 +4581,25 @@ function settingsTabs(d,active){
     if(!publicEditor){const service=btn('网络服务',serviceSettingsDialog);service.disabled=active==='service';row.append(service)}
     if(!nativeProfile){const account=btn(guestEditor?'登录':publicEditor?'个人账号':'账号管理',guestEditor?guestLoginDialog:collaborationDialog);account.disabled=active==='collaboration';row.append(account)}
     const shortcut=btn('快捷键',shortcutSettings);shortcut.disabled=active==='shortcuts';row.append(shortcut);
+    if(nativeProfile&&!publicEditor){const rules=btn('AI 规则',aiRulesDialog);rules.disabled=active==='ai-rules';row.append(rules)}
     d.append(row);
+}
+async function aiRulesDialog(){
+    const d=showDialog('设置');settingsTabs(d,'ai-rules');
+    const desc=el('p','small','全局 AI 编写行为规则，适用于所有 PeTeX 文档。保存后 petex rules 同时输出固定源码规范和这些行为规则。');
+    const input=el('textarea','editor');input.setAttribute('aria-label','AI 规则');input.spellcheck=false;input.rows=12;input.maxLength=32768;input.disabled=true;
+    const msg=el('p','small'),row=el('div','edittools');msg.setAttribute('role','status');
+    let defaults='';
+    const reset=btn('恢复默认',()=>{input.value=defaults;msg.textContent='保存后生效。'});
+    const save=btn('保存',async()=>{
+        input.disabled=reset.disabled=save.disabled=true;
+        try{const result=await api('/api/settings/ai-rules',{rules:input.value});input.value=result.rules;defaults=result.default;msg.textContent='已保存。'}
+        catch(e){msg.textContent=e.message}
+        finally{input.disabled=reset.disabled=save.disabled=false}
+    });
+    reset.disabled=save.disabled=true;row.append(reset,save);d.append(desc,input,row,msg);
+    try{const result=await api('/api/settings/ai-rules');input.value=result.rules;defaults=result.default;input.disabled=reset.disabled=save.disabled=false}
+    catch(e){msg.textContent=e.message}
 }
 function accountField(label,type='text',value=''){
     const wrap=el('label','accountField'),input=el('input');input.type=type;input.value=value;input.autocomplete='off';wrap.append(el('span','small',label),input);return {wrap,input}

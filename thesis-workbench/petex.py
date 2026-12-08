@@ -6,6 +6,44 @@ import sys
 
 
 RULES = Path(__file__).resolve().with_name("PE-TEX.md")
+DEFAULT_AI_RULES = (
+    "阅读正文时同时查看关联批注。默认仅在依据批注实际修改文档后，在原批注正文开头以“AI：”简洁回复实际处理结果，保留原文及此前讨论，不重复回复。未经用户要求不删除批注。\n\n"
+    "当已有图片有助于表达正文、方案或提案时，主动插入实际图片，而不是仅列出图片名称、路径或 ID。\n\n"
+    "LaTeX 公式中的正体文字使用 \\mathrm{...}，不用 \\rm。"
+)
+MAX_AI_RULES = 32768
+
+
+def ai_rules_path():
+    from local_runtime import user_dir
+    return user_dir() / "petex-ai-rules.md"
+
+
+def validate_ai_rules(value):
+    if not isinstance(value, str) or len(value) > MAX_AI_RULES or "\0" in value:
+        raise ValueError("Invalid AI writing rules")
+    try:
+        value.encode("utf-8")
+    except UnicodeError as exc:
+        raise ValueError("Invalid AI writing rules encoding") from exc
+    return value.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def ai_rules():
+    try:
+        value = ai_rules_path().read_text(encoding="utf-8")
+    except FileNotFoundError:
+        value = DEFAULT_AI_RULES
+    return {"rules": validate_ai_rules(value), "default": DEFAULT_AI_RULES}
+
+
+def save_ai_rules(payload):
+    from workspace import replace_bytes
+    if not isinstance(payload, dict) or set(payload) != {"rules"}:
+        raise ValueError("Invalid AI writing rules payload")
+    value = validate_ai_rules(payload["rules"])
+    replace_bytes(ai_rules_path(), value.encode("utf-8"))
+    return {"rules": value, "default": DEFAULT_AI_RULES}
 
 
 def check(entry):
@@ -145,7 +183,9 @@ def main(argv=None):
     validate.add_argument("entry", nargs="?", default="main.tex", help="Path to main.tex (default: ./main.tex)")
     args = parser.parse_args(argv)
     if args.command == "rules":
-        sys.stdout.write(RULES.read_text(encoding="utf-8"))
+        sys.stdout.write(RULES.read_text(encoding="utf-8").rstrip() + "\n\n")
+        sys.stdout.write("# 全局 AI 编写行为规则（用户设置）\n\n遵守上述固定格式规范；以下为用户设置的全局编写行为要求。\n\n")
+        sys.stdout.write(ai_rules()["rules"] + "\n")
         return 0
     errors = check(args.entry)
     for name, line, message in errors:
