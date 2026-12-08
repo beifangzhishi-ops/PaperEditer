@@ -3407,6 +3407,57 @@ function openAnnotationFromList(id,keepAnnotationNav=false){
     if(panes[active]?.id!==id||paneBox.children[active]?.scrollTop>2)recordNavigation();
     select(id,null,null,keepAnnotationNav);focusAnnotationNav(id)
 }
+// Search the content projection, never the serialized object representation.
+let searchProjectionEpoch=-1;
+const searchProjectionCache=new Map();
+function searchBodyText(body,refLabel=null){
+    const live=!refLabel;
+    if(live){
+        if(searchProjectionEpoch!==reviewModelEpoch){searchProjectionCache.clear();searchProjectionEpoch=reviewModelEpoch}
+        if(searchProjectionCache.has(body))return searchProjectionCache.get(body);
+        refLabel=(kind,id)=>kind==='cite'||resolve(id)?referenceLabel(kind,id):'';
+    }
+    function mathText(tex){
+        try{
+            const html=katex.renderToString(tex,{output:'mathml',throwOnError:true,strict:'ignore',trust:false,macros:{'\\textmu':'\\mu'}});
+            const template=document.createElement('template');template.innerHTML=html;
+            template.content.querySelectorAll('annotation,annotation-xml').forEach(n=>n.remove());
+            return template.content.textContent;
+        }catch{return tex}
+    }
+    function prose(raw){
+        const host=el('div');
+        for(const [marker,t] of markdownSlots(host,raw,{FORBID_TAGS:['img','input','textarea','button','select','form']})){
+            const value=t.kind==='math'||t.kind==='display'?mathText(t.value):t.kind==='embed'||t.kind==='endembed'?'':refLabel(t.kind,t.value);
+            marker.replaceWith(document.createTextNode(value));
+        }
+        return host.textContent;
+    }
+    const text=visualParts(body).map(p=>{
+        if(p.kind==='text')return prose(p.raw);
+        if(p.kind==='equation')return mathText(p.body);
+        if(p.kind==='figure'){
+            const [caption,...rest]=p.body.split('\n');
+            const source=rest.join('\n');
+            const subcaptions=[...source.matchAll(figureImagePattern())].map(m=>subfigureCaption(m[3])||'');
+            return [prose(caption),...subcaptions,prose(source.replace(figureImagePattern(),''))].join(' ');
+        }
+        if(p.kind==='table'){
+            const model=tableData(p.body);
+            if(model)return [p.body.split('\n')[0],...model.cells.slice().sort((a,b)=>a.r-b.r||a.c-b.c).map(c=>c.text),model.note].map(v=>prose(v||'')).join(' ');
+            return prose(p.body);
+        }
+        return '';
+    }).join(' ').replace(/\s+/g,' ').trim();
+    if(live)searchProjectionCache.set(body,text);
+    return text;
+}
+function searchExcerpt(source,query){
+    const at=source.toLowerCase().indexOf(query);
+    if(at<0)return '';
+    const start=Math.max(0,at-14),end=Math.min(source.length,at+Math.max(40,query.length));
+    return (start?'\u2026':'')+source.slice(start,end)+(end<source.length?'\u2026':'');
+}
 function numberedSearchLabel(t){
     const kind={figure:'\u56fe',subfigure:'\u5b50\u56fe',table:'\u8868',equation:'\u516c\u5f0f'}[t.kind];
     return kind&&t.number?kind+' '+t.number:'';
@@ -3455,7 +3506,7 @@ function openSearchHit(id,query,object=null){
             const match=searchTextRange(scope,query);
             if(match){range=match;target=part;break}
         }
-        if(!target)target=parts.find(p=>(p._part?.raw||p._viewportPart?.raw||'').toLowerCase().includes(query))||heading||parts[0];
+        if(!target)target=parts.find(p=>searchBodyText(p._part?.raw||p._viewportPart?.raw||'').toLowerCase().includes(query))||heading||parts[0];
     }
     if(!target)return;
     const card=target.closest('.visualCard');if(card?.classList.contains('folded'))card._setFolded?.(false);
@@ -3481,13 +3532,14 @@ function renderHistoricalNav(h){
     $('sideTools').append(fold);
     const query=search.trim().toLowerCase(),compact=s=>s.toLowerCase().replace(/\s+/g,'');
     const title=n=>[current.numbers.get(n.id)||previous.numbers.get(n.id),n.title].filter(Boolean).join(' ');
-    function add(n,depth,hit=false){
+    function add(n,depth,hit=false,searchSource=''){
         const children=kids(n.id),row=el('div','navrow treeNavRow'+(panes[active].id===n.id?' selected':'')+(!targetIds.has(n.id)?' historyNavRemoved':''));
         row.dataset.nodeId=n.id;row.tabIndex=-1;row.style.paddingLeft=Math.min(depth,8)*12+'px';
         const toggle=btn(children.length?(open.has(n.id)?'▾':'▸'):'·',()=>{if(open.has(n.id))open.delete(n.id);else open.add(n.id);renderNav()},'navToggle');
         const source=targetIds.has(n.id)?doc:base,items=()=>historicalSectionMenu(n,source);
         row.append(toggle,el('span','navlabel',title(n)),btn('⋯',e=>menuAt(e,items())));
         row.addEventListener('click',()=>{if(hit)openSearchHit(n.id,query);else navigateSection(n.id);nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true})});
+        if(hit){const excerpt=searchExcerpt(searchSource,query);if(excerpt)row.querySelector('.navlabel').append(el('span','searchhit',excerpt))}
         context(row,items,null,true);nav.append(row);
         if(!hit&&open.has(n.id))for(const c of children)add(c,depth+1);
     }
@@ -3498,7 +3550,13 @@ function renderHistoricalNav(h){
             const name=numberedSearchLabel(t);if(!name||!compact(name).includes(compact(query)))continue;
             const row=el('div','navrow objectSearchRow');row.dataset.searchObject=t.id;row.append(el('span','navlabel',name));row.addEventListener('click',()=>openSearchHit(t.owner,query,t.id));nav.append(row);
         }
-        for(const n of list){const rendered=n.body.replace(refPattern(),(m,k,id)=>['ref','eqref'].includes(k)?(current.targets.get(id)||previous.targets.get(id))?.number||m:m);if((title(n)+' '+n.body+' '+rendered).toLowerCase().includes(query))add(n,0,true)}
+        const historicalRef=(kind,id)=>{
+            if(kind==='cite')return '['+id+']';
+            const target=current.targets.get(id)||current.aliases.get(id)||previous.targets.get(id)||previous.aliases.get(id);
+            const value=target?.number||target?.title||'';
+            return kind==='eqref'&&value?'('+value+')':value;
+        };
+        for(const n of list){const source=searchBodyText(n.body,historicalRef);if(title(n).toLowerCase().includes(query)||source.toLowerCase().includes(query))add(n,0,true,source)}
     }else for(const n of kids(null))add(n,0);
     if(!list.length)nav.append(el('div','empty','此版本没有章节'));
 }
@@ -3517,9 +3575,9 @@ function renderNav(){
         $('sideTools').replaceChildren();$('newNode').title='新建批注';
         $('sideTools').append(annotationSortControls());
         const query=search.trim().toLowerCase();
-        for(const n of sortedAnnotations().filter(n=>n.body.toLowerCase().includes(query))){
+        for(const n of sortedAnnotations().filter(n=>!query||searchBodyText(n.body).toLowerCase().includes(query))){
             const row=el('div','navrow annotationNavRow'+(panes[active].id===n.id?' selected':''));row.dataset.nodeId=n.id;
-            row.append(el('span','navlabel',blockLabel(n.body)),btn('⋯',e=>menuAt(e,nodeMenu(n))));
+            row.append(el('span','navlabel',query?searchExcerpt(searchBodyText(n.body),query):blockLabel(n.body)),btn('⋯',e=>menuAt(e,nodeMenu(n))));
             bindAnnotationDelete(row,n.id);
             row.addEventListener('click',e=>{if(e.detail<=1){if(query){openSearchHit(n.id,query);focusAnnotationNav(n.id)}else openAnnotationFromList(n.id,true)}});
             row.addEventListener('dblclick',e=>{
@@ -3556,7 +3614,7 @@ function renderNav(){
         const toggle=btn(kids.length?(open.has(n.id)?'▾':'▸'):'·',()=>{if(open.has(n.id))open.delete(n.id);else open.add(n.id);renderNav()},'navToggle');
         const rowMenu=()=>view==='blocks'?[...nodeMenu(n),['删除',()=>deleteNode(n)]]:nodeMenu(n);
         const t=el('span','navlabel',label(n));row.append(toggle,t,btn('⋯',e=>menuAt(e,rowMenu())));
-        if(hit){const excerpt=source.toLowerCase().indexOf(query);if(excerpt>=0){const sub=el('span','searchhit',source.slice(Math.max(0,excerpt-14),excerpt+40));t.append(sub)}}
+        if(hit){const excerpt=searchExcerpt(source,query);if(excerpt)t.append(el('span','searchhit',excerpt))}
         row.addEventListener('click',()=>{if(hit)openSearchHit(n.id,query);else navigateSection(n.id);nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true})});context(row,rowMenu,()=>resolve(n.id),true);
         bindDirectoryKeys(row,n.id);
         row.addEventListener('dragstart',e=>{if(!editingEnabled){e.preventDefault();return}clearTreeDrop();dragging=n.id;e.dataTransfer.setData('text/plain',n.id);row.classList.add('dragging')});
@@ -3581,8 +3639,8 @@ function renderNav(){
             row.addEventListener('click',()=>openSearchHit(t.owner,query,t.actualId||t.id));nav.append(row);
         }
         for(const n of list){
-            const rendered=n.body.replace(refPattern(),(m,k,id)=>['ref','eqref'].includes(k)?referenceLabel(k,id):m);
-            if((label(n)+' '+n.body+' '+rendered).toLowerCase().includes(query))add(n,0,true,rendered.toLowerCase().includes(query)?rendered:n.body);
+            const source=searchBodyText(n.body);
+            if(label(n).toLowerCase().includes(query)||source.toLowerCase().includes(query))add(n,0,true,source);
         }
     }
     else for(const n of children(view,null))add(n,0);
@@ -4266,10 +4324,11 @@ function renderAnnotationList(host){
     const actions=el('div','blockOverviewActions');actions.append(annotationSortControls(),btn('回收站'+(trashEntries().length?' ('+trashEntries().length+')':''),showTrash,'trashButton'));
     host.replaceChildren(actions);
     const list=el('div','annotationList');
-    for(const n of notes.filter(n=>n.body.toLowerCase().includes(search.trim().toLowerCase()))){
+    const query=search.trim().toLowerCase();
+    for(const n of notes.filter(n=>!query||searchBodyText(n.body).toLowerCase().includes(query))){
         const row=el('article','blockcard annotationRow');row.dataset.noteId=n.id;bindAnnotationDelete(row,n.id);
         row.addEventListener('click',e=>{if(!e.target.closest('button'))row.focus({preventScroll:true})});
-        row.append(btn(blockLabel(n.body,180),()=>openAnnotationFromList(n.id),'annotationExcerpt'));const attribution=annotationAttribution(n.id);if(attribution)row.append(el('span','annotationAttribution',attribution));
+        row.append(btn(query?searchExcerpt(searchBodyText(n.body),query):blockLabel(n.body,180),()=>openAnnotationFromList(n.id),'annotationExcerpt'));const attribution=annotationAttribution(n.id);if(attribution)row.append(el('span','annotationAttribution',attribution));
         const loc=el('div','annotationLocationRow');renderAnnotationLocation(loc,n,index);loc.append(btn('删除',()=>deleteNode(n),'annotationDelete'));loc.lastChild.disabled=!editingEnabled;row.append(loc);
         context(row,()=>nodeMenu(n),null,true);list.append(row)
     }
