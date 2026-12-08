@@ -30,7 +30,7 @@ class NativeStorageTests(unittest.TestCase):
                         ("WORKSPACE_ERROR",None),("DATA",self.root/"data"),("PUBLIC_DOCS",{})):
             ctx=patch.object(server,key,val);ctx.start();self.addCleanup(ctx.stop)
 
-    def test_create_gui_save_cli_edit_and_reopen(self):
+    def test_create_gui_save_core_edit_and_reopen(self):
         entry=self.root/"native"/"main.tex"
         info=server.new_workspace(str(entry))
         doc=server.PACKAGE
@@ -57,9 +57,9 @@ class NativeStorageTests(unittest.TestCase):
         self.assertTrue((entry.parent/"figures"/EXAMPLE_IMAGE).is_file())
         self.assertEqual(saved["revision"],server.state()["revision"])
         s=server.state()
-        code,result=doc.edit([dict(op="update",id=owner,body="CLI edit.\n")],s["revision"])
+        code,result=doc.edit([dict(op="update",id=owner,body="Core edit.\n")],s["revision"])
         self.assertEqual(code,200)
-        self.assertEqual(doc.state()["thesis"][0]["body"],"CLI edit.\n")
+        self.assertEqual(doc.state()["thesis"][0]["body"],"Core edit.\n")
         self.assertEqual(doc.edit([dict(op="update",id=owner,body="stale")],s["revision"])[0],409)
         server.open_workspace(str(entry))
         self.assertEqual(server.state(),doc.state())

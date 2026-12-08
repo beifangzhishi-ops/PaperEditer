@@ -1,4 +1,4 @@
-# PyInstaller onedir build with a shared Python runtime for the GUI and CLI.
+# PyInstaller onedir build with a shared runtime for the GUI and private LaTeX worker.
 import os
 import sys
 from importlib.metadata import distribution
@@ -32,13 +32,13 @@ for package in ("diff", "dompurify", "katex", "marked", "mathlive"):
 
 app = Analysis([str(root / "packaged_main.py")], pathex=[str(root)],
                datas=resources, hiddenimports=["server", "PIL.Image"])
-cli = Analysis([str(root / "paperedit.py")], pathex=[str(root)],
-               datas=[], hiddenimports=["server", "PIL.Image"])
+worker = Analysis([str(root / "latex_provider.py")], pathex=[str(root)],
+                  datas=[], hiddenimports=["PIL.Image"])
 app_pyz = PYZ(app.pure)
-cli_pyz = PYZ(cli.pure)
+worker_pyz = PYZ(worker.pure)
 gui = EXE(app_pyz, app.scripts, [], exclude_binaries=True, name="PaperEditer",
           console=False, upx=False)
-console = EXE(cli_pyz, cli.scripts, [], exclude_binaries=True, name="paperedit",
+console = EXE(worker_pyz, worker.scripts, [], exclude_binaries=True, name="PaperEditer-LaTeX-Worker",
               console=True, upx=False)
-coll = COLLECT(gui, console, app.binaries, cli.binaries, app.datas, cli.datas,
+coll = COLLECT(gui, console, app.binaries, worker.binaries, app.datas, worker.datas,
                strip=False, upx=False, name="PaperEditer")

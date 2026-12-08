@@ -25,7 +25,7 @@ PeTeX 直接编译项目 PDF，详见 [PE-TEX.md](PE-TEX.md#native-templates-and
 
 正文、文档导航、批注及批注导航使用编辑器的对象和范围操作；其他界面的文字选区与剪贴板快捷键由浏览器处理。导出面板轮询不会清除已选文字，其他任务继续刷新。面板显示在正文工具栏和选区把手上方。
 
-服务使用内置 LaTeX 转换核心。每份文档的模板选择与各模板的映射保存在用户数据目录 `latex-mappings/`，提交导出时保存，网页和 CLI 共用；配置不进入论文文件、文档包、正文历史或 Git。临时快照在进程退出后清理。已结束任务的记录和结果保存在本地 exports 目录，服务重启后仍可查看及下载。
+服务使用内置 LaTeX 转换核心。每份文档的模板选择与各模板的映射保存在用户数据目录 `latex-mappings/`，提交导出时保存；配置不进入论文文件、文档包、正文历史或 Git。临时快照在进程退出后清理。已结束任务的记录和结果保存在本地 exports 目录，服务重启后仍可查看及下载。
 
 ## 学术表格
 
@@ -33,21 +33,7 @@ PeTeX 直接编译项目 PDF，详见 [PE-TEX.md](PE-TEX.md#native-templates-and
 
 表格正文首行为表题，随后为 `wb-table:` 加一行 JSON（版本 `v:1`、`rows`、`cols`、`cells`、`header`、`width`、`style`、`note`）。行列有稳定 ID，单元格记录稳定 ID、零基坐标 `r/c`、跨行列 `rs/cs`、Markdown 内容 `text`、`align/valign` 和可选 `edges`。表宽是正文百分比，列宽是相对权重，行高是最小 CSS 像素高度，边框线宽为 pt。`tables.py` 提供校验、显式旧表转换及 LaTeX `longtable` 生成函数；提供器使用其文档专用正文转换函数处理单元格内公式与引用。当前正文升级后历史原样保留。相同结构的 Diff 在单元格内比较内容；结构修改以表对象为比较单位。
 
-CLI 与网页共享后台任务。以下命令默认操作当前已保存文档，也可使用 `--workspace` 指定服务端绝对路径，不切换网页：
-
-~~~sh
-paperedit export pdf --template article --mapping mapping.json
-paperedit export latex --template sjtu-doctor --mapping mapping.json --wait --output ./thesis.zip
-paperedit export bundle --wait --output .
-paperedit export-status
-paperedit export-status JOB_ID
-paperedit export-cancel JOB_ID
-paperedit export-download JOB_ID --output ./thesis.pdf
-~~~
-
-默认提交任务后立即返回 JSON；`--wait` 持续查询并将阶段进度写入 stderr，`--output` 隐含等待并下载。下载不覆盖已有文件。需要运行服务，不能使用离线模式导出。
-
-网页进度条下方的「取消导出」和 CLI 的 `export-cancel` 共同终止后台提供器及其子编译进程。取消完成后网页恢复导出前的状态，原有成功导出的文件仍可直接下载；CLI 可查询已取消的任务记录。PDF 和 LaTeX 压缩包按文档及格式分别显示最新成功结果；新结果成功保存后清理同格式旧结果，失败或取消保留上一版。PaperEditer 文档包按导出版本保留。下载使用稳定的原生链接和流式响应，支持字节范围续传。
+网页进度条下方的「取消导出」终止后台提供器及其子编译进程。取消完成后网页恢复导出前的状态，原有成功导出的文件仍可直接下载。PDF 和 LaTeX 压缩包按文档及格式分别显示最新成功结果；新结果成功保存后清理同格式旧结果，失败或取消保留上一版。PaperEditer 文档包按导出版本保留。下载使用稳定的原生链接和流式响应，支持字节范围续传。
 
 ## JSON 文档包与离线协作
 
@@ -57,15 +43,6 @@ paperedit export-download JOB_ID --output ./thesis.pdf
 
 导入前自动保存当前文档。覆盖导入期间使用模态界面禁止当前网页继续编辑，确认后以新提交保存导入内容，旧版本仍可恢复；同名不同内容的图片自动改用内容寻址名称，不覆盖旧资源。合并导入选择历史基准，支持全部、命名、导出版本筛选与查看基准 Diff。非模态合并窗口允许继续编辑、收起、取消、重新选择基准；不重叠修改自动合并，冲突可逐项选择或批量保留一侧。确认前重新保存并校验预览的 revision；版本变化时重新计算，确认事务短暂禁止编辑。成功后自动打开导入前版本与当前版本的 Diff。独立文档导入写入新的 JSON 和资源目录并打开。导入不会删除原有资源或历史。
 
-CLI 示例（预览输出包含 revision 和 conflicts；选择文件中以冲突 key 对应 local 或 remote）：
-
-~~~sh
-paperedit import review.zip --mode merge --base COMMIT
-paperedit import review.zip --mode merge --base COMMIT --choices choices.json --revision REVISION --apply
-paperedit import review.zip --mode replace
-paperedit import review.zip --mode replace --revision REVISION --apply
-paperedit import review.zip --mode new --target ABSOLUTE_JSON_PATH --apply
-~~~
 
 快捷键设置由服务端保存在本地配置 用户数据目录的 `settings.json`，同一服务的所有设备和文档共享，不进入论文文件或 Git。已打开的网页会自动同步，旧浏览器的自定义配置仅在服务端尚无配置时迁移一次；同时修改时拒绝过期配置，重新打开设置后即可编辑。
 
@@ -125,7 +102,7 @@ Diff／增量中的原生正文输入与批注草稿输入按显示帧合并局�
 
 全部可编辑文本、结构和回收站内联在单个 UTF-8 JSON 中，保留对象 ID，不再要求文档级 UUID。历史统一放入编辑器私有 `history/`（可通过 `PAPEREDITER_HISTORY_DIR` 指定），`index.json` 保存路径、内部记录 ID、当前与历史版本的规范化 JSON SHA-256。原 v2 多文件索引仍在打开时迁移并保留原 manifest 和旧数据目录；旧 v3 文档在打开时迁移其同级 Git 仓库，验证对象和引用后移除旧仓库，旧提交和标签保留。旧工具仍可用于 v2/SQLite 导入，不用于 v3 的直接编辑。
 
-图片和原始资源记录绝对路径（服务端视角，包括 UNC），不嵌入二进制；默认上传目录为文档同级的 `<文档名>-assets`。外部资源不改变权限。移动或重命名后，唯一匹配且原路径确定不存在的最新版本自动继承历史；原路径仍存在则作为独立副本。旧版本、多个匹配或不可访问的路径需要手动选择「重新定位」或「作为新副本打开」。移动后再外部修改可手动关联。无需携带历史仓库，图片路径不自动修复。备份当前 JSON、编辑器整个 history/（包括索引）及必要外部资源。锁文件不存业务数据。Windows 只读属性用于防误操作，不是账户级安全隔离；跨进程锁协调 CLI 和服务，外部绕过权限的修改由扫描检测，非法内容不会被静默覆盖。
+图片和原始资源记录绝对路径（服务端视角，包括 UNC），不嵌入二进制；默认上传目录为文档同级的 `<文档名>-assets`。外部资源不改变权限。移动或重命名后，唯一匹配且原路径确定不存在的最新版本自动继承历史；原路径仍存在则作为独立副本。旧版本、多个匹配或不可访问的路径需要手动选择「重新定位」或「作为新副本打开」。移动后再外部修改可手动关联。无需携带历史仓库，图片路径不自动修复。备份当前 JSON、编辑器整个 history/（包括索引）及必要外部资源。锁文件不存业务数据。Windows 只读属性用于防误操作，不是账户级安全隔离；跨进程锁协调服务和文件修改，外部绕过权限的修改由扫描检测，非法内容不会被静默覆盖。
 
 批注及其内部图、公式、表不参与论文编号或 TeX 交叉引用索引。正式章节、公式、图、子图、表等仍可交叉引用。批注一览取代原关联图；每条批注最多一个正文位置（文字、对象或自由放置）。编辑模式下单击标签选中，再次点击打开；浮窗顶部或边框可选中整条批注，点击正文则编辑内容。复制粘贴创建新 ID，剪切粘贴移动原 ID，Delete 删除整条批注并移入回收站。批注一览中，单击批注卡片或左侧批注导航后按 Delete 也可删除；正文和搜索框内的 Delete 保留原输入行为。剪切后暂未粘贴的批注保留在一览中为未放置状态。旧多位置批注在打开时拆为独立批注，原始版本留在文档 Git 历史；旧交叉引用保留兼容显示但不可新建指向批注的引用。复制图片到正文时创建正式图对象（复用资源路径），复制到批注时保持内部对象语义。旧批注中的本地 Markdown 图片在编辑时转换成内部图对象，打开而未修改不会改写文件。
 
@@ -135,10 +112,6 @@ Diff／增量中的原生正文输入与批注草稿输入按显示帧合并局�
 需要系统安装 Git。每次有效修改生成一个 Git Commit，不产生空提交；服务每约两秒扫描活动文档和已登记图片，补记外部变化，定期压缩历史。Git 仓库没有远程地址。常规外部图片历史记录路径和指纹；文档包导入资源采用独立内容寻址副本，历史恢复保留导入图片的资源登记。网页保存和 Ctrl+S 立即给当前提交添加时间名称（Tag），不弹窗；历史默认折叠连续自动版本，支持右键命名/清除、差异和恢复。普通段落通过文本匹配维护 ID，重复文本、复杂重排等无法唯一判断的修改可能产生新 ID。
 
 历史列表统一显示全文历史，支持修改者筛选和自动版本组折叠；恢复版本作用于整个文档。分页使用打开列表时的提交链。打开文档后，服务在后台从新到旧分批索引章节和批注的 Git 变更，并将已完成的索引原子保存于私有历史库，供按对象查询使用；服务重启时复用已有提交的索引，包括离线修改在内的新提交增量补齐。提交元数据和近期其他对象的索引在服务内缓存，命名和导出标签实时读取。
-
-### 服务及文档管理命令
-
-运行 `python install_cli.py` 安装管理命令。Windows 默认安装至当前 Python 的 Scripts 目录。命令包含启动、停止、网络服务、账号管理、文档登记、状态查询、文档包及导出管理。PeTeX 的正文、批注及历史由普通文件工具与 Git 直接操作，格式见 [PeTeX 规范](PE-TEX.md)，写作要求由文档项目规则维护。
 
 ## 多设备同步与并发编辑
 
@@ -193,7 +166,7 @@ python -m unittest test_server
 
 ### 网络服务与账号（JSON 后端）
 
-管理服务与本地 CLI 使用固定管理员身份，无需登录。设置中的「网络服务」管理两个监听端口与服务状态；管理服务和协作服务均固定监听 127.0.0.1。直接访问管理服务或经独立代理访问管理服务的权限完全一致，可配置端口和停止服务。修改管理监听设置后重启生效；协作服务默认关闭，修改协作设置即时生效。反向代理独立配置，管理端口只可转发到受信任的访问范围，不可公开。设置中的「账号管理」管理管理员名称、协作账号及密码。协作账号平等访问已共享文档；网页按账号记录并发保存和 Git 历史。
+管理服务使用固定管理员身份，无需登录。设置中的「网络服务」管理两个监听端口与服务状态；管理服务和协作服务均固定监听 127.0.0.1。直接访问管理服务或经独立代理访问管理服务的权限完全一致，可配置端口和停止服务。修改管理监听设置后重启生效；协作服务默认关闭，修改协作设置即时生效。反向代理独立配置，管理端口只可转发到受信任的访问范围，不可公开。设置中的「账号管理」管理管理员名称、协作账号及密码。协作账号平等访问已共享文档；网页按账号记录并发保存和 Git 历史。
 
 
 文本配置为用户数据目录下的 `collaboration.json`，服务启动时读取：
@@ -208,38 +181,19 @@ python -m unittest test_server
 
 「分享」弹窗提供文档共享开关。升级时已有登记文档为已共享，新文档默认未共享；复制分享信息时自动开启共享。已共享文档在本地文档列表显示共享标记。关闭时若有公网尚未同步的修改，先选择合并（有冲突时逐项选择）或丢弃；随后撤销公网访问，移除公网副本及其独立历史，本体和内网历史保留。重新开启共享从当前本体建立新副本。
 
-CLI 使用已发现的本地管理服务，输出 JSON；创建和重置账号默认生成随机密码，也可通过 UTF-8 标准输入指定密码。
-
-```sh
-paperedit service status
-paperedit service config --collab-enabled true --collab-port 18866 --public-url auto
-paperedit service config --admin-port 8191 --restart
-paperedit service config --anonymous-enabled true
-paperedit service config --anonymous-enabled false
-paperedit service restart
-paperedit account list
-paperedit account credentials ACCOUNT_ID
-paperedit account create NAME
-paperedit account rename ACCOUNT_ID NEW_NAME
-paperedit account reset-password ACCOUNT_ID
-paperedit account disable ACCOUNT_ID
-paperedit account enable ACCOUNT_ID
-paperedit account admin-name NAME
-```
-
-公网编辑器不提供 PDF、LaTeX 或文档包的导入、导出及下载接口。管理员通过本地编辑器或 CLI 导出；包含公网修改的文档在 LaTeX 转换时检查数学命令白名单及公式结构。详见根目录安全说明。
+公网编辑器不提供 PDF、LaTeX 或文档包的导入、导出及下载接口。管理员通过本地编辑器导出；包含公网修改的文档在 LaTeX 转换时检查数学命令白名单及公式结构。详见根目录安全说明。
 
 ## Local-first source application
 
 The source application uses the default browser and runs a local
 Python service in the background. Double-click `start_local.pyw` on Windows,
-run `python local_runtime.py`, or use the installed `paperedit launch`.
-For login/startup tasks use `paperedit launch --background`.
+run `python local_runtime.py`, or launch PaperEditer.exe.
+For login/startup tasks use `python local_runtime.py --background` or PaperEditer.exe --background.
 The service discovers a free port, remembers the last working port, and
 advertises the actual port in its user-local runtime record. Use Settings >
 Network services from a locally launched browser to choose automatic or fixed port.
 A changed setting takes effect after saving all open documents, selecting
-Settings > Network services > Exit or running `paperedit stop`, and launching again.
+Settings > Network services > Exit or running `python local_runtime.py --stop`, and launching again.
 Reverse proxies are configured independently of the application.
 
 Default user data: `%LOCALAPPDATA%/PaperEditer` on Windows,
@@ -288,8 +242,7 @@ and npm package version in sync with the release tag.
 Only program resources are included; no user settings, history, documents,
 logs or test outputs are packaged. The installer creates a user-level
 shortcut and optionally starts the service on sign-in, preserves the user
-data directory on uninstall, and ships paperedit.exe in the installation
-directory. It does not change PATH or Tailscale configuration. The unsigned
+data directory on uninstall, and includes a private LaTeX worker. It does not change PATH or Tailscale configuration. The unsigned
 trial installer may trigger Windows SmartScreen.
 
 编辑型 Diff 中，批注变化在原批注标签上标记；打开当前批注浮窗即可查看红绿差异并直接编辑，与正文共用实时新增着色和停笔后的删除投影。未修改批注也支持直接输入并显示差异。已删除的批注使用单独的紧凑标签打开只读历史内容，历史版本的批注仍然只读。正文和历史差异导航计数预留当前总数对应的最大显示宽度，避免选中差异时工具栏换行导致正文和批注点击目标移动。

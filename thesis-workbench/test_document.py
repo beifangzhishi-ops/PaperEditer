@@ -17,17 +17,6 @@ from document import read_object
 from paragraphs import rebuild
 
 
-class CLIHelpTests(unittest.TestCase):
-    def test_no_arguments_prints_help(self):
-        script = Path(__file__).with_name("paperedit.py")
-        empty = subprocess.run([sys.executable, str(script)], capture_output=True)
-        explicit = subprocess.run([sys.executable, str(script), "--help"], capture_output=True)
-        self.assertEqual(empty.returncode, 0)
-        self.assertEqual(empty.stderr, b"")
-        self.assertEqual(empty.stdout, explicit.stdout)
-        self.assertIn(b"usage: paperedit", empty.stdout)
-
-
 class AnnotationAnchorTests(unittest.TestCase):
     def test_read_annotations_scope(self):
         body = ("First [[embed:range]]selected [[embed:point]]words\n\n"
@@ -72,7 +61,7 @@ class AnnotationAnchorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Legacy recycle-bin"):
             server.validate_document_state(dict(thesis=[],blocks=[],trash=[{"id":"old"}]))
 
-    def test_cli_range_anchor_replacement(self):
+    def test_range_anchor_replacement(self):
         raw = "Before [[embed:note]]old words[[endembed:note]] after"
         result = preserve_range_anchors(raw, raw, "Before changed words after")
         self.assertEqual(result, "Before [[embed:note]]changed words[[endembed:note]] after")

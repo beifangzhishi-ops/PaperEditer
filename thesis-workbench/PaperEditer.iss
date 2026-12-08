@@ -22,6 +22,8 @@ AppMutex=PaperEditerReleaseService
 UninstallDisplayIcon={app}\PaperEditer.exe
 [Files]
 Source: "dist\PaperEditer\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+[InstallDelete]
+Type: files; Name: "{app}\paperedit.exe"
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
 Name: "autostart"; Description: "Start the background service when I sign in"; GroupDescription: "Startup:"; Flags: unchecked

@@ -110,9 +110,8 @@ class BundleTests(unittest.TestCase):
         with zipfile.ZipFile(remote,"a") as archive:archive.writestr("../escape",b"bad")
         with self.assertRaises(ValueError):bundles.read_bundle(remote)
 
-    def test_http_and_cli_preview_cancel_apply(self):
+    def test_http_preview_cancel_apply(self):
         import threading
-        from paperedit import Client
         from http.client import HTTPConnection
         archive=self.export(self.doc,"review.zip")
         self.change(self.doc,"Edited locally.")
@@ -120,10 +119,26 @@ class BundleTests(unittest.TestCase):
             with server.WorkbenchServer(("127.0.0.1",0),server.Handler) as http:
                 thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
                 try:
-                    client=Client(str(self.doc.filename),"http://127.0.0.1:"+str(http.server_port),False)
-                    preview=client.import_bundle(archive,mode="replace",commit=False)
+                    def upload():
+                        conn=HTTPConnection("127.0.0.1",http.server_port,timeout=10)
+                        try:
+                            conn.request("POST","/api/bundle/upload",archive.read_bytes(),{"Content-Type":"application/octet-stream","X-PaperEditer-Workspace":self.doc.id})
+                            response=conn.getresponse()
+                            self.assertEqual(response.status,200)
+                            return json.loads(response.read())["token"]
+                        finally:conn.close()
+                    def apply(token,**params):
+                        conn=HTTPConnection("127.0.0.1",http.server_port,timeout=10)
+                        try:
+                            conn.request("POST","/api/bundle/import",json.dumps({"token":token,**params}),{"Content-Type":"application/json","X-PaperEditer-Workspace":self.doc.id})
+                            response=conn.getresponse()
+                            self.assertEqual(response.status,200)
+                            return json.loads(response.read())
+                        finally:conn.close()
+                    token=upload()
+                    preview=apply(token,mode="replace",commit=False)
                     self.assertEqual(self.doc.state()["thesis"][0]["body"],"Edited locally.")
-                    result=client.import_bundle(archive,mode="replace",commit=True,revision=preview["revision"])
+                    result=apply(token,mode="replace",commit=True,revision=preview["revision"])
                     self.assertTrue(result["changed"])
                     self.assertEqual(self.doc.state()["thesis"][0]["body"],self.node["body"])
                     self.assertEqual(list((self.root/"bundle-imports"/self.doc.id).glob("*.zip")),[])

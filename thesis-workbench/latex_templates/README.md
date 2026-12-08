@@ -24,13 +24,13 @@ tlmgr install latexmk collection-latexrecommended collection-latexextra collecti
 1. 打开文档，选择右上「导出」中的 LaTeX 模板。
 2. 展开「文档映射（JSON）」，填写 metadata 必填项，按实际目录节点 ID 配置 placements。默认正文全部参与导出。
 3. 选择 PDF 或 LaTeX 包。后台任务固定已保存正文版本与该次映射。成功后下载；取消或失败保留上一版。
-4. 提交导出时，服务端按文档保存选中的模板及其 JSON 映射；换浏览器、重启服务和 CLI 均可使用已保存配置。正文文件、协作文档包与正文历史不包含映射。
+4. 提交导出时，服务端按文档保存选中的模板及其 JSON 映射；换浏览器及重启服务均可使用已保存配置。正文文件、协作文档包与正文历史不包含映射。
 
 新文档默认选择 Article；每份文档记住上次提交导出时选择的模板。切换模板不会修改正文。
 
 ## 文档级映射
 
-保存以下示例为 UTF-8 JSON。字段值和节点 ID 均为虚构示例，实际 ID 从 CLI 的 list --space thesis 返回值获取。未映射的所有目录节点均进入 body；特殊位置按正文顺序输出，映射的是精确节点 ID，不隐式移动子树。特殊位置的标题由模板产生，正文节点仍保留正文标题。
+保存以下示例为 UTF-8 JSON。字段值和节点 ID 均为虚构示例，实际 ID 从文档目录节点获取。未映射的所有目录节点均进入 body；特殊位置按正文顺序输出，映射的是精确节点 ID，不隐式移动子树。特殊位置的标题由模板产生，正文节点仍保留正文标题。
 
 Article 示例：
 
@@ -83,14 +83,7 @@ Article 示例：
 
 metadata 的可用字段和 required 列表由各模板 mapping.json 定义。未提供 headings 时使用模板默认值。placements 可省略或为空，未知节点、重复分配、未知字段、超过支持层级和缺失必填信息都会拒绝导出。节点 ID 与交叉引用使用相同稳定标识；不根据中文标题猜测摘要或致谢。
 
-CLI 与网页共享同一转换和后台任务：
-
-```sh
-paperedit export latex --template article --mapping mapping.json --wait --output article.zip
-paperedit export pdf --template sjtu-doctor --mapping mapping.json --wait --output dissertation.pdf
-```
-
-使用 --workspace 指定其他已登记文档。省略 --template 和 --mapping 时使用文档已保存的模板和映射。映射文件属于用户私有配置，不应提交到公开模板仓库。
+在网页导出面板选择模板和映射，提交导出任务。映射文件属于用户私有配置，不应提交到公开模板仓库。
 
 ## 模板级映射与生成物
 

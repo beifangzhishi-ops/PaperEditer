@@ -29,7 +29,6 @@ jobs:
       - run: python -m unittest test_server test_collaboration
       - run: python -m unittest test_exports test_bundles test_latex_provider
       - run: python -m unittest test_document test_tables test_collab_branches
-      - run: python -m unittest test_cli
       - run: python -m unittest test_local_runtime
       - name: Browser regression tests
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs
@@ -97,7 +96,7 @@ jobs:
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --mobile-status-only
       - name: Context menu size and zoom
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs --menu-size-only
-  windows-cli:
+  windows-runtime:
     runs-on: windows-latest
     timeout-minutes: 15
     defaults:
@@ -109,6 +108,5 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m pip install -r requirements.txt
-      - run: python -m unittest test_cli
       - run: python -m unittest test_local_runtime test_document
       - run: python test_process_runtime.py

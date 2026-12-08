@@ -72,7 +72,7 @@ class CollaborationTests(unittest.TestCase):
 
     def test_retired_agent_endpoints(self):
         a=self.login('Alice')
-        for path in ('/api/settings/ai-rules','/api/cli/edit'):
+        for path in ('/api/settings/ai-rules','/api/cli/edit','/api/document','/api/workspaces/register'):
             self.assertEqual(self.req(path,local=True)[0],404)
             self.assertEqual(self.req(path,{},local=True)[0],404)
         for path in ('/mcp','/api/account','/api/account/rotate'):
@@ -186,41 +186,46 @@ class CollaborationTests(unittest.TestCase):
         for formula in (r'\input{private}',r'\csname input\endcsname',r'^^5cinput{private}',r'\end{document}',r'x}\\{',r'\begin{matrix}x\end{array}',r'x%hide',r'\let\x\input'):
             with self.assertRaises(ValueError,msg=formula):validate_shared_math(formula)
 
-    def test_external_url_and_cli(self):
-        def cli(*args,raw=None):
-            r=subprocess.run([sys.executable,'paperedit.py',*args],cwd=Path(__file__).resolve().parent,input=raw,capture_output=True,timeout=25)
-            self.assertEqual(r.returncode,0,r.stderr.decode('utf-8','replace'))
-            return json.loads(r.stdout)
-        result=cli('service','config','--public-url','auto')
-        self.assertEqual(result['collaboration']['publicUrl'],'');self.assertEqual(result['shareUrl'],'')
-        headers={'Host':'papers.example.test','Origin':'https://papers.example.test','Sec-Fetch-Site':'same-origin'}
+    def test_external_url_and_accounts(self):
+        def config(**changes):
+            code,result,_=self.req('/api/collaboration',{'action':'config','config':changes},local=True)
+            self.assertEqual(code,200,result)
+            return result
+        def status():
+            return self.req('/api/collaboration',local=True)[1]
+        self.assertEqual(config(publicUrl='')['shareUrl'],'')
         url='https://papers.example.test/paperediter'
+        headers={'Host':'papers.example.test','Origin':'https://papers.example.test','Sec-Fetch-Site':'same-origin'}
         self.assertEqual(self.req('/api/access/observe',{'url':url},headers=headers)[0],200)
-        self.assertEqual(cli('service','status')['shareUrl'],url)
-        headers2={'Host':'new.example.test','Origin':'https://new.example.test','Sec-Fetch-Site':'same-origin'}
+        self.assertEqual(status()['shareUrl'],url)
         url2='https://new.example.test/paperediter'
+        headers2={'Host':'new.example.test','Origin':'https://new.example.test','Sec-Fetch-Site':'same-origin'}
         self.assertEqual(self.req('/api/access/observe',{'url':url2},headers=headers2)[0],200)
-        self.assertEqual(cli('service','status')['shareUrl'],url2)
-        cli('service','config','--public-url','https://fixed.example.test/pe')
+        self.assertEqual(status()['shareUrl'],url2)
+        config(publicUrl='https://fixed.example.test/pe')
         self.assertEqual(self.req('/api/access/observe',{'url':url},headers=headers)[0],200)
-        self.assertEqual(cli('service','status')['observedUrl'],url)
-        self.assertEqual(cli('service','status')['shareUrl'],'https://fixed.example.test/pe')
-        self.assertEqual(cli('service','config','--public-url','auto')['shareUrl'],url)
+        self.assertEqual(status()['observedUrl'],url)
+        self.assertEqual(status()['shareUrl'],'https://fixed.example.test/pe')
+        self.assertEqual(config(publicUrl='')['shareUrl'],url)
         self.assertEqual(self.req('/api/share?doc='+self.first['id'],local=True)[1],{'shareUrl':url,'anonymousEnabled':False,'shared':True})
         self.assertEqual(self.req('/api/share')[0],401)
         self.assertEqual(self.req('/api/share',cookie=self.login('Alice'))[1],{'shareUrl':url,'anonymousEnabled':False})
-        result=cli('service','config','--anonymous-enabled','true')
-        self.assertTrue(result['collaboration']['anonymousEnabled'])
-        self.assertFalse(cli('service','config','--anonymous-enabled','false')['collaboration']['anonymousEnabled'])
-        result=cli('account','create','Charlie', '--password-stdin',raw=b'Test-Charlie-123\n');ident=result['account']['id']
-        self.assertEqual(result['login']['url'],url);self.assertEqual(result['login']['password'],'Test-Charlie-123')
-        self.assertEqual(cli('account','credentials',ident)['login'],result['login'])
-        self.assertTrue(all('password' not in a for a in cli('account','list')['accounts']))
-        self.assertFalse(cli('account','disable',ident)['account']['enabled'])
-        self.assertTrue(cli('account','enable',ident)['account']['enabled'])
-        self.assertEqual(cli('account','rename',ident,'Charles')['account']['name'],'Charles')
-        self.assertTrue(cli('account','reset-password',ident)['login']['password'])
-        self.assertEqual(cli('service','config','--public-url','https://other.example.test/pe')['shareUrl'],'https://other.example.test/pe')
+        self.assertTrue(config(anonymousEnabled=True)['config']['anonymousEnabled'])
+        self.assertFalse(config(anonymousEnabled=False)['config']['anonymousEnabled'])
+        def account(action,**params):
+            code,result,_=self.req('/api/collaboration',{'action':action,**params},local=True)
+            self.assertEqual(code,200,result)
+            return result['accounts']
+        users=account('create',name='Charlie',password='Test-Charlie-123')
+        ident=next(a['id'] for a in users if a['name']=='Charlie')
+        self.assertEqual(self.req('/api/collaboration/credentials?id='+ident,local=True)[1]['accounts'][0]['password'],'Test-Charlie-123')
+        self.assertTrue(all('password' not in a for a in status()['accounts']))
+        self.assertFalse(next(a for a in account('update',id=ident,enabled=False) if a['id']==ident)['enabled'])
+        self.assertTrue(next(a for a in account('update',id=ident,enabled=True) if a['id']==ident)['enabled'])
+        self.assertEqual(next(a for a in account('update',id=ident,name='Charles') if a['id']==ident)['name'],'Charles')
+        account('update',id=ident,password='Replacement-password-456')
+        self.assertEqual(self.req('/api/collaboration/credentials?id='+ident,local=True)[1]['accounts'][0]['password'],'Replacement-password-456')
+        self.assertEqual(config(publicUrl='https://other.example.test/pe')['shareUrl'],'https://other.example.test/pe')
 
     def test_recoverable_credentials(self):
         def credential(ident):

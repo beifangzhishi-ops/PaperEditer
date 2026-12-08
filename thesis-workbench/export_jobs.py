@@ -44,7 +44,7 @@ def save_settings(document,template,mapping):
 
 def builtin_command():
     if getattr(sys,'frozen',False):
-        return [str(Path(sys.executable).with_name('paperedit.exe')),'--internal-latex-export']
+        return [str(Path(sys.executable).with_name('PaperEditer-LaTeX-Worker.exe'))]
     # The Windows source service is hosted by a renamed pythonw executable.
     # Use the console interpreter so the provider's JSON stdout is available.
     executable=Path(sys.base_prefix)/'python.exe' if os.name=='nt' else Path(sys.executable)
@@ -262,10 +262,10 @@ def run(job,command,snap):
     try:
         env=os.environ.copy()
         env['PYTHONIOENCODING']='utf-8'
-        if command[1]=='--internal-latex-export':env['PYINSTALLER_RESET_ENVIRONMENT']='1'
+        if len(command)==1:env['PYINSTALLER_RESET_ENVIRONMENT']='1'
         with LOCK:
             if job['state']=='cancelling':return
-            cwd=Path(command[0]).parent if command[1]=='--internal-latex-export' else Path(command[1]).parent
+            cwd=Path(command[-1]).parent
             tree=ProcessTree(command+['--snapshot',str(snap),'--format',job['format'],'--result',str(job['result'])],
                              cwd=str(cwd),env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                              text=True,encoding='utf-8',errors='replace',bufsize=1)

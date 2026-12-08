@@ -122,7 +122,7 @@ def split_annotation_locations(doc):
     return True
 
 def preserve_range_anchors(owner_body, old, replacement, *, include_points=False, point_ids=(), only_ids=None, ref_ids=()):
-    """Map omitted range anchors through one CLI text replacement."""
+    """Map omitted range anchors through one text replacement."""
     paired = {m[2] for m in REF.finditer(owner_body) if m[1] == "endembed" or m[1] == "embed" and (include_points or m[2] in point_ids)}
     if only_ids is not None:
         paired &= set(only_ids)

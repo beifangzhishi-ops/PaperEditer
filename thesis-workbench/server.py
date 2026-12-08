@@ -80,7 +80,7 @@ def local_document_scope(handler):
     ident=request_document_id(handler)
     local=collaboration.ACTOR.get() is None
     editor=local and (path.startswith('/assets/') or path.startswith('/api/history') or
-                       path in ('/api/state','/api/save','/api/review','/api/document',
+                       path in ('/api/state','/api/save','/api/review',
                                 '/api/annotation-order','/api/upload','/api/merge'))
     with collab_branches.editor_scope(editor if local else True):
         if not ident or not local or not path.startswith(('/api/','/assets/')):
@@ -215,7 +215,7 @@ def workspace_info():
     if current_package() is None:return {'id':'directory','name':'示例工作区'}
     return {'id':current_package().id if isinstance(current_package(),Document) else sha(str(current_package().filename))[:24],'name':workspace_name(current_package().filename),**workspace_kind(current_package().filename),'path':current_package().id if collaboration.ACTOR.get() is not None else str(current_package().filename),'history':isinstance(current_package(),Document) and not (collaboration.ACTOR.get() or {}).get('guest')}
 def reconcile_file_records(settings):
-    # Direct offline CLI relocation may update the history registry before
+    # External relocation may update the history registry before
     # the server sees the new path. Favorites follow the internal record.
     ids=settings.get('recordIds',{})
     if not ids:return False
@@ -826,15 +826,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0<n<=bundles.MAX_BYTES:return self.respond(413,{'error':'Invalid bundle size'})
                 with LOCK:
                     info=workspace_info()
-                    scoped=self.headers.get('X-PaperEditer-Document-Path')
-                    if scoped:
-                        if collaboration.ACTOR.get() is not None:return self.respond(403,{'error':'Local paths are unavailable'})
-                        p=workspace_path(unquote(scoped))
-                        owner=current_package() if isinstance(current_package(),Document) and path_key(p)==path_key(current_package().filename) else Document(p,validate_document_state)
-                        if self.headers.get('X-PaperEditer-Workspace')!=owner.id:
-                            return self.respond(409,{'error':'Document history changed'})
-                        info={'id':owner.id}
-                    elif not isinstance(current_package(),Document) or self.headers.get('X-PaperEditer-Workspace')!=info['id']:
+                    if not isinstance(current_package(),Document) or self.headers.get('X-PaperEditer-Workspace')!=info['id']:
                         return self.respond(409,{'error':'Workspace changed'})
                 token=uuid.uuid4().hex
                 folder=user_dir()/'bundle-imports'/info['id']
@@ -971,65 +963,6 @@ class Handler(BaseHTTPRequestHandler):
                     result=new_workspace(payload['path'],activate=not (payload.get('background',False) or payload.get('browser')),blank=payload.get('blank',False),template=payload.get('template'))
                     if not (payload.get('background',False) or payload.get('browser')):notify_change()
                 return self.respond(200,result)
-            if self.path=='/api/document':
-                # Explicit path CLI operations never depend on the selected UI document.
-                with LOCK:
-                    path=workspace_path(payload['path'])
-                    active=isinstance(current_package(),Document) and path_key(path)==path_key(current_package().filename)
-                    doc=current_package() if active else Document(path,validate_document_state)
-                    if not active and path_key(doc.previous_path)!=path_key(path):record_workspace(path,remember=False,activate=False,previous=doc.previous_path,rid=doc.id)
-                    if payload.get('id') and payload['id']!=doc.id:
-                        return self.respond(409,{'error':'Document history changed; reopen it'})
-                    action=payload['action']
-                    if action=='state':
-                        result=doc.state()
-                        result['workspace']={'id':doc.id,'path':str(doc.filename),'name':workspace_name(doc.filename),**workspace_kind(doc.filename),'history':True}
-                        return self.respond(200,result)
-                    if action=='bundle-import':
-                        token=payload.get('token','')
-                        if not re.fullmatch(r'[0-9a-f]{32}',token):raise ValueError('Invalid import token')
-                        target=user_dir()/'bundle-imports'/doc.id/(token+'.zip')
-                        if payload.get('cancel'):
-                            target.unlink(missing_ok=True)
-                            return self.respond(200,{'cancelled':True})
-                        if payload.get('mode')=='new':
-                            peer=bundles.open_bundle(target,workspace_path(payload['target']),validate_document_state)
-                            record_workspace(peer.filename,activate=False,rid=peer.id)
-                            target.unlink(missing_ok=True)
-                            return self.respond(200,{'path':str(peer.filename),'revision':peer.state()['revision']})
-                        code,result=bundles.plan_import(doc,target,payload.get('mode'),payload.get('base'),payload.get('choices'),payload.get('revision'),payload.get('commit',False))
-                        if code==200 and payload.get('commit') and not result['conflicts']:
-                            target.unlink(missing_ok=True)
-                            if active and result.get('changed'):notify_change()
-                        return self.respond(code,result)
-                    if action=='export-list':return self.respond(200,export_jobs.listing(doc.id,str(doc.filename)))
-                    if action=='export-status':
-                        job=export_jobs.status(payload.get('job'),doc.id)
-                        return self.respond(200,job) if job else self.respond(404,{'error':'Export job not found'})
-                    if action=='export-cancel':
-                        job=export_jobs.cancel(payload.get('job'),doc.id)
-                        return self.respond(200,job) if job else self.respond(404,{'error':'Export job not found'})
-                    if action=='export-start':
-                        with doc.transaction() as saved:
-                            current=doc.state()
-                            if payload.get('revision')!=current['revision']:return self.respond(409,{'error':'Document revision changed'})
-                            snapshot={k:saved[k] for k in ('thesis','assets','sources')}
-                            snapshot['assetHashes']=saved.get('assetHashes',{})
-                            snapshot['revision']=current['revision']
-                            if payload.get('format')=='bundle':
-                                snapshot={'revision':current['revision'],'document':saved,'commit':doc.history.head()}
-                            job=export_jobs.start(doc.id,str(doc.filename),snapshot,payload.get('format'),doc,
-                                                  template=payload.get('template'),mapping=payload.get('mapping'))
-                        return self.respond(202,job)
-                    if action=='export-download':
-                        result=export_jobs.download(payload.get('job'),doc.id)
-                        # Stream outside the workspace lock below.
-                        if not result:return self.respond(404,{'error':'Export file unavailable'})
-                    elif action=='history':return self.respond(200,doc.history_list(payload.get('offset',0),payload.get('limit',100),payload.get('object')))
-                    else:raise ValueError('Unknown document action')
-                return self.export_download(result)
-            if self.path=='/api/workspaces/register':
-                with LOCK:return self.respond(200,register_workspace(payload['path']))
             if self.path=='/api/workspaces/favorite':
                 with LOCK:return self.respond(200,favorite_workspace(payload['path'],payload['favorite']))
             if self.path=='/api/workspaces/reorder':

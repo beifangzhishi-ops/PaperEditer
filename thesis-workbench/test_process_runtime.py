@@ -1,13 +1,13 @@
-"""Isolated end-to-end startup, reuse, offline CLI and forced-stop smoke test."""
+"""Isolated end-to-end service startup, reuse, browser API and forced-stop smoke test."""
 import json
 import os
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,9 +21,7 @@ def main():
     release = os.environ.get("PAPEREDITER_RELEASE_DIR")
     release = Path(release).resolve() if release else None
     source = [sys.executable, str(ROOT / "local_runtime.py"), "--background"]
-    source_cli = [sys.executable, str(ROOT / "paperedit.py")]
     launcher = [str(release / "PaperEditer.exe"), "--background"] if release else source
-    cli = [str(release / "paperedit.exe")] if release else source_cli
     with tempfile.TemporaryDirectory(prefix="paperedit-smoke-") as temp:
         profile = Path(temp) / "profile"
         env = {k: v for k, v in os.environ.items() if not k.startswith("PAPEREDITER_") and k not in ("PYTHONHOME", "PYTHONPATH")}
@@ -37,15 +35,35 @@ def main():
                 assert result.returncode == 0, (command, result.returncode, result.stderr)
                 return result.stdout
 
-            def get(endpoint):
+            def request(endpoint,payload=None):
                 record = rt.discover()
                 assert record, "No verified running service"
-                with urllib.request.urlopen(record["url"] + endpoint, timeout=15) as response:
+                data=None if payload is None else json.dumps(payload).encode("utf-8")
+                req=urllib.request.Request(record["url"]+endpoint,data=data,headers={"Content-Type":"application/json"} if data is not None else {})
+                with urllib.request.urlopen(req, timeout=15) as response:
                     return response.read()
 
+            def stop_and_wait(record):
+                if os.name != "nt":
+                    return rt.stop()
+                import ctypes
+                kernel=ctypes.WinDLL("kernel32",use_last_error=True)
+                kernel.OpenProcess.argtypes=[ctypes.c_uint,ctypes.c_int,ctypes.c_uint]
+                kernel.OpenProcess.restype=ctypes.c_void_p
+                kernel.WaitForSingleObject.argtypes=[ctypes.c_void_p,ctypes.c_uint]
+                kernel.WaitForSingleObject.restype=ctypes.c_uint
+                kernel.CloseHandle.argtypes=[ctypes.c_void_p]
+                handle=kernel.OpenProcess(0x00100000,False,record["pid"])
+                if not handle:
+                    raise ctypes.WinError(ctypes.get_last_error())
+                try:
+                    stopped=rt.stop()
+                    assert kernel.WaitForSingleObject(handle,20000)==0,"Test service did not exit"
+                    return stopped
+                finally:
+                    kernel.CloseHandle(handle)
+
             try:
-                created = json.loads(run(cli + ["--offline", "new", str(doc)]))
-                assert doc.exists()
                 run(launcher)
                 first = rt.discover()
                 assert first and first["buildType"] == ("release" if release else "source"), first
@@ -56,18 +74,21 @@ def main():
                 run(launcher)
                 run(source)
                 assert rt.discover()["pid"] == first["pid"]
-                run(cli + ["open", str(doc)])
-                assert json.loads(get("/api/state"))["workspace"]["id"] == created["id"]
-                assert b"PaperEditer" in get("/")
-                assert len(get("/workbench.js")) > 10000
+                created=json.loads(request("/api/workspaces/new",{"path":str(doc),"browser":True}))
+                assert doc.exists()
+                endpoint="/api/state?doc="+created["id"]
+                assert json.loads(request(endpoint))["workspace"]["id"] == created["id"]
+                assert b"PaperEditer" in request("/")
+                assert len(request("/workbench.js")) > 10000
                 if release:
                     for path in ("/vendor/katex/dist/katex.min.js", "/vendor/mathlive/mathlive.min.js", "/vendor/marked/lib/marked.umd.js", "/vendor/dompurify/dist/purify.min.js", "/vendor/diff/dist/diff.min.js"):
-                        assert len(get(path)) > 1000, path
-                processes = [subprocess.Popen(cli + ["--workspace", str(doc), "status"], env=env, cwd=temp, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(3)]
-                for process in processes:
-                    output, err = process.communicate(timeout=60)
-                    assert process.returncode == 0, err
-                    assert json.loads(output)["workspace"]["id"] == created["id"]
+                        assert len(request(path)) > 1000, path
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    for result in pool.map(lambda _:json.loads(request(endpoint)),range(3)):
+                        assert result["workspace"]["id"]==created["id"]
+                if release:
+                    assert not (release/"paperedit.exe").exists()
+                    run([str(release/"PaperEditer-LaTeX-Worker.exe"),"--help"])
                 # Simulate Task Manager End Task without a graceful cleanup.
                 os.kill(first["pid"], signal.SIGTERM if os.name == "nt" else signal.SIGKILL)
                 for _ in range(100):
@@ -76,21 +97,20 @@ def main():
                     time.sleep(.1)
                 assert rt.discover() is None
                 assert rt.runtime_path().is_file(), "Expected stale runtime file"
-                offline = json.loads(run(cli + ["--workspace", str(doc), "status"]))
-                assert offline["mode"] == "local-core"
+                assert doc.exists()
                 run(source if release else launcher)
                 second = rt.discover()
                 assert second and second["instance"] != first["instance"]
-                assert json.loads(get("/api/state"))["workspace"]["id"] == created["id"]
+                assert json.loads(request(endpoint))["workspace"]["id"] == created["id"]
                 if release:
                     run(launcher)
                     assert rt.discover()["pid"] == second["pid"]
-                assert rt.stop()
+                assert stop_and_wait(second)
                 assert rt.discover() is None and not rt.runtime_path().exists()
-                print("PASS: named service, reuse, offline CLI, concurrent CLI, force stop, restart, graceful exit", flush=True)
+                print("PASS: named service, reuse, document creation, concurrent browser reads, force stop, restart, graceful exit", flush=True)
             finally:
-                if rt.discover():
-                    rt.stop()
+                if record:=rt.discover():
+                    stop_and_wait(record)
 
 
 if __name__ == "__main__":

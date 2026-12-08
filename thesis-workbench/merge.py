@@ -1,4 +1,4 @@
-"""Three-way document merge, shared by the service and CLI."""
+"""Three-way document merge, used by the service."""
 import collections
 import copy
 import difflib

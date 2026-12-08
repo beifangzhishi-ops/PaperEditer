@@ -13,6 +13,11 @@ import server
 from document import Document
 
 class ExportTests(unittest.TestCase):
+    def test_frozen_provider_command_uses_private_worker(self):
+        executable=str(Path("release")/"PaperEditer.exe")
+        with patch.object(sys,'frozen',True,create=True),patch.object(sys,'executable',executable):
+            self.assertEqual(export_jobs.builtin_command(),[str(Path(executable).with_name('PaperEditer-LaTeX-Worker.exe'))])
+
     def test_replace_only_successful_output_of_same_format_and_workspace(self):
         with TemporaryDirectory(prefix='replace-export-test-',dir=Path(__file__).parent) as tmp:
             root=Path(tmp);doc=root/'fiction.json';provider=root/'provider.py'
