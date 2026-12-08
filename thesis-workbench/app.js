@@ -4544,25 +4544,7 @@ function settingsTabs(d,active){
     if(!publicEditor){const service=btn('网络服务',serviceSettingsDialog);service.disabled=active==='service';row.append(service)}
     const account=btn(guestEditor?'登录':publicEditor?'个人账号':'账号管理',guestEditor?guestLoginDialog:collaborationDialog);account.disabled=active==='collaboration';row.append(account);
     const shortcut=btn('快捷键',shortcutSettings);shortcut.disabled=active==='shortcuts';row.append(shortcut);
-    if(!publicEditor){const rules=btn('AI 规则',aiRulesDialog);rules.disabled=active==='ai-rules';row.append(rules)}
     d.append(row);
-}
-async function aiRulesDialog(){
-    const d=showDialog('设置');settingsTabs(d,'ai-rules');
-    const desc=el('p','small','全局 AI 行为规则，适用于所有文档。登录的协作 Agent 也能读取，请勿填写私密信息。');
-    const input=el('textarea','editor');input.setAttribute('aria-label','AI 规则');input.spellcheck=false;input.disabled=true;
-    const msg=el('p','small'),row=el('div','edittools');
-    let defaults='';
-    const reset=btn('恢复默认',()=>{input.value=defaults;msg.textContent='保存后生效。'});
-    const save=btn('保存',async()=>{
-        input.disabled=reset.disabled=save.disabled=true;
-        try{const result=await api('/api/settings/ai-rules',{rules:input.value});input.value=result.rules;defaults=result.default;msg.textContent='已保存。'}
-        catch(e){msg.textContent=e.message}
-        finally{input.disabled=reset.disabled=save.disabled=false}
-    });
-    reset.disabled=save.disabled=true;row.append(reset,save);d.append(desc,input,row,msg);
-    try{const result=await api('/api/settings/ai-rules');input.value=result.rules;defaults=result.default;input.disabled=reset.disabled=save.disabled=false}
-    catch(e){msg.textContent=e.message}
 }
 function accountField(label,type='text',value=''){
     const wrap=el('label','accountField'),input=el('input');input.type=type;input.value=value;input.autocomplete='off';wrap.append(el('span','small',label),input);return {wrap,input}
@@ -4581,49 +4563,6 @@ function accountPasswordField(value=''){
     inputRow.append(field.input,visibility,generate);return field
 }
 function documentShareURL(base,id){return base?base.replace(/\/+$/,'')+'/?'+new URLSearchParams({doc:id}):''}
-const AGENT_USER_AGENT='PaperEditer-Agent/1.0';
-function agentInvitationGuide(base,id,title){
-    const endpoint=base.replace(/\/+$/,'')+'/mcp';
-    return [
-        'PaperEditer AI 协作邀请',
-        '请按用户后续要求自主操作 PaperEditer，无需安装客户端或修改全局 MCP 配置。',
-        ...(id?['目标文档：'+JSON.stringify(title),'文档链接：'+documentShareURL(base,id),'document ID：'+id]:['未指定文档，请根据用户要求通过 documents 工具选择。']),
-        'MCP 地址：'+endpoint,
-        '支持 Streamable HTTP MCP；也可以通过终端的 Python 或 curl 直接发送 JSON-RPC 请求。',
-        '所有 HTTP 请求（包括登录、获取密钥和 MCP）均显式设置 User-Agent: '+AGENT_USER_AGENT+'；Python urllib 不要使用默认 User-Agent。',
-        'POST MCP 地址，Authorization: Bearer <MCP key>，Content-Type: application/json，Accept: application/json, text/event-stream。',
-        'initialize：'+JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'agent',version:'1.0'}}}),
-        '通知：'+JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'（HTTP 202，无正文）。后续请求携带协商后的 MCP-Protocol-Version。',
-        '发现工具：'+JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/list',params:{}}),
-        '先读取全局 AI 规则：'+JSON.stringify({jsonrpc:'2.0',id:3,method:'tools/call',params:{name:'get_rules',arguments:{}}}),
-        '工具调用示例：'+JSON.stringify({jsonrpc:'2.0',id:4,method:'tools/call',params:id?{name:'status',arguments:{document:id}}:{name:'documents',arguments:{}}}),
-        'HTTP 非成功时读取响应正文及响应头；Cloudflare Error 1010 表示请求被公网入口拒绝，401 Invalid MCP key 表示密钥无效。',
-        '检查 HTTP 状态、JSON-RPC error 和 result.isError；工具结果为 result.content[0].text 中的 JSON。先 list/search/read 获取对象 ID 和 revision，再按用户要求调用 edit；冲突时重新读取并合并，保存后复读验证。',
-        '账号可访问全部已共享文档，本次仅操作用户指定文档。邀请仅供受信任的协作者使用，请勿公开或提交凭据。'
-    ].join('\n');
-}
-function mcpConfig(url,key){return JSON.stringify({mcpServers:{PaperEditer:{type:'http',url,headers:{Authorization:'Bearer '+key,'User-Agent':AGENT_USER_AGENT}}}},null,2)}
-async function aiCollaborationDialog(){
-    if(!publicEditor||guestEditor)return;
-    const d=showDialog('AI 协作入口'),generation=dialogPlacementVersion;
-    const content=el('div','collaborationSettings'),error=el('p','small');
-    d.append(content,error);content.append(el('p','small','复制 AI 协作邀请，直接发送给 Codex 等具备终端能力的 Agent。'));
-    const id=currentWorkspace?.id,title=id?documentTitle():'';
-    try{
-        const a=await api('/api/account');
-        if(!dialog.open||generation!==dialogPlacementVersion)return;
-        const base=location.origin+appBasePath,url=base+'/mcp';
-        const address=accountField('MCP 地址','text',url),key=accountField('MCP 密钥','password',a.key);
-        address.input.readOnly=key.input.readOnly=true;
-        content.append(btn('复制 AI 协作邀请',()=>copy(agentInvitationGuide(base,id,title)+'\nMCP 配置：\n'+mcpConfig(url,key.input.value))),address.wrap,key.wrap);
-        const buttons=el('div','edittools');
-        buttons.append(btn('显示／隐藏密钥',()=>key.input.type=key.input.type==='password'?'text':'password'),btn('复制密钥',()=>copy(key.input.value)),btn('复制 MCP 配置',()=>copy(mcpConfig(url,key.input.value))),btn('轮换密钥',async()=>{
-            if(!confirm('轮换后旧密钥立即失效，继续？'))return;
-            try{key.input.value=(await api('/api/account/rotate',{})).key;showToast('已轮换密钥')}catch(e){error.textContent=e.message}
-        }));
-        content.append(buttons);
-    }catch(e){if(dialog.open&&generation===dialogPlacementVersion)error.textContent=e.message}
-}
 async function shareDocumentDialog(){
     if(!db||!currentWorkspace)return;
     const id=currentWorkspace.id,title=documentTitle(),d=showDialog('分享文档'),generation=dialogPlacementVersion;
@@ -4647,7 +4586,6 @@ async function shareDocumentDialog(){
         address.textContent=url||'尚未识别公网入口，请在网络服务中配置外部访问地址';
         hint.textContent=selectAccount.value?'复制时附上该账号的登录信息':state?.anonymousEnabled?'匿名查看及批注':'访问者需要登录';
         button.disabled=busy||!url;
-        agentButton.disabled=busy||!url||!selectAccount.value;
         selectAccount.disabled=busy;
     }
     async function changeSharing(enabled){
@@ -4662,7 +4600,7 @@ async function shareDocumentDialog(){
         finally{busy=false;if(valid())render()}
     }
     sharing.onchange=()=>changeSharing(sharing.checked);
-    async function copyShare(agent=false){
+    async function copyShare(){
         busy=true;message.textContent='';render();
         try{
             let account=null;
@@ -4675,7 +4613,6 @@ async function shareDocumentDialog(){
             const url=documentShareURL(state.shareUrl,id);
             if(!url)throw new Error('尚未识别公网入口');
             if(!valid())return;
-            if(agent&&(!account||account.password===null))throw new Error('请先保存所选协作账号的登录信息');
             if(!publicEditor&&!state.shared){
                 if(!await flushDocument())return;
                 await api('/api/share',{id,shared:true});
@@ -4683,20 +4620,12 @@ async function shareDocumentDialog(){
                 if(!valid())return;
             }
             const info=[title,url,...(account?['用户名：'+account.name,...(account.password!==null?['密码：'+account.password]:[])]:[])].join('\n');
-            if(agent){
-                if(!account||account.password===null)throw new Error('请先保存所选协作账号的登录信息');
-                const base=state.shareUrl.replace(/\/+$/,'');
-                await copy(agentInvitationGuide(base,id,title)+'\n\n'+info+'\n'+
-                    '使用上述协作账号登录：POST '+base+'/api/auth/login，JSON 字段 name 和 password。使用同一登录会话访问个人账号接口 GET '+base+'/api/account，取得当前账号的 MCP 连接信息，再执行上述 MCP 流程。');
-            }else await copy(info);
+            await copy(info);
             if(account?.password===null)message.textContent='该账号的密码未保存，仅复制了用户名。';
         }catch(e){if(valid()){message.textContent=e.message;try{state=await getShare()}catch{}}}finally{busy=false;if(valid())render()}
     }
     const button=btn('复制分享信息',()=>copyShare());
-    const agentButton=btn('复制 AI 协作邀请',()=>copyShare(true));
-    agentButton.title='选择协作账号后复制，可直接转发给 Agent';
-    content.append(button);if(!publicEditor)content.append(agentButton);
-    button.disabled=agentButton.disabled=true;selectAccount.onchange=render;
+    content.append(button);button.disabled=true;selectAccount.onchange=render;
     try{
         state=await getShare();
         if(!publicEditor){
@@ -4927,7 +4856,7 @@ async function serviceSettingsDialog(){
         const localActions=el('div','networkActions');localActions.append(save,msg);local.append(localActions);panel.append(local);
         const remote=await api('/api/collaboration');if(!valid())return;
         const cfg=remote.config,section=el('section','networkSettingsSection');section.append(el('h3','','协作服务'));
-        const enable=el('input');enable.type='checkbox';enable.checked=cfg.enabled;const line=el('label','accountEnable');line.append(enable,el('span','','启用协作服务（登录及 MCP）'));
+        const enable=el('input');enable.type='checkbox';enable.checked=cfg.enabled;const line=el('label','accountEnable');line.append(enable,el('span','','启用协作服务'));
         const publicPort=accountField('监听端口','number',String(cfg.port)),url=accountField('外部访问地址（选填）','url',cfg.publicUrl);url.input.placeholder='留空自动识别';
         const result=el('p','small',remote.running?'协作服务运行中':'协作服务未启动'),observed=el('span','small');
         let externalAddress='';
@@ -5424,7 +5353,6 @@ async function showBundleImport(){
 bundleDialog.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();bundleImportSession?.cancel?.()}e.stopPropagation()});
 bundleDialog.addEventListener('close',()=>{if(bundleImportSession&&!bundleImportSession.applying&&!bundleDialog.open)bundleImportSession.cancel?.()});
 const shareButton=btn('分享',shareDocumentDialog);shareButton.id='shareButton';shareButton.hidden=true;$('shortcutSettings').before(shareButton);
-const aiCollaborationButton=btn('AI 协作入口',aiCollaborationDialog);aiCollaborationButton.id='aiCollaborationButton';aiCollaborationButton.hidden=!publicEditor||guestEditor;$('shortcutSettings').before(aiCollaborationButton);
 const exportButton=btn('导出',()=>{exportPanel.hidden=!exportPanel.hidden;exportButton.setAttribute('aria-expanded',String(!exportPanel.hidden));if(!exportPanel.hidden){positionExportPanel();pollExports()}});
 exportButton.id='exportButton';exportButton.hidden=true;
 exportButton.setAttribute('aria-haspopup','true');
@@ -5637,7 +5565,7 @@ const headerIdentityItems=['workspaceName','status'].map(id=>{
     control.before(marker);return {control,marker};
 });
 const headerStatusDetail=el('div');headerStatusDetail.id='headerStatusDetail';headerMorePanel.append(headerStatusDetail);
-const headerMoreItems=['openWorkspace','shareButton','aiCollaborationButton','importButton','nativeExportButton','saveVersion','exportButton','historyButton','dual','pageLock','refresh','shortcutSettings','themeToggle','installApp'].map(id=>{
+const headerMoreItems=['openWorkspace','shareButton','importButton','nativeExportButton','saveVersion','exportButton','historyButton','dual','pageLock','refresh','shortcutSettings','themeToggle','installApp'].map(id=>{
     const control=$(id),marker=document.createComment(id);
     control.before(marker);return {control,marker};
 });

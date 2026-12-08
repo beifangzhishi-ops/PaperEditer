@@ -95,7 +95,7 @@ def create_replica(ident, name, snapshot):
 
 class ReplicaPublicHandler(server.PublicHandler):
     def do_POST(self):
-        # Serialize public saves and MCP calls with revision-checked revocation.
+        # Serialize public saves with revision-checked revocation.
         with SYNC_LOCK:
             return super().do_POST()
 

@@ -70,46 +70,14 @@ class CollaborationTests(unittest.TestCase):
         code,result,_=self.req('/api/workspaces/open',{'path':doc['id']},cookie=cookie)
         self.assertEqual(code,200,result);self.assertEqual(result['id'],doc['id'])
 
-    def rpc(self,key,method,params=None,ident=1):
-        payload={'jsonrpc':'2.0','method':method,'params':params or {}}
-        if ident is not None:payload['id']=ident
-        return self.req('/mcp',payload,key=key)
-
-    def tool(self,key,name,arguments):
-        code,result,_=self.rpc(key,'tools/call',{'name':name,'arguments':arguments})
-        self.assertEqual(code,200,result)
-        return result['result']['isError'],json.loads(result['result']['content'][0]['text'])
-
-    def test_global_ai_rules(self):
-        endpoint='/api/settings/ai-rules'
-        a=self.login('Alice');key=self.req('/api/account',cookie=a)[1]['key']
-        self.assertEqual(self.req(endpoint,local=True)[1]['rules'],collaboration.DEFAULT_AI_RULES)
-        self.assertEqual(self.tool(key,'get_rules',{}),(False,{'rules':collaboration.DEFAULT_AI_RULES}))
-        self.assertNotIn('get_rules',self.rpc(key,'initialize')[1]['result']['instructions'])
-        descriptions={t['name']:t['description'] for t in self.rpc(key,'tools/list')[1]['result']['tools']}
-        self.assertIn('get_rules',descriptions['edit'])
-        self.assertNotIn('get_rules',descriptions['read'])
-        self.assertIn('once per session',descriptions['get_rules'])
-        for args,expected in ((['--help'],True),(['read','--help'],False),(['edit','--help'],True)):
-            help_text=subprocess.check_output([sys.executable,'paperedit.py',*args],cwd=Path(__file__).resolve().parent).decode('utf-8')
-            self.assertEqual('paperedit rules' in ' '.join(help_text.split()),expected)
-        self.assertEqual(self.req(endpoint,cookie=a)[0],404)
-        self.assertEqual(self.req(endpoint,{'rules':'untrusted'},cookie=a)[0],404)
-        self.assertEqual(self.rpc(None,'tools/call',{'name':'get_rules','arguments':{}})[0],401)
-        self.assertTrue(self.tool(key,'get_rules',{'rules':'untrusted'})[0])
-        self.assertEqual(self.req(endpoint,{'rules':'x'*32769},local=True)[0],400)
-        self.assertEqual(self.req(endpoint,{'rules':'custom'},local=True)[0],200)
-        self.assertEqual(self.tool(key,'get_rules',{}),(False,{'rules':'custom'}))
-        def cli(*args,raw=None):
-            r=subprocess.run([sys.executable,'paperedit.py',*args],cwd=Path(__file__).resolve().parent,input=raw,capture_output=True,timeout=25)
-            self.assertEqual(r.returncode,0,r.stderr.decode('utf-8','replace'))
-            return json.loads(r.stdout)
-        self.assertEqual(cli('rules')['rules'],'custom')
-        self.assertEqual(cli('rules','--file','-',raw='新规则'.encode('utf-8'))['rules'],'新规则')
-        self.assertEqual(cli('rules','--file','-',raw=b'')['rules'],'')
-        self.assertEqual(self.tool(key,'get_rules',{}),(False,{'rules':''}))
-        self.assertEqual(cli('rules','--reset')['rules'],collaboration.DEFAULT_AI_RULES)
-        self.assertEqual(collaboration.config()['aiRules'],collaboration.DEFAULT_AI_RULES)
+    def test_retired_agent_endpoints(self):
+        a=self.login('Alice')
+        for path in ('/api/settings/ai-rules','/api/cli/edit'):
+            self.assertEqual(self.req(path,local=True)[0],404)
+            self.assertEqual(self.req(path,{},local=True)[0],404)
+        for path in ('/mcp','/api/account','/api/account/rotate'):
+            self.assertEqual(self.req(path,cookie=a)[0],404)
+            self.assertEqual(self.req(path,{},cookie=a)[0],404)
 
     def test_public_routes_and_account_management(self):
         self.assertIn(b'id="login"',self.req('/')[1]);self.assertEqual(self.req('/api/state')[0],401)
@@ -117,7 +85,6 @@ class CollaborationTests(unittest.TestCase):
             self.assertIn(b'/another-mount/login.js',response.read())
         a=self.login('Alice');self.assertEqual(self.req('/api/collaboration',cookie=a)[0],404)
         self.assertEqual(self.req('/api/collaboration/credentials',cookie=a)[0],404)
-        self.assertEqual(self.req('/api/account',cookie=a,headers={'Host':'papers.example.test'})[1]['url'],'https://papers.example.test/paperediter/mcp')
         self.assertEqual(self.req('/api/state?doc='+self.first['id'],cookie=a,headers={'Host':'papers.example.test','Origin':'https://papers.example.test'})[0],200)
         self.assertIn(b'/paperediter/workbench.js',self.req('/',cookie=a)[1])
         self.assertIn(b'/paperediter/',self.req('/manifest.webmanifest',cookie=a)[1])
@@ -135,7 +102,7 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(self.req('/api/collaboration',{'action':'update','id':self.alice,'enabled':False},local=True)[0],200)
         self.assertEqual(self.req('/api/state',cookie=a)[0],401)
 
-    def test_web_and_mcp_identity_isolation_and_revisions(self):
+    def test_web_identity_isolation_and_revisions(self):
         a,b=self.login('Alice'),self.login('Bob')
         self.select(a,self.first);self.select(b,self.second)
         state=self.req('/api/state?doc='+self.first['id'],cookie=a)[1]
@@ -150,34 +117,18 @@ class CollaborationTests(unittest.TestCase):
         code,saved,_=self.req('/api/save',state,cookie=a,headers={'X-PaperEditer-Workspace':self.first['id']})
         self.assertEqual(code,200,saved);self.assertEqual(saved['annotationAuthors'][state['blocks'][0]['id']]['modified']['id'],self.alice)
         self.assertNotIn('Alice addition',self.req('/api/state?doc='+self.first['id'],cookie=b)[1]['thesis'][0]['body'])
-        key=self.req('/api/account',cookie=b)[1]['key']
-        self.assertEqual(self.rpc(key,'initialize',{'protocolVersion':'2025-11-25'})[1]['result']['protocolVersion'],'2025-11-25')
-        self.assertEqual(self.rpc(key,'notifications/initialized',ident=None)[0],202)
-        self.assertIn('edit',[t['name'] for t in self.rpc(key,'tools/list')[1]['result']['tools']])
-        failed,read=self.tool(key,'read',{'document':self.first['id'],'id':state['thesis'][0]['id']})
-        self.assertFalse(failed,read)
-        self.assertIn('annotations',read)
-        for note in read['annotations']:
-            failed,full=self.tool(key,'read',{'document':self.first['id'],'id':note['id']})
-            self.assertFalse(failed,full)
-            self.assertEqual(note['body'],full['value']['node']['body'])
-        failed,result=self.tool(key,'edit',{'document':self.first['id'],'revision':old,'operations':[{'op':'update','id':state['thesis'][1]['id'],'body':state['thesis'][1]['body']+'\nBob addition.'}]})
-        self.assertFalse(failed,result)
+        state=self.req('/api/state?doc='+self.first['id'],cookie=b)[1]
+        state['thesis'][1]['body']+='\nBob addition.'
+        self.assertEqual(self.req('/api/save',state,cookie=b,headers={'X-PaperEditer-Workspace':self.first['id']})[0],200)
         latest=self.req('/api/state?doc='+self.first['id'],cookie=b)[1]
         self.assertNotIn('Alice addition',latest['thesis'][0]['body']);self.assertIn('Bob addition',latest['thesis'][1]['body'])
         alice=self.req('/api/state?doc='+self.first['id'],cookie=a)[1]
         self.assertIn('Alice addition',alice['thesis'][0]['body']);self.assertNotIn('Bob addition',alice['thesis'][1]['body'])
-        failed,history=self.tool(key,'history',{'document':self.first['id']})
-        self.assertFalse(failed);self.assertEqual(history['items'][0]['author'],'Bob')
+        history=self.req('/api/history?workspace='+self.first['id']+'&doc='+self.first['id'],cookie=b)[1]
+        self.assertEqual(history['items'][0]['author'],'Bob')
         self.assertEqual(history['items'][0]['authorId'],self.bob)
-        failed,result=self.tool(key,'edit',{'document':self.first['id'],'revision':latest['revision'],'operations':[{'op':'resource','name':'private.png','path':self.first['path']}]})
-        self.assertTrue(failed,result)
-        failed,result=self.tool(key,'status',{'document':self.first['path']});self.assertTrue(failed)
-        failed,result=self.tool(key,'export_start',{'document':self.first['id'],'format':'pdf','revision':latest['revision']});self.assertTrue(failed);self.assertIn('Unknown tool',result['error'])
         self.assertNotEqual(self.req('/api/history/item?id='+history['items'][0]['id']+'&workspace='+self.first['id'],cookie=a)[0],200)
         self.assertEqual(self.req('/api/history/item?id='+history['items'][0]['id']+'&workspace='+self.first['id'],cookie=b)[0],200)
-        newkey=self.req('/api/account/rotate',{},cookie=b)[1]['key'];self.assertNotEqual(newkey,key)
-        self.assertEqual(self.rpc(key,'tools/list')[0],401);self.assertEqual(self.rpc(newkey,'tools/list')[0],200)
         self.assertEqual(self.req('/api/collaboration',{'action':'update','id':self.bob,'password':'New-password-123'},local=True)[0],200)
         self.assertEqual(self.req('/api/state',cookie=b)[0],401)
 
@@ -219,16 +170,13 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(self.req('/api/state?doc='+first,cookie=a2)[1]['readingPosition']['panes'][0]['id'],'demo-start')
 
     def test_public_export_and_import_are_unavailable(self):
-        a=self.login('Alice');key=self.req('/api/account',cookie=a)[1]['key']
+        a=self.login('Alice')
         self.select(a,self.first)
         self.assertNotIn('exports',self.req('/api/state?bootstrap=1&doc='+self.first['id'],cookie=a)[1])
         for path in ('/api/exports?workspace='+self.first['id'],'/api/exports/download/'+'a'*32+'?workspace='+self.first['id']):
             self.assertEqual(self.req(path,cookie=a)[0],404)
-            self.assertEqual(self.req(path,key=key)[0],401)
         for path in ('/api/exports','/api/exports/cancel','/api/bundle/upload','/api/bundle/import'):
             self.assertEqual(self.req(path,{},cookie=a)[0],404)
-        names=[t['name'] for t in self.rpc(key,'tools/list')[1]['result']['tools']]
-        self.assertFalse(any('export' in n or 'import' in n for n in names))
         self.assertTrue(self.req('/api/state?bootstrap=1',local=True)[1]['exports']['enabled'])
 
     def test_shared_formula_guard(self):
@@ -361,7 +309,7 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(self.req('/api/workspaces/open',{'path':self.first['id']},cookie=cookie)[0],200)
         state=self.req('/api/state?doc='+self.first['id'],cookie=cookie)[1];self.assertEqual(state['workspace']['id'],self.first['id']);self.assertFalse(state['workspace']['history'])
         self.assertEqual(state['trash'],[])
-        for route in ('/api/account','/api/history','/api/history/item'):self.assertEqual(self.req(route,cookie=cookie)[0],403)
+        for route in ('/api/history','/api/history/item'):self.assertEqual(self.req(route,cookie=cookie)[0],403)
         self.assertEqual(self.req('/api/workspaces/open',{'path':self.second['id']},cookie=cookie)[0],200)
         self.assertEqual(self.req('/api/state?doc='+self.second['id'],cookie=cookie)[1]['workspace']['id'],self.second['id'])
         self.assertEqual(self.req('/api/workspaces/open',{'path':self.first['path']},cookie=cookie)[0],400)

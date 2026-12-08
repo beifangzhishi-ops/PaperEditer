@@ -86,7 +86,6 @@ metadata 的可用字段和 required 列表由各模板 mapping.json 定义。�
 CLI 与网页共享同一转换和后台任务：
 
 ```sh
-paperedit list --space thesis
 paperedit export latex --template article --mapping mapping.json --wait --output article.zip
 paperedit export pdf --template sjtu-doctor --mapping mapping.json --wait --output dissertation.pdf
 ```

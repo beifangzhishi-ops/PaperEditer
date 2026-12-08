@@ -24,9 +24,7 @@ ADMIN_ID = 'admin'
 SESSION_COOKIE = 'paperediter_session'
 SESSION_SECONDS = 365 * 86400
 ITERATIONS = 600000
-DEFAULT_AI_RULES = '阅读正文时同时查看关联批注。仅阅读无需回复；形成实质性分析、建议、决定或处理结果时，在原批注正文开头以“AI：”添加简洁回复，最新回复置顶，以空行分隔并完整保留原文及此前讨论，不重复回复。依据批注修改正文时，将正文修改与原批注回复放在同一 revision 校验的原子 edit 批次中。回复如实说明实际修改、未采纳理由、剩余问题或阻碍。未经用户要求不删除批注。\n\n当已有图片有助于表达正文、方案或提案时，主动插入实际图片，而不是仅列出图片名称、路径或 ID。\n\nLaTeX 公式中的正体文字使用 \\mathrm{...}，不用 \\rm。'
-MAX_AI_RULES = 32768
-DEFAULTS = {'enabled': False, 'port': 8766, 'publicUrl': '', 'adminName': '管理员', 'anonymousEnabled': False, 'aiRules': DEFAULT_AI_RULES}
+DEFAULTS = {'enabled': False, 'port': 8766, 'publicUrl': '', 'adminName': '管理员', 'anonymousEnabled': False}
 LOCK = threading.RLock()
 
 
@@ -64,9 +62,6 @@ def validate_config(value):
     url = validate_url(value['publicUrl'])
     if type(value['anonymousEnabled']) is not bool:
         raise ValueError('Invalid anonymous access setting')
-    rules = value['aiRules']
-    if not isinstance(rules, str) or len(rules.encode('utf-8')) > MAX_AI_RULES or '\x00' in rules:
-        raise ValueError('Invalid AI rules (maximum 32768 UTF-8 bytes)')
     return {**value, 'publicUrl': url, 'adminName': username(value['adminName'])}
 
 
@@ -76,6 +71,7 @@ def config():
     value=json.loads(path.read_text(encoding='utf-8'))
     # A formerly shared single document must not silently expose the full catalog.
     value.pop('guestDocument',None)
+    value.pop('aiRules',None)
     return validate_config(value)
 
 
@@ -83,10 +79,6 @@ def save_config(value):
     value = validate_config(value)
     write_json(config_path(), value)
     return value
-
-
-def ai_rules():
-    return {'rules': config()['aiRules']}
 
 
 def observed_url():
@@ -215,13 +207,16 @@ class Accounts:
                 db.executescript('''CREATE TABLE IF NOT EXISTS accounts (
                     id TEXT PRIMARY KEY, name TEXT NOT NULL, normalized TEXT NOT NULL UNIQUE,
                     salt TEXT NOT NULL, password TEXT NOT NULL, enabled INTEGER NOT NULL,
-                    key_nonce TEXT NOT NULL, preferences TEXT NOT NULL DEFAULT '{}');
+                    preferences TEXT NOT NULL DEFAULT '{}');
                     CREATE TABLE IF NOT EXISTS sessions (
                     token TEXT PRIMARY KEY, account TEXT NOT NULL, expires REAL NOT NULL);
                     CREATE TABLE IF NOT EXISTS credentials (account TEXT PRIMARY KEY, ciphertext BLOB NOT NULL);
                     CREATE TABLE IF NOT EXISTS guest_preferences (id TEXT PRIMARY KEY, preferences TEXT NOT NULL);
                     CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL);
                     CREATE TABLE IF NOT EXISTS attempts (name TEXT PRIMARY KEY, count INTEGER NOT NULL, until REAL NOT NULL);''')
+                if any(row['name']=='key_nonce' for row in db.execute('PRAGMA table_info(accounts)')):
+                    db.execute('ALTER TABLE accounts DROP COLUMN key_nonce')
+                    db.execute("DELETE FROM secrets WHERE name='mcp'")
                 yield db
                 db.commit()
             except BaseException:
@@ -253,8 +248,8 @@ class Accounts:
         ident = uuid.uuid4().hex
         with self.db() as db:
             try:
-                db.execute('INSERT INTO accounts(id,name,normalized,salt,password,enabled,key_nonce) VALUES(?,?,?,?,?,1,?)',
-                           (ident, name, name.casefold(), salt, hashed, secrets.token_hex(32)))
+                db.execute('INSERT INTO accounts(id,name,normalized,salt,password,enabled) VALUES(?,?,?,?,?,1)',
+                           (ident, name, name.casefold(), salt, hashed))
                 self.remember_password(db,ident,password)
             except sqlite3.IntegrityError as exc:
                 raise ValueError('Username already exists') from exc
@@ -285,7 +280,6 @@ class Accounts:
                 db.execute('UPDATE accounts SET enabled=? WHERE id=?', (int(enabled), ident))
                 if not enabled:
                     db.execute('DELETE FROM sessions WHERE account=?', (ident,))
-                    db.execute('UPDATE accounts SET key_nonce=? WHERE id=?', (secrets.token_hex(32), ident))
 
     def login(self, name, password):
         if not isinstance(password, str) or len(password) > 256:
@@ -343,31 +337,6 @@ class Accounts:
                 ident=uuid.uuid4().hex;token='g_'+ident+'_'+signature(ident)
             else:return None,None
             return {'id':'guest_'+ident,'name':'匿名访客 '+ident[:6],'guest':True},token
-
-    @staticmethod
-    def _key(db, row):
-        db.execute("INSERT OR IGNORE INTO secrets VALUES('mcp',?)", (secrets.token_hex(32),))
-        secret = db.execute("SELECT value FROM secrets WHERE name='mcp'").fetchone()[0]
-        signature = hmac.new(bytes.fromhex(secret), (row['id'] + row['key_nonce']).encode('ascii'), hashlib.sha256).hexdigest()
-        return 'pe_' + row['id'] + '_' + signature
-
-    def key(self, ident, rotate=False):
-        with self.db() as db:
-            if rotate:
-                db.execute('UPDATE accounts SET key_nonce=? WHERE id=? AND enabled=1', (secrets.token_hex(32), ident))
-            row = db.execute('SELECT * FROM accounts WHERE id=? AND enabled=1', (ident,)).fetchone()
-            if not row:
-                raise ValueError('Account is disabled')
-            return self._key(db, row)
-
-    def bearer(self, key):
-        if not isinstance(key, str) or not re.fullmatch(r'pe_[a-f0-9]{32}_[a-f0-9]{64}', key):
-            return None
-        with self.db() as db:
-            row = db.execute('SELECT * FROM accounts WHERE id=? AND enabled=1', (key.split('_')[1],)).fetchone()
-            if row and hmac.compare_digest(self._key(db, row), key):
-                return self.summary(row)
-            return None
 
     def preferences(self, ident):
         with self.db() as db:

@@ -80,7 +80,7 @@ def local_document_scope(handler):
     ident=request_document_id(handler)
     local=collaboration.ACTOR.get() is None
     editor=local and (path.startswith('/assets/') or path.startswith('/api/history') or
-                       path in ('/api/state','/api/save','/api/review','/api/document','/api/cli/edit',
+                       path in ('/api/state','/api/save','/api/review','/api/document',
                                 '/api/annotation-order','/api/upload','/api/merge'))
     with collab_branches.editor_scope(editor if local else True):
         if not ident or not local or not path.startswith(('/api/','/assets/')):
@@ -619,9 +619,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200,{'instance':RUNTIME['instance'],'proof':proof})
             if STOPPING and p.startswith('/api/'):
                 return self.respond(503,{'error':'Service is stopping'})
-            if p=='/api/settings/ai-rules':
-                if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
-                return self.respond(200,{**collaboration.ai_rules(),'default':collaboration.DEFAULT_AI_RULES})
             if p=='/api/settings/service':
                 with LOCK:return self.respond(200,service_status(self))
             if p=='/api/settings/replica-status':
@@ -946,13 +943,6 @@ class Handler(BaseHTTPRequestHandler):
                     finally:
                         if first:threading.Thread(target=self.server.shutdown,daemon=True).start()
                 return
-            if self.path=='/api/settings/ai-rules':
-                if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
-                if not isinstance(payload,dict) or set(payload)!={'rules'}:raise ValueError('Invalid AI rules payload')
-                with (PUBLIC_MANAGER.lock if PUBLIC_MANAGER is not None else collaboration.LOCK):
-                    value=collaboration.validate_config({**collaboration.config(),'aiRules':payload['rules']})
-                    apply_public_settings(value,save=True)
-                return self.respond(200,{**collaboration.ai_rules(),'default':collaboration.DEFAULT_AI_RULES})
             if self.path=='/api/settings/service':
                 if not self.is_admin():return self.respond(403,{'error':'Management service required'})
                 with LOCK:
@@ -1036,14 +1026,6 @@ class Handler(BaseHTTPRequestHandler):
                         # Stream outside the workspace lock below.
                         if not result:return self.respond(404,{'error':'Export file unavailable'})
                     elif action=='history':return self.respond(200,doc.history_list(payload.get('offset',0),payload.get('limit',100),payload.get('object')))
-                    elif action=='item':return self.respond(200,doc.history_item(payload['version']))
-                    elif action=='source-diff':return self.respond(200,doc.source_diff(payload['base'],payload.get('target'),payload.get('object')))
-                    elif action=='tag':return self.respond(200,{'tag':doc.tag(payload.get('version'),payload.get('name'),payload.get('clear',False),payload.get('revision'))})
-                    elif action in ('edit','restore'):
-                        if action=='edit':code,result=doc.edit(payload['operations'],payload['revision'],payload.get('message'))
-                        else:code,result=doc.restore(payload['version'],payload['revision'],payload.get('object'))
-                        if active and code==200 and result.get('revision')!=payload.get('revision'):notify_change()
-                        return self.respond(code,result)
                     else:raise ValueError('Unknown document action')
                 return self.export_download(result)
             if self.path=='/api/workspaces/register':
@@ -1076,7 +1058,7 @@ class Handler(BaseHTTPRequestHandler):
                                      (time.perf_counter()-started)*1000,phases.get("sourceWriteMs",0),
                                      phases.get("historyMs",0),result.get("historyPending") or "no")
                 return self.respond(code,result)
-            if self.path in ('/api/history/tag','/api/history/restore','/api/cli/edit','/api/merge'):
+            if self.path in ('/api/history/tag','/api/history/restore','/api/merge'):
                 with LOCK:
                     if not isinstance(current_package(),Document) or current_error() or self.headers.get('X-PaperEditer-Workspace')!=workspace_info()['id']:return self.respond(409,{'error':'工作区已切换或不支持历史'})
                     if self.path=='/api/merge':
@@ -1084,11 +1066,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.respond(200,merge_content(payload['base'],payload['local'],payload['remote'],payload.get('choices')))
                     if self.path=='/api/history/tag':
                         return self.respond(200,{'tag':current_package().tag(payload.get('id'),payload.get('name'),payload.get('clear',False),payload.get('revision'))})
-                    if self.path=='/api/history/restore':
-                        code,result=current_package().restore(payload['id'],payload['revision'],payload.get('object'))
-                    else:
-                        if collaboration.ACTOR.get() is not None:validate_public_operations(payload['operations'])
-                        code,result=current_package().edit(payload['operations'],payload['revision'],payload.get('message'))
+                    code,result=current_package().restore(payload['id'],payload['revision'],payload.get('object'))
                     if code==200 and result.get('revision')!=payload.get('revision'):notify_change()
                 return self.respond(code,result)
             if self.path=='/api/upload':
@@ -1161,12 +1139,6 @@ def public_catalog(actor):
     return {'files':[{'id':ident,'path':ident,'name':Path(path).name,'title':catalog_title(path),'active':bool(current_package() and current_package().id==ident),
                       'favorite':ident in favorites,'availability':path_status(path)} for ident in order for path in [catalog[ident]]],
             'current':None,'error':None}
-
-
-def validate_public_operations(operations):
-    allowed={'create','update','delete','restore-annotation','purge-annotation','move','bind','rename-document'}
-    if not isinstance(operations,list) or any(not isinstance(op,dict) or op.get('op') not in allowed for op in operations):
-        raise ValueError('Only document-content operations are available through the public service')
 
 
 def managed_accounts(action, **values):
@@ -1423,7 +1395,6 @@ class PublicHandler(Handler):
                 observe=b"if(location.protocol==='https:')fetch('/api/access/observe',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:location.origin+location.pathname.replace(/\\/index\\.html$|\\/$/,'')})}).catch(()=>{});"
                 script=(observe+LOGIN_JS).replace(b"fetch('/api/",b"fetch('"+self.base_path().encode('ascii')+b"/api/")
                 return self.respond(200,script,'text/javascript; charset=utf-8')
-            if path=='/mcp':return self.respond(405,{'error':'Use MCP Streamable HTTP POST'})
             actor=self.web_account()
             if not actor:
                 if path in ('/','/index.html'):
@@ -1435,9 +1406,6 @@ class PublicHandler(Handler):
             if path=='/session.js':return self.session_script(True,actor)
             if path=='/api/session':return self.respond(200,{'public':True,'user':actor})
             if path=='/api/share':return self.respond(200,{'shareUrl':collaboration.share_url(),'anonymousEnabled':collaboration.config()['anonymousEnabled']})
-            if path=='/api/account':
-                if guest:return self.respond(403,{'error':'Login required'})
-                return self.respond(200,{'user':actor,'url':self.external_url()+'/mcp','key':collaboration.Accounts().key(actor['id'])})
             if path in ('/','/index.html'):return self.respond(200,self.mounted_html(versioned_html()),'text/html; charset=utf-8')
             if path=='/manifest.webmanifest':
                 manifest=json.loads((ROOT/'manifest.webmanifest').read_text(encoding='utf-8'))
@@ -1473,19 +1441,12 @@ class PublicHandler(Handler):
                 token=accounts.login(payload.get('name'),payload.get('password'))
                 if not token:return self.respond(401,{'error':'用户名或密码错误，或尝试过于频繁'})
                 self.set_session(token);return self.respond(200,{'ok':True})
-            if path=='/mcp':
-                auth=self.headers.get('Authorization','')
-                actor=accounts.bearer(auth[7:]) if auth.startswith('Bearer ') else None
-                if not actor:return self.respond(401,{'error':'Invalid MCP key'})
-                with collaboration.as_actor(actor):return self.mcp(self.json_body())
             actor=self.web_account()
             if not actor:return self.respond(401,{'error':'请登录'})
             if actor.get('guest') and path not in ('/api/save','/api/merge','/api/reading','/api/shortcuts','/api/auth/logout','/api/workspaces/open','/api/workspaces/favorite','/api/workspaces/reorder'):
                 return self.respond(403,{'error':'Login required'})
             if path=='/api/auth/logout':
                 accounts.logout(self.session_token());self.set_session(None);return self.respond(200,{'ok':True})
-            if path=='/api/account/rotate':
-                return self.respond(200,{'key':accounts.key(actor['id'],rotate=True)})
             if path=='/api/account/password':
                 payload=self.json_body(8192)
                 proof=accounts.login(actor['name'],payload.get('oldPassword'))
@@ -1518,12 +1479,6 @@ class PublicHandler(Handler):
         except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):pass
         except Exception as exc:
             traceback.print_exc();return self.respond(400,{'error':str(exc)})
-
-    def mcp(self,payload):
-        import mcp_api
-        code,result=mcp_api.dispatch(payload,public_documents,public_document,LOCK,notify_change)
-        return self.respond(code,b'' if result is None else result)
-
 
 def apply_public_settings(value,save=False):
     global PUBLIC_HTTP

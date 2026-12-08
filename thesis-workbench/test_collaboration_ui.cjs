@@ -62,20 +62,6 @@ async function main(){
             return;
         }
         await owner.goto(local+'/?doc='+second);await ready(owner);
-        await owner.locator('#shortcutSettings').click();await owner.getByRole('button',{name:'AI 规则',exact:true}).click();
-        const rules=owner.getByRole('textbox',{name:'AI 规则'});
-        await rules.waitFor();await owner.waitForFunction(()=>!document.querySelector('textarea[aria-label="AI 规则"]').disabled);
-        const defaults=await rules.inputValue();assert(defaults.includes('AI：'));
-        await rules.fill('custom global rule');
-        await owner.locator('#dialogBody').getByRole('button',{name:'保存',exact:true}).click();
-        await owner.getByText('已保存。',{exact:true}).waitFor();
-        await owner.evaluate(()=>dialog.close());
-        await owner.locator('#shortcutSettings').click();await owner.getByRole('button',{name:'AI 规则',exact:true}).click();
-        await owner.waitForFunction(()=>document.querySelector('textarea[aria-label="AI 规则"]')?.value==='custom global rule');
-        await owner.getByRole('button',{name:'恢复默认',exact:true}).click();assert.equal(await rules.inputValue(),defaults);
-        await owner.locator('#dialogBody').getByRole('button',{name:'保存',exact:true}).click();
-        await owner.getByText('已保存。',{exact:true}).waitFor();
-        await owner.evaluate(()=>dialog.close());
         await owner.locator('#shortcutSettings').click();await owner.getByRole('button',{name:'账号管理',exact:true}).click();
         const cards=owner.locator('.accountCards .collaborationAccountRow');await cards.first().waitFor();
         assert(await owner.locator('.collaborationSettings').getByText('协作账号',{exact:true}).isVisible());
@@ -103,9 +89,7 @@ async function main(){
         await login(alice,'Alice');await login(bob,'Bob');
         for(const p of [alice,bob]){
             assert(!await p.locator('#exportButton').isVisible());assert(!await p.locator('#importButton').isVisible());
-            await p.locator('#aiCollaborationButton').click();await p.locator('.collaborationSettings').getByText('MCP 地址',{exact:true}).waitFor();
-            assert(!await p.locator('.collaborationSettings').getByText('协作账号',{exact:true}).isVisible());
-            await p.evaluate(()=>dialog.close());
+            assert.equal(await p.locator('#aiCollaborationButton').count(),0);
         }
         async function choose(p,id){await p.goto(remote+'/?doc='+encodeURIComponent(id));await ready(p);await p.waitForFunction(id=>currentWorkspace?.id===id,id);}
         await choose(alice,first);await choose(bob,second);assert.equal(await alice.evaluate(()=>currentWorkspace.id),first);

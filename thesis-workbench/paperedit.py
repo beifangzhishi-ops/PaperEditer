@@ -1,13 +1,11 @@
-"""PaperEditer CLI. Active documents use the API; explicit inactive files use the same locked core."""
+"""PaperEditer service and document management CLI."""
 import argparse
-import difflib
 import json
 import os
 import shutil
 import secrets
 import stat
 import sys
-import textwrap
 import time
 import uuid
 import urllib.error
@@ -17,10 +15,10 @@ from pathlib import Path
 
 import server
 from local_runtime import discover, launch, stop, check_profile, prepare_profile, user_dir
-from document import Document, SnapshotDocument, objects, object_value, read_object, revision, recover_document, REFERENCE_GUIDANCE, IMAGE_GUIDANCE, RULES_GUIDANCE
+from document import Document, SnapshotDocument, recover_document
 
 
-READ_COMMANDS = frozenset(('status', 'list', 'search', 'read', 'history', 'diff', 'export-status'))
+READ_COMMANDS = frozenset(('status', 'export-status'))
 SNAPSHOT_COMMANDS = READ_COMMANDS - {'export-status'}
 
 
@@ -113,39 +111,6 @@ class Client:
             self.info['id'] = self.doc.id
             return result
         return self.query("/api/history", offset=offset, limit=limit, object=object_id)
-
-    def item(self, oid):
-        if self.scoped:return self.scoped_request("item", version=oid)
-        return self.doc.history_item(oid) if self.doc else self.query("/api/history/item", id=oid)
-
-    def source_diff(self,base,target=None,object_id=None):
-        if self.scoped:return self.scoped_request("source-diff",base=base,target=target,object=object_id)
-        if self.doc:return self.doc.source_diff(base,target,object_id)
-        return self.query("/api/history/source-diff",base=base,target=target,object=object_id)
-
-    def edit(self, operations, expected, message):
-        if self.scoped:return self.scoped_request("edit", operations=operations, revision=expected, message=message)
-        if self.doc:
-            code, result = self.doc.edit(operations, expected, message)
-            if code != 200:
-                raise RuntimeError(json.dumps(result, ensure_ascii=False))
-            return result
-        return self.request("/api/cli/edit", dict(operations=operations, revision=expected, message=message))
-
-    def tag(self, oid=None, name=None, clear=False, expected=None):
-        if self.scoped:return self.scoped_request("tag", version=oid, name=name, clear=clear, revision=expected)["tag"]
-        if self.doc:
-            return self.doc.tag(oid, name, clear, expected)
-        return self.request("/api/history/tag", dict(id=oid, name=name, clear=clear, revision=expected))["tag"]
-
-    def restore(self, oid, expected, object_id):
-        if self.scoped:return self.scoped_request("restore", version=oid, revision=expected, object=object_id)
-        if self.doc:
-            code, result = self.doc.restore(oid, expected, object_id)
-            if code != 200:
-                raise RuntimeError(result["error"])
-            return result
-        return self.request("/api/history/restore", dict(id=oid, revision=expected, object=object_id))
 
     def import_bundle(self, filename, **params):
         path=Path(filename)
@@ -316,15 +281,12 @@ def main():
 
 
 def _main():
-    parser = argparse.ArgumentParser(prog="paperedit", description=__doc__+" "+RULES_GUIDANCE+" Run paperedit rules.")
+    parser = argparse.ArgumentParser(prog="paperedit", description=__doc__)
     parser.add_argument("--workspace", help="Absolute server-side path; independent of browser tabs")
     parser.add_argument("--url", default=os.environ.get("PAPEREDITER_URL"))
     parser.add_argument("--offline", action="store_true", help="Use the shared locked document core directly")
     sub = parser.add_subparsers(dest="command", required=True)
     add_management_commands(sub)
-    p = sub.add_parser("rules", help="Read or update global AI rules")
-    p.add_argument("--file", help="Replace global rules from a UTF-8 text file; - for stdin")
-    p.add_argument("--reset", action="store_true", help="Restore default global AI rules")
     p = sub.add_parser("launch", help="Start or reuse the local service and open the browser")
     p.add_argument("--background", action="store_true", help="Start without opening a browser")
     sub.add_parser("stop", help="Stop the local service after saving open documents")
@@ -339,44 +301,6 @@ def _main():
     p = sub.add_parser("forget", help="Remove an exact path from recent opens without deleting the file")
     p.add_argument("path")
     sub.add_parser("status", help="Show current workspace, revision and history head")
-    p = sub.add_parser("list", help="List sections, blocks, paragraphs and objects")
-    p.add_argument("--space", choices=["thesis", "blocks"])
-    p = sub.add_parser("search", help="Search document content")
-    p.add_argument("query")
-    p.add_argument("--space", choices=["thesis", "blocks"])
-    p = sub.add_parser("read", help="Read an object by ID with its anchored annotations (full bodies), optionally at a history commit")
-    p.add_argument("id")
-    p.add_argument("--version")
-    p = sub.add_parser("edit", help="Apply an atomic revision-checked JSON batch",
-        formatter_class=argparse.RawDescriptionHelpFormatter, epilog="\n\n".join(
-            textwrap.fill(paragraph, width=78, break_on_hyphens=False, break_long_words=False)
-            for paragraph in (REFERENCE_GUIDANCE, IMAGE_GUIDANCE, "Before editing, read paperedit rules once per session.",
-                'For local images not yet registered in the target document, include a resource operation in the same edit batch: '
-                '{"op":"resource","name":"example.png","path":"C:/absolute/path/example.png"}. '
-                'Use the registered name in /assets/example.png.',
-                'Rename document title with {"op":"rename-document","title":"New title"}; the file path stays unchanged.',
-                'Section create/update accepts boolean numbered; false omits numbering for the section and its descendants. Descendants retain their own settings.')
-        ))
-    p.add_argument("--file", required=True, help="JSON operation batch with revision and operations; - for stdin")
-    p.add_argument("--revision")
-    p.add_argument("-m", "--message")
-    p = sub.add_parser("history", help="List document or object history")
-    p.add_argument("id", nargs="?")
-    p.add_argument("--offset", type=int, default=0)
-    p.add_argument("--limit", type=int, default=100)
-    p = sub.add_parser("diff", help="Compare two versions, or a version with current content")
-    p.add_argument("version")
-    p.add_argument("other", nargs="?")
-    p.add_argument("--object")
-    p = sub.add_parser("tag", help="Name, rename or clear a version")
-    p.add_argument("version", nargs="?")
-    p.add_argument("--name")
-    p.add_argument("--clear", action="store_true")
-    p.add_argument("--revision")
-    p = sub.add_parser("restore", help="Restore a document or object with revision verification")
-    p.add_argument("version")
-    p.add_argument("--object")
-    p.add_argument("--revision", required=True)
     p = sub.add_parser("recover", help="Explicit recovery of a damaged or missing document; retains original bytes")
     p.add_argument("--version")
     p = sub.add_parser("export", help="Start a background PDF or LaTeX ZIP export of the saved revision")
@@ -405,26 +329,6 @@ def _main():
         parser.print_help()
         return
     args = parser.parse_args()
-    if args.command == 'rules':
-        if args.file is not None and args.reset:
-            parser.error('--file and --reset are mutually exclusive')
-        if args.file is None and not args.reset:
-            if args.url:
-                raise ValueError('Use the public MCP get_rules tool for remote rules')
-            emit(server.collaboration.ai_rules())
-        else:
-            if args.url or args.offline:
-                raise ValueError('Rule updates require the discovered local management service')
-            record = discover()
-            if not record:
-                raise ValueError('Start the local service first with paperedit service start')
-            value = server.collaboration.DEFAULT_AI_RULES if args.reset else (
-                sys.stdin.buffer.read().decode('utf-8') if args.file == '-' else Path(args.file).read_text(encoding='utf-8'))
-            req = urllib.request.Request(record['url']+'/api/settings/ai-rules',
-                data=json.dumps({'rules':value}).encode('utf-8'), headers={'Content-Type':'application/json'})
-            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=60) as response:
-                emit(json.load(response))
-        return
     if args.command in ('service','account'):
         management_command(args);return
     if args.command == "launch":
@@ -436,7 +340,7 @@ def _main():
     read_only = args.command in READ_COMMANDS
     # Explicit local read commands use the saved document directly, without
     # opening the user profile or discovering a service. History is lazy.
-    if args.url is None and ((args.workspace and args.command in SNAPSHOT_COMMANDS) or args.command in ('edit','tag','restore','import')):
+    if args.url is None and ((args.workspace and args.command in SNAPSHOT_COMMANDS) or args.command == 'import'):
         args.offline = True
     if args.url is None:
         if not read_only:
@@ -527,54 +431,6 @@ def _main():
         history = c.history(limit=1)
         snapshot = isinstance(c.doc, SnapshotDocument)
         emit(dict(workspace={**c.info,"title":state.get("title") or Path(c.info["name"]).stem}, revision=state["revision"], head=history["items"][0] if history["items"] else None, mode="snapshot" if snapshot else "local-core" if c.doc else "api", protected=not bool(c.doc.filename.stat().st_mode & stat.S_IWUSR) if snapshot else True))
-    elif cmd in ("list", "search"):
-        state = c.state()
-        rows = []
-        for obj in objects(state):
-            if args.space and obj["space"] != args.space:
-                continue
-            body = obj.pop("body")
-            if cmd == "search":
-                haystack = (obj.get("title", "") + "\n" + body)
-                index = haystack.casefold().find(args.query.casefold())
-                if index < 0:
-                    continue
-                obj["excerpt"] = haystack[max(0, index - 80):index + len(args.query) + 120]
-            rows.append(obj)
-        emit(dict(revision=state["revision"], items=rows))
-    elif cmd == "read":
-        state = c.item(args.version) if args.version else c.state()
-        emit(read_object(state, args.id, historical=bool(args.version)))
-    elif cmd == "edit":
-        # Decode the byte stream as JSON (UTF-8/16/32 with optional BOM),
-        # independently of the Windows console's legacy text encoding.
-        batch = json.loads(sys.stdin.buffer.read()) if args.file == "-" else json.loads(Path(args.file).read_text(encoding="utf-8-sig"))
-        operations = batch if isinstance(batch, list) else batch["operations"]
-        expected = args.revision or (batch.get("revision") if isinstance(batch, dict) else None)
-        if not expected:
-            raise ValueError("Edit requires the revision returned by read/list/status; do not guess")
-        emit(c.edit(operations, expected, args.message))
-    elif cmd == "history":
-        emit(c.history(max(0, args.offset), min(200, max(1, args.limit)), args.id))
-    elif cmd == "diff" and Path(c.info["path"]).name=="main.tex":
-        emit(c.source_diff(args.version,args.other,args.object))
-    elif cmd == "diff":
-        a, b = c.item(args.version), c.item(args.other) if args.other else c.state()
-        if args.object:
-            a, b = object_value(a, args.object), object_value(b, args.object)
-        else:
-            a, b = {k:a[k] for k in ("thesis", "blocks", "trash")}, {k:b[k] for k in ("thesis", "blocks", "trash")}
-        text = "".join(difflib.unified_diff(json.dumps(a, ensure_ascii=False, indent=2).splitlines(True), json.dumps(b, ensure_ascii=False, indent=2).splitlines(True), fromfile=args.version, tofile=args.other or "current"))
-        emit({"diff": text})
-    elif cmd == "tag":
-        expected = args.revision
-        if not args.version and not expected:
-            expected = c.state()["revision"]
-        emit({"tag": c.tag(args.version, args.name, args.clear, expected)})
-    elif cmd == "restore":
-        emit(c.restore(args.version, args.revision, args.object))
-
-
 if __name__ == "__main__":
     try:
         if len(sys.argv)>1 and sys.argv[1]=='--internal-latex-export':

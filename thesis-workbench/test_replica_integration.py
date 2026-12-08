@@ -75,8 +75,7 @@ class IntegrationTests(unittest.TestCase):
                     self.assertEqual(master.state()["thesis"][0]["body"], "First.\n\nSecond.\n")
                     self.assertEqual(coordinator.sync(master.id, local, remote)["status"], "synced")
                     self.assertEqual(master.state()["thesis"][0]["body"], "First.\n\nSecond.\n")
-                    # History is user-visible, and public MCP uses the same
-                    # backend. Exercise both while still inside AppContainer.
+                    # Exercise history and browser saves inside AppContainer.
                     ident=master.id
                     hurl="/api/history?workspace="+ident+"&doc="+ident
                     scope={"X-PaperEditer-Workspace":ident,"X-PaperEditer-Document":ident}
@@ -104,17 +103,8 @@ class IntegrationTests(unittest.TestCase):
                     self.assertEqual(json.loads(req(hurl,cookie=cookie)[0])["items"][0]["tag"]["name"],"Reviewed")
                     past=json.loads(req("/api/history/item?id="+previous+"&workspace="+ident+"&doc="+ident,cookie=cookie)[0])
                     self.assertEqual(past["thesis"][0]["body"],"First.\n\nSecond.\n")
-                    key=json.loads(req("/api/account",cookie=cookie)[0])["key"]
-                    def mcp(name,arguments):
-                        body={"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}
-                        return json.loads(req("/mcp",body,extra={"Authorization":"Bearer "+key})[0])["result"]
-                    self.assertEqual(json.loads(mcp("get_rules",{})["content"][0]["text"])["rules"],collaboration.DEFAULT_AI_RULES)
-                    cfg={**cfg,"aiRules":"Updated global rules"}
-                    supervisor.configure(cfg)
-                    self.assertEqual(json.loads(mcp("get_rules",{})["content"][0]["text"])["rules"],"Updated global rules")
-                    result=mcp("edit",{"document":ident,"revision":webstate()["revision"],"operations":[{"op":"update","id":"sec","body":"First.\n\nMCP.\n"}]})
-                    self.assertFalse(result.get("isError"),result)
-                    self.assertEqual(webstate()["thesis"][0]["body"],"First.\n\nMCP.\n")
+                    save_public("First.\n\nPublic revised.\n")
+                    self.assertEqual(webstate()["thesis"][0]["body"],"First.\n\nPublic revised.\n")
                     self.assertEqual(coordinator.sync(ident,local,remote)["status"],"synced")
                     self.assertEqual(master.state()["thesis"][0]["body"],"First.\n\nSecond.\n")
                     # The personal branch survives a real worker restart.
@@ -123,16 +113,16 @@ class IntegrationTests(unittest.TestCase):
                     control.call("visibility",ids=[ident])
                     remote=RemoteEndpoint(control,ident,master.filename.name,server.validate_document_state)
                     self.assertTrue(webstate()["collaborationBranch"])
-                    self.assertEqual(webstate()["thesis"][0]["body"],"First.\n\nMCP.\n")
+                    self.assertEqual(webstate()["thesis"][0]["body"],"First.\n\nPublic revised.\n")
                     publish()
                     self.assertEqual(coordinator.sync(ident,local,remote)["status"],"synced")
-                    self.assertEqual(master.state()["thesis"][0]["body"],"First.\n\nMCP.\n")
+                    self.assertEqual(master.state()["thesis"][0]["body"],"First.\n\nPublic revised.\n")
                     # A new personal edit remains isolated from later master edits.
                     save_public("First.\n\nRemote revised.\n")
-                    a=master.state();a["thesis"][0]["body"]="Local.\n\nMCP.\n";self.assertEqual(master.save(a)[0],200)
+                    a=master.state();a["thesis"][0]["body"]="Local.\n\nPublic revised.\n";self.assertEqual(master.save(a)[0],200)
                     self.assertEqual(coordinator.sync(ident,local,remote)["status"],"synced")
                     self.assertEqual(webstate()["thesis"][0]["body"],"First.\n\nRemote revised.\n")
-                    self.assertEqual(master.state()["thesis"][0]["body"],"Local.\n\nMCP.\n")
+                    self.assertEqual(master.state()["thesis"][0]["body"],"Local.\n\nPublic revised.\n")
                     publish()
                     self.assertEqual(coordinator.sync(ident,local,remote)["status"],"synced")
                     self.assertEqual(master.state()["thesis"][0]["body"],"Local.\n\nRemote revised.\n")

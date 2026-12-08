@@ -98,7 +98,7 @@ Windows user data defaults to `%LOCALAPPDATA%/PaperEditer`, outside the checkout
 
 ### 旧 JSON 后端
 
-原 JSON 开发线及 CLI、文档包、公网隔离协作等说明保存在 [legacy-json](https://github.com/beifangzhishi-ops/PaperEditer/tree/legacy-json) 分支；正式发行版见 `main` 与 Releases。
+原 JSON 开发线及旧写作工具、文档包、公网隔离协作等说明保存在 [legacy-json](https://github.com/beifangzhishi-ops/PaperEditer/tree/legacy-json) 分支；正式发行版见 `main` 与 Releases。
 
 - 批注采用软删除：原位保留锚点和绑定，恢复无需重新定位。原 Git 历史保留。
 

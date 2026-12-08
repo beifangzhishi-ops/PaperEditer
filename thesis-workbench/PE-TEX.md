@@ -165,8 +165,7 @@ compatibility resource, not a new native project template.
 ## Native history comparison and restore
 
 The source comparison endpoint uses Git's diff and numstat for verified
-reachable commits and managed source paths only. The native CLI diff
-returns that patch plus changed-file statistics; an object scope selects
+reachable commits and managed source paths only. The source comparison returns that patch plus changed-file statistics; an object scope selects
 the owning section/annotation files (including its metadata), not an
 isolated paragraph/figure patch. Explicit commits support read-only
 queries, while current-worktree comparisons require a saved PE version.

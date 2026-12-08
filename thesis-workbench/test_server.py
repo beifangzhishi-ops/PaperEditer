@@ -326,8 +326,9 @@ class WorkspaceTests(unittest.TestCase):
                                 lines.append(line)
                         self.assertIn(b'data: ready',event())
                         initial=server.state();owner=initial['thesis'][0]['id']
-                        result=post('/api/cli/edit',{'revision':initial['revision'],'operations':[{'op':'update','id':owner,'body':'Remote CLI update.'}]})
-                        start=time.monotonic();self.assertIn(b'data: update',event());print('CLI event after response: %.1f ms'%((time.monotonic()-start)*1000))
+                        initial['thesis'][0]['body']='Remote browser update.'
+                        result=post('/api/save',initial)
+                        start=time.monotonic();self.assertIn(b'data: update',event());print('Save event after response: %.1f ms'%((time.monotonic()-start)*1000))
                         self.assertEqual(server.state()['revision'],result['revision'])
                         before=server.state();count=server.PACKAGE.history_list()['total']
                         image=EXAMPLE_IMAGE_PATH.read_bytes()

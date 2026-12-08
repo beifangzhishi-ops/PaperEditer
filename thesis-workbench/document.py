@@ -41,16 +41,7 @@ UPLOADED_ASSET = re.compile(r"[0-9a-f]{24}\.(?:png|jpg|webp|gif)")
 UPLOADED_REF = re.compile(r'!\[[^\]\n]*\]\(/assets/([0-9a-f]{24}\.(?:png|jpg|webp|gif))(?=[\s)])')
 TAG = re.compile(r"[0-9a-f]{32}")
 REF = re.compile(r"\[\[(ref|eqref|embed|endembed|cite):([^\]\n]+)\]\]")
-REFERENCE_GUIDANCE = (
-    "Reference subfigures directly by their wb-id: [[ref:SUBFIGURE_ID]]. "
-    "Reference each panel or range endpoint separately. Use the parent ID only for the whole figure. "
-    "Never hard-code figure numbers or append manual panel letters, e.g. [[ref:FIGURE_ID]](a)."
-)
-IMAGE_GUIDANCE = (
-    "For displayed images use registered asset names and unique figure/subfigure IDs. "
-    r'Figure body syntax (\n denotes a newline): `:::figure FIGURE_ID\nCaption\n![Alt](/assets/NAME "wb-id:SUBFIGURE_ID wb-width:80")\n:::`.'
-)
-RULES_GUIDANCE = "Read and follow the global AI rules once at the start of each document work session."
+
 
 
 def annotation_locations(doc):

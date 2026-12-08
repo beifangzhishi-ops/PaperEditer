@@ -511,26 +511,6 @@ class DocumentTests(unittest.TestCase):
         self.assertGreaterEqual(self.doc.history_list(object_id=paragraph)["total"],2)
         self.assertEqual(self.doc.edit([dict(op="update",id=paragraph,body="Other edit.")],initial["revision"])[0],409)
 
-    def test_cli_offline_and_batch(self):
-        script = Path(__file__).with_name("paperedit.py")
-        def cli(*args):
-            p = subprocess.run([sys.executable, str(script), "--offline", "--workspace", str(self.file), *args], capture_output=True, check=True)
-            return json.loads(p.stdout)
-        state = cli("status")
-        batch = self.root / "batch.json"
-        batch.write_text(json.dumps(dict(revision=state["revision"], operations=[
-            dict(op="create", space="blocks", id="note", title="Note", body="A note"),
-            dict(op="bind", id="note", target="eq-test"),
-        ])), encoding="utf-8")
-        cli("edit", "--file", str(batch), "-m", "Create note")
-        self.assertEqual(cli("read", "note")["value"]["node"]["objectBindings"], [{"targetId":"eq-test"}])
-        self.assertEqual(cli("history", "note")["total"], 1)
-        self.assertEqual(cli("status")["head"]["message"], "Create note")
-        before = self.doc.state()
-        with self.assertRaises(ValueError):
-            self.doc.edit([dict(op="update",id="note",body="Not committed"),dict(op="move",id="note",parent="note")], before["revision"])
-        self.assertEqual(self.doc.state(), before)
-
     def test_annotation_single_placement_and_legacy_migration(self):
         initial = self.doc.state()
         chapter = initial['thesis'][0]['id']

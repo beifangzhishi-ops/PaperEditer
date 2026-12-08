@@ -31,7 +31,7 @@ PeTeX 直接编译项目 PDF，详见 [PE-TEX.md](PE-TEX.md#native-templates-and
 
 正文或批注右键「插入表格」，在行列网格选择初始尺寸。点击单元格选中，拖选或 Shift 点击扩展矩形；双击、Enter 或直接键入编辑，Tab 切换到下一单元格，末格 Tab 新增行。Esc 返回单元格选择，再按 Esc 选中整个表格对象。未选中时显示正式论文样式；选中后显示工具栏、辅助网格及行列手柄，点击其他内容收起工具。拖动列右边界只调整该列，其他列实际宽度不变，表宽同步变化；总宽滑块等比缩放所有列，总宽范围为 10%–100%。拖动横向分隔线调整行的最小高度。行列手柄支持选择和拖动排序；工具栏使用统一菜单，提供合并、拆分、行列增删、平均分布、表头范围、水平/垂直对齐和边框。合并保留原内容，拆分后内容位于左上格。矩形复制、剪切和 TSV 粘贴使用单元格选区；整表复制使用原对象剪贴板。查看模式隐藏辅助网格和编辑控件。表格排版使用 800px 的标准内容宽度乘以表宽百分比，不随视口压缩列宽。窄屏只滚动表格内容，表题、表注和工具栏保留响应式布局；溢出时显示滑动提示。手机横拉滚动、纵拉阅读，点按选中单元格或编辑公式，键盘换格时将目标格滚动到可见区域。正文、批注、历史和 Diff 共用排版规则。
 
-表格正文首行为表题，随后为 `wb-table:` 加一行 JSON（版本 `v:1`、`rows`、`cols`、`cells`、`header`、`width`、`style`、`note`）。行列有稳定 ID，单元格记录稳定 ID、零基坐标 `r/c`、跨行列 `rs/cs`、Markdown 内容 `text`、`align/valign` 和可选 `edges`。表宽是正文百分比，列宽是相对权重，行高是最小 CSS 像素高度，边框线宽为 pt。`tables.py` 提供校验、显式旧表转换及 LaTeX `longtable` 生成函数；提供器使用其文档专用正文转换函数处理单元格内公式与引用。当前正文升级由 CLI 一次保存，历史原样保留。相同结构的 Diff 在单元格内比较内容；结构修改以表对象为比较单位。
+表格正文首行为表题，随后为 `wb-table:` 加一行 JSON（版本 `v:1`、`rows`、`cols`、`cells`、`header`、`width`、`style`、`note`）。行列有稳定 ID，单元格记录稳定 ID、零基坐标 `r/c`、跨行列 `rs/cs`、Markdown 内容 `text`、`align/valign` 和可选 `edges`。表宽是正文百分比，列宽是相对权重，行高是最小 CSS 像素高度，边框线宽为 pt。`tables.py` 提供校验、显式旧表转换及 LaTeX `longtable` 生成函数；提供器使用其文档专用正文转换函数处理单元格内公式与引用。当前正文升级后历史原样保留。相同结构的 Diff 在单元格内比较内容；结构修改以表对象为比较单位。
 
 CLI 与网页共享后台任务。以下命令默认操作当前已保存文档，也可使用 `--workspace` 指定服务端绝对路径，不切换网页：
 
@@ -107,7 +107,7 @@ Diff／增量中的原生正文输入与批注草稿输入按显示帧合并局�
 
 桌面段落内拖选使用浏览器原生选区，跨对象拖选按显示帧更新高亮，松手时精确落定终点并刷新浮动工具栏和 Diff 导航状态。拖选过程中只计算选区及相关批注、公式的显示状态。
 
-现有文档中准确匹配的旧文字绑定在打开时转换为起止锚点，其余保留为位置批注。历史快照不改写；旧版本只显示原有位置标记，新版本历史显示双锚点之间的范围。CLI 更新正文时同步映射省略的范围锚点。
+现有文档中准确匹配的旧文字绑定在打开时转换为起止锚点，其余保留为位置批注。历史快照不改写；旧版本只显示原有位置标记，新版本历史显示双锚点之间的范围。正文更新时同步映射范围锚点。
 
 剪切、复制、粘贴均保留当前页面滚动位置，光标随内容更新，不自动跳转。公式粘贴到正文中自动采用行内形式，光标停在公式右侧正文；粘贴到独立空行采用独立公式形式，光标停在公式下方正文。剪切独立公式后粘贴为行内公式时，文档中指向原公式 ID 的交叉引用同步转换为对应的行内数学表达式；粘贴为独立公式时保留原 ID 和引用，复制不改变原公式的引用。公式转换与引用更新可一起撤销和重做。
 
@@ -125,7 +125,7 @@ Diff／增量中的原生正文输入与批注草稿输入按显示帧合并局�
 
 全部可编辑文本、结构和回收站内联在单个 UTF-8 JSON 中，保留对象 ID，不再要求文档级 UUID。历史统一放入编辑器私有 `history/`（可通过 `PAPEREDITER_HISTORY_DIR` 指定），`index.json` 保存路径、内部记录 ID、当前与历史版本的规范化 JSON SHA-256。原 v2 多文件索引仍在打开时迁移并保留原 manifest 和旧数据目录；旧 v3 文档在打开时迁移其同级 Git 仓库，验证对象和引用后移除旧仓库，旧提交和标签保留。旧工具仍可用于 v2/SQLite 导入，不用于 v3 的直接编辑。
 
-图片和原始资源记录绝对路径（服务端视角，包括 UNC），不嵌入二进制；上传目录可用 CLI `upload-directory` 操作指定，默认文档同级的 `<文档名>-assets`。外部资源不改变权限。移动资源可用 `repath` 批量替换绝对路径前缀。移动或重命名后，唯一匹配且原路径确定不存在的最新版本自动继承历史；原路径仍存在则作为独立副本。旧版本、多个匹配或不可访问的路径需要手动选择「重新定位」或「作为新副本打开」。移动后再外部修改可手动关联。无需携带历史仓库，图片路径不自动修复。备份当前 JSON、编辑器整个 history/（包括索引）及必要外部资源。锁文件不存业务数据。Windows 只读属性用于防误操作，不是账户级安全隔离；跨进程锁协调 CLI 和服务，外部绕过权限的修改由扫描检测，非法内容不会被静默覆盖。
+图片和原始资源记录绝对路径（服务端视角，包括 UNC），不嵌入二进制；默认上传目录为文档同级的 `<文档名>-assets`。外部资源不改变权限。移动或重命名后，唯一匹配且原路径确定不存在的最新版本自动继承历史；原路径仍存在则作为独立副本。旧版本、多个匹配或不可访问的路径需要手动选择「重新定位」或「作为新副本打开」。移动后再外部修改可手动关联。无需携带历史仓库，图片路径不自动修复。备份当前 JSON、编辑器整个 history/（包括索引）及必要外部资源。锁文件不存业务数据。Windows 只读属性用于防误操作，不是账户级安全隔离；跨进程锁协调 CLI 和服务，外部绕过权限的修改由扫描检测，非法内容不会被静默覆盖。
 
 批注及其内部图、公式、表不参与论文编号或 TeX 交叉引用索引。正式章节、公式、图、子图、表等仍可交叉引用。批注一览取代原关联图；每条批注最多一个正文位置（文字、对象或自由放置）。编辑模式下单击标签选中，再次点击打开；浮窗顶部或边框可选中整条批注，点击正文则编辑内容。复制粘贴创建新 ID，剪切粘贴移动原 ID，Delete 删除整条批注并移入回收站。批注一览中，单击批注卡片或左侧批注导航后按 Delete 也可删除；正文和搜索框内的 Delete 保留原输入行为。剪切后暂未粘贴的批注保留在一览中为未放置状态。旧多位置批注在打开时拆为独立批注，原始版本留在文档 Git 历史；旧交叉引用保留兼容显示但不可新建指向批注的引用。复制图片到正文时创建正式图对象（复用资源路径），复制到批注时保持内部对象语义。旧批注中的本地 Markdown 图片在编辑时转换成内部图对象，打开而未修改不会改写文件。
 
@@ -136,47 +136,9 @@ Diff／增量中的原生正文输入与批注草稿输入按显示帧合并局�
 
 历史列表统一显示全文历史，支持修改者筛选和自动版本组折叠；恢复版本作用于整个文档。分页使用打开列表时的提交链。打开文档后，服务在后台从新到旧分批索引章节和批注的 Git 变更，并将已完成的索引原子保存于私有历史库，供按对象查询使用；服务重启时复用已有提交的索引，包括离线修改在内的新提交增量补齐。提交元数据和近期其他对象的索引在服务内缓存，命名和导出标签实时读取。
 
-### CLI
+### 服务及文档管理命令
 
-Windows 用户配置目录仅授权当前 Windows 用户 SID、SYSTEM 和 Administrators；PaperEditer 启动时将既有私有目录的 OWNER RIGHTS 授权迁移到当前用户 SID，子文件继承相同权限。这与 Windows Restricted Token 的只读访问兼容，不改变调用者的沙箱写入限制。
-
-首次安装在本目录执行 `python install_cli.py`。Windows 默认在当前 Python 的 Scripts 目录安装原生 `paperedit.exe`（需要 pip 自带的 distlib 或独立 distlib），Linux/macOS 默认为 `~/.local/bin`；如未在 PATH 中，按提示添加即可。安装后在任意目录执行 `paperedit`（无参显示帮助），命令自动使用原代码仓库的最新版本；相对批量文件路径仍相对于调用者当前目录。Python 可直接用 `subprocess.run(["paperedit", "status"], capture_output=True, check=True)`，无需 shell。默认操作当前文档；指定绝对路径 `--workspace` 可操作独立文档，不切换网页，也不依赖当前打开的文件。服务关闭可用 `--offline`。仅本机连接被拒绝时允许自动回退到本地核心；远程 API 失败、超时、服务器内部错误不会静默回退。所有日常命令输出 JSON，Windows 管道输出使用兼容旧 PowerShell 的 ASCII 转义（JSON 解码后仍为原始 Unicode）。`edit --file -` 支持 UTF-8 JSON 字节输入；文件输入支持 UTF-8 和 UTF-8 BOM。
-
-只读命令 `list`、`search`、`read`、`status`、`history`、`diff` 与写入、管理命令分别初始化。未指定 `--url` 时，显式 `--workspace` 的只读命令直接读取已保存的 v3 JSON；当前正文和批注查询只需文档文件读取权限，不读取用户配置、不创建锁、不写入文档或历史。`status`、`history`、`diff` 和 `read --version` 另外读取既有历史库；`status` 的 `mode` 为 `snapshot`。未指定文档路径时，从现有本机服务或用户配置确定当前文档。指定 `--url` 使用相应 API；`export-status` 查询运行中的服务。写入、导出和管理操作仍通过原有服务及事务核心。
-
-~~~sh
-paperedit new [ABSOLUTE_PATH]
-paperedit new ABSOLUTE_PATH --background --blank
-paperedit register ABSOLUTE_PATH
-paperedit forget ABSOLUTE_PATH
-paperedit status
-paperedit list --space thesis
-paperedit --workspace ABSOLUTE_PATH list --space blocks
-paperedit search "关键词"
-paperedit read OBJECT_ID
-paperedit edit --file changes.json -m "修改说明"
-paperedit history OBJECT_ID
-paperedit diff COMMIT --object OBJECT_ID
-paperedit tag --name "初稿"
-paperedit restore COMMIT --revision REVISION
-~~~
-
-Agent 读写约定见 [AGENTS.md](AGENTS.md)。设置 → AI 规则可编辑全局自由文本，默认包含批注反馈、主动插图和公式正体写法。CLI 使用 `paperedit rules` 读取，`paperedit rules --file RULES.txt`（UTF-8，`-` 为标准输入）修改，`paperedit rules --reset` 恢复默认。公网 MCP 通过 `get_rules` 只读获取；管理员保存后通过配置控制通道同步至公网副本。所有文档共用规则，文档所属项目维护其专属要求。接口格式、引用语法与资源登记示例保留在工具帮助中。
-
-批量编辑文件示例：
-
-~~~json
-{
-  "revision": "read/status 返回的 revision",
-  "operations": [
-    {"op": "update", "id": "demo-start", "body": "修改后的正文"},
-    {"op": "create", "space": "blocks", "id": "note-new", "title": "笔记", "body": "内容"},
-    {"op": "bind", "id": "note-new", "target": "demo-start"}
-  ]
-}
-~~~
-
-支持 `update`、`create`、`move`、`delete`、`bind`、`resource`（name、path、type=image/source）、`upload-directory`（path）、`repath`（old、new）等操作。过期 revision 自动合并不重叠修改，冲突返回 409 和差异，不覆盖数据。损坏或缺失的 v3 文档可用 `paperedit --workspace ABSOLUTE_PATH recover [--version COMMIT]` 显式恢复，保留损坏原件；恢复正常文档请使用 restore。
+运行 `python install_cli.py` 安装管理命令。Windows 默认安装至当前 Python 的 Scripts 目录。命令包含启动、停止、网络服务、账号管理、文档登记、状态查询、文档包及导出管理。PeTeX 的正文、批注及历史由普通文件工具与 Git 直接操作，格式见 [PeTeX 规范](PE-TEX.md)，写作要求由文档项目规则维护。
 
 ## 多设备同步与并发编辑
 
@@ -231,9 +193,8 @@ python -m unittest test_server
 
 ### 网络服务与账号（JSON 后端）
 
-管理服务与本地 CLI 使用固定管理员身份，无需登录。设置中的「网络服务」管理两个监听端口与服务状态；管理服务和协作服务均固定监听 127.0.0.1。直接访问管理服务或经独立代理访问管理服务的权限完全一致，可配置端口和停止服务。修改管理监听设置后重启生效；协作服务默认关闭，修改协作设置即时生效。反向代理独立配置，管理端口只可转发到受信任的访问范围，不可公开。设置中的「账号管理」管理管理员名称、协作账号及密码。协作账号平等访问已共享文档；网页与 MCP 共用身份、并发保存和 Git 历史。公网登录后的右上角「AI 协作入口」提供一键复制邀请、实际访问地址对应的 MCP 地址、配置和可轮换的 Bearer 密钥。窄屏入口归入右上角更多菜单。
+管理服务与本地 CLI 使用固定管理员身份，无需登录。设置中的「网络服务」管理两个监听端口与服务状态；管理服务和协作服务均固定监听 127.0.0.1。直接访问管理服务或经独立代理访问管理服务的权限完全一致，可配置端口和停止服务。修改管理监听设置后重启生效；协作服务默认关闭，修改协作设置即时生效。反向代理独立配置，管理端口只可转发到受信任的访问范围，不可公开。设置中的「账号管理」管理管理员名称、协作账号及密码。协作账号平等访问已共享文档；网页按账号记录并发保存和 Git 历史。
 
-管理员在文档「分享」面板选择协作账号后可复制 AI 协作邀请。接收者将文本直接发给 Codex 等具备终端网络能力的 Agent，Agent 可登录并使用现有 MCP 接口，无需手动安装插件或更改全局配置。公网登录用户也可通过「AI 协作入口」复制含当前文档 ID 和 MCP 配置的邀请。邀请包含账号凭据，应仅发送给受信任的协作者；目标文档 ID 指定操作对象，授权范围仍由账号决定。匿名访问不提供 MCP。 邀请与 MCP 配置统一提供 `User-Agent: PaperEditer-Agent/1.0`，Agent 的登录、账号查询及 JSON-RPC 请求均使用该客户端标识。
 
 文本配置为用户数据目录下的 `collaboration.json`，服务启动时读取：
 
@@ -241,11 +202,11 @@ python -m unittest test_server
 {"enabled": false, "port": 8766, "publicUrl": "", "adminName": "管理员", "anonymousEnabled": false}
 ```
 
-外部访问地址用于分享登录信息，手动填写优先，留空时使用最近一次有效同源 HTTPS 页面访问自动记录的地址。未识别地址不影响协作服务或账号创建。反向代理使用 `http://127.0.0.1:<port>`，子路径部署时保持请求 Host 和路径，例如 `/paperediter/`；网页、API、MCP、静态资源及会话 Cookie 自动适配请求路径。MCP 地址由当前访问地址加 `/mcp`。密码至少八个字符，账号凭据、会话及个人阅读状态保存在用户数据目录下的 SQLite 数据库，不进入文档或 Git 历史。管理员直接编辑账号与密码，修改后保存，随机生成按钮位于密码框旁；每个账号均可随时复制已保存的网址、用户名和密码，未识别网址时仅复制用户名和密码。密码默认遮盖，校验仍使用 PBKDF2 哈希；另以 AES-256-GCM 加密保存可复制的密码副本，密钥独立存放在同一用户配置目录的 `credentials.key`。旧账号的哈希不能反解，首次成功登录或管理员保存密码后自动补齐可复制副本，不重置原密码。普通账号列表及协作/MCP 接口不返回密码，只有管理入口的显式凭据接口返回密码。备份和访问控制须同时保护账号数据库与密钥文件。
+外部访问地址用于分享登录信息，手动填写优先，留空时使用最近一次有效同源 HTTPS 页面访问自动记录的地址。未识别地址不影响协作服务或账号创建。反向代理使用 `http://127.0.0.1:<port>`，子路径部署时保持请求 Host 和路径，例如 `/paperediter/`；网页、API、静态资源及会话 Cookie 自动适配请求路径。密码至少八个字符，账号凭据、会话及个人阅读状态保存在用户数据目录下的 SQLite 数据库，不进入文档或 Git 历史。管理员直接编辑账号与密码，修改后保存，随机生成按钮位于密码框旁；每个账号均可随时复制已保存的网址、用户名和密码，未识别网址时仅复制用户名和密码。密码默认遮盖，校验仍使用 PBKDF2 哈希；另以 AES-256-GCM 加密保存可复制的密码副本，密钥独立存放在同一用户配置目录的 `credentials.key`。旧账号的哈希不能反解，首次成功登录或管理员保存密码后自动补齐可复制副本，不重置原密码。普通账号列表及协作接口不返回密码，只有管理入口的显式凭据接口返回密码。备份和访问控制须同时保护账号数据库与密钥文件。
 
-匿名访问默认关闭。开启「允许匿名查看及批注」后，访客可查看及切换所有已共享文档，登录浮层显示访客当前文档，关闭浮层进入查看模式；首页关闭浮层直接打开文档列表。文档顶部「分享」复制文档公网链接，本地管理员可选择启用的协作账号附上登录信息。自动识别地址使用最近一次有效公网 HTTPS 访问，手动地址优先。访客可创建、修改自己的批注，不能修改正文或他人批注、删除内容、访问历史与回收站、使用 MCP 或管理功能。匿名批注使用独立浏览器会话身份写入文档和 Git 历史。旧的单文档匿名配置升级时默认关闭，管理员需明确开启新的共享范围。
+匿名访问默认关闭。开启「允许匿名查看及批注」后，访客可查看及切换所有已共享文档，登录浮层显示访客当前文档，关闭浮层进入查看模式；首页关闭浮层直接打开文档列表。文档顶部「分享」复制文档公网链接，本地管理员可选择启用的协作账号附上登录信息。自动识别地址使用最近一次有效公网 HTTPS 访问，手动地址优先。访客可创建、修改自己的批注，不能修改正文或他人批注、删除内容、访问历史与回收站或使用管理功能。匿名批注使用独立浏览器会话身份写入文档和 Git 历史。旧的单文档匿名配置升级时默认关闭，管理员需明确开启新的共享范围。
 
-「分享」弹窗提供文档共享开关。升级时已有登记文档为已共享，新文档默认未共享；复制分享信息或 AI 协作邀请时自动开启共享。已共享文档在本地文档列表显示共享标记。关闭时若有公网尚未同步的修改，先选择合并（有冲突时逐项选择）或丢弃；随后撤销公网访问，移除公网副本及其独立历史，本体和内网历史保留。重新开启共享从当前本体建立新副本。
+「分享」弹窗提供文档共享开关。升级时已有登记文档为已共享，新文档默认未共享；复制分享信息时自动开启共享。已共享文档在本地文档列表显示共享标记。关闭时若有公网尚未同步的修改，先选择合并（有冲突时逐项选择）或丢弃；随后撤销公网访问，移除公网副本及其独立历史，本体和内网历史保留。重新开启共享从当前本体建立新副本。
 
 CLI 使用已发现的本地管理服务，输出 JSON；创建和重置账号默认生成随机密码，也可通过 UTF-8 标准输入指定密码。
 
@@ -266,7 +227,7 @@ paperedit account enable ACCOUNT_ID
 paperedit account admin-name NAME
 ```
 
-公网编辑器和 MCP 均不提供 PDF、LaTeX 或文档包的导入、导出及下载接口。管理员通过本地编辑器或 CLI 导出；包含公网修改的文档在 LaTeX 转换时检查数学命令白名单及公式结构。详见根目录安全说明。
+公网编辑器不提供 PDF、LaTeX 或文档包的导入、导出及下载接口。管理员通过本地编辑器或 CLI 导出；包含公网修改的文档在 LaTeX 转换时检查数学命令白名单及公式结构。详见根目录安全说明。
 
 ## Local-first source application
 
@@ -335,12 +296,11 @@ trial installer may trigger Windows SmartScreen.
 
 关闭当前批注浮窗后，上一处／下一处从正文批注锚点继续定位；从批注一览返回正文时恢复原页的逻辑光标位置，正文重新渲染后仍可按当前位置导航。
 
-文档标题与文件路径独立，CLI 通过 `paperedit edit --file changes.json` 提交 `{ "op": "rename-document", "title": "新标题" }` 操作（同样需要 revision）；`paperedit status` 返回标题。未设置标题时显示文件名去掉 .json。
+文档标题与文件路径独立；PeTeX 项目通过项目源码维护标题。
 
-`read` 默认在 `value` 之外返回 `annotations` 数组，按正文位置排列，含批注 ID、类型、完整 Markdown 正文和定位信息。段落返回相交的范围批注及段内位置批注；对象返回范围批注和对象绑定批注（图组含子图绑定）；章节及批注正文返回自身范围内的批注，包含标题绑定和自由放置批注。文字批注的 `start`、`end` 是所属节点原始正文中包含锚点的 Unicode 字符偏移（左闭右开），`anchor` 为范围内文字。历史读取使用所选快照。无批注返回空数组。CLI 与 MCP 行为一致。
 
 公式右键菜单提供「复制为 MathML」，将完整公式或公式内选区转换为带 MathML 命名空间的 XML，写入系统剪贴板；普通复制仍采用 PE 公式格式。
 
 ### Annotation recycle bin
 
-Annotations are soft-deleted in place by setting `deletedAt` on their original `blocks` node. Anchors and bindings remain in the document; ordinary annotation views and CLI/MCP reads omit deleted annotations. The recycle bin supports restore (remove the timestamp) and permanent deletion from the current version (remove the node and references). Legacy `trash` records are retired on opening a writable document, after recording its previous state in Git; the v3 API retains only an empty array for protocol compatibility. No historical Git commits are rewritten. CLI/MCP edit operations `restore-annotation` and `purge-annotation` take the annotation ID. Collaboration snapshots preserve the deletion marker; portable document bundles omit deleted annotations. Git history is unchanged.
+Annotations are soft-deleted in place by setting `deletedAt` on their original `blocks` node. Anchors and bindings remain in the document; ordinary annotation views omit deleted annotations. The recycle bin supports restore (remove the timestamp) and permanent deletion from the current version (remove the node and references). Legacy `trash` records are retired on opening a writable document, after recording its previous state in Git; the v3 API retains only an empty array for protocol compatibility. No historical Git commits are rewritten. Collaboration snapshots preserve the deletion marker; portable document bundles omit deleted annotations. Git history is unchanged.

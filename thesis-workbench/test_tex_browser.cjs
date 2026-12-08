@@ -35,6 +35,10 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             return page
         }
         const page=await openDocument('cold');
+        assert.equal(await page.locator('#aiCollaborationButton').count(),0);
+        await page.locator('#shortcutSettings').click();
+        assert.equal(await page.getByRole('button',{name:'AI \u89c4\u5219',exact:true}).count(),0);
+        await page.evaluate(()=>dialog.close());
         await page.evaluate(()=>{select(db.thesis[0].id);if(!editingEnabled)toggleEditMode()});
         const editor=page.locator('.pane .visualDocument .richText[contenteditable="true"]').first();
         await editor.waitFor({timeout:15000});
