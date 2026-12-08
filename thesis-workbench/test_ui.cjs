@@ -1375,6 +1375,23 @@ async function checkUndoViewport(browser,mobile){
             assert((await state()).visible,JSON.stringify({mobile,mode,below:await state()}));
             await p.evaluate(()=>toolbarUndo(false));
         }
+        // A formula within a long wrapped paragraph must reveal the formula,
+        // not the first ordinary text node after its serialized TeX.
+        await p.evaluate(()=>{
+            setReviewMode('normal');
+            find('demo-start').body='Before '.repeat(400)+'$x+1$'+' after'.repeat(400)+'\n\n:::equation eq-viewport\nx+1\n:::\n\n'+'End '.repeat(500);
+            select('demo-start',0);undoStack=[];redoStack=[];
+        });
+        for(const selector of ['.inlineMathAtom math-field','[data-object="eq-viewport"] math-field']){
+            const field=p.locator('.pane.activepane '+selector);
+            await field.evaluate(f=>{const pane=f.closest('.pane');pane._restoringReading=false;pane.scrollTop+=f.getBoundingClientRect().top-pane.querySelector('.toolbar').getBoundingClientRect().bottom-80;f.focus({preventScroll:true});f.position=f.lastOffset;f.insert('2')});
+            const formulaState=()=>field.evaluate(f=>{const pane=f.closest('.pane'),r=f.getBoundingClientRect();return {scroll:pane.scrollTop,visible:r.bottom>pane.querySelector('.toolbar').getBoundingClientRect().bottom&&r.top<pane.getBoundingClientRect().bottom,tex:f.dataset.tex}});
+            const before=await formulaState();assert(before.visible&&before.tex.includes('2'),JSON.stringify(before));
+            for(const redo of [false,true]){
+                await p.evaluate(redo=>toolbarUndo(redo),redo);await p.waitForTimeout(450);
+                const after=await formulaState();assert(after.visible&&Math.abs(after.scroll-before.scroll)<=3&&after.tex.includes('2')===redo,JSON.stringify({mobile,selector,redo,before,after}));
+            }
+        }
         assert.deepEqual(errors,[]);
     }finally{await context.close()}
 }

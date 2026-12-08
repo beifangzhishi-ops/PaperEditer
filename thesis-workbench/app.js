@@ -3758,17 +3758,28 @@ function undoTextCaret(area,offset){
     // objects do not count as ordinary rendered characters.
     const range=document.createRange(),prefix=document.createRange();
     prefix.selectNodeContents(area);
+    // A changed inline formula occupies a serialized range but has no prose
+    // text nodes. Restore its adjacent caret, not a distant text node.
+    const prefixLength=()=>{const fragment=area.cloneNode(false);fragment.append(prefix.cloneContents());return richMarkdown(fragment,true).length};
+    for(const atom of area.querySelectorAll('.inlineMathAtom')){
+        prefix.setEndBefore(atom);const start=prefixLength();
+        prefix.setEndAfter(atom);const end=prefixLength();
+        if(offset<start||offset>end)continue;
+        area.focus({preventScroll:true});const selection=getSelection();
+        selection.removeAllRanges();selection.addRange(inlineMathEdge(atom,offset>start));
+        return ()=>atom.getBoundingClientRect()
+    }
     const points=[];
     const walker=document.createTreeWalker(area,NodeFilter.SHOW_TEXT,{acceptNode:n=>n.parentElement.closest('[contenteditable=false],math-field,.reviewInlineGhost')?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT});
     let node;while(node=walker.nextNode())points.push(node);
     let lo=0,hi=points.length-1;
-    const length=(n,i)=>{prefix.setEnd(n,i);const fragment=area.cloneNode(false);fragment.append(prefix.cloneContents());return richMarkdown(fragment,true).length};
+    const length=(n,i)=>{prefix.setEnd(n,i);return prefixLength()};
     while(lo<hi){const mid=(lo+hi)>>1;if(length(points[mid],points[mid].length)<offset)lo=mid+1;else hi=mid}
     node=points[lo];
     if(node){let l=0,h=node.length;while(l<h){const m=(l+h)>>1;if(length(node,m)<offset)l=m+1;else h=m}range.setStart(node,l);range.collapse(true)}
     else{range.selectNodeContents(area);range.collapse(false)}
     area.focus({preventScroll:true});const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
-    return caretBounds(range)
+    return ()=>caretBounds(range)
 }
 // The restored caret is authoritative; only reveal it when outside the readable area.
 function revealUndoRect(scroller,rect,caret=false){
@@ -3793,11 +3804,11 @@ function focusUndoCard(doc,location){
     const card=(location.object&&cards.find(c=>c.dataset.object===location.object))||cards[Math.min(location.index??0,cards.length-1)];
     card?._setFolded?.(false);
     const area=card?.matches('.part-text')&&card.querySelector('.richText');
-    let rect;
-    if(area&&canEditControl(area))rect=undoTextCaret(area,location.offset??0);
+    let measure;
+    if(area&&canEditControl(area))measure=undoTextCaret(area,location.offset??0);
     else if(card&&card._part.kind!=='text')card._selectWhole?.();
     else doc.focus({preventScroll:true});
-    return {card,index:cards.indexOf(card),rect}
+    return {card,index:cards.indexOf(card),measure}
 }
 function focusUndoLocation(location,viewports){
     if(!location)return;
@@ -3823,14 +3834,18 @@ function focusUndoLocation(location,viewports){
     for(let parent=doc.parentElement;parent&&parent!==pane;parent=parent.parentElement)if(parent.tagName==='DETAILS')parent.open=true;
     restoreUndoViewport(pane,viewports);
     const heading=[...pane.querySelectorAll('.editableHeading')].find(h=>h.dataset.bindObject===owner);
-    let card,index=0,rect,target;
+    let card,index=0,measure,target;
     if(location.title){
         const input=heading?.querySelector('.editableTitle');
         if(input&&canEditControl(input))input.focus({preventScroll:true});
         target=heading||doc
     }else{
-        ({card,index,rect}=focusUndoCard(doc,location));target=card||doc
+        ({card,index,measure}=focusUndoCard(doc,location));target=card||doc
     }
+    // Focus/selection and MathLive layout can move the browser's scroll
+    // container. Apply the saved viewport after focus, before measuring.
+    restoreUndoViewport(pane,viewports);
+    const rect=measure?.();
     revealUndoRect(pane,rect?.height?rect:target.getBoundingClientRect(),!!rect?.height);
     if(lockedPages()){
         const peer=paneBox.children[1-active];

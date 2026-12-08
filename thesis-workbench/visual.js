@@ -766,7 +766,9 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         to.push(before);lastValue=from.pop();const location=undoBodyLocation(before,lastValue);
         parts=parseParts(lastValue);if(!parts.length)parts=[{kind:'text',raw:''}];selectedPart=parts[0];selectedObject=null;draw();onUpdate(lastValue);
         root.scrollTop=top;root.scrollLeft=left;
-        const {card,rect}=focusUndoCard(root,location);
+        const {card,measure}=focusUndoCard(root,location);
+        root.scrollTop=top;root.scrollLeft=left;
+        const rect=measure?.();
         revealUndoRect(root,rect?.height?rect:(card||root).getBoundingClientRect(),!!rect?.height)
     }
     root._draftHistory=draftHistory;
