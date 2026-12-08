@@ -1395,6 +1395,44 @@ async function checkUndoViewport(browser,mobile){
         assert.deepEqual(errors,[]);
     }finally{await context.close()}
 }
+async function checkObjectUndoViewport(browser,mobile){
+    const {p,context,errors}=await fixture(browser,mobile);
+    try{
+        await p.evaluate(()=>{
+            if(!editingEnabled)toggleEditMode();
+            const n=find('demo-start'),past=structuredClone(db),m=newTableData(2,2);
+            m.note='Note';m.cells[0].text='Cell';
+            n.body=Array.from({length:22},(_,i)=>'Paragraph '+i).join('\n\n')+'\n\n:::figure undo-fig\nFigure caption\n\n![A](/assets/demo.png "wb-id:undo-a wb-width:40 wb-caption:Subcaption") ![B](/assets/demo.png "wb-id:undo-b wb-width:40")\n:::\n\n:::table undo-table\nTable caption\n\n'+tablePrefix+JSON.stringify(m)+'\n:::\n\n'+Array.from({length:24},(_,i)=>'After '+i).join('\n\n');
+            past.thesis.find(x=>x.id===n.id).body=n.body.replace('Figure caption','Old caption');
+            select(n.id,0);openLiveDiff({id:'a'.repeat(40),time:'2026-12-01T00:00:00Z'},past);
+            ensureChapterOwner(document.querySelector('.pane.activepane'),n.id)._finishChapterLoading?.()
+        });
+        const selectors=['[data-object="undo-fig"] > .visualCardContent > .richText','[data-subfigure="undo-a"] .subfigureCaptionInput','[data-object="undo-table"] .tableCaption','[data-object="undo-table"] [data-cell] .richText','[data-object="undo-table"] .academicTableNote'];
+        for(const mode of ['normal','diff','additions']){
+            await p.evaluate(mode=>{setReviewMode(mode);undoStack=[];redoStack=[]},mode);
+            for(const selector of selectors){
+                const field=p.locator('.pane.activepane '+selector).first();
+                await field.evaluate(a=>{
+                    const pane=a.closest('.pane');a.focus({preventScroll:true});
+                    if(a.matches('textarea'))a.setSelectionRange(a.value.length,a.value.length);
+                    else{const r=document.createRange();r.selectNodeContents(a);r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r)}
+                    pane._restoringReading=false;pane.scrollTop+=a.getBoundingClientRect().top-pane.querySelector('.toolbar').getBoundingClientRect().bottom-100;
+                    window.undoObjectPane=pane;window.undoObjectNeighbor=pane.querySelector('.part-text')
+                });
+                await p.keyboard.type('X');
+                const state=()=>field.evaluate(a=>{const pane=a.closest('.pane'),r=a.getBoundingClientRect();return {scroll:pane.scrollTop,visible:r.bottom>pane.querySelector('.toolbar').getBoundingClientRect().bottom&&r.top<pane.getBoundingClientRect().bottom,focused:document.activeElement===a,text:a.matches('textarea')?a.value:richMarkdown(a),retained:window.undoObjectPane===pane&&window.undoObjectNeighbor.isConnected}});
+                const before=await state();assert(before.visible&&before.text.endsWith('X'),JSON.stringify({mode,selector,before}));
+                for(const redo of [false,true]){
+                    await p.evaluate(redo=>toolbarUndo(redo),redo);await p.waitForTimeout(250);
+                    const after=await state();
+                    assert(after.visible&&after.focused&&after.retained&&Math.abs(after.scroll-before.scroll)<=3&&after.text.endsWith('X')===redo,JSON.stringify({mobile,mode,selector,redo,before,after}))
+                }
+                await p.evaluate(()=>toolbarUndo(false))
+            }
+        }
+        assert.deepEqual(errors,[]);
+    }finally{await context.close()}
+}
 async function checkFormulaUndoAdditions(browser,mobile){
     const {p,context,errors}=await fixture(browser,mobile);
     try{
@@ -3701,6 +3739,7 @@ async function run(){
             console.log('PASS: inline math caret entry, exit, adjacent formulas, pointer placement and vertical navigation on desktop/mobile');return
         }
         if(process.argv.includes('--close-second-pane-only')){await checkCloseSecondPane(browser,false);await checkCloseSecondPane(browser,true);console.log('PASS: close only secondary pane on desktop/mobile, retain primary selection');return}
+        if(process.argv.includes('--object-undo-viewport-only')){await checkObjectUndoViewport(browser,false);await checkObjectUndoViewport(browser,true);console.log('PASS: figure, subfigure, table caption, cell and note undo viewport on desktop/mobile');return}
         if(process.argv.includes('--formula-undo-additions-only')){await checkFormulaUndoAdditions(browser,false);await checkFormulaUndoAdditions(browser,true);console.log('PASS: formula undo in large additions view on desktop/mobile');return}
         if(process.argv.includes('--undo-location-only')){await checkUndoViewport(browser,false);await checkUndoViewport(browser,true);await checkUndoLocation(browser,false);await checkUndoLocation(browser,true);console.log('PASS: undo and redo restore the changed paragraph, caret, scroll and object on desktop/mobile');return}
         if(process.argv.includes('--grouped-undo-only')){await checkGroupedUndo(browser,false);await checkGroupedUndo(browser,true);console.log('PASS: grouped typing, deletion, pauses, caret movement, paragraph, paste, IME, title, note undo and redo on desktop/mobile');return}

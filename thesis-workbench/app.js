@@ -1003,7 +1003,7 @@ document.addEventListener('keydown',e=>{
 },true);
 function undoOrigin(owner=null){
     const focus=document.activeElement,doc=focus?.closest('.visualDocument');
-    return {owner:owner||doc?._owner||focus?.closest('.annotationRow')?.dataset.noteId||focus?.closest('[data-bind-object]')?.dataset.bindObject||null,pane:active,overview:view==='blocks'&&!panes[active]?.id}
+    return {owner:owner||doc?._owner||focus?.closest('.annotationRow')?.dataset.noteId||focus?.closest('[data-bind-object]')?.dataset.bindObject||null,pane:active,view,overview:view==='blocks'&&!panes[active]?.id}
 }
 function checkpoint(edit=null,owner=null){if(annotationEditBefore&&annotationEditCheckpointed)return;pushEditHistory(undoStack,()=>({...annotationEditBefore||reviewUndoSnapshot(),undoOrigin:undoOrigin(owner)}),annotationEditBefore?null:edit,30);if(annotationEditBefore)annotationEditCheckpointed=true;redoStack=[]}
 function annotationEdit(fn){if(annotationEditBefore)return fn();annotationEditBefore=reviewUndoSnapshot();annotationEditCheckpointed=false;try{return fn()}finally{annotationEditBefore=null;annotationEditCheckpointed=false}}
@@ -3745,6 +3745,7 @@ function undoLocation(before,after,origin){
     const n=preferred||changed.find(n=>!oldById.has(n.id))||removed[0]||changed.find(n=>n.body!==oldById.get(n.id)?.body)||changed[0];
     if(!n)return before.title!==after.title?{owner:DOCUMENT_ROOT,pane:origin?.pane,title:true}:null;
     const note=(after.blocks.some(x=>x.id===n.id)||before.blocks.some(x=>x.id===n.id));
+    if(note&&origin?.view==='thesis')return {preserveView:true};
     if(!nowById.has(n.id)){
         const list=note?after.blocks:after.thesis,previous=note?before.blocks:before.thesis;
         const fallback=nowById.get(n.parent)||list[Math.min(previous.findIndex(x=>x.id===n.id),list.length-1)];
@@ -3760,10 +3761,33 @@ function undoBodyLocation(before,after){
     const a=visualParts(before),b=visualParts(after);let index=0;
     while(index<a.length&&index<b.length&&a[index].raw===b[index].raw)index++;
     const old=a[index],part=b[index];
-    let offset=0;
-    if(old&&part&&old.kind===part.kind)while(offset<old.raw.length&&offset<part.raw.length&&old.raw[offset]===part.raw[offset])offset++;
+    let offset=old&&part&&old.kind===part.kind?undoOffset(old.raw,part.raw):0;
     if(index>=b.length){index=Math.max(0,b.length-1);offset=b[index]?.raw.length||0}
-    return {index,object:b[index]?.id||b[index]?.ref,offset}
+    return {index,object:b[index]?.id||b[index]?.ref,offset,...undoObjectField(old,b[index])}
+}
+function undoOffset(a,b){
+    let i=0;while(i<a.length&&i<b.length&&a[i]===b[i])i++;return i
+}
+// Resolve editable subfields from the restored content, not the currently
+// focused control (which may belong to another chapter or the toolbar).
+function undoObjectField(a,b){
+    if(!a||!b||a.id!==b.id||a.kind!==b.kind||!['figure','table'].includes(b.kind))return {};
+    const field=(name,old,now,id)=>({field:name,fieldId:id,offset:undoOffset(old,now)});
+    const x=a.body.split('\n')[0],y=b.body.split('\n')[0];
+    if(x!==y)return field('caption',x,y);
+    if(b.kind==='figure'){
+        const captions=p=>new Map([...p.body.matchAll(figureImagePattern())].map((m,i)=>[figureImageId(m[3],p.id,i),subfigureCaption(m[3])??'']));
+        const before=captions(a);
+        for(const [id,now] of captions(b))if(before.has(id)&&before.get(id)!==now)return field('subfigure',before.get(id),now,id);
+    }else{
+        const x=tableData(a.body),y=tableData(b.body);
+        if(x&&y){
+            if(x.note!==y.note)return field('note',x.note,y.note);
+            const before=new Map(x.cells.map(c=>[c.id,c.text]));
+            for(const cell of y.cells)if(before.has(cell.id)&&before.get(cell.id)!==cell.text)return field('cell',before.get(cell.id),cell.text,cell.id)
+        }
+    }
+    return {}
 }
 function undoTextCaret(area,offset){
     // Compare serialized prefixes so Markdown formatting and atomic inline
@@ -3815,9 +3839,18 @@ function focusUndoCard(doc,location){
     const cards=[...doc.querySelectorAll(':scope > .visualBody > .visualCard')];
     const card=(location.object&&cards.find(c=>c.dataset.object===location.object))||cards[Math.min(location.index??0,cards.length-1)];
     card?._setFolded?.(false);
-    const area=card?.matches('.part-text')&&card.querySelector('.richText');
+    const field=location.field;
+    const area=field==='caption'?card?.querySelector(':scope > .visualCardContent > .richText'):
+        field==='note'?card?.querySelector(':scope > .visualCardContent > .academicTableNote'):
+        field==='cell'?[...card?.querySelectorAll('[data-cell] .richText')||[]].find(c=>c.closest('[data-cell]').dataset.cell===location.fieldId):
+        field==='subfigure'?[...card?.querySelectorAll('[data-subfigure] .subfigureCaptionInput')||[]].find(c=>c.closest('[data-subfigure]').dataset.subfigure===location.fieldId):
+        card?.matches('.part-text')&&card.querySelector('.richText');
     let measure;
-    if(area&&canEditControl(area))measure=undoTextCaret(area,location.offset??0);
+    if(area&&canEditControl(area)){
+        if(area.matches('textarea,input')){
+            area.focus({preventScroll:true});area.setSelectionRange(location.offset??0,location.offset??0);measure=()=>area.getBoundingClientRect()
+        }else measure=undoTextCaret(area,location.offset??0)
+    }
     else if(card&&card._part.kind!=='text')card._selectWhole?.();
     else doc.focus({preventScroll:true});
     return {card,index:cards.indexOf(card),measure}
@@ -3878,7 +3911,11 @@ function restoreLocalUndoBody(current,snapshot,location){
     if(!docs.length)return false;
     const plans=docs.map(d=>d._planUndoBody?.(after.body));if(plans.some(p=>!p))return false;
     node.body=after.body;for(const apply of plans)apply();
-    change(false,docs[0]);return true
+    change(false,docs[0]);
+    // Undo restores a completed edit, not an in-progress keystroke.
+    // Rebuild deletion geometry before measuring the restored caret.
+    if(liveDiff)refreshReviewProjection();
+    return true
 }
 function undo(redo){
     endTypingUndo();if(reviewBusy)return;const only=reviewOnlyUndo(redo);if(!only&&!requireEditMode())return;
@@ -3889,7 +3926,7 @@ function undo(redo){
     reviewRestoreUndo(s.review);if(s.review?.taskId===reviewTask?.taskId)reviewSelected=s.reviewSelected||null;
     if(only){refreshReviewUI();const u=currentReviewUnits().find(u=>u.key===reviewSelected);if(u)jumpReview(u);scheduleToolbarUpdate();return}
     if(restoreLocalUndoBody(current,s,location)){focusUndoLocation(location,viewports);return}
-    db.thesis=s.thesis;db.blocks=s.blocks;db.trash=s.trash;if(s.title)db.title=s.title;else delete db.title;updateDocumentIdentity();panes.forEach(p=>{if(!p.history&&p.id!==DOCUMENT_ROOT&&(!find(p.id)||deletedAnnotation(p.id)))p.id=null});change(true);focusUndoLocation(location,viewports)
+    db.thesis=s.thesis;db.blocks=s.blocks;db.trash=s.trash;if(s.title)db.title=s.title;else delete db.title;updateDocumentIdentity();panes.forEach(p=>{if(!p.history&&p.id!==DOCUMENT_ROOT&&(!find(p.id)||deletedAnnotation(p.id)))p.id=null});change(true);for(const pane of paneBox.children)restoreUndoViewport(pane,viewports);focusUndoLocation(location,viewports)
 }
 function math(e,tex,display=false){
     try{katex.render(tex,e,{displayMode:display,throwOnError:false,strict:'ignore',trust:false,macros:{'\\textmu':'\\mu'}})}

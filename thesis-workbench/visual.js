@@ -774,7 +774,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         }
         if(changed.length!==1)return null;
         const i=changed[0],part=parts[i],replacement=next[i];
-        if(!['text','equation'].includes(part.kind))return null;
+        if(!['text','equation','figure','table'].includes(part.kind))return null;
         const card=cards().find(c=>c._part===part);
         if(!card&&!chapterPendingParts?.has(part))return null;
         return ()=>{
@@ -792,7 +792,10 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         const from=redo?draftRedo:draftUndo,to=redo?draftUndo:draftRedo;if(!from.length)return;
         const before=value(),top=root.scrollTop,left=root.scrollLeft;
         to.push(before);lastValue=from.pop();const location=undoBodyLocation(before,lastValue);
-        parts=parseParts(lastValue);if(!parts.length)parts=[{kind:'text',raw:''}];selectedPart=parts[0];selectedObject=null;draw();onUpdate(lastValue);
+        const apply=root._planUndoBody(lastValue);
+        if(apply)apply();else{parts=parseParts(lastValue);if(!parts.length)parts=[{kind:'text',raw:''}];selectedPart=parts[0];selectedObject=null;draw()}
+        onUpdate(lastValue);
+        if(root._reviewNoteContext&&liveDiff)refreshReviewProjection();
         root.scrollTop=top;root.scrollLeft=left;
         const {card,measure}=focusUndoCard(root,location);
         root.scrollTop=top;root.scrollLeft=left;
@@ -1926,7 +1929,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         const cards=[...body.children];const before=cards.filter(c=>c.getBoundingClientRect().top<=e.clientY).at(-1);
         selectedPart=(before||cards[0])?._part||parts.at(-1);
         focused=null;selection=null;
-        return [...insertMenu(),...(root._sectionMenu?root._sectionMenu():[]),['撤销',()=>undo(false)],['重做',()=>undo(true)]]
+        return [...insertMenu(),...(root._sectionMenu?root._sectionMenu():[]),['撤销',()=>toolbarUndo(false)],['重做',()=>toolbarUndo(true)]]
     };
     root._annotationAnchor=y=>{
         const cards=[...body.children];const before=cards.filter(c=>c.getBoundingClientRect().top<=y).at(-1);
