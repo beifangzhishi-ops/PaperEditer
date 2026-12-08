@@ -3825,6 +3825,20 @@ function focusUndoLocation(location,viewports){
     }
     capturePane(pane);rememberPosition();scheduleToolbarUpdate()
 }
+function restoreLocalUndoBody(current,snapshot,location){
+    if(!location?.owner||location.title||location.overview||location.preserveView||spaceOf(location.owner)!=='thesis')return false;
+    const before=current.thesis.find(n=>n.id===location.owner),after=snapshot.thesis.find(n=>n.id===location.owner),node=find(location.owner);
+    if(!before||!after||!node||before.body===after.body)return false;
+    // Only a single body change qualifies. Node identity must be retained
+    // because mounted editors close over the live node object.
+    const patched=current.thesis.map(n=>n.id===before.id?{...n,body:after.body}:n);
+    if(!syncEqual(patched,snapshot.thesis)||!syncEqual(current.blocks,snapshot.blocks)||!syncEqual(current.trash,snapshot.trash)||current.title!==snapshot.title)return false;
+    const docs=[...paneBox.querySelectorAll('.pane:not(.historicalPane) .visualDocument')].filter(d=>d._owner===node.id);
+    if(!docs.length)return false;
+    const plans=docs.map(d=>d._planUndoBody?.(after.body));if(plans.some(p=>!p))return false;
+    node.body=after.body;for(const apply of plans)apply();
+    change(false,docs[0]);return true
+}
 function undo(redo){
     endTypingUndo();if(reviewBusy)return;const only=reviewOnlyUndo(redo);if(!only&&!requireEditMode())return;
     const a=redo?redoStack:undoStack,b=redo?undoStack:redoStack;if(!a.length){showToast('无可'+(redo?'重做':'撤销')+'的操作');return}
@@ -3833,6 +3847,7 @@ function undo(redo){
     const viewports=new Map([...paneBox.children].filter(p=>p.clientHeight).map(p=>[p._readingPane,{id:p._readingId,top:p.scrollTop,left:p.scrollLeft}]));
     reviewRestoreUndo(s.review);if(s.review?.taskId===reviewTask?.taskId)reviewSelected=s.reviewSelected||null;
     if(only){refreshReviewUI();const u=currentReviewUnits().find(u=>u.key===reviewSelected);if(u)jumpReview(u);scheduleToolbarUpdate();return}
+    if(restoreLocalUndoBody(current,s,location)){focusUndoLocation(location,viewports);return}
     db.thesis=s.thesis;db.blocks=s.blocks;db.trash=s.trash;if(s.title)db.title=s.title;else delete db.title;updateDocumentIdentity();panes.forEach(p=>{if(!p.history&&p.id!==DOCUMENT_ROOT&&(!find(p.id)||deletedAnnotation(p.id)))p.id=null});change(true);focusUndoLocation(location,viewports)
 }
 function math(e,tex,display=false){

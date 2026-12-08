@@ -122,6 +122,9 @@ function visualMath(tex,display,onInput,note=false){
     customElements.whenDefined('math-field').then(()=>requestAnimationFrame(configure));
     f.addEventListener('focusin',()=>{configure();if(canEditControl(f))showMathPalette(f)});
     f.addEventListener('keydown',e=>{
+        // Native MathLive undo/redo can scroll its enclosing document as it
+        // restores the internal selection. Do not move a visible formula.
+        if(!e.defaultPrevented&&!e.isComposing&&canEditControl(f)&&(e.ctrlKey||e.metaKey)&&!e.altKey&&['z','y'].includes(e.key.toLowerCase())&&!f._undoTextConversion)preserveClipboardViewport(f);
         if(display&&f.mode!=='latex'&&!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.shiftKey&&canEditControl(f)&&!f.readOnly&&f.selectionIsCollapsed){
             const backwards=e.key==='ArrowLeft';
             if((backwards&&f.position===0||e.key==='ArrowRight'&&f.position===f.lastOffset)&&leaveMathField(f,backwards?'backward':'forward',false)){
@@ -143,6 +146,7 @@ function visualMath(tex,display,onInput,note=false){
     // A bare accent command has no operand in MathLive. Insert an explicit
     // placeholder instead, otherwise the first typed character replaces the accent.
     f.addEventListener('beforeinput',e=>{
+        if(!e.defaultPrevented&&canEditControl(f)&&['historyUndo','historyRedo'].includes(e.inputType))preserveClipboardViewport(f);
         // MathLive's virtual keyboard sends a commit command rather than a
         // physical keydown. Handle that path as well.
         if(!display&&!e.defaultPrevented&&e.cancelable&&!e.isComposing&&e.inputType==='insertLineBreak'&&canEditControl(f)){
@@ -757,6 +761,30 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     root._reloadBody=raw=>{
         parts=parseParts(raw);if(!parts.length)parts=[{kind:'text',raw:''}];
         lastValue=value();selectedPart=parts[0];draw()
+    };
+    // Restore one changed card without invalidating the mounted chapter,
+    // pending render jobs, or the DOM of surrounding paragraphs.
+    root._planUndoBody=raw=>{
+        const next=parseParts(raw),changed=[];
+        if(next.length!==parts.length)return null;
+        for(let i=0;i<parts.length;i++){
+            const a=parts[i],b=next[i];
+            if(a.kind!==b.kind||a.id!==b.id||a.ref!==b.ref)return null;
+            if(a.raw!==b.raw)changed.push(i)
+        }
+        if(changed.length!==1)return null;
+        const i=changed[0],part=parts[i],replacement=next[i];
+        if(!['text','equation'].includes(part.kind))return null;
+        const card=cards().find(c=>c._part===part);
+        if(!card&&!chapterPendingParts?.has(part))return null;
+        return ()=>{
+            if(card){clearMixed();clearObject();focused=null;selection=null;releaseReviewCardRanges([card])}
+            // Keep the part identity: a pending draw iterator may already
+            // reference it, and unchanged card callbacks still own theirs.
+            Object.assign(part,replacement);lastValue=value();selectedPart=part;
+            if(card){for(const c of drawCards([part],card))refreshObjectAnnotations(c,false);card.remove();refreshParagraphIndices()}
+            syncEmptyBody()
+        }
     };
     function draftHistory(redo){
         endTypingUndo();

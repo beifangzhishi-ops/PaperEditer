@@ -1395,6 +1395,33 @@ async function checkUndoViewport(browser,mobile){
         assert.deepEqual(errors,[]);
     }finally{await context.close()}
 }
+async function checkFormulaUndoAdditions(browser,mobile){
+    const {p,context,errors}=await fixture(browser,mobile);
+    try{
+        await p.evaluate(()=>{
+            if(!editingEnabled)toggleEditMode();
+            const n=find('demo-start'),past=structuredClone(db);
+            n.body=Array.from({length:66},(_,i)=>'Paragraph '+i+' ordinary prose.').join('\n\n')+'\n\n'+'Before '.repeat(40)+'$a+b$ and $25\\,\\mathrm{mm}\\times10\\,\\mathrm{mm}\\times50\\,\\mathrm{mm}$'+' after'.repeat(40)+'\n\n'+'End '.repeat(300);
+            past.thesis.find(x=>x.id===n.id).body=n.body.replace('50\\,\\mathrm{mm}','40\\,\\mathrm{mm}');
+            select(n.id,0);openLiveDiff({id:'b'.repeat(40),time:'2026-12-01T00:00:00Z'},past);setReviewMode('additions');
+            ensureChapterOwner(document.querySelector('.pane.activepane'),n.id);undoStack=[];redoStack=[];
+        });
+        const field=p.locator('.pane.activepane .inlineMathAtom math-field').last();
+        await field.evaluate(f=>{const pane=f.closest('.pane');pane._restoringReading=false;pane.scrollTop+=f.getBoundingClientRect().top-pane.querySelector('.toolbar').getBoundingClientRect().bottom-100;f.focus({preventScroll:true});f.select();f.insert('25\\,\\mathrm{mm}\\times10\\,\\mathrm{mm}\\times4000\\,\\mathrm{mm}',{format:'latex',insertionMode:'replaceSelection'})});
+        const state=()=>field.evaluate(f=>{const pane=f.closest('.pane'),r=f.getBoundingClientRect();return {scroll:pane.scrollTop,y:r.top,tex:f.dataset.tex,visible:r.bottom>pane.querySelector('.toolbar').getBoundingClientRect().bottom&&r.top<pane.getBoundingClientRect().bottom}});
+        await p.waitForTimeout(2500);const before=await state();assert(before.visible&&before.tex.includes('4000'),JSON.stringify(before));
+        await p.keyboard.press('Control+z');await p.waitForTimeout(2500);const native=await state();assert(native.visible&&Math.abs(native.scroll-before.scroll)<=3&&!native.tex.includes('4000'),JSON.stringify({mobile,before,native}));
+        await field.evaluate(f=>{f.focus({preventScroll:true});f.select();f.insert('25\\,\\mathrm{mm}\\times10\\,\\mathrm{mm}\\times4000\\,\\mathrm{mm}',{format:'latex',insertionMode:'replaceSelection'})});
+        await p.waitForTimeout(2500);const beforeDoc=await state();
+        await p.evaluate(()=>{window.undoPane=document.querySelector('.pane.activepane');window.undoNeighbor=undoPane.querySelector('.part-text');window.undoDoc=undoNeighbor.closest('.visualDocument')});
+        for(const redo of [false,true]){
+            await p.evaluate(redo=>toolbarUndo(redo),redo);await p.waitForTimeout(2500);
+            const afterDoc=await state();assert(afterDoc.visible&&Math.abs(afterDoc.scroll-beforeDoc.scroll)<=3&&afterDoc.tex.includes('4000')===redo,JSON.stringify({mobile,redo,beforeDoc,afterDoc}));
+            assert(await p.evaluate(()=>undoPane===document.querySelector('.pane.activepane')&&undoNeighbor.isConnected&&undoDoc.isConnected),'Undo must retain the pane and unaffected cards');
+        }
+        assert.deepEqual(errors,[]);
+    }finally{await context.close()}
+}
 async function checkGroupedUndo(browser,mobile){
     const {p,context,errors}=await fixture(browser,mobile);
     await p.evaluate(()=>{find('demo-start').body='Alpha\n\nBeta\n';select('demo-start',0);if(!editingEnabled)toggleEditMode();undoStack=[];redoStack=[]});
@@ -3702,6 +3729,7 @@ async function run(){
             console.log('PASS: inline math caret entry, exit, adjacent formulas, pointer placement and vertical navigation on desktop/mobile');return
         }
         if(process.argv.includes('--close-second-pane-only')){await checkCloseSecondPane(browser,false);await checkCloseSecondPane(browser,true);console.log('PASS: close only secondary pane on desktop/mobile, retain primary selection');return}
+        if(process.argv.includes('--formula-undo-additions-only')){await checkFormulaUndoAdditions(browser,false);await checkFormulaUndoAdditions(browser,true);console.log('PASS: formula undo in large additions view on desktop/mobile');return}
         if(process.argv.includes('--undo-location-only')){await checkUndoViewport(browser,false);await checkUndoViewport(browser,true);await checkUndoLocation(browser,false);await checkUndoLocation(browser,true);console.log('PASS: undo and redo restore the changed paragraph, caret, scroll and object on desktop/mobile');return}
         if(process.argv.includes('--grouped-undo-only')){await checkGroupedUndo(browser,false);await checkGroupedUndo(browser,true);console.log('PASS: grouped typing, deletion, pauses, caret movement, paragraph, paste, IME, title, note undo and redo on desktop/mobile');return}
         if(process.argv.includes('--history-render-memory-only')){
