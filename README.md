@@ -1,13 +1,12 @@
 # PaperEditer
 
-**v1.0.0** · [正式发行版 / Releases](https://github.com/beifangzhishi-ops/PaperEditer/releases) · [开发分支 / dev](https://github.com/beifangzhishi-ops/PaperEditer/tree/dev)
+**正式发行版 v1.0.0** · [正式发行版 / Releases](https://github.com/beifangzhishi-ops/PaperEditer/releases) · [开发分支 / dev](https://github.com/beifangzhishi-ops/PaperEditer/tree/dev)
 
 面向论文写作和知识整理的本地可视化工作台。Local-first visual thesis and knowledge editor.
 
-## PeTeX 开发分支
+## PeTeX
 
 PeTeX 以项目目录中的 LaTeX 源文件与图片为权威数据，Agent 直接编辑项目文件，GUI 使用同一 Git 仓库记录历史。正常保存增量提交；存在 Agent 暂存、索引锁或 Git 合并/变基时保存文件并暂缓记录历史。详见 [PeTeX 规范](thesis-workbench/PE-TEX.md)。
-
 
 ## 功能
 
@@ -19,7 +18,7 @@ PeTeX 以项目目录中的 LaTeX 源文件与图片为权威数据，Agent 直�
 - 跨文档即时复制粘贴图片、图组、表格、独立公式和混合正文选区，剪贴板直接保留图片绝对路径，不中转图片，无法访问则显示裂图，重建 ID 及内部交叉引用，一次撤销。
 - 选中正文或批注中的普通文字，按 Alt+= 原位转换为行内公式；独占一行的文字转换为独立公式，转换后可继续编辑或一次撤销。
 - 学术表格默认采用三线表，未选中时显示正式排版，选中后显示编辑工具；支持矩形单元格选区、合并拆分、行列编辑、直接拖动分隔线调整行高列宽、对齐、独立边框及表注，使用统一的编辑器菜单。单列调整带动总宽变化，其他列宽不变；调整总宽等比缩放各列。PDF/LaTeX 生成可分页的正式表格。表格按标准文档宽度排版，手机、双页及窄窗口中超出视口的部分可横向滚动，表题和表注随正文自然换行。
-- 内置 [Article 通用期刊与上海交通大学博士论文 LaTeX 模板](thesis-workbench/latex_templates/README.md)，通过独立 JSON 映射配置标题层级、正文位置和个人元数据，后台导出 PDF 或完整 LaTeX 工程。关键词直接在摘要正文末尾编辑，导出时按模板排版。同一图对象优先完整排版，按实际高度跨页时才生成续图；普通图组优先与正文混排，超大图组可独立成页。PDF 按文档与模板复用图片和编译缓存，使用 latexmk 按需运行 XeLaTeX、Biber 和 PDF 生成器。
+- PeTeX 新建项目使用 Article 或 Book 模板，项目内维护 LaTeX 源码与参考文献；后台直接编译 PDF。
 - 正文、批注和历史差异中的文献引用可独立换行，不把紧邻的英文作者名挤到下一行。
 - 批注浮窗及批注详情中的正式交叉引用与正文统一显示，点击定位到文档目标，浮窗跳转前保存批注内容。
 - 正文空行可保存、定位、插入批注和删除；首行空白同样可用 Backspace / Delete 删除，零段正文的章节不占正文行高或行号，编辑时可用标题旁的 + 添加正文。行内公式回车结束公式并在正文换行，独立公式内回车新增一行，空行支持 Backspace / Delete 删除。
@@ -43,10 +42,9 @@ PeTeX 以项目目录中的 LaTeX 源文件与图片为权威数据，Agent 直�
 - 手机查看模式支持横向滑动长公式，点按公式可选中对象；行内公式扩大触摸区域，并与独立公式统一选中边框。
 - 历史 Diff 行内公式自然排版，不显示独立滚动条；长独立公式支持横向滚动。
 - 自动保存、断线草稿保留与重连补存、对象级并发合并、撤销与重做并定位修改处；批注回收站与交叉引用清理。
-- 单文件文档、独立本地 Git 长期历史、命名版本、可编辑 Diff 与历史恢复；历史页与 Diff 页支持选中文字复制，页工具栏版本 ID 支持原生文本复制；Agent CLI。
+- 项目级 Git 历史、命名版本、可编辑 Diff 与历史恢复；历史页与 Diff 页支持选中文字复制，页工具栏版本 ID 支持原生文本复制；Agent 直接读写 TeX。
 - 历史列表统一显示全文版本，支持修改者筛选；后台历史索引不阻塞正文读写，历史请求失败或超时可在列表内重试。
 - Diff 和审阅忽略纯排版修改（图片尺寸、图片行布局、正文换行、表格尺寸、边框及对齐），仍按当前版本显示排版并正常保存历史。
-- PaperEditer ZIP 文档包用于离线审阅：后台导出自动命名历史版本，跨设备转换资源路径，导入支持新建独立文档、覆盖或手动选择历史基准三方合并。
 
 - 查看模式切换到编辑模式时，保留正文选区并支持直接替换。
 
@@ -69,11 +67,11 @@ npm ci
 python local_runtime.py
 ~~~
 
-启动器会自动打开默认浏览器，服务默认仅监听 localhost。初次启动不绑定任何项目，不需要私人论文文件。
+启动器会自动打开默认浏览器，服务默认仅监听 localhost。运行 PeTeX 时先按 [PeTeX 配置](thesis-workbench/PE-TEX.md#native-git) 设置独立的本地配置和 `PAPEREDITER_NATIVE_LOCAL_ONLY=1`，再启动源码服务。
 
-桌面和手机均可通过顶部「打开文件」输入服务器上的绝对路径（包括 UNC 网络共享路径），打开已有文件或选择「新建文件」创建包含各类对象示例的独立 JSON（不覆盖已有文件）。新建时留空则自动在用户数据目录下的 `workspaces/` 中生成唯一文件名。支持按文件名或路径搜索、收藏置顶与排序，删除记录不删除文件或历史。Agent 可用 `paperedit new ABSOLUTE_PATH --background --blank` 创建并登记交付文档而不切换网页。
+桌面和手机均可通过顶部「打开文件」输入服务器上的项目目录或 `main.tex` 的绝对路径，打开已有 PeTeX 项目或创建新的 Article / Book 项目。支持按名称或路径搜索、收藏置顶与排序，删除记录不删除文件或历史。
 
-详见 [工作台文档](thesis-workbench/README.md) 和 [安全说明](SECURITY.md)。管理服务只供受信任的本机及私有网络使用。独立协作服务默认关闭，支持账号登录、多人编辑、MCP 和可选的匿名查看与批注；导入、导出及服务管理仅限管理入口。网络服务和账号管理均支持 GUI 与本地 CLI，反向代理独立配置。
+详见 [工作台文档](thesis-workbench/README.md)、[PeTeX 规范](thesis-workbench/PE-TEX.md) 和 [安全说明](SECURITY.md)。PeTeX 当前为本地编辑服务；旧 JSON 后端提供独立的公网协作。管理服务只供受信任的本机及私有网络使用。
 
 ## 开发与测试
 
@@ -88,35 +86,23 @@ node test_ui.cjs
 
 ## 数据与代码
 
-程序代码位于 thesis-workbench。用户的正文、批注、图片、历史记录和原始绘图文件均为本地私有资料，不属于公开代码；默认 Git 忽略这些内容。正式文档为单个 UTF-8 JSON（v3），直接存储编辑文本和结构，以绝对路径引用外部文件，历史存放在同级独立裸 Git 仓库。旧格式首次打开时自动迁移并保留备份。编辑器记住上次打开的文档，Agent 通过 CLI 或 API 编辑。
+程序代码位于 thesis-workbench。用户的正文、批注、图片、历史记录和原始绘图文件均为本地私有资料，不属于公开代码；默认 Git 忽略这些内容。PeTeX 以项目内 LaTeX 源文件为权威数据，使用项目自己的 Git 历史。GUI 和 Agent 共用这些文件，打开项目不要求额外的本地元数据文件。
 
 PaperEditer 采用 [GNU AGPL-3.0-only](LICENSE) 开源许可证。第三方依赖保留各自的许可条款。用户使用软件创作的独立文档不受本软件许可证约束。分发二进制或通过网络提供修改版时，应按许可证提供对应源代码。源代码仓库：https://github.com/beifangzhishi-ops/PaperEditer 。
 
-Windows user data defaults to `%LOCALAPPDATA%/PaperEditer`, outside the checkout. See [local-first source application](thesis-workbench/README.md#local-first-source-application) for migration and port configuration.
+Windows user data defaults to `%LOCALAPPDATA%/PaperEditer`, outside the checkout. See [PeTeX profile](thesis-workbench/PE-TEX.md) and [local-first source application](thesis-workbench/README.md#local-first-source-application) for profile and port configuration.
 
 中文等输入法组词期间由浏览器维护候选文本，确认上屏后更新正文、标题和自动保存数据；Diff、高亮、行号和工具栏在组词结束后刷新。
 
-每篇文档具有独立网址 `/?doc=ID`，首页在登录或匿名进入后直接打开文档选择界面；访问文档链接则直接打开目标文档。顶部「分享」复制文档公网链接，管理员可选协作账号附上已保存的登录信息。自动公网地址随有效 HTTPS 访问更新，手动地址优先。在文档列表普通单击打开当前标签页，Ctrl+单击、中键和浏览器右键菜单支持新标签页。同一账号按文档同步章节、阅读位置、双页布局、历史与 Diff 模式，不同步打开的标签页。已打开的页面不跟随其他设备跳转，下次打开文档时恢复最近阅读进度。CLI 的默认文档由 `paperedit open` 独立设定，命令可通过 `--workspace` 显式指定文档路径。
+每篇文档具有独立网址 `/?doc=ID`，首页打开文档选择界面；访问文档链接直接打开目标文档。在文档列表普通单击打开当前标签页，Ctrl+单击、中键和浏览器右键菜单支持新标签页。同一账号按文档同步章节、阅读位置、双页布局、历史与 Diff 模式，不同步打开的标签页。已打开的页面不跟随其他设备跳转，下次打开文档时恢复最近阅读进度。
 
-文档默认不共享，升级时已登记的文档默认共享。管理员在「分享」中开启或关闭共享，复制分享信息或 AI 协作邀请会自动开启共享。首次共享创建当前快照；关闭共享仅撤销网页及 MCP 访问，保留公网副本、历史和同步状态，后台仍双向同步；再次开启直接复用。
+### 旧 JSON 后端
 
-### Windows 公网协作隔离
+原 JSON 开发线及 CLI、文档包、公网隔离协作等说明保存在 [legacy-json](https://github.com/beifangzhishi-ops/PaperEditer/tree/legacy-json) 分支；正式发行版见 `main` 与 Releases。
 
-公网协作采用独立的低权限 Runtime，文档本体由管理服务及本地 CLI 操作。公网历史从首次共享时的当前版本开始，不补传此前的本地历史；两端原生历史不重写，通过内网确定的逻辑版本序列实现双向镜像，保留原始版本 ID、作者、时间、版本名称与正文快照。升级时保留已经公开的历史及已回传的公网编辑，不继续未完成的私有历史补传。内网服务默认每 10 秒同步有效修改及新增历史，无冲突时自动双向合并；独立新增批注自动合并，并发写入自动重试。真正存在冲突时暂停对应文档的同步，两端仍可保存，修改后重新检查冲突并自动恢复可合并的同步。需要内容取舍或上次写入结果无法确认时，管理端提示处理；持续 30 秒的同步异常才提示，历史同步进度在服务设置查看。历史图片沿用文档资源沙盒范围。详见 [安全说明](SECURITY.md)。
+- 批注采用软删除：原位保留锚点和绑定，恢复无需重新定位。原 Git 历史保留。
 
-多人协作采用独立个人版本，不自动合并不同账号的修改。普通用户（包括匿名访客）未编辑时跟随共享版本，首次实际修改建立个人分支，刷新及继续编辑均使用自己的版本；状态栏显示「已保存 · 独立版本」。每个文档在同一服务内每个账号最多一个活动分支，同账号网页和 MCP 自动合并无冲突的修改，真实冲突由本人处理；管理员与本地 CLI 默认直接编辑共享主版本。管理员可在设置 → 网络服务 → 用户独立版本查看、预览并确认发布，导出原始提交及异常复现资料。未发布的其他分支不变；发布后对应用户回归共享版本，原始历史与归档保留。内外网只同步共享主版本，不自动发布个人分支。
-
-本地 CLI 可使用 `paperedit service status` 查看同步状态，`paperedit service sync-now` 立即同步，`paperedit service sync-pause`／`sync-resume` 暂停或恢复，`paperedit service sync-review ID` 预览文档冲突。确认合并时提交预览返回的 versions 与 choices JSON 文件，防止覆盖之后的新编辑。
-
-同步图片范围为文档所在目录及该文档专用的公网回传资源目录；其他绝对路径仍可在内网使用，公网仅保留正文图片引用。
-
-- 批注采用软删除：原位保留锚点和绑定，恢复无需重新定位。回收站仅展示新软删除记录；旧记录不再迁移，原 Git 历史保留。
-
-### PE TeX backend development
-
-The independent native LaTeX codec milestone and architecture are described in [PE-TEX.md](thesis-workbench/PE-TEX.md).
-
-The development native backend accepts an explicit absolute path to a PE project's main.tex in the existing local document interface. See thesis-workbench/PE-TEX.md for its temporary history and local-only constraints.
+### PeTeX 运行与保存
 
 PeTeX browser opening reuses the latest in-memory document projection and its revision. Static scripts and styles use content-versioned browser caching; document requests start while the application loads, and export job lists load separately. Switching existing panes preserves their DOM and directory selection; mobile editing mode updates hidden pane controls when the pane becomes visible. Browser edits are acknowledged in server memory before TeX persistence; background source writes and Git history continue after the browser closes. Normal service shutdown flushes pending source changes. Git history is checked and cached incrementally, and Git tracks image contents.
 

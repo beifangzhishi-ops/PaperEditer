@@ -4,7 +4,7 @@
 
 ## 开发方式
 
-- 日常新开发任务默认在 PeTeX 分支 `feature/latex-document-core` 开发（工作树 `.worktrees/latex-document-core`）；需要独立开发分支时从该分支创建，并合并回该分支。未经用户明确要求，不将 PeTeX 开发改动合并至 `dev` 或 `main`。用户指定其他分支时按指定分支开发。新建开发分支使用 `feature/`、`fix/`、`chore/` 等前缀。以下关于 `dev` 的合并和发布规则仅适用于 `dev` 开发线。
+- 日常开发默认在 `dev`（PeTeX）进行，工作树为 `.worktrees/latex-document-core`；独立开发分支从 `dev` 创建并合并回 `dev`。新建开发分支使用 `feature/`、`fix/`、`chore/` 等前缀。旧 JSON 开发线归档于 `legacy-json`。
 - 开始前检查 `git status`、`git worktree list` 和已有分支；不得覆盖、暂存、提交、重置或清理其他开发会话的未完成改动。独立分支开发期间不得擅自重启线上服务。
 - 检查差异与公开仓库白名单，将完整改动提交至当前分支，报告提交号和实际测试结果。独立分支在验证通过后使用 `Ready-for-merge: yes` 标记，按下述流程合并与发布。
 
@@ -18,7 +18,7 @@
 
 ## 合并与发布
 
-- 合并目标为 `dev`，待合并范围为尚未合并至 `dev` 的开发分支。以就绪标记、提交及测试结果判断开发完成状态；存在阻塞时报告原因。用户明确要求单独合并、暂不发布或指定发布范围时，以该指令为准。
+- 合并目标为 `dev`，范围为尚未合并的临时开发分支，不含发行分支和归档分支。以就绪标记、提交及测试结果判断开发完成状态；存在阻塞时报告原因。用户明确要求单独合并、暂不发布或指定发布范围时，以该指令为准。
 - 用户说“合并”时，只合并已完成、已提交、工作区干净且通过相关测试的开发分支。
 - 逐个合并至 `dev`，保留已上线功能与公开仓库配置，按测试策略验证合并结果；若验证失败，撤销本次未通过的合并或保持其未上线状态，不将失败改动发布。不得通过复制未提交工作区或强制覆盖来绕过完成条件。
 - 直接维护 `dev` 或合并分支后，相关测试通过且改动需要重启才能生效时，默认重启 PaperEditer 开发版服务并检查监听端口、网页及脚本 HTTP 响应，无需用户另发重启指令。仅文档规则等不影响运行的改动无需重启；没有可合并分支且没有需要上线的 `dev` 改动时，不重启。验证或健康检查失败时不发布失败改动，并明确报告问题。
@@ -34,9 +34,9 @@
 
 - 对象布局换行及块级对象边界的正文换行共用所在编辑器的换行键策略：正文和手机批注浮窗 Enter／Shift+Enter 换行，桌面批注浮窗 Shift+Enter 换行、Enter 保存关闭。公式内部及单行题注保留各自的原生编辑行为。
 
-- 章节自身保存布尔属性 numbered，默认参与自动编号。标题文字开头无选区的 Backspace 或章节菜单「自动编号」切换属性，支持撤销、重做；无编号章节不占同级序号，下级继承无编号且保留自身设置。章节引用无编号时显示标题，LaTeX 正文无编号标题仍进入目录。章节复制保留属性，CLI/MCP create/update 支持编号设置；旧前后置章节的 ID 前缀仅用于既有文档与历史的编号迁移判定。
+- 章节自身保存布尔属性 numbered，默认参与自动编号。标题文字开头无选区的 Backspace 或章节菜单「自动编号」切换属性，支持撤销、重做；无编号章节不占同级序号，下级继承无编号且保留自身设置。章节引用无编号时显示标题，LaTeX 正文无编号标题仍进入目录。章节复制保留属性。
 
-- 文档树的文档标题作为虚拟根节点，点击进入该页全文视角；点击章节进入该章节视角。全文按目录顺序连续显示，文档标题保持选中；正文跳转、搜索、批注定位和差异导航在全文范围内滚动，不切换章节视角。全文正文优先分帧挂载视口及相邻章节，主动定位立即挂载目标；历史全文复用只读差异分帧渲染。左右页独立保存阅读范围及锚点，翻页锁定同步范围和定位。根节点 ID 仅用于阅读状态，不进入正文模型。文档标题是独立可编辑属性 `title`，默认显示文件名（去掉 .json），修改同步标题栏、目录根节点及文档列表，参与撤销、保存、历史、差异、并发合并和文档包，不修改文件路径或文档 ID。LaTeX 新建映射以文档标题填充 title，已保存映射保持独立。
+- 文档树的文档标题作为虚拟根节点，点击进入该页全文视角；点击章节进入该章节视角。全文按目录顺序连续显示，文档标题保持选中；正文跳转、搜索、批注定位和差异导航在全文范围内滚动，不切换章节视角。全文正文优先分帧挂载视口及相邻章节，主动定位立即挂载目标；历史全文复用只读差异分帧渲染。左右页独立保存阅读范围及锚点，翻页锁定同步范围和定位。根节点 ID 仅用于阅读状态，不进入正文模型。文档标题是独立可编辑属性 `title`，PeTeX 默认显示项目目录名，修改同步标题栏、目录根节点及文档列表，参与撤销、保存、历史、差异和并发合并，不修改文件路径或文档 ID。
 
 - 编辑模式中，目录选中项持有焦点时，Enter 复用章节菜单的新建同级逻辑，文档根节点新建一级章节；新章节聚焦标题。新建子级保留菜单入口。目录键不纳入共享快捷键设置，不拦截正文、标题、批注、搜索、设置或历史；焦点使用独立轮廓提示，忽略按键重复及输入法组合。
 
@@ -65,7 +65,7 @@
 - Diff / 增量共用按版本组合缓存的差异索引，文档修改时失效，复用内容未变化的批注锚点对齐结果。拉选先绘制选区，松手后更新差异导航；打开和关闭批注浮窗仅更新浮窗的差异范围，保留正文投影。
 - Diff 和审阅忽略图片尺寸、图片行布局及仅增删正文换行的排版差异；原始源码、实际排版和历史快照保持不变，真实内容增删、替换及移动仍参与比较。
 - 子图题跟随稳定子图 ID 与图像源码，按当前图组顺序显示字母编号；编辑模式下点击已有编号或其后空白即可输入子图题，实际输入才创建元数据。未聚焦的空子图题只占单行高度。修改图题文字参与差异和审阅，图题不参与图片行布局解析。导出提供器读取独立图题元数据生成正式子图题。
-- 学术表格使用 `wb-table:` 结构化模型，表对象 ID 及表内行、列、单元格 ID 保持稳定；单元格内容、行列顺序和合并结构参与差异，表宽、行高、列宽、边框与对齐仅影响排版。表格默认三线表，辅助线与选区不进入正式排版；当前正文迁移通过 CLI 原子保存，不改写历史快照或主动迁移批注。
+- 学术表格使用 `wb-table:` 结构化投影，表对象 ID 及表内行、列、单元格 ID 保持稳定；单元格内容、行列顺序和合并结构参与差异，表宽、行高、列宽、边框与对齐仅影响排版。表格默认三线表，辅助线与选区不进入正式排版。
 - 学术表格未选中时显示正式样式，选中整表或单元格时才显示编辑工具、辅助网格和调整手柄；拖动列右边界只调整该列，其他列实际宽度不变，整表宽度随之变化（10%–100%）；调整表宽等比缩放所有列。行高为最小高度。表格选项使用统一的编辑器菜单，切换表格或点击其他内容后关闭原表格工具。学术表格使用独立于视口的标准文档内容宽度，表宽百分比以此为基准；窄视口仅表格横向滚动，表题、表注和工具栏保持响应式布局，不修改模型和导出。触摸横拉和纵拉不触发选格或公式聚焦。
 - 编辑型 Diff 的批注变化使用原位置标签与浮窗；当前批注浮窗与正文共用原位红绿差异投影及原生编辑交互，未修改批注的新输入同样实时着色。已删除批注和历史版本只读，批注差异不插入正文。
 - 双页翻页锁定按目标版本判断，与正常、Diff、审阅显示方式独立；开启以左页章节及阅读锚点为准，导航双向同步，滚动独立。未锁定时正文与单次历史均独立切章和差异定位；不同目标版本、关闭双页解除锁定；各页章节及正文锁定状态随阅读位置保存，进入批注一览再返回时恢复。
@@ -97,7 +97,7 @@
 
 - 图片未放大时复制图片对象；放大预览期间 Ctrl+C／Command+C 复制原始像素尺寸的图像到系统剪贴板，关闭预览后恢复对象复制。
 
-## 文档包协作
+## JSON 文档包与转换器
 - 内置 LaTeX 模板与转换核心不得依赖私人项目路径、个人元数据、固定章节 ID 或正文内容；文档映射独立于正文，模板选择与映射不改变正文及历史。未映射的正文节点全部输出，重复或无效映射拒绝导出。
 - PDF/LaTeX 使用统一内置转换核心；文档选择及映射提交导出时保存至服务端私有配置，网页和 CLI 共用，不执行文档级外部导出命令。
 - PDF/LaTeX 中同一图对象按原有子图行布局和相对宽度整体排版，依据模板实际排版盒高度超过单页版心时才按行拆分为续图；子图编号及稳定引用连续，主图只进入一次插图目录。普通图组优先图文混排，为正文预留约 20% 版心高度；超过混排容量的图组允许独立图页，章节结束时排出待排图组。纯浮动页使用固定图间距。
@@ -115,7 +115,7 @@
 - 公网登录后的右上角「AI 协作入口」集中提供 MCP 地址、密钥管理和一键复制 AI 协作邀请，窄屏归入更多菜单。管理员在文档分享面板选择账号后复制邀请，使用最新公网地址和已保存登录信息。邀请包含目标文档 ID、现有 MCP 连接信息或登录流程及直接 JSON-RPC 调用示例，供终端型 Agent 自行接入；不增加授权范围或新的凭据接口。匿名访客不提供 MCP 入口。
 
 - Windows 私有用户数据目录由 PaperEditer 初始化；新建目录的受保护 DACL 仅授权当前 Windows 用户 SID、SYSTEM、Administrators，既有同一用户拥有的私有目录将显式 OWNER RIGHTS Allow ACE 等权替换为当前用户 SID，保持子文件继承，不修改 CCM 沙箱。只读 CLI 不触发目录 ACL 初始化。
-- 所有文档业务功能、资源与服务管理功能新增时同步提供适用的本地 CLI 接口；主题、快捷键、选区、阅读布局等纯交互偏好无需 CLI。GUI、CLI 与 MCP 共用校验和业务核心。CLI 支持 JSON、非交互参数及错误退出码，协作 MCP 不开放管理功能。
+- 旧 JSON 后端的 GUI、CLI 与 MCP 共用校验和业务核心；协作 MCP 不开放管理功能。
 - 设置统一为快捷键、网络服务和账号管理。网络服务分别管理免登录的管理监听及独立认证的协作监听，不调用或绑定任何转发工具。外部访问地址仅用于分享，手动值优先，留空使用最近一次有效同源 HTTPS 访问自动记录（手动模式也更新自动记录，地址不变不重复写入）；服务监听及请求路径不依赖分享网址。账号使用内联可编辑字段、修改后保存、密码框旁随机生成及随时复制已保存登录信息；校验使用哈希，可复制副本加密存放，密码只允许通过显式管理入口读取，不进入普通列表、日志、文档及 Git 历史。
 - 管理服务和协作服务均固定监听回环地址；不提供局域网直连选项、不按管理入口的转发方式区分权限。管理服务免登录并可配置端口、停止服务，禁止公开管理端口。保留同源请求检查及本地 CLI 的实例发现验证；不要求浏览器启动器专用令牌。
 - 匿名协作是服务级开关，默认关闭；开启时明确确认所有已共享文档均可匿名访问。访客可切换已共享文档，使用独立阅读状态，仅可读取当前版本及新增、修改自己的批注；服务端保存事务校验正文、他人批注、历史及回收站不被修改。匿名登录浮层背景显示文档，关闭浮层进入查看模式；无文档 ID 时直接打开文档列表。旧单文档匿名配置升级时关闭，不自动扩大权限。网络设置不展示配置文件、数据目录或转发目标复制按钮。
@@ -126,20 +126,20 @@
 
 大章节的正文、Diff／增量及单次历史分帧加载；保留完整正文模型，优先加载视口附近的章节，已挂载的编辑器保持可编辑。定位操作应优先挂载目标；切换页面取消旧任务，输入法组合及选区拖动期间暂停任务。双页单侧导航不重建未变化的正文页。
 
-网页历史列表统一显示全文提交链，仅按修改者筛选；恢复版本作用于全文并明确确认，查看历史仍定位原激活页章节。分页固定打开时的提交链，列表请求失败或超时显示可重试状态，分页失败保留已加载版本，旧弹窗的响应不覆盖当前列表。打开文档后服务后台按 Git 提交 ID 从新到旧分批建立共享章节与批注变更索引，原子持久化至私有历史库；重启恢复已有批次，新提交增量更新，损坏缓存重建。CLI 按对象查询返回完整结果，只读 CLI 不写索引。其他对象的近期查询缓存与版本标签实时读取行为保持不变。历史索引扫描不占用全局服务锁或正文写入锁。
+网页历史列表统一显示全文提交链，仅按修改者筛选；恢复版本作用于全文并明确确认，查看历史仍定位原激活页章节。分页固定打开时的提交链，列表请求失败或超时显示可重试状态，分页失败保留已加载版本，旧弹窗的响应不覆盖当前列表。打开文档后服务后台按 Git 提交 ID 建立章节与批注变更索引；重启复用缓存，新提交增量更新，损坏缓存重建。历史索引扫描不占用全局服务锁或正文写入锁。
 
 历史 Diff 的行内公式保持自然排版与可见溢出，不单独创建滚动容器；长独立公式保留横向滚动。
 
 - 正文及批注首个空段落无论是否已经独立挂载，均支持 Backspace / Delete 删除；章节允许零段正文，空正文的临时输入占位不保存、不占行号，未聚焦及查看模式不占正文行高；编辑模式可通过章节标题旁的 + 或标题内 Enter 激活输入，删除最后一个空段落或对临时占位再次删除时收起输入位置。
 - 编辑模式下章节标题 Enter 在正文首部建立输入位置；整图、独立公式或表格选中时 Enter 在对象后建立正文输入位置，↓ 优先进入紧邻正文。章节末尾块级对象下方空白可点击输入正文；未编辑的临时正文失焦移除，不写入源码或历史。子图选中时 Enter 保留图内换行，图题、子图题和表格单元格保持原有行为。连续空段落按实际点击行定位，回车在当前空段落后新增一行，保留原生拖选和输入法行为。
 
-Use the dev source launcher for the owner's daily running instance. After a verified dev update, stop the current service with paperedit stop and launch the source checkout with python local_runtime.py --background (from thesis-workbench). Do not rebuild or install the distribution unless the user requests a formal release or installation. Both entry points use the same user profile, so a running release must be stopped before starting the new source code. Preserve the user's data and avoid forwarding-tool changes.
+Use the `dev` source launcher for the owner's running PeTeX instance. Stop and restart with `python local_runtime.py --stop` and `python local_runtime.py --background` (from thesis-workbench), preserving the existing isolated PeTeX profile and environment described in [PE-TEX.md](thesis-workbench/PE-TEX.md). Do not rebuild or install the distribution unless the user requests a formal release or installation. Preserve the user's data and avoid forwarding-tool changes.
 
-- 网页以独立 `/?doc=ID` 寻址文档；无 ID 为文档选择入口。文档顶部分享入口复制公网文档链接，仅本地管理员可选择启用的协作账号并附上已保存登录信息；打开面板和复制均读取最新公网地址，不增加分享权限。服务级账号管理复制首页登录信息不变。本地和协作网页所有文档 API、历史、资源和导出均按请求的文档 ID 解析，不使用账号或服务端当前网页文档。文档列表使用原生链接支持浏览器标签页；阅读进度按账号与文档 ID 保存，最近的主动阅读操作更新进度，非激活页面不自动跳转。CLI 默认文档与网页分离，本地网页打开、新建和导入不修改 CLI 默认目标。
+- 网页以独立 `/?doc=ID` 寻址文档；无 ID 为文档选择入口。网页所有文档 API、历史、资源和导出均按请求的文档 ID 解析，不使用账号或服务端当前网页文档。文档列表使用原生链接支持浏览器标签页；阅读进度按账号与文档 ID 保存，最近的主动阅读操作更新进度，非激活页面不自动跳转。旧 JSON 协作的分享行为及 CLI 默认目标独立于网页文档。
 
 - 多人协作采用独立个人版本：普通账号（包括匿名身份及其网页/MCP）首次实际修改时从其读取的精确基线建立分支，同一文档、同一服务内每个稳定账号最多一个活动分支；无修改时跟随共享版本。管理员与本地 CLI 默认直接维护共享主版本。禁止跨账号自动合并与后台自动发布个人分支；个人分支只自动合并本账号并发编辑，真实冲突由本人处理。原始提交、共同基线、共享版本、算法指纹、资源哈希与可取得的图片原件、冲突及错误归档先于合并；分支后续保存与刷新恢复不依赖合并成功。管理员在网络服务的「用户独立版本」中查看复现资料、预览并按双方版本校验确认发布；未发布的其他分支不受影响，已发布的账号回归共享版本，再次修改时复用其分支历史。主版本之间的内外网同步沿用原有机制，不自动发布个人分支。已有独立分支不删除；分支和归档不进入公开代码仓库，公网分支存储于隔离运行区，通过受限控制接口管理，不直接读取公网路径。旧保存协议也不得将普通用户修改直接写入共享版本；缺失共同基线时保留浏览器草稿，不猜测基线或覆盖共享版本。普通用户可命名个人历史版本，不直接修改共享历史标签。
 
-## 公网副本隔离（开发分支验证要求）
+## JSON 公网副本隔离
 
 - 公网协作运行于独立低权限 Windows AppContainer，内网管理服务及 CLI 保持本体操作；CCM 继续使用自身沙箱，默认 CLI 文档修改直接调用本体核心。禁止把公网的失败操作回退至管理进程执行。
 - 独立 Runtime 只允许公网写入当前代数据目录，程序文件只读；无主动网络能力，仅委托指定公网及控制监听。宿主主动发起有界数据 RPC，不读取公网的数据库、历史仓库、任意路径或日志。新代启动需验证私有文件读取、写入及回环连接均被拒绝。
@@ -154,19 +154,19 @@ Use the dev source launcher for the owner's daily running instance. After a veri
 
 - CLI 和 MCP `read` 共用批注目录读取核心，默认返回当前读取范围内按正文顺序排列的批注完整正文及定位信息；段落及对象按范围相交和实际绑定匹配，章节及批注正文包含自身自由放置批注，历史使用同一快照。保留 `value` 原始结构，批注独立于正文。
 
-- 全局 AI 行为规则由管理员在设置中编辑，默认迁移批注反馈、主动插图及公式正体偏好。仅本地管理员可写，规则随宿主配置通过控制通道单向送达公网隔离副本，不属于文档或个人设置。接口语法及校验约定留在工具帮助，文档专属要求由所属项目规则承担。
+- 全局 AI 行为规则由管理员在设置中编辑，仅本地管理员可写，规则随宿主配置通过控制通道单向送达公网隔离副本，不属于文档或个人设置。接口语法及校验约定留在工具帮助，文档专属要求由所属项目规则承担。
 
 - 正文、批注及历史公式菜单提供「复制为 MathML」，使用 KaTeX 生成独立 MathML XML，公式内部有选区时导出选区；仅写入系统剪贴板，不改变普通公式复制、文档模型或历史。
 
 - Browser document API requests: GET and native download links carry the document ID in the query string; POST uses document/workspace headers and the mounted route without appended query parameters.
 
-- 关键词为摘要正文末尾的普通段落，使用「关键词：」或「Keywords:」，参与正文历史和协作；导出器仅从已映射的摘要段落提取关键词，按模板排版且不重复输出，不再从导出元数据设置读取。
+- 关键词为摘要正文末尾的普通段落，使用「关键词：」或「Keywords:」，参与正文历史和协作；旧 JSON 导出器从已映射的摘要段落提取关键词，按模板排版且不重复输出。
 
-- 批注软删除仅在 blocks 原对象记录 deletedAt，保留正文锚点、对象及自由位置绑定；恢复仅移除标记，回收站仅展示软删除批注；旧 trash 在安全保留 Git 历史后丢弃，v3 接口只保留空数组占位。永久删除清理当前版本关联锚点及引用，不重写历史。GUI、CLI、MCP 默认批注视图隐藏已删除对象，编辑序列化保留隐藏锚点；文档包不导出回收站，协作同步保留软删除状态。
+- 批注软删除保留原对象、正文锚点、对象及自由位置绑定；恢复仅移除删除标记，回收站仅展示软删除批注。永久删除清理当前版本关联锚点及引用，不重写历史。默认批注视图隐藏已删除对象，编辑序列化保留隐藏锚点。
 
-## Native TeX backend development
+## PeTeX 文档后端
 
-- PE TeX projects use a project-local Git repository; TeX source is authoritative. Preserve the existing GUI contract while validating the new codec. Store only necessary document semantics as native TeX extensions; do not create a parallel JSON document. Preserve unsupported source or reject explicitly rather than lose information. Do not replace the production backend until the supported editor features have reversible representations and integration tests.
+- PE TeX projects use a project-local Git repository; TeX source is authoritative. Store only necessary document semantics as native TeX extensions; do not create a parallel JSON document. Preserve unsupported source or reject explicitly rather than lose information.
 
 - PeTeX browser opening returns the document projection before Git history checks. Process Git history and automatic commits in the background; cache commit lists and node history incrementally by Git commit ID. Use Git status to detect uncommitted changes. Git owns image content history; do not maintain a separate image hash registry.
 - Cache the resident projection and revision by live document identity; return dynamic persistence/history status separately. Version static scripts and styles by their contents; session and document responses remain uncached. Opening a document starts its request during application loading and defers the export job list. Existing pane activation preserves both DOM trees and updates only navigation selection when the directory source is unchanged. Editing/view mode changes permissions without changing content; a hidden mobile pane must synchronize its controls before becoming interactive.

@@ -1,4 +1,4 @@
-# PE TeX document backend (development milestone)
+# PeTeX document backend
 
 ## Architecture
 
@@ -15,9 +15,9 @@ TeX commands, not a second serialized document. The compiler ignores the
 nonprinting object and annotation anchors. The GUI should be able to preserve
 the user's source, rather than regenerate an entire project after each edit.
 
-## First codec
+## Source codec
 
-`tex_document.py` implements the first independent, bidirectional codec:
+`tex_document.py` implements the bidirectional codec:
 document title, section hierarchy, section labels and numbering flags,
 paragraphs, inline and display math, bold/italic, references, citations,
 text annotation anchors, hidden editor metadata, figures/subfigures and structured tables. It uses the PE-native source-span parser and reuses
@@ -26,40 +26,25 @@ round trips and rejects unsupported constructs rather than dropping them.
 It creates an independent local Git repository; compilation products are
 ignored and text uses LF line endings.
 
-`create_project`, `read_project` and `update_body` are the initial storage
+`create_project`, `read_project` and `update_body` are storage
 API. Body updates check the project revision, leave unrelated files
 untouched and reject noncanonical bodies requiring a source-preserving
 edit. No-op updates leave source bytes untouched.
 
 ## Incremental conversion
 
-The existing GUI still receives a complete in-memory state. It already
-renders the selected section first and defers off-screen content. Do not
-change the GUI loading contract merely to replace persistent storage.
+The GUI receives a complete in-memory state, renders the selected section first and defers off-screen content.
 
 ProjectReader provides an optional per-project, exact-source cache.
 Its outline projection parses only the title and section headings.
 Body projections are lazy, cached and invalidated by changes to source
 bytes. Full-state consumers can use the same reader and reuse unchanged
-projections; writes convert only changed section bodies. The revision
-check is not a substitute for the eventual Document transaction lock.
+projections; writes convert only changed section bodies.
 
 Figures reuse the native figure layout, subfigure labels and includegraphics
 commands. Tables reuse the existing longtable renderer. PE macros preserve
 identities and editor-only layout metadata; text is not stored again as
-JSON. Canonical source is required for writes, which reject unrepresented
-external formatting changes. Resource copying/registration is not yet
-implemented, so a project with figures must currently have its graphics
-provided separately.
-
-Local development verification on the current thesis snapshot: 104 thesis
-and 39 annotation bodies passed exact encode/decode round trips, including
-94 figure objects, 15 tables and 159 display equations. In-memory full
-encoding (including round-trip validation) and decoding each took about
-one second; single-body encoding median was 2.83 ms. These are local
-measurements, not end-to-end save or open timings. Synthetic tests include
-native Git merges, cache invalidation, figure/table compilation and
-existing table-renderer regressions.
+JSON. Canonical source is required for writes, which reject unrepresented external formatting changes.
 
 ## Independent annotations
 
@@ -76,20 +61,11 @@ Order is reconstructed from parent/order with stable ID tie-breaking,
 allowing independent additions without a shared manifest conflict.
 Legacy annotation file/source/number strings are preserved as metadata,
 not interpreted as paths or commands. Unknown metadata fails closed.
-Author records in this prototype are historical data, not authentication
-or authorization; future server integration must enforce server-owned
-attribution and existing guest edit permissions.
 
 The project revision and exact-source cache include annotation files.
 The reader can retrieve either a section or annotation by ID; updating a
 note body does not rewrite its owner or other notes. Annotation fragments
 are not input by main.tex and do not appear in the paper PDF.
-
-Local validation: all 39 active annotation records and their available
-attribution round-tripped exactly; a temporary project built from all 104
-thesis nodes and 39 annotations preserved every body and active annotation
-record. Native Git successfully merged independent edits to a section and
-its annotation. All 16 codec/table tests passed.
 
 ## Full snapshot codec and soft deletion
 
@@ -106,30 +82,11 @@ The codec does not dereference or copy the registered paths.
 
 New deletions add one PEdeleted{timestamp} line to the existing note fragment,
 without changing the owner source, ID or bindings. This corresponds exactly
-to blocks[].deletedAt on dev: the full GUI projection retains the node and
-the GUI filters deleted annotations. Restoring removes only that line.
-Old trash entries are deliberately omitted from migration, by user decision.
-No legacy deleted note fragments or removed-anchor contexts are written.
-The v3 projection retains an empty trash array for interface compatibility.
-Prior Git history is not rewritten. Older Markdown tables retain their spacing/alignment
-template and use native longtable cells, with deterministic synthesized IDs,
-without a second copy of cell text.
-
-Before legacy trash retirement, the full snapshot codec was verified for exact dictionary equality
-on the six current local document snapshots, including 104 thesis nodes,
-39 active notes and 258 deleted notes in the largest document. All 20
-codec/table tests passed, including complete snapshot round-trip, legacy
-Markdown grid, private metadata isolation and soft-delete/restore.
-In the largest document a three-run full conversion benchmark measured
-4.55 s encode and 4.04 s decode median (host load varied; another full run
-measured 1.66 s and 2.90 s respectively). Timings exclude disk I/O,
-resource copying, Git commits and PDF compilation.
+to blocks[].deletedAt in the GUI projection; deleted annotations are hidden. Restoring removes only that line. Older Markdown tables retain their spacing/alignment template and use native longtable cells, with deterministic synthesized IDs, without a second copy of cell text.
 
 ## Lightweight native parser
 
-The initial baseline attributed approximately 86% of encoding time and
-96% of decoding time to LatexWalker. This dependency has now been removed
-from the native codec and requirements. pe_tex_parser.py uses a small
+`pe_tex_parser.py` uses a small
 fixed command/environment vocabulary and source ranges for PE semantics.
 Math is kept as an opaque balanced span, not a mathematical syntax tree.
 Figures/tables traverse only the writer's layout and semantic groups.
@@ -138,38 +95,9 @@ It is not a TeX interpreter and does not perform macro expansion or
 general LaTeX import. External LaTeX needs a separate import/normalization
 workflow; no generic-parser fallback is used for native reads.
 
-The current dev soft-delete schema is included in this branch. The six
-current local snapshots round-trip exactly, and all 21 codec/table tests
-passed (including native Git merges, malformed-source rejection, nested
-math, figures/tables and XeLaTeX compilation). Full encode-time lossless
-verification is still enabled.
-
-Largest current snapshot: 1,047,888 JSON bytes, 104 sections, 41 annotation
-nodes (2 soft deleted), 256 legacy trash entries. With old trash included,
-ten runs measured median 132.21/81.45 ms. After retirement, all six current
-snapshots match their source JSON except for the intentionally cleared
-trash field. Ten runs of the largest snapshot measured median 101.9/66.5 ms
-encode/decode and produced 294 source/private files instead of 550.
-These timings exclude disk I/O, resource copying, Git, network and PDF
-compilation. They are not live editor open/save timings.
-
 ## Local Document backend integration
 
-The existing Document interface now recognizes an explicitly selected
-local main.tex entry. Creation requires a new empty project directory;
-existing JSON documents remain unchanged. The native backend uses
-tex_storage.py to read the portable source map and private metadata.
-The JSON projection is transient, with an exact-source cache; it is
-not written as the working document. All existing server and CLI
-operations continue to use the Document API.
-
-Registered images are copied into figures/ under their resource names.
-Their registry and upload staging directory are stored relative to the
-project in .pe-local/local.tex and expanded for the existing API. Source
-paths, provenance and transaction journals remain private and ignored
-by Git. No image bytes are changed by this step. Native compiler support
-for registered GIF/WebP images, bibliography and other external sources
-remains to be integrated.
+The Document interface recognizes an explicitly selected local main.tex entry. New projects require a new empty directory. The native backend uses tex_storage.py to read the portable source map and optional private metadata. The JSON projection is transient and cached, not written as the working document.
 
 Saves compare the old and new canonical maps, leave unrelated files
 unchanged, and reject stale revisions or externally modified source that
@@ -180,16 +108,6 @@ commit. On open PE rolls back an unfinished transaction, and refuses
 to overwrite unexpected external modifications during recovery. This
 is process-interruption recovery, not a guarantee against arbitrary
 filesystem or power-loss failures or non-cooperating external writers.
-
-Integration tests exercise blank creation, example creation, the
-existing GUI save endpoint, CLI edit operations, stale-revision rejection,
-soft-delete/restore, staged image registration, reopen, external source
-edits, and interrupted-transaction rollback. A separate optional headless
-Chrome test uses the real local HTTP server, actual editable content,
-autosave and reload, with the installed vendor bundles. All four native
-storage test scenarios passed. The isolated browser reported two missing
-MathLive font requests during shutdown; the edit/reload passed, but this
-is not exhaustive formula-rendering or GUI coverage.
 
 ## Numbered section directory layout
 
@@ -212,7 +130,7 @@ paths remain ID-based. An Agent editing section titles or topology
 must update the corresponding directory and input paths together.
 Do not use arbitrary source paths or nested inputs in this version.
 
-## Native Git and migration freeze
+## Native Git
 
 Native documents now use their own non-bare .git, starting at their
 initial PE-TeX source tree. No old JSON commits are imported and no
@@ -226,32 +144,7 @@ staged changes and stages only worktree changes. Historical image reads use Git 
 restoring historical resources whose logical names collide with newer
 bytes still requires explicit validation.
 
-For the migration period, the private native-migration-freeze.json
-records the stable public source inventory and archived common
-portable snapshots plus local JSON snapshots. Both stable and
-development management code honor the freeze, blocking replica sync,
-new provisioning, conflict publication and destructive replica rebuild.
-The stable public worker code remains the original stable source,
-verified by its file hashes. Never resume old sync against the native
-projects; collect public user branches and merge their content against
-the archived common base. The existing worker is not restarted as part
-of establishing the freeze.
-
-A separate local development profile can use
-PAPEREDITER_NATIVE_LOCAL_ONLY=1 and PAPEREDITER_VENDOR_DIR pointing to
-the already installed trusted frontend dependencies. It must use its
-own PAPEREDITER_USER_DIR and PAPEREDITER_HISTORY_DIR so the stable
-management/public service and native editor can run independently.
-
-## Remaining integration
-
-New native projects are local-only. The native template and direct PDF compilation implementation is described below. The public shared and personal
-branches stay on the stable JSON backend; content integration after
-migration is an explicit Agent task. Native project Git branch
-collaboration, generic LaTeX import, complete compiler-ready image
-derivatives, bibliography/templates, historical resource restore with
-changed bytes and comprehensive GUI regressions remain future work.
-No migration of old Git history is required.
+The local PeTeX source service uses `PAPEREDITER_NATIVE_LOCAL_ONLY=1`, with its own `PAPEREDITER_USER_DIR` and `PAPEREDITER_HISTORY_DIR`, separate from the stable JSON management/public service. `PAPEREDITER_VENDOR_DIR` may point to the installed frontend dependencies. PeTeX projects are local-only; public JSON collaboration remains on the stable backend. The migration freeze prevents old replica sync against native projects; do not resume it against the native projects. Archived JSON snapshots and public user branches remain available for explicit content integration.
 
 ## Native templates and compilation
 
@@ -264,12 +157,10 @@ immutable source tree, validates shared math and managed structure,
 then runs the existing restricted XeLaTeX process on that tree.
 It does not regenerate section source from JSON. Legacy v1 books receive
 a bibliography-enabled entry in the isolated compile staging directory
-until explicitly upgraded. Ordinary LaTeX import/export buttons are
-placeholders only. Native project name defaults to its folder, with the
+until explicitly upgraded. Ordinary LaTeX import/export is not implemented. Native project name defaults to its folder, with the
 editable document title preferred for the editor heading.
 The legacy example.json remains a regression fixture and stable-backend
 compatibility resource, not a new native project template.
-
 
 ## Native history comparison and restore
 
@@ -285,19 +176,12 @@ the complete patch is available in the local project via Git.
 
 The visual Diff and incremental review continue to compare decoded
 semantic objects, retaining the existing formula/table/annotation
-presentation. The legacy semantic per-object history index is still used.
+presentation. The semantic per-object history index is used.
 Whole-project native restores now restore source files, template,
 bibliography, private historical metadata and registered image bytes
 through the recoverable storage journal, creating a new commit without
 resetting Git. Unregistered resources and Git configuration remain in
 place. Partial object restores still use the existing semantic operation.
-
-Focused tests passed for scoped source diff, identical versions,
-invalid commits, read-only snapshot queries, bibliography-only changes,
-restoring bibliography/template, and existing native version history.
-A real JFM comparison of its initial and Article-template commits
-reported 29 changed files, including main.tex and refs.bib, with a
-12,124-character patch (0.371 seconds on that run).
 
 ## Portable project opening
 
@@ -350,19 +234,7 @@ Agents requiring a separate commit should stage their changes before PE
 saves; concurrent edits to the same source file use revision checks.
 Long parallel Agent tasks should use a separate Git worktree.
 
-The focused regression suite covers staging, index locking, merge
-deferral, ordinary Agent commits, clone portability, and history
-restore. Six alternating one-section saves in a disposable local clone
-of a 104-section, 314-image thesis measured median total 7.039 s before
-and 5.541 s after; the history phase measured 2.777 s and 2.419 s.
-The save API logs total, source-write and history timings.
-
-Five autosaves on a disposable clone of the 104-section, 314-image thesis
-measured median 2.226 s (previous implementation 5.541 s). A single subsequent
-background history scan took 2.614 s and produced one Git commit. The save
-path reuses bounded body codec caches (encoding is keyed by math policy), the
-validated source projection, and unchanged asset registrations. Opening and
-history-index initialization were not redesigned in this change.
+The focused regression suite covers staging, index locking, merge deferral, ordinary Agent commits, clone portability, history restore, and browser save/reopen.
 
 Browser save indicators distinguish pending transmission, server acceptance, source persistence and source errors, not Git completion.
 The history dialog explicitly checks/flushes current saved changes on its

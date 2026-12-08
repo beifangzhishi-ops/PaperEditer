@@ -14,14 +14,14 @@ python local_runtime.py
 
 启动器自动打开默认浏览器，日志保存在用户数据 logs/。Windows 可双击 start_local.pyw。
 
-默认首次启动不打开任何文档，通过顶部「打开文件」输入 .json 文件绝对路径，打开已有文档或新建包含各类对象示例的文件。可通过 PAPEREDITER_PORT 指定端口；显式设置 PAPEREDITER_DATA_DIR 可启用旧的独立目录模式（用于测试与迁移）。服务仅监听回环地址，不应直接暴露公网。
+按 [PeTeX 配置](PE-TEX.md#native-git) 设置独立配置后启动源码服务。PeTeX 服务首页为文档选择界面，通过「打开文件」输入项目目录或 `main.tex` 的绝对路径；新建项目选择 Article 或 Book。独立 PeTeX 配置见 [PE-TEX.md](PE-TEX.md)。服务仅监听回环地址，不应直接暴露公网。
 
-## 后台导出
+## 后台导出与编译
 
 Export API: GET listing and download links carry the document ID in the query; POST start and cancel use document/workspace request headers.
 
-整页加载时，顶部栏先显示统一加载提示；首次工作区响应同时包含导出能力与已有任务，待本地控件和工作区布局准备好后一次显示全部适用按钮。公式组件准备和快捷键请求并行，不再等待下一轮导出查询才显示入口。
-单文件文档在右上角显示「导入」与「导出」；所有文档可导出 PaperEditer 文档包、PDF 或 LaTeX 压缩包。内置 Article 通用期刊和上海交通大学博士学位论文模板，安装 TeX Live 后即可编译 PDF；LaTeX 包生成不要求本机安装 TeX。模板与文档映射见 [LaTeX 模板说明](latex_templates/README.md)。提交前保存当前编辑内容；服务端核对 revision 并生成只读快照，后台子进程编译或压缩。关闭下拉面板后仍可编辑、保存，顶部显示进度；重新打开面板可查看阶段、错误、版本和下载文件。刷新网页不会中断同一服务内的任务。一次只运行一个导出任务，避免同时编译争用资源。
+整页加载时，顶部栏先显示统一加载提示；首次工作区响应提供导出能力，待本地控件和工作区布局准备好后一次显示全部适用按钮。PeTeX 的导出任务列表独立加载。
+PeTeX 直接编译项目 PDF，详见 [PE-TEX.md](PE-TEX.md#native-templates-and-compilation)。以下模板映射、文档包与 LaTeX 压缩包说明仅适用于旧 JSON 后端。内置 Article 通用期刊和上海交通大学博士学位论文模板，安装 TeX Live 后即可编译 PDF；LaTeX 包生成不要求本机安装 TeX。模板与文档映射见 [LaTeX 模板说明](latex_templates/README.md)。提交前保存当前编辑内容；服务端核对 revision 并生成只读快照，后台子进程编译或压缩。关闭下拉面板后仍可编辑、保存，顶部显示进度；重新打开面板可查看阶段、错误、版本和下载文件。刷新网页不会中断同一服务内的任务。一次只运行一个导出任务，避免同时编译争用资源。
 
 正文、文档导航、批注及批注导航使用编辑器的对象和范围操作；其他界面的文字选区与剪贴板快捷键由浏览器处理。导出面板轮询不会清除已选文字，其他任务继续刷新。面板显示在正文工具栏和选区把手上方。
 
@@ -49,7 +49,7 @@ paperedit export-download JOB_ID --output ./thesis.pdf
 
 网页进度条下方的「取消导出」和 CLI 的 `export-cancel` 共同终止后台提供器及其子编译进程。取消完成后网页恢复导出前的状态，原有成功导出的文件仍可直接下载；CLI 可查询已取消的任务记录。PDF 和 LaTeX 压缩包按文档及格式分别显示最新成功结果；新结果成功保存后清理同格式旧结果，失败或取消保留上一版。PaperEditer 文档包按导出版本保留。下载使用稳定的原生链接和流式响应，支持字节范围续传。
 
-## 文档包与离线协作
+## JSON 文档包与离线协作
 
 导出 PaperEditer 文档包使用 ZIP，包含正文、公式、图表、批注、段落及对象 ID、交叉引用标签和活跃内容需要的图片及源资源。资源以 SHA-256 命名，包内登记使用相对资源路径；导入校验资源摘要，并在目标文档资源目录生成内容寻址副本，自动转换成服务端绝对路径。回收站、历史库、本机设置及原始资源的绝对路径不进入包。
 
@@ -101,7 +101,7 @@ Diff／增量中的原生正文输入与批注草稿输入按显示帧合并局�
 
 子图题：在编辑模式下点击子图编号或其后空白即可直接输入，实际输入才创建子图题；也可在子图上右键选择「添加子图题」。回车结束输入。图组的字母编号按从左到右、从上到下自动生成，可选择「仅显示子图编号」或「删除子图题」。单张图添加子图题后也显示 (a)；多张图默认显示子图编号。图题文字作为图片标记的 `wb-caption:` 元数据以 UTF-8 百分号编码保存，空值表示仅显示编号。子图题随子图 ID、复制、剪切、拖动与缩放一起保存，交叉引用仍使用原 ID，历史差异比较图题文字。PDF/LaTeX 提供器将该字段解码后生成子图的 `\\caption`；总图题使用独立的图对象首行。
 
-## 单文件文档（v3）
+## 旧 JSON 单文件文档（v3）
 
 桌面鼠标拖选、Shift 延伸选区和手机长按拖动选区支持跨段落与整公式、图片、表格、批注。范围批注使用起止锚点，区间内新增文字、段落、公式、图片及表格自动纳入范围；正文拉选只选中实际内容，不选中范围批注或复制其锚点。剪切、删除文字缩小范围，清空范围退化为位置批注。位置批注标签与选中对象的绑定批注随选区操作；当前页面上处于选区纵向范围内的自由放置批注也随之选中。绑定对象的批注随对象保留绑定，自由放置批注批量粘贴为正文内标签。删除批注进入回收站，撤销恢复整个选区。
 
@@ -178,30 +178,6 @@ Agent 读写约定见 [AGENTS.md](AGENTS.md)。设置 → AI 规则可编辑全�
 
 支持 `update`、`create`、`move`、`delete`、`bind`、`resource`（name、path、type=image/source）、`upload-directory`（path）、`repath`（old、new）等操作。过期 revision 自动合并不重叠修改，冲突返回 409 和差异，不覆盖数据。损坏或缺失的 v3 文档可用 `paperedit --workspace ABSOLUTE_PATH recover [--version COMMIT]` 显式恢复，保留损坏原件；恢复正常文档请使用 restore。
 
-## 旧 v2 JSON 工程索引（迁移兼容）
-
-.json 是 UTF-8 JSON 文本，包含格式版本、files（逻辑路径到工程相对路径的映射）、objects（对象路径与定位信息），不存储数据库或二进制内容。路径以 .json 所在目录为基准。正文、批注和批注继续使用 Markdown；公式、表格等对象用所属 Markdown 路径及永久 ID 定位，普通段落用行号定位。图片可直接引用原项目内已有文件。绘图源文件和原始完整 LaTeX 工程独立维护，不自动覆盖。
-
-~~~sh
-python workspace.py pack data /path/to/project/thesis.json
-python workspace.py list /path/to/project/thesis.json
-python workspace.py unpack /path/to/project/thesis.json /path/to/empty-export
-python workspace.py refresh /path/to/project/thesis.json
-python workspace.py migrate /path/to/old.json /path/to/new.json
-~~~
-
-pack 会创建普通文件目录与索引，不覆盖已有文件；migrate 从旧 SQLite 工作区迁出内容，并在图片/参考文献与现有原件字节一致时直接引用。外部修改 Markdown 后可用 refresh 重建对象索引。files 是文件定位的权威映射；objects 是派生索引。保存使用 revision 校验、逐文件原子替换与历史快照；多个普通文件并非一个数据库事务，意外断电时应通过备份或历史恢复。备份时请停止编辑并复制索引及其引用文件。
-
-桌面和手机通过网页顶部「打开文件」输入服务器可访问的 .json 文件绝对路径，例如 `C:\Projects\demo.json` 或 `\\server\share\project\demo.json`（UNC 网络共享，须具备服务器进程的读写权限）。服务不绑定项目目录、不扫描磁盘、不管理文件，直接解析并编辑原件。也可从最近成功打开的记录中选择文件。`PAPEREDITER_WORKSPACE` 可显式指定启动文件。
-
-最近打开、当前工作区及每份文档的阅读位置、导航和页面折叠状态由服务端记录在 用户数据目录的 `settings.json`（不提交到 Git），所有设备共享。切换前保存当前浏览器的修改；其他客户端须刷新后再编辑。刷新或再次打开文档时恢复共享阅读位置，正在阅读的页面不会实时被其他设备滚动位置打断。文件缺失时提示重新选择。备份时须包含 .json 及其引用的文件。
-
-「新建文件」可留空，自动创建用户数据目录下的 `workspaces/` 目录，并生成唯一的 `Untitled-<UUID>.json` 文件。指定路径时仍要求完整的 .json 绝对路径，父目录必须已存在，不覆盖任何现存文档或历史仓库。每次生成独立的 v3 示例文档和 Git 历史并打开；`paperedit new [ABSOLUTE_PATH]` 行为相同，`paperedit --offline new [ABSOLUTE_PATH]` 仅创建文件而不切换网页；`paperedit new ABSOLUTE_PATH --background --blank` 创建空白交付文档并登记，不切换用户当前文档；`paperedit register ABSOLUTE_PATH` 登记既有文档。
-
-每份新文档从仓库内的 `example.json` 和 `example-data/` 模板生成，包含章节、子章节、段落、粗斜体、行内及独立公式、图和子图、表格、交叉引用、文本、对象、独立标签批注及自由放置标记。模板不被改写，工作文件及其历史不进入 Git。示例图可通过跨文档复制粘贴直接复用到其他文档，交叉引用和图片资源属于各自文档。没有独立的打开示例入口。
-
-打开文件窗口支持按名称和绝对路径搜索、收藏置顶、上下按钮排序，文件名和路径可选中复制，收藏及完整最近记录跨端共用。最近打开记录旁的「删除记录」仅移除共享的路径及收藏记录，不关闭当前文件、不删除文件、历史版本或阅读位置。重启不会自动恢复已删除的当前记录；主动再次打开文件会重新加入记录。CLI `paperedit forget ABSOLUTE_PATH` 使用记录中的完整路径执行相同操作。
-
 ## 多设备同步与并发编辑
 
 前台网页每约 1.5 秒检查一次版本，返回页面时也会立即检查；其他网页或 Agent 修改正文后无需手动刷新。阅读位置仍独立共享，不实时改变其他正在阅读的页面。正在输入或打开批注弹窗时，可能影响当前编辑器的更新会暂缓至退出输入焦点或关闭弹窗；也可点击刷新主动同步。
@@ -228,7 +204,7 @@ pack 会创建普通文件目录与索引，不覆盖已有文件；migrate 从�
 
 手机查看模式短按行内公式、独立公式、图片或表格即可选中对象并复制源码；滑动及长按继续用于滚动和范围选择。行内公式与独立公式使用一致的查看模式选中边框，手机行内公式的触摸区域在查看、编辑和聚焦时保持稳定。编辑模式点按公式进入公式编辑。
 
-## 导入现有论文（可选）
+## 导入现有论文（JSON 后端）
 
 ~~~sh
 python -m pip install -r requirements-import.txt
@@ -253,7 +229,7 @@ python -m unittest test_server
 
 顶部「安装」按钮会调用支持的浏览器安装提示，其他浏览器显示添加到主屏幕的操作说明。PWA 使用独立窗口（standalone），适配手机刘海和底部安全区，安装能力取决于浏览器及访问地址（通常需 HTTPS 或 localhost）。部分手机 Edge 可能只创建普通网页快捷方式，可尝试 Android Chrome 或 iOS Safari。不缓存论文数据，不提供离线编辑，仍需连接服务器。部署更新后如 manifest 或图标路由尚未生效，需重启服务。
 
-### 网络服务与账号
+### 网络服务与账号（JSON 后端）
 
 管理服务与本地 CLI 使用固定管理员身份，无需登录。设置中的「网络服务」管理两个监听端口与服务状态；管理服务和协作服务均固定监听 127.0.0.1。直接访问管理服务或经独立代理访问管理服务的权限完全一致，可配置端口和停止服务。修改管理监听设置后重启生效；协作服务默认关闭，修改协作设置即时生效。反向代理独立配置，管理端口只可转发到受信任的访问范围，不可公开。设置中的「账号管理」管理管理员名称、协作账号及密码。协作账号平等访问已共享文档；网页与 MCP 共用身份、并发保存和 Git 历史。公网登录后的右上角「AI 协作入口」提供一键复制邀请、实际访问地址对应的 MCP 地址、配置和可轮换的 Bearer 密钥。窄屏入口归入右上角更多菜单。
 
@@ -292,9 +268,6 @@ paperedit account admin-name NAME
 
 公网编辑器和 MCP 均不提供 PDF、LaTeX 或文档包的导入、导出及下载接口。管理员通过本地编辑器或 CLI 导出；包含公网修改的文档在 LaTeX 转换时检查数学命令白名单及公式结构。详见根目录安全说明。
 
-工程索引按内容识别，旧 `.paper` 文件仍可打开。
-
-
 ## Local-first source application
 
 The source application uses the default browser and runs a local
@@ -313,22 +286,15 @@ Default user data: `%LOCALAPPDATA%/PaperEditer` on Windows,
 `~/Library/Application Support/PaperEditer` on macOS.
 Use `PAPEREDITER_USER_DIR` for a separate profile, especially in tests.
 Settings, history, runtime record and logs live there. Existing documents
-and external images retain their original absolute paths. Blank-path new
+and external images retain their original absolute paths. For JSON profiles, blank-path new
 documents use the user data workspaces folder. No source checkout data is
 published. `PAPEREDITER_HISTORY_DIR`, `PAPEREDITER_DATA_DIR`,
 `PAPEREDITER_PORT` and `PAPEREDITER_URL` remain explicit overrides.
 
-Before upgrading a legacy source installation, **stop its service and
-offline CLI writers**, then run `python local_runtime.py --migrate-legacy`
-from the original checkout. This copies the legacy settings, central history
-and optional legacy directory data to a new profile, never deletes originals
-or merges into an existing profile. Do not resume the legacy service after
-migration; retain its files as a rollback snapshot. Launch from the same
-checkout after migration. Git >= 2.28 is reused if available; otherwise the
+Git >= 2.28 is reused if available; otherwise the
 Windows launcher downloads the official matching Portable Git asset,
 verifies the GitHub release SHA-256 digest and extracts into the user runtime
 directory. On other platforms install Git separately. No global PATH changes.
-
 
 ## Windows release build
 
@@ -339,13 +305,7 @@ alongside the installer at the same download location. Preserve third-party
 license notices. Modified network-accessible versions must offer corresponding
 source to remote users as required by section 13.
 
-The developer entry is `start_local.pyw` (create a shortcut named PaperEditer Dev).
-The release entry is `PaperEditer.exe`. Both use the same default user profile,
-runtime discovery and OS service lock; only one background service runs per
-profile. On Windows its executable name is PaperEditer.exe in both modes.
-The CLI works without the service for document operations. Set
-PAPEREDITER_USER_DIR to an isolated directory for tests. Exit from Settings >
-Service or use paperedit stop before switching which implementation runs.
+The developer entry is `start_local.pyw` and the release entry is `PaperEditer.exe`. The service uses profile-specific runtime discovery and OS service locks. The running PeTeX source service uses an isolated profile, as described in [PE-TEX.md](PE-TEX.md). On Windows the executable is named PaperEditer.exe in both modes. Set PAPEREDITER_USER_DIR to an isolated directory for tests. Stop the corresponding profile before switching implementations.
 Forced termination leaves a stale runtime record, but the next launch verifies
 the service identity and starts fresh. Unsent browser edits are not guaranteed
 to survive forced termination.
