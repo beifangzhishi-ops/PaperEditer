@@ -40,6 +40,7 @@ class NativeHistory(History):
         self.pending_reason=None
         self.pending_retry_at=0
         self._log_cache_loaded=False
+        self._annotation_order_cache=None
 
     def _private(self,oid):
         if not OID.fullmatch(oid):raise ValueError("Invalid history commit")
@@ -97,6 +98,33 @@ class NativeHistory(History):
         # Native projects have no replica archive or JSON history mirror.
         head=self.head()
         return self.log_rows(head) if head else []
+
+    def annotation_order(self, ids):
+        """Order notes by their latest Git file change, without decoding chapters."""
+        head=self.head()
+        cached=self._annotation_order_cache
+        if cached is None or cached[0]!=head:
+            ranks={}
+            if head:
+                raw=self.run("log","--full-history","--diff-merges=first-parent",
+                             "--format=%H","--name-only","-z","--no-renames",head,
+                             "--","annotations/",":(glob)metadata/note-*.tex")
+                rank=-1
+                for field in raw.split(b"\0"):
+                    field=field.lstrip(b"\n")
+                    if not field:continue
+                    name=field.decode("utf-8")
+                    if OID.fullmatch(name):rank+=1
+                    else:ranks.setdefault(name,rank)
+            self._annotation_order_cache=cached=(head,ranks)
+        ranks=cached[1]
+        order=[]
+        for ident in set(ids):
+            name=tex.annotation_path(ident)
+            rank=min(ranks.get(name,float("inf")),
+                     ranks.get(name.replace("annotations/","metadata/",1),float("inf")))
+            if rank!=float("inf"):order.append((rank,ident))
+        return {"ids":[ident for _,ident in sorted(order)],"indexing":False}
 
     @property
     def log_cache_path(self):

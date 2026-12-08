@@ -772,6 +772,44 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(NativeHistory(entry).visible_rows(),updated)
         self.assertEqual(h.figure_tree(first),h.figure_tree(second))
 
+    def test_native_annotation_order_independent_of_invalid_chapter_history(self):
+        entry=self.root/"note-history"/"main.tex"
+        info=server.new_workspace(str(entry))
+        doc=server.PACKAGE
+        h=doc.history
+        for ident in ("sort-first","sort-second"):
+            self.assertEqual(doc.edit([dict(op="create",space="blocks",id=ident,body=ident)],doc.state()["revision"])[0],200)
+        def commit(message):
+            subprocess.run(["git","-C",str(entry.parent),"add","-A"],check=True)
+            subprocess.run(["git","-C",str(entry.parent),"-c","user.name=Agent","-c","user.email=agent@localhost","commit","-qm",message],check=True)
+        chapter=entry.parent/tex.paths_by_id(doc._tex.text_map())[doc.state()["thesis"][0]["id"]]
+        valid=chapter.read_bytes()
+        invalid=re.sub(rb"\\label\{[^}]+\}",b"",valid,count=1)
+        self.assertNotEqual(valid,invalid)
+        chapter.write_bytes(invalid)
+        commit("Invalid old chapter")
+        chapter.write_bytes(valid)
+        commit("Repair chapter")
+        with self.assertRaisesRegex(ValueError,"stable label"):
+            h.warm_history()
+        expected={"ids":["sort-second","sort-first"],"indexing":False}
+        with patch.object(h,"_snapshot",side_effect=AssertionError("No chapter decoding")):
+            self.assertEqual(h.annotation_order(["sort-first","sort-second","unknown"]),expected)
+            with patch.object(h,"run",side_effect=AssertionError("Cache should be reused")):
+                self.assertEqual(h.annotation_order(["sort-first","sort-second"]),expected)
+        self.assertEqual(doc.edit([dict(op="update",id="sort-first",body="Updated")],doc.state()["revision"])[0],200)
+        other=sorted(n["id"] for n in doc.state()["blocks"] if n["id"] not in ("sort-first","sort-second"))
+        expected={"ids":["sort-first","sort-second",*other],"indexing":False}
+        with server.WorkbenchServer(("127.0.0.1",0),server.Handler) as http:
+            th=threading.Thread(target=http.serve_forever,daemon=True);th.start()
+            c=HTTPConnection("127.0.0.1",http.server_port,timeout=15)
+            try:
+                c.request("GET","/api/annotation-order?workspace="+info["id"]+"&doc="+info["id"])
+                response=c.getresponse()
+                self.assertEqual(response.status,200)
+                self.assertEqual(json.loads(response.read()),expected)
+            finally:c.close();http.shutdown();th.join(timeout=5)
+
     def test_native_source_diff(self):
         from tex_document import section_paths
         entry=self.root/"native-diff"/"main.tex"

@@ -768,7 +768,9 @@ class Handler(BaseHTTPRequestHandler):
                         open_mark("bootstrap_exports")
                 return self.respond(200,s)
             if p=='/api/annotation-order':
-                with LOCK,workspace_tx():
+                package=current_package()
+                native=isinstance(package,Document) and package._native_buffer
+                with LOCK,(contextlib.nullcontext() if native else workspace_tx()):
                     package=current_package()
                     if parse_qs(u.query).get('workspace')!=[workspace_info()['id']]:return self.respond(409,{'error':'工作区已切换'})
                     ids=[n['id'] for n in state()['blocks']]

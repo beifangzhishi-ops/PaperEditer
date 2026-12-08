@@ -168,6 +168,9 @@ the complete patch is available in the local project via Git.
 The visual Diff and incremental review continue to compare decoded
 semantic objects, retaining the existing formula/table/annotation
 presentation. The semantic per-object history index is used.
+Annotation modification ordering uses Git changes to the independent note
+source and metadata paths, cached by HEAD; it does not decode old chapters
+or wait for the semantic node index.
 Whole-project native restores now restore source files, template,
 bibliography, private historical metadata and registered image bytes
 through the recoverable storage journal, creating a new commit without
