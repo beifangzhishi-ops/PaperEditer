@@ -462,6 +462,26 @@ class NativeStorageTests(unittest.TestCase):
             self.assertEqual(server.shared_ids(),set())
             self.assertEqual(server.replica_documents(),{})
 
+    def test_native_export_flushes_resized_annotation(self):
+        import export_jobs
+        entry=self.root/"resized-note"/"main.tex"
+        server.new_workspace(str(entry))
+        doc=server.PACKAGE
+        state=doc.state()
+        ident=state["blocks"][0]["id"]
+        size={"width":460,"height":280}
+        state["blocks"][0]["floatSize"]=size
+        code,ack=server.save(state)
+        self.assertEqual(code,200)
+        self.assertTrue(ack["sourcePending"])
+        staging=self.root/"staged-note"
+        export_jobs.stage_native_compile(doc,{"revision":ack["revision"]},staging)
+        self.assertFalse(doc.state()["sourcePending"])
+        self.assertIsNone(doc.state()["sourceError"])
+        self.assertEqual(next(n for n in doc.read_doc()["blocks"] if n["id"]==ident)["floatSize"],size)
+        self.assertIn(r"\PEfloatsize{460}{280}",(entry.parent/tex.annotation_path(ident)).read_text(encoding="utf-8"))
+        self.assertFalse((staging/"annotations").exists())
+
     def test_article_template_and_native_compile_input(self):
         import export_jobs
         from tex_document import project_template,section_paths

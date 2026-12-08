@@ -11,7 +11,7 @@ def fixture():
     section=dict(id="ch",title="Example",level=1,parent=None,order=0,
                  file="old.md",source="original",body="Text [[embed:a]]here[[endembed:a]].\n")
     note=dict(id="a",parent=None,order=0,level=1,body="A note.",
-              annotation=dict(owner="ch",floatOffset=dict(x=1,y=2)))
+              annotation=dict(owner="ch",floatOffset=dict(x=1,y=2)),floatSize=dict(width=460,height=280))
     old=dict(id="b",parent=None,order=1,level=1,body="Old note.",file="old-note.md",
              annotation=dict(owner="ch",mode="selection",quote="Text\nhere",floatOffset=dict(x=2,y=3),
                              segments=[dict(partOffset=2,quote="Text")]),floatSize=dict(width=300,height=100))

@@ -181,7 +181,7 @@ function editAcademicTable(p,content,card,root,internal,bindRich,save){
                 const col=axis==='c',start=col?e.clientX:e.clientY,initialWidth=m.width;
                 // Use page-relative widths so changing one column leaves all other physical widths fixed.
                 const widths=m.cols.map(c=>initialWidth*c.width/total),initial=col?widths[i]:table.rows[i].getBoundingClientRect().height;
-                const pxPerPercent=800/100,available=(wrap.clientWidth-parseFloat(getComputedStyle(wrap).paddingLeft)-parseFloat(getComputedStyle(wrap).paddingRight)-44)/pxPerPercent;
+                const frameStyle=getComputedStyle(frame),available=100,pxPerPercent=(frame.clientWidth-parseFloat(frameStyle.paddingLeft)-parseFloat(frameStyle.paddingRight))/100;
                 const edge=w=>w+Math.max(0,available-w)/2;
                 const min=col?Math.max(Math.min(initial,20/pxPerPercent),initial+(10-initialWidth)):16,max=col?initial+(100-initialWidth):1000,cols=table.querySelectorAll('col');let value=initial,nextWidth=initialWidth,moved=false;
                 const move=ev=>{

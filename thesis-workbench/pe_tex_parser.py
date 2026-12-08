@@ -68,7 +68,7 @@ SPECS = {
     "PEtablemeta":"{{{{","PErow":"{{","PEcol":"{{","PEcell":"{{{{{{{{{",
     "PEannotation":"{{{{","PEauthor":"{{{","PElegacyfield":"{{",
     "PEtextplacement":"{{{","PEobjectplacement":"{{{","PEfreeplacement":"{{{{{{",
-    "PEdeleted":"{",
+    "PEdeleted":"{","PEfloatsize":"{{",
     "makebox":"[[{","setlength":"{{","specialrule":"{{{",
     "toprule":"[","midrule":"[","bottomrule":"[","cmidrule":"[{",
     "multicolumn":"{{{","multirow":"[{{{","rule":"{{",

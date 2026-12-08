@@ -516,7 +516,7 @@ def read_offset(x,y):
 
 def encode_annotation(note, author=None):
     fields={"id","parent","order","level","body","annotation","objectBindings",
-            "freePlacements","number","file","source","deletedAt"}
+            "freePlacements","number","file","source","deletedAt","floatSize"}
     if set(note)-fields:
         raise ValueError("Unsupported annotation fields")
     if type(note["order"]) is not int or note["order"]<0 or type(note["level"]) is not int or note["level"]<1:
@@ -535,6 +535,11 @@ def encode_annotation(note, author=None):
             a=author[role]
             if set(a)!={"id","name"}:raise ValueError("Invalid author")
             lines.append(command("PEauthor",role,meta_text(a["id"]),meta_text(a["name"])))
+    if "floatSize" in note:
+        size=note["floatSize"]
+        if not isinstance(size,dict) or set(size)!={"width","height"} or any(type(v) is not int or v<=0 for v in size.values()):
+            raise ValueError("Invalid annotation size")
+        lines.append(command("PEfloatsize",size["width"],size["height"]))
     if "annotation" in note:
         a=note["annotation"]
         if set(a)-{"owner","floatOffset"}:raise ValueError("Unsupported text binding")
@@ -567,7 +572,7 @@ class AnnotationHeader:
 
 ANNOTATION_ARITY = {"PEdeleted":1,"PEannotation":4,"PEbody":1,"PElegacyfield":2,
                     "PEauthor":3,"PEtextplacement":3,"PEemptyplacement":1,
-                    "PEobjectplacement":3,"PEfreeplacement":6}
+                    "PEobjectplacement":3,"PEfreeplacement":6,"PEfloatsize":2}
 ANNOTATION_ARG = r"\{((?:[^\\{}$%\r\n]|"+ESCAPE_ALTERNATION+r")*)\}"
 ANNOTATION_RECORD = {name:re.compile(r"\\"+name+ANNOTATION_ARG*arity+r"\Z")
                      for name,arity in ANNOTATION_ARITY.items()}
@@ -620,6 +625,9 @@ def decode_annotation_header(source):
             role,i,name=v
             if role not in ("created","modified") or role in author:raise ValueError("Invalid author role")
             author[role]=dict(id=decode_prose(i),name=decode_prose(name))
+        elif macro=="PEfloatsize":
+            if "floatSize" in note or any(not re.fullmatch(r"[1-9][0-9]*",x) for x in v):raise ValueError("Invalid annotation size")
+            note["floatSize"]=dict(width=int(v[0]),height=int(v[1]))
         elif macro=="PEtextplacement":
             if "annotation" in note:raise ValueError("Duplicate text placement")
             owner,x,y=v

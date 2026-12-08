@@ -101,6 +101,7 @@ E=mc^2
 - `\PEauthor{created或modified}{账号ID}{姓名}`：创建和修改归属；两种记录成对保留。
 - `\PEobjectplacement{对象ID}{偏移X}{偏移Y}`：对象绑定。
 - `\PEfreeplacement{放置ID}{页面ID}{X}{Y}{偏移X}{偏移Y}`：自由位置绑定。
+- `\PEfloatsize{宽度}{高度}`：批注浮窗尺寸，正整数 CSS 像素。
 - `\PEdeleted{时间戳}`：放在文件首行，软删除标记；恢复时移除该行。保留原锚点和对象。
 - `\PEemptyplacement{objectBindings或freePlacements}`：保留明确的空放置集合；`\PElegacyfield{file}{blocks/note-example.md}`：批注的唯一 GUI 逻辑路径，不创建实际 Markdown 文件；其他已有来源元数据保留。
 
