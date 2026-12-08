@@ -1,5 +1,6 @@
 """Single-file PaperEditer document, protected atomic writes and local Git history."""
 import contextlib
+import contextvars
 import copy
 import datetime
 import difflib
@@ -22,6 +23,16 @@ from paragraphs import paragraph_index_valid, rebuild, paragraph_value
 import collaboration
 import collab_branches
 import traceback
+
+# Request-local startup diagnostics; idle polling and background scans are untraced.
+OPEN_TIMING = contextvars.ContextVar("document_open_timing", default=None)
+
+def open_mark(stage):
+    trace = OPEN_TIMING.get()
+    if trace is not None:
+        now = time.perf_counter()
+        trace["phases"].append([stage, round((now - trace["last"]) * 1000, 2)])
+        trace["last"] = now
 
 VERSION = 3
 SPACES = ("thesis", "blocks")
@@ -1578,17 +1589,22 @@ class Document:
         self._resource_cache = {}
         self._cached_raw = None
         self._cached_doc = None
+        open_mark("document_setup")
         with self.lock, file_lock(self.lockpath):
+            open_mark("document_lock_wait")
             raw = self._primary_read()
             index = json.loads(raw)
             legacy_v2 = index.get("format") == "paperediter" and index.get("version") == 2
             if not legacy_v2:
                 check_document(index, self.validator)
+            open_mark("document_validation")
             if self._tex is not None:
                 if attach_from or record_id:raise ValueError("Native project history is independent")
                 self.id,self.historypath,self.previous_path=resolve_native_history(self.filename,new_copy=new_copy)
+                open_mark("history_registration")
                 from tex_history import NativeHistory
                 self._main_history=NativeHistory(self.filename)
+                open_mark("git_init")
             else:
                 self.id, self.historypath, self.previous_path = resolve_history(
                     self.filename, None if legacy_v2 or new_copy else index, attach_from, new_copy=new_copy, record_id=record_id)
@@ -1606,11 +1622,14 @@ class Document:
                 self.replace(self._primary_read(), doc)
                 self.record(doc, "Remove document UUID", "migration")
             if self._tex is None:cleanup_legacy(self.filename, self.history)
+            open_mark("initial_metadata")
             if not paragraph_index_valid(doc):
                 old = self.history.current()
                 doc["paragraphs"] = rebuild(old, doc)
                 self.replace(self._primary_read(), doc)
+            open_mark("paragraph_index")
             self.record(doc, "Initial version", "initial")
+            open_mark("initial_history")
             original = copy.deepcopy(doc)
             strip_annotation_titles(doc)
             if doc != original:
@@ -1625,6 +1644,7 @@ class Document:
             self._primary_readonly()
             if self._tex is not None and self._tex_doc==doc:
                 self._cached_raw,self._cached_doc=self._tex_raw,copy.deepcopy(doc)
+        open_mark("annotation_normalization")
 
     def migrate(self, raw):
         old = Package(self.filename)
@@ -1713,11 +1733,17 @@ class Document:
     def _primary_read(self):
         if self._tex is None:return self.filename.read_bytes()
         self._tex.recover()
-        data=self._tex.ensure_portable(self._tex.text_map())
+        open_mark("source_recovery")
+        data=self._tex.text_map()
+        open_mark("tex_read")
+        data=self._tex.ensure_portable(data)
+        open_mark("resource_check")
         if getattr(self,"_tex_data",None)!=data:
             doc=self._tex.project_doc(data)
+            open_mark("tex_decode")
             self._tex_doc,self._tex_data=doc,data
             self._tex_raw=json_bytes(doc)
+            open_mark("projection_encode")
         return self._tex_raw
 
     def _primary_readonly(self):
@@ -1803,6 +1829,7 @@ class Document:
 
     def native_state(self, metadata=False, *, response=False):
         with self._native_live_lock:
+            open_mark("live_lock_wait")
             state,extra=self._native_projection()
             result={**state,**self.native_status()}
             if metadata:result.update(extra)
