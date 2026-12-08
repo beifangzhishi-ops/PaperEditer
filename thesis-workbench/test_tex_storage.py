@@ -245,6 +245,85 @@ class NativeStorageTests(unittest.TestCase):
         result=doc.history_list(refresh_history=True)
         self.assertEqual(result["historyStatus"]["state"],"complete")
 
+    def test_idle_native_eviction_and_reopen(self):
+        entry=self.root/"idle"/"main.tex"
+        info=server.new_workspace(str(entry))
+        doc=server.PACKAGE
+        server.PACKAGE=None
+        ident=info["id"]
+        doc.scan()
+        original=doc.state()
+        with patch.object(server,"NATIVE_LOCAL_ONLY",True),patch.object(server,"STOPPING",False):
+            def age(seconds=server.NATIVE_IDLE_SECONDS):
+                doc._resident_access=100
+                return server.evict_idle_native(100+seconds)
+            self.assertEqual(age(server.NATIVE_IDLE_SECONDS-1),[])
+            with server.registered_scope(ident) as leased:
+                self.assertIs(leased,doc)
+                self.assertEqual(age(),[])
+            self.assertGreater(doc._resident_access,100)
+            with server.background_resident(doc) as valid:
+                self.assertTrue(valid)
+                self.assertEqual(age(),[])
+            # Background work must not refresh browser activity.
+            self.assertEqual(doc._resident_access,100)
+            edited=doc.state()
+            edited["thesis"][0]["body"]+="\n\nRetain buffered edits.\n"
+            self.assertEqual(doc.save(edited,defer_history=True)[0],200)
+            self.assertTrue(doc.native_status()["sourcePending"])
+            self.assertEqual(age(),[])
+            doc._native_due=0
+            doc.scan()
+            self.assertFalse(doc.native_status()["sourcePending"])
+            self.assertEqual(age(),[]) # queued Git metadata
+            doc.history_list(refresh_history=True)
+            self.assertFalse(doc.native_status()["historyPending"])
+            with patch.object(doc,"_native_error","source conflict"):
+                self.assertEqual(age(),[])
+            revision=doc.state()["revision"]
+            self.assertNotEqual(revision,original["revision"])
+            self.assertEqual(age(),[ident])
+            self.assertNotIn(ident,server.PUBLIC_DOCS)
+            with server.background_resident(doc) as valid:self.assertFalse(valid)
+            reopened=server.registered_document(ident,local=True)
+            self.assertIsNot(reopened,doc)
+            self.assertEqual(reopened.state()["revision"],revision)
+            self.assertIn("Retain buffered edits.",reopened.state()["thesis"][0]["body"])
+            self.assertEqual(server.evict_idle_native(reopened._resident_access+1),[])
+
+    def test_native_event_request_pins_document(self):
+        info=server.new_workspace(str(self.root/"idle-events"/"main.tex"))
+        doc=server.PACKAGE
+        server.PACKAGE=None
+        doc.scan()
+        entered=threading.Event()
+        release=threading.Event()
+        finished=threading.Event()
+        def events(handler):
+            entered.set()
+            try:
+                if not release.wait(10):raise RuntimeError("test release timed out")
+                return handler.respond(200,{"ok":True})
+            finally:finished.set()
+        with patch.object(server,"NATIVE_LOCAL_ONLY",True),patch.object(server,"STOPPING",False),patch.object(server.Handler,"events",events),server.WorkbenchServer(("127.0.0.1",0),server.Handler) as http:
+            worker=threading.Thread(target=http.serve_forever,daemon=True)
+            worker.start()
+            conn=HTTPConnection("127.0.0.1",http.server_port,timeout=10)
+            try:
+                conn.request("GET","/api/events?doc="+info["id"])
+                self.assertTrue(entered.wait(5))
+                doc._resident_access=100
+                self.assertEqual(server.evict_idle_native(100+server.NATIVE_IDLE_SECONDS),[])
+                release.set()
+                response=conn.getresponse()
+                self.assertEqual(response.status,200)
+                response.read()
+                self.assertTrue(finished.wait(5))
+            finally:
+                release.set();conn.close();http.shutdown();worker.join(5)
+        self.assertEqual(doc._resident_users,0)
+        self.assertGreater(doc._resident_access,100)
+
     def test_buffer_merges_external_edits_and_retains_conflict(self):
         entry=self.root/"external-buffer"/"main.tex"
         server.new_workspace(str(entry))

@@ -212,6 +212,11 @@ The service retains one live projection and a saved base per opened document;
 the background worker coalesces source writes after 600 ms of inactivity or
 after two seconds of continuous edits, subject to the scan interval and I/O.
 Ordinary editor state reads and saves do not take the background disk lock.
+A connected browser event stream and document requests keep the instance resident.
+After 30 minutes without either, clean instances with no active background work
+are evicted; pending source changes, source errors and queued Git history block
+eviction. Background scans stop for evicted documents and resume on reopening.
+The next open reconstructs the projection from TeX and reuses persisted history indexes.
 Nonconflicting external TeX edits are merged against the saved base. On
 conflict or write failure, the received version stays in memory and the
 external source stays on disk; sourceError reports the issue. The source review API compares the saved base, resident projection and current disk projection. It reuses the three-way merge conflict items and requires a token covering all three versions before applying choices. The browser provides this review through the status, refresh button and compact header menu.

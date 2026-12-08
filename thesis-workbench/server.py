@@ -65,10 +65,56 @@ PUBLIC_DOC=contextvars.ContextVar("public_document",default=None)
 PUBLIC_HTTP=None
 PUBLIC_MANAGER=None
 PUBLIC_DOCS={}
+NATIVE_IDLE_SECONDS=30*60
 # None is used only by the in-process test listener. The isolated worker
 # starts with an empty access set, independent of its replica registrations.
 PUBLIC_ACCESS_IDS=None
 REQUEST_DOC=contextvars.ContextVar("request_document",default=None)
+
+def touch_resident(doc):
+    # All registry and lease changes are serialized by LOCK.
+    if doc._native_buffer:doc._resident_access=time.monotonic()
+
+@contextlib.contextmanager
+def registered_scope(ident, *, local=True):
+    with LOCK:
+        open_mark("registry_service_lock_wait")
+        doc=registered_document(ident,local=local)
+        doc._resident_users=getattr(doc,"_resident_users",0)+1
+    try:
+        yield doc
+    finally:
+        with LOCK:
+            doc._resident_users-=1
+            touch_resident(doc)
+
+@contextlib.contextmanager
+def background_resident(doc):
+    # A snapshot taken by either worker may predate eviction.
+    with LOCK:
+        valid=PUBLIC_DOCS.get(doc.id) is doc or PACKAGE is doc
+        if valid:doc._resident_users=getattr(doc,"_resident_users",0)+1
+    try:
+        yield valid
+    finally:
+        if valid:
+            with LOCK:doc._resident_users-=1
+
+def evict_idle_native(now=None):
+    """Drop only clean, unused native instances; never evict active leases."""
+    if not NATIVE_LOCAL_ONLY:return []
+    now=time.monotonic() if now is None else now
+    evicted=[]
+    with LOCK:
+        if STOPPING:return evicted
+        for ident,doc in list(PUBLIC_DOCS.items()):
+            if doc is PACKAGE or not doc._native_buffer or getattr(doc,"_resident_users",0):continue
+            if now-getattr(doc,"_resident_access",now)<NATIVE_IDLE_SECONDS:continue
+            status=doc.native_status()
+            if status["sourcePending"] or status["sourceError"] or status["historyPending"]:continue
+            del PUBLIC_DOCS[ident]
+            evicted.append(ident)
+    return evicted
 
 def request_document_id(handler):
     query=parse_qs(urlparse(handler.path).query)
@@ -86,12 +132,10 @@ def local_document_scope(handler):
         if not ident or not local or not path.startswith(('/api/','/assets/')):
             yield
             return
-        with LOCK:
-            open_mark("registry_service_lock_wait")
-            doc=registered_document(ident,local=True)
-        token=REQUEST_DOC.set(doc)
-        try:yield
-        finally:REQUEST_DOC.reset(token)
+        with registered_scope(ident) as doc:
+            token=REQUEST_DOC.set(doc)
+            try:yield
+            finally:REQUEST_DOC.reset(token)
 
 
 def current_package():
@@ -311,6 +355,7 @@ def register_workspace(filename,attach_from=None,new_copy=False):
     if candidate._tex is not None:
         candidate.enable_native_buffer()
         PUBLIC_DOCS[candidate.id]=candidate
+        touch_resident(candidate)
     return {'id':candidate.id,'path':str(candidate.filename),'name':workspace_name(candidate.filename),**workspace_kind(candidate.filename),'history':True}
 def open_workspace(filename,remember=True,attach_from=None,new_copy=False):
     global PACKAGE,WORKSPACE_ERROR
@@ -321,6 +366,7 @@ def open_workspace(filename,remember=True,attach_from=None,new_copy=False):
     if candidate._tex is not None:
         candidate.enable_native_buffer()
         PUBLIC_DOCS[candidate.id]=candidate
+        touch_resident(candidate)
     previous,previous_error=PACKAGE,WORKSPACE_ERROR
     try:
         PACKAGE=candidate
@@ -1113,7 +1159,9 @@ def registered_document(ident,local=False):
         doc=Document(entry,validate_document_state,background_history=local and Path(filename).suffix.lower()==".tex")
         if doc.id!=ident:raise ValueError('Document registration changed')
         PUBLIC_DOCS[ident]=doc
-    if local and doc._tex is not None:doc.enable_native_buffer()
+    if local and doc._tex is not None:
+        doc.enable_native_buffer()
+        touch_resident(doc)
     open_mark("resident_setup")
     return doc
 
@@ -1222,18 +1270,17 @@ def recovery_request(payload, *, replica=False):
     if action=='branch-image':
         return branch_store.archived_image(payload['digest'])
     if action in ('branch-review','branch-retry'):
-        with LOCK:
-            doc=registered_document(ident,local=not replica)
-        if action=='branch-review':
-            choices=payload.get('choices')
-            if choices is not None and (not isinstance(choices,dict) or any(v not in ('local','remote') for v in choices.values())):
-                raise ValueError('Invalid branch merge choices')
-            result=doc.review_branch(payload['key'],choices,payload.get('versions'))
-            if result['status']=='merged':notify_change()
-            return result
-        merged=doc.retry_branches()
-        if merged:notify_change()
-        return {'merged':merged}
+        with registered_scope(ident,local=not replica) as doc:
+            if action=='branch-review':
+                choices=payload.get('choices')
+                if choices is not None and (not isinstance(choices,dict) or any(v not in ('local','remote') for v in choices.values())):
+                    raise ValueError('Invalid branch merge choices')
+                result=doc.review_branch(payload['key'],choices,payload.get('versions'))
+                if result['status']=='merged':notify_change()
+                return result
+            merged=doc.retry_branches()
+            if merged:notify_change()
+            return {'merged':merged}
     raise ValueError('Unknown recovery action')
 
 
@@ -1506,26 +1553,33 @@ def scan_workspaces():
     errors={}
     next_scan={}
     while not SERVICE_EXIT.is_set():
+        for ident in evict_idle_native():
+            errors.pop(ident,None)
+            next_scan.pop(ident,None)
         with LOCK:
             documents=list({d.id:d for d in [*PUBLIC_DOCS.values(),PACKAGE] if isinstance(d,Document)}.values())
         for doc in documents:
             if STOPPING:break
-            now=time.monotonic()
-            due=next_scan.get(doc.id,0)
-            if not (doc.native_scan_due(now,due) if doc._native_buffer else now>=due):continue
-            next_scan[doc.id]=now+2
-            before=(doc._known_head,doc._native_asset_tree,getattr(doc,"_native_generation",0))
-            try:
-                doc.scan(lock_timeout=0)
-                errors.pop(doc.id,None)
-            except TimeoutError:pass
-            except Exception as exc:
-                if errors.get(doc.id)!=str(exc):
-                    errors[doc.id]=str(exc)
-                    print('Document scan:',exc,flush=True)
-            finally:
-                if (doc._known_head,doc._native_asset_tree,getattr(doc,"_native_generation",0))!=before:notify_change()
-        SERVICE_EXIT.wait(.2 if any(d._native_buffer for d in documents) else 2)
+            with background_resident(doc) as valid:
+                if not valid:continue
+                now=time.monotonic()
+                due=next_scan.get(doc.id,0)
+                if not (doc.native_scan_due(now,due) if doc._native_buffer else now>=due):continue
+                next_scan[doc.id]=now+2
+                before=(doc._known_head,doc._native_asset_tree,getattr(doc,"_native_generation",0))
+                try:
+                    doc.scan(lock_timeout=0)
+                    errors.pop(doc.id,None)
+                except TimeoutError:pass
+                except Exception as exc:
+                    if errors.get(doc.id)!=str(exc):
+                        errors[doc.id]=str(exc)
+                        print('Document scan:',exc,flush=True)
+                finally:
+                    if (doc._known_head,doc._native_asset_tree,getattr(doc,"_native_generation",0))!=before:notify_change()
+        delay=.2 if any(d._native_buffer for d in documents) else 2
+        documents.clear();doc=None
+        SERVICE_EXIT.wait(delay)
 
 def warm_history_indexes():
     # Independent of the document scan and all write locks. Yield between
@@ -1537,14 +1591,20 @@ def warm_history_indexes():
         pending = False
         for doc in documents:
             if STOPPING:break
-            try:
-                pending = doc.history.warm_history() or pending
-                errors.pop(doc.id, None)
-            except Exception as exc:
-                if errors.get(doc.id) != str(exc):
-                    errors[doc.id] = str(exc)
-                    print('History index:', exc, flush=True)
-        threading.Event().wait(.2 if pending else 1)
+            with background_resident(doc) as valid:
+                if not valid:
+                    errors.pop(doc.id,None)
+                    continue
+                try:
+                    pending = doc.history.warm_history() or pending
+                    errors.pop(doc.id, None)
+                except Exception as exc:
+                    if errors.get(doc.id) != str(exc):
+                        errors[doc.id] = str(exc)
+                        print('History index:', exc, flush=True)
+        errors={ident:error for ident,error in errors.items() if any(d.id==ident for d in documents)}
+        documents.clear();doc=None
+        SERVICE_EXIT.wait(.2 if pending else 1)
 
 def run_service():
     global PACKAGE,WORKSPACE_ERROR,RUNTIME,STOPPING,PUBLIC_HTTP,PUBLIC_MANAGER

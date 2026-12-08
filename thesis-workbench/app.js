@@ -15,6 +15,7 @@ const documentURL=id=>appBasePath+'/?'+new URLSearchParams({doc:id});
 const mountedURL=path=>appBasePath&&path.startsWith('/')&&!path.startsWith('//')&&path!==appBasePath&&!path.startsWith(appBasePath+'/')?appBasePath+path:path;
 function appURL(path,id=documentId){
     const url=mountedURL(path);
+    if(id&&nativeProfile&&path==='/api/events'){const u=new URL(url,window.location.href);u.searchParams.set('doc',id);return u.pathname+u.search}
     if(!id||!/^\/(?:assets\/|api\/(?:state|history(?:\/item)?|annotation-order|exports(?:\/download\/[^?]+)?)(?:\?|$))/.test(path))return url;
     const u=new URL(url,window.location.href);u.searchParams.set('doc',id);return u.pathname+u.search;
 }
