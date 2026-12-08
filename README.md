@@ -6,7 +6,7 @@
 
 ## PeTeX
 
-PeTeX 以项目目录中的 LaTeX 源文件与图片为权威数据，Agent 直接编辑项目文件，GUI 使用同一 Git 仓库记录历史。正常保存增量提交；存在 Agent 暂存、索引锁或 Git 合并/变基时保存文件并暂缓记录历史。详见 [PeTeX 规范](thesis-workbench/PE-TEX.md)。
+PeTeX 以项目目录中的 LaTeX 源文件与图片为权威数据，Agent 直接编辑项目文件，GUI 使用同一 Git 仓库记录历史。编写前运行 `petex rules`，编辑后运行 `petex check main.tex`，通过后使用 Git 提交。源码环境可用 `python petex.py rules` 和 `python petex.py check <main.tex>`（脚本位于 `thesis-workbench`）。两条命令均不修改文档。详见 [编写规范](thesis-workbench/PE-TEX.md)；软件开发和运行配置见 [开发文档](thesis-workbench/PE-TEX-DEVELOPMENT.md)。
 
 ## 功能
 
@@ -67,7 +67,7 @@ npm ci
 python local_runtime.py
 ~~~
 
-启动器会自动打开默认浏览器，服务默认仅监听 localhost。运行 PeTeX 时先按 [PeTeX 配置](thesis-workbench/PE-TEX.md#native-git) 设置独立的本地配置和 `PAPEREDITER_NATIVE_LOCAL_ONLY=1`，再启动源码服务。
+启动器会自动打开默认浏览器，服务默认仅监听 localhost。运行 PeTeX 时先按 [PeTeX 配置](thesis-workbench/PE-TEX-DEVELOPMENT.md#native-git) 设置独立的本地配置和 `PAPEREDITER_NATIVE_LOCAL_ONLY=1`，再启动源码服务。
 
 桌面和手机均可通过顶部「打开文件」输入服务器上的项目目录或 `main.tex` 的绝对路径，打开已有 PeTeX 项目或创建新的 Article / Book 项目。支持按名称或路径搜索、收藏置顶与排序，删除记录不删除文件或历史。
 
@@ -90,7 +90,7 @@ node test_ui.cjs
 
 PaperEditer 采用 [GNU AGPL-3.0-only](LICENSE) 开源许可证。第三方依赖保留各自的许可条款。用户使用软件创作的独立文档不受本软件许可证约束。分发二进制或通过网络提供修改版时，应按许可证提供对应源代码。源代码仓库：https://github.com/beifangzhishi-ops/PaperEditer 。
 
-Windows user data defaults to `%LOCALAPPDATA%/PaperEditer`, outside the checkout. See [PeTeX profile](thesis-workbench/PE-TEX.md) and [local-first source application](thesis-workbench/README.md#local-first-source-application) for profile and port configuration.
+Windows user data defaults to `%LOCALAPPDATA%/PaperEditer`, outside the checkout. See [PeTeX profile](thesis-workbench/PE-TEX-DEVELOPMENT.md) and [local-first source application](thesis-workbench/README.md#local-first-source-application) for profile and port configuration.
 
 中文等输入法组词期间由浏览器维护候选文本，确认上屏后更新正文、标题和自动保存数据；Diff、高亮、行号和工具栏在组词结束后刷新。
 

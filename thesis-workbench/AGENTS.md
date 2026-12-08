@@ -1,11 +1,5 @@
-# PaperEditer：Agent 读写约定
+# PaperEditer：工作台开发规则
 
-## PeTeX 文档（main.tex）
+遵循上级 `AGENTS.md`。开发架构与运行说明见 [PE-TEX-DEVELOPMENT.md](PE-TEX-DEVELOPMENT.md)。
 
-Agent 直接读取和修改项目内的 TeX、图片及其他项目文件，遵循 [PeTeX 规范](PE-TEX.md)，使用标准 Git 命令维护历史。GUI 自动保存会提交项目中未忽略的变更；已有暂存变更时 GUI 保存正文但暂缓记录历史。需要独立提交时先暂存自己的修改；长时间并行编辑使用独立 Git worktree，避免同时覆盖同一源文件。
-
-## 旧 JSON 文档
-
-旧 JSON 文档的 CLI/API 读写约定见 [legacy-json 分支](https://github.com/beifangzhishi-ops/PaperEditer/blob/legacy-json/thesis-workbench/AGENTS.md)。
-
-具体文档的术语和写作要求由其所属项目规则承担。
+`PE-TEX.md` 是唯一的文档编写规范，`petex rules` 原样输出它。`petex check` 复用 GUI 的解析与校验核心，只读检查，不提供文档编辑、历史或自动修复命令。调整源码格式时同步更新编写规范和专项测试；不要把开发、部署或测试指令加入编写规范。论文内容与术语规则由文档所属项目维护。

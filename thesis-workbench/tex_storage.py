@@ -112,13 +112,8 @@ class TexStorage:
         doc["uploadDirectory"]=str(uploads)
         return doc
 
-    def ensure_portable(self, data):
-        """Initialize a portable registry on first open; discover agent images.
-
-        Existing projects retain optional legacy import/provenance data.
-        The only source of image existence is the project figures directory.
-        Called under the Document lock after transaction recovery.
-        """
+    def portable_candidate(self, data):
+        """Compute the portable resource projection without writing files."""
         folder=self.root/"figures"
         if folder.resolve()!=folder:raise ValueError("Linked figures directory")
         names=sorted(p.name for p in folder.iterdir() if ASSET_NAME.fullmatch(p.name) and p.is_file()) if folder.exists() else []
@@ -128,7 +123,11 @@ class TexStorage:
         if LOCAL in data:
             cleaned=local_records(data[LOCAL].decode("utf-8"))
             if cleaned!=data[LOCAL]:changes[LOCAL]=cleaned
-        candidate={**data,**changes}
+        return {**data,**changes},changes
+
+    def ensure_portable(self, data):
+        """Initialize portable resources under the Document lock after recovery."""
+        candidate,changes=self.portable_candidate(data)
         if changes:
             # Do not write resource metadata into an invalid PeTeX project.
             self.project_doc(candidate)

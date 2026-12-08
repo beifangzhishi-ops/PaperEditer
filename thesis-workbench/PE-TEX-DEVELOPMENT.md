@@ -1,0 +1,245 @@
+# PeTeX backend development
+
+This document describes implementation, runtime, and maintenance. The sole
+authoring specification for document agents is [PE-TEX.md](PE-TEX.md),
+also printed by `petex rules`.
+
+## Architecture
+
+A document is a normal LaTeX project directory. Its root is its own Git
+repository, rather than a repository located in the PaperEditer profile.
+The working TeX files are authoritative; the editor state is a parsed
+projection. Each section has a stable label and a separate source file.
+The entry file records the ordered section list. The same files can be
+read, edited and versioned with ordinary tools and agents.
+
+PE conventions are a constrained subset of LaTeX. The codec uses standard environments
+and commands wherever possible. Extra editor semantics use narrowly scoped
+TeX commands, not a second serialized document. The compiler ignores the
+nonprinting object and annotation anchors. The GUI should be able to preserve
+the user's source, rather than regenerate an entire project after each edit.
+
+## Source codec
+
+`tex_document.py` implements the bidirectional codec:
+document title, section hierarchy, section labels and numbering flags,
+paragraphs, inline and display math, bold/italic, references, citations,
+text annotation anchors, hidden editor metadata, figures/subfigures and structured tables. It uses the PE-native source-span parser and reuses
+the existing converter's prose and math semantics. The codec verifies
+round trips and rejects unsupported constructs rather than dropping them.
+It creates an independent local Git repository; compilation products are
+ignored and text uses LF line endings.
+
+`create_project`, `read_project` and `update_body` are storage
+API. Body updates check the project revision, leave unrelated files
+untouched and reject noncanonical bodies requiring a source-preserving
+edit. No-op updates leave source bytes untouched.
+
+## Incremental conversion
+
+The GUI receives a complete in-memory state, renders the selected section first and defers off-screen content.
+
+ProjectReader provides an optional per-project, exact-source cache.
+Its outline projection parses only the title and section headings.
+Body projections are lazy, cached and invalidated by changes to source
+bytes. Full-state consumers can use the same reader and reuse unchanged
+projections; writes convert only changed section bodies.
+
+Figures reuse the native figure layout, subfigure labels and includegraphics
+commands. Tables reuse the existing longtable renderer. PE macros preserve
+identities and editor-only layout metadata; text is not stored again as
+JSON. Canonical source is required for writes, which reject unrepresented external formatting changes.
+
+## Independent annotations
+
+Each annotation is a separate `annotations/note-<encoded-id>.tex`
+fragment, discovered by filename rather than a shared manifest. The fragment
+begins with PEannotation (identity, parent, order, level), optional PEauthor
+(created/modified attribution), PEtextplacement, PEobjectplacement or
+PEfreeplacement metadata, and PEbody to delimit the ordinary TeX body.
+Text placement remains anchored in its owning source, while the annotation
+file preserves its owner and popup offset. Object/free placements live only
+in the annotation file. Unbound notes have no placement command.
+
+Order is reconstructed from parent/order with stable ID tie-breaking,
+allowing independent additions without a shared manifest conflict.
+Legacy annotation file/source/number strings are preserved as metadata,
+not interpreted as paths or commands. Unknown metadata fails closed.
+
+The project revision and exact-source cache include annotation files.
+The reader can retrieve either a section or annotation by ID; updating a
+note body does not rewrite its owner or other notes. Annotation fragments
+are not input by main.tex and do not appear in the paper PDF.
+
+## Full snapshot codec and soft deletion
+
+`tex_snapshot.encode_snapshot(doc)` returns two in-memory maps of TeX
+file paths to source text. `decode_snapshot(files, private)` reconstructs
+the legacy JSON snapshot without embedding a JSON copy. Native section and
+annotation sources hold editable content; fixed-schema TeX metadata records
+hold paragraph IDs/fingerprints, original labels, legacy fields, authors,
+and document identity. Each node has its own metadata file. Machine-local
+asset/source paths, upload directory, fingerprints, import diagnostics and
+server provenance are in a separate **private** map, not in the portable
+project. Private metadata must not be committed or sent to public replicas.
+The codec does not dereference or copy the registered paths.
+
+New deletions add one PEdeleted{timestamp} line to the existing note fragment,
+without changing the owner source, ID or bindings. This corresponds exactly
+to blocks[].deletedAt in the GUI projection; deleted annotations are hidden. Restoring removes only that line. Older Markdown tables retain their spacing/alignment template and use native longtable cells, with deterministic synthesized IDs, without a second copy of cell text.
+
+## Lightweight native parser
+
+`pe_tex_parser.py` uses a small
+fixed command/environment vocabulary and source ranges for PE semantics.
+Math is kept as an opaque balanced span, not a mathematical syntax tree.
+Figures/tables traverse only the writer's layout and semantic groups.
+Unsupported top-level commands and environments fail explicitly.
+It is not a TeX interpreter and does not perform macro expansion or
+general LaTeX import. External LaTeX needs a separate import/normalization
+workflow; no generic-parser fallback is used for native reads.
+
+## Local Document backend integration
+
+The Document interface recognizes an explicitly selected local main.tex entry. New projects require a new empty directory. The native backend uses tex_storage.py to read the portable source map and optional private metadata. The JSON projection is transient and cached, not written as the working document.
+
+Saves compare the old and new canonical maps, leave unrelated files
+unchanged, and reject stale revisions or externally modified source that
+would be overwritten noncanonically. The Document lock serializes PE
+writers. A durable before/after manifest is published before replacing
+target files, with backups for rollback if the process stops before
+commit. On open PE rolls back an unfinished transaction, and refuses
+to overwrite unexpected external modifications during recovery. This
+is process-interruption recovery, not a guarantee against arbitrary
+filesystem or power-loss failures or non-cooperating external writers.
+
+## Numbered section directory layout
+
+`tex_document.section_paths` derives the managed paths from the outline;
+`included_paths` reads the ordered list and the decoder checks the exact
+layout. The authoring contract and naming algorithm are documented in
+[PE-TEX.md](PE-TEX.md). GUI saves transactionally update paths and main.tex
+when the outline changes. Historical flat ID-based layouts remain readable.
+Annotation and metadata paths remain ID-based.
+
+## Native Git
+
+Native documents now use their own non-bare .git, starting at their
+initial PE-TeX source tree. No old JSON commits are imported and no
+parallel JSON history repository is created for native documents.
+Commits track non-ignored project files, including TeX, images,
+bibliography and auxiliary project sources; local-only metadata is retained under
+.git/pe-private/<commit>.tex, not in the commit tree. PE's existing
+history/list/tag/restore API reads these source trees back through the
+codec. PE uses the checked-out branch and Git's index lock, preserves
+staged changes and stages only worktree changes. Historical image reads use Git blobs;
+restoring historical resources whose logical names collide with newer
+bytes still requires explicit validation.
+
+The local PeTeX source service uses `PAPEREDITER_NATIVE_LOCAL_ONLY=1`, with its own `PAPEREDITER_USER_DIR` and `PAPEREDITER_HISTORY_DIR`, separate from the stable JSON management/public service. `PAPEREDITER_VENDOR_DIR` may point to the installed frontend dependencies. PeTeX projects are local-only; public JSON collaboration remains on the stable backend. The migration freeze prevents old replica sync against native projects; do not resume it against the native projects. Archived JSON snapshots and public user branches remain available for explicit content integration.
+
+## Native templates and compilation
+
+New native projects start blank, choosing Article or Book at creation.
+The project entry defines the class and heading mapping; the compile
+button does not choose an export template. Bibliography lives in
+refs.bib (existing source bibliography entries are collected at
+migration). Existing v1 books remain readable. Compile PDF captures an
+immutable source tree, validates shared math and managed structure,
+then runs the existing restricted XeLaTeX process on that tree.
+It does not regenerate section source from JSON. Legacy v1 books receive
+a bibliography-enabled entry in the isolated compile staging directory
+until explicitly upgraded. Ordinary LaTeX import/export is not implemented. Native project name defaults to its folder, with the
+editable document title preferred for the editor heading.
+The legacy example.json remains a regression fixture and stable-backend
+compatibility resource, not a new native project template.
+
+## Native history comparison and restore
+
+The source comparison endpoint uses Git's diff and numstat for verified
+reachable commits and managed source paths only. The source comparison returns that patch plus changed-file statistics; an object scope selects
+the owning section/annotation files (including its metadata), not an
+isolated paragraph/figure patch. Explicit commits support read-only
+queries, while current-worktree comparisons require a saved PE version.
+The browser history context menu exposes source comparison to the current
+saved version. Patches exceeding 2 MiB are explicitly truncated in the API;
+the complete patch is available in the local project via Git.
+
+The visual Diff and incremental review continue to compare decoded
+semantic objects, retaining the existing formula/table/annotation
+presentation. The semantic per-object history index is used.
+Whole-project native restores now restore source files, template,
+bibliography, private historical metadata and registered image bytes
+through the recoverable storage journal, creating a new commit without
+resetting Git. Unregistered resources and Git configuration remain in
+place. Partial object restores still use the existing semantic operation.
+
+## Portable project opening
+
+A PeTeX project can be copied or cloned without ignored files or PE's
+local registry. Image registrations are stored in the tracked
+metadata/resources.tex file using project-relative paths; image content
+and changes are tracked by Git, not by a separate SHA-256 registry.
+Opening a project initializes missing registrations from supported image
+files in figures/ and creates a Git repository if one is absent. Legacy
+machine-local import diagnostics may remain in .pe-local/local.tex, but
+that file and historical .git/pe-private sidecars are optional. No old
+history is rebuilt. Normal Git commits with portable metadata can be
+read without PE-specific sidecars. For older commits lacking both a
+registry and sidecar, image names can be recovered from the Git tree.
+The current checked-out Git branch is used on opening. The browser
+reuses the opened Document and displays its JSON projection before
+checking Git history. Background Git status detects image-only and
+source changes. History lists and node change indices are cached by
+commit ID inside .git; linear history extensions read only new commits.
+PE defers automatic commits during a Git operation, index lock, or staged changes.
+
+## GUI and Agent Git coordination
+
+Agents edit PeTeX files directly and use ordinary Git commands. PE uses
+the same Git configuration as the Agent. During an automatic commit, PE
+acquires Git's index lock, copies the existing index, stages only changed
+non-ignored project paths and checks the managed source blob hashes.
+The branch ref is updated with compare-and-swap before index publication.
+Runtime state and standard compilation products are excluded.
+
+When Git is busy or staged changes exist, PE saves the document source,
+leaves the index intact, reports historyPending, and retries on subsequent
+document scans. Pending saves can be combined into one Git snapshot.
+Browser autosaves send a projection at short intervals (150 ms) and
+acknowledge the validated server-memory version without waiting for TeX or Git.
+The service retains one live projection and a saved base per opened document;
+the background worker coalesces source writes after 600 ms of inactivity or
+after two seconds of continuous edits, subject to the scan interval and I/O.
+Ordinary editor state reads and saves do not take the background disk lock.
+Nonconflicting external TeX edits are merged against the saved base. On
+conflict or write failure, the received version stays in memory and the
+external source stays on disk; sourceError reports the issue.
+A normal service stop drains pending source writes and rejects shutdown if
+they cannot be completed. Unflushed edits exist only in process memory.
+Git commits are independently coalesced after five seconds of inactivity.
+Naming the current version, restoring history or comparing against the current
+Git version flushes queued source saves first. Direct explicit edit operations
+retain synchronous history recording.
+Concurrent edits to the same source file use revision checks. The Agent
+workflow is specified in the authoring rules.
+
+## Read-only command interface
+
+`petex rules` prints the authoring specification verbatim. `petex check`
+collects independent file diagnostics, then uses the existing native
+codec and GUI document validation for a complete source projection.
+`TexStorage.portable_candidate` computes the same resource projection as
+GUI open without persisting it. The command does not construct a live
+Document, recover transactions, register projects or modify Git. A pending
+transaction or changed source snapshot prevents a successful check.
+Run `python -m unittest test_petex` for its focused regression suite.
+
+The focused regression suite covers staging, index locking, merge deferral, ordinary Agent commits, clone portability, history restore, and browser save/reopen.
+
+Browser save indicators distinguish pending transmission, server acceptance, source persistence and source errors, not Git completion.
+The history dialog explicitly checks/flushes current saved changes on its
+first page (or refresh), reports complete, pending, or error, and continues
+to list existing versions if a commit is blocked. Ordinary history pagination
+does not force a commit. Completeness concerns the latest saved source,
+not every intermediate autosave or unsaved browser draft.

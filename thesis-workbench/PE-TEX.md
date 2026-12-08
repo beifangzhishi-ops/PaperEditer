@@ -1,243 +1,109 @@
-# PeTeX document backend
+# PeTeX 文档编写规范
 
-## Architecture
+本规范仅约定 PeTeX 文档的读写方式和源码格式。论文内容、术语及写作风格由文档所属项目决定。
 
-A document is a normal LaTeX project directory. Its root is its own Git
-repository, rather than a repository located in the PaperEditer profile.
-The working TeX files are authoritative; the editor state is a parsed
-projection. Each section has a stable label and a separate source file.
-The entry file records the ordered section list. The same files can be
-read, edited and versioned with ordinary tools and agents.
+## 工作流程
 
-PE conventions are a constrained subset of LaTeX. Use standard environments
-and commands wherever possible. Extra editor semantics use narrowly scoped
-TeX commands, not a second serialized document. The compiler ignores the
-nonprinting object and annotation anchors. The GUI should be able to preserve
-the user's source, rather than regenerate an entire project after each edit.
+1. 编辑前运行 `petex rules`，阅读文档项目自身的 AGENTS.md。
+2. 以项目 `main.tex` 和它引用的章节、批注、图件、参考文献为权威源，直接读写文件。不要修改 PaperEditer 软件源码、服务配置或运行数据来编辑论文。
+3. 编辑后运行 `petex check main.tex`，修正全部报错，再检查 Git diff、受影响引用及批注。检查通过后提交自己的修改。`check` 不写文件、不修改 Git、不编译 PDF。
+4. 保留原有稳定 ID、批注与图表结构，不重写无关文件。文件编码为 UTF-8（无 BOM），原生 TeX 源使用 LF 换行，保留有意义的空行。
+5. 使用文档目录自己的 Git 仓库；暂存自己的修改后独立提交。GUI 也会自动保存和提交；已有暂存修改时暂缓 GUI 历史提交。长时间并行编辑用独立 worktree，不覆盖他人改动。
 
-## Source codec
+## 项目结构
 
-`tex_document.py` implements the bidirectional codec:
-document title, section hierarchy, section labels and numbering flags,
-paragraphs, inline and display math, bold/italic, references, citations,
-text annotation anchors, hidden editor metadata, figures/subfigures and structured tables. It uses the PE-native source-span parser and reuses
-the existing converter's prose and math semantics. The codec verifies
-round trips and rejects unsupported constructs rather than dropping them.
-It creates an independent local Git repository; compilation products are
-ignored and text uses LF line endings.
+| 文件 | 职责 |
+| --- | --- |
+| `main.tex` | 模板入口、文档标题、按阅读顺序展开的章节 `\input` 列表 |
+| `sections/` | 每个章节一份 TeX 文件 |
+| `annotations/` | 每条批注一份独立 TeX 文件，不参与论文 PDF 正文 |
+| `metadata/document.tex` | 文档 ID、模式及全局元数据 |
+| `metadata/sec-*.tex` | 章节 ID 对应元数据，每节必须存在 |
+| `metadata/note-*.tex` | 批注段落元数据（存在时保留） |
+| `metadata/resources.tex` | 项目相对图件登记 |
+| `figures/` | PNG、JPEG、GIF、WebP 图片资源 |
+| `refs.bib` | BibTeX 文献库 |
+| `figure-layout.tex` | 项目模板使用的排版宏定义 |
 
-`create_project`, `read_project` and `update_body` are storage
-API. Body updates check the project revision, leave unrelated files
-untouched and reject noncanonical bodies requiring a source-preserving
-edit. No-op updates leave source bytes untouched.
+保留现有模板、`figure-layout.tex`、文档 ID 和已有元数据。不得把绝对图片路径、机器私有信息或另一个 JSON 正文放进可移植源码。`.pe-local/` 和 `.git/` 由工具管理，不手工编辑。
 
-## Incremental conversion
+## 章节与目录
 
-The GUI receives a complete in-memory state, renders the selected section first and defers off-screen content.
+Book 的一级标题是 `\chapter`，Article 的一级标题是 `\section`。下级使用相应的 `\section`、`\subsection`、`\subsubsection`、`\paragraph`、`\subparagraph`；不能跳级。无编号标题使用星号，例如 `\section*{致谢}`。
 
-ProjectReader provides an optional per-project, exact-source cache.
-Its outline projection parses only the title and section headings.
-Body projections are lazy, cached and invalidated by changes to source
-bytes. Full-state consumers can use the same reader and reuse unchanged
-projections; writes convert only changed section bodies.
+每个章节文件的第一条命令是标题，下一行必须紧接稳定标签，后续才是正文。例如 Book 的第一级：
 
-Figures reuse the native figure layout, subfigure labels and includegraphics
-commands. Tables reuse the existing longtable renderer. PE macros preserve
-identities and editor-only layout metadata; text is not stored again as
-JSON. Canonical source is required for writes, which reject unrepresented external formatting changes.
+```latex
+\chapter{实验方法}
+\label{sec-methods}
+正文第一段。
+```
 
-## Independent annotations
+ID 使用 1–160 个 ASCII 字符 `[A-Za-z0-9_.:-]`，文档内唯一。既有 ID 不随标题、位置或编号改变。新章节建议用 `sec-` 加 UUID，不使用当前章节编号作为身份。
 
-Each annotation is a separate `annotations/note-<encoded-id>.tex`
-fragment, discovered by filename rather than a shared manifest. The fragment
-begins with PEannotation (identity, parent, order, level), optional PEauthor
-(created/modified attribution), PEtextplacement, PEobjectplacement or
-PEfreeplacement metadata, and PEbody to delimit the ordinary TeX body.
-Text placement remains anchored in its owning source, while the annotation
-file preserves its owner and popup offset. Object/free placements live only
-in the annotation file. Unbound notes have no placement command.
+新建、删除、移动和重命名章节时，同时维护：
 
-Order is reconstructed from parent/order with stable ID tie-breaking,
-allowing independent additions without a shared manifest conflict.
-Legacy annotation file/source/number strings are preserved as metadata,
-not interpreted as paths or commands. Unknown metadata fails closed.
+- 章节源文件的标题、标签与目录层级；
+- `main.tex` 中所有受影响的 `\input{sections/.../file.tex}` 路径及阅读顺序。路径相对项目根目录、使用 `/`、每个 `\input` 单独一行；不在章节文件内嵌套 `\input`；
+- `metadata/sec-<encoded-id>.tex`。新章节必须创建对应文件并记录 `\PEsectionfield{file}{thesis/sec-methods.md}`（用唯一的稳定文件名替换）及 `\PEsectionfield{order}{0}`（替换为全文从 0 开始的章节顺序）。`file` 是 GUI 投影使用的内部逻辑路径，不需要创建实际 Markdown 文件。已存在的段落 ID、指纹和其他元数据保留。ID 文件名编码规则：小写 ASCII 字母、数字、连字符和点原样，其余字符用下划线加两位小写十六进制 ASCII 编码。例如 `sec:c03` 对应 `metadata/sec-sec_3ac03.tex`；
+- 批注所有者、正文锚点和引用。移除有绑定的对象前先检查关联；不能遗留悬空批注父节点。删除章节移除不再使用的章节元数据；不要为了重排章节而重新生成已有 ID。
 
-The project revision and exact-source cache include annotation files.
-The reader can retrieve either a section or annotation by ID; updating a
-note body does not rewrite its owner or other notes. Annotation fragments
-are not input by main.tex and do not appear in the paper PDF.
+有 `% PE-layout: numbered-v1` 标记的项目采用编号目录。按大纲顺序编号，从 `01` 开始，每级用两位数字、以点连接；无编号节点及其后代无编号前缀。有下级的章节用目录内 `index.tex`，叶节点用单个 `.tex` 文件。文件名后缀由标题 NFC 归一化、casefold 后保留 Unicode 字母和数字，其他字符替换为连字符并合并、去首尾连字符，最多 36 字符；空名用 `section`，Windows 保留名和 `index` 加 `section-` 前缀。同级同名冲突追加 `--` 加稳定 ID 的 SHA-256 前 12 位。保持已有目录模式不变。
 
-## Full snapshot codec and soft deletion
+例如：
 
-`tex_snapshot.encode_snapshot(doc)` returns two in-memory maps of TeX
-file paths to source text. `decode_snapshot(files, private)` reconstructs
-the legacy JSON snapshot without embedding a JSON copy. Native section and
-annotation sources hold editable content; fixed-schema TeX metadata records
-hold paragraph IDs/fingerprints, original labels, legacy fields, authors,
-and document identity. Each node has its own metadata file. Machine-local
-asset/source paths, upload directory, fingerprints, import diagnostics and
-server provenance are in a separate **private** map, not in the portable
-project. Private metadata must not be committed or sent to public replicas.
-The codec does not dereference or copy the registered paths.
+```text
+sections/01-绪论/index.tex
+sections/01-绪论/01.01-研究背景.tex
+sections/02-实验方法.tex
+```
 
-New deletions add one PEdeleted{timestamp} line to the existing note fragment,
-without changing the owner source, ID or bindings. This corresponds exactly
-to blocks[].deletedAt in the GUI projection; deleted annotations are hidden. Restoring removes only that line. Older Markdown tables retain their spacing/alignment template and use native longtable cells, with deterministic synthesized IDs, without a second copy of cell text.
+## 正文、公式、引用
 
-## Lightweight native parser
+正文及批注正文使用普通文本、空行、`\textbf{...}`、`\emph{...}` 和原生数学公式。不要在正文插入普通 LaTeX 注释、任意宏、列表环境、额外 `\section` 或不受支持的布局命令。
 
-`pe_tex_parser.py` uses a small
-fixed command/environment vocabulary and source ranges for PE semantics.
-Math is kept as an opaque balanced span, not a mathematical syntax tree.
-Figures/tables traverse only the writer's layout and semantic groups.
-Unsupported top-level commands and environments fail explicitly.
-It is not a TeX interpreter and does not perform macro expansion or
-general LaTeX import. External LaTeX needs a separate import/normalization
-workflow; no generic-parser fallback is used for native reads.
+数学模式外的字面特殊字符必须转义：`\%`、`\&`、`\#`、`\_`、`\$`、`\{`、`\}`、`\textbackslash{}`、`\textasciitilde{}`、`\textasciicircum{}`。例如批注中的 `4.81%` 应写成 `4.81\%`。数学模式内部遵循 LaTeX 数学语法。
 
-## Local Document backend integration
+行内公式使用 `$...$` 或 `\(...\)`。独立公式使用固定结构，首行环境、第二行稳定 ID，表达式和结束环境各自独立行：
 
-The Document interface recognizes an explicitly selected local main.tex entry. New projects require a new empty directory. The native backend uses tex_storage.py to read the portable source map and optional private metadata. The JSON projection is transient and cached, not written as the working document.
+```latex
+\begin{equation}
+\label{eq-energy}
+E=mc^2
+\end{equation}
+```
 
-Saves compare the old and new canonical maps, leave unrelated files
-unchanged, and reject stale revisions or externally modified source that
-would be overwritten noncanonically. The Document lock serializes PE
-writers. A durable before/after manifest is published before replacing
-target files, with backups for rollback if the process stops before
-commit. On open PE rolls back an unfinished transaction, and refuses
-to overwrite unexpected external modifications during recovery. This
-is process-interruption recovery, not a guarantee against arbitrary
-filesystem or power-loss failures or non-cooperating external writers.
+不编号的独立公式使用 `equation*` 和 `\PEid{eq-unique-id}`，仍保留稳定 ID。多行公式在公式内部使用 `aligned` 等数学环境。
 
-## Numbered section directory layout
+章节、图、表和子图引用用 `\ref{稳定ID}`，公式用 `\eqref{稳定ID}`，文献用 `\cite{bibkey}` 并在 `refs.bib` 中保留对应条目。不手工写死自动编号，不重新分配既有引用 ID。
 
-New projects use the marker \`% PE-layout: numbered-v1\` immediately
-after \`\maketitle\` in main.tex. The flat list of root-relative
-input paths still defines reading order. Each section has its original
-stable ID in its header. Its path mirrors the GUI outline:
-numbered siblings use two-digit components (01, 02.01, etc.),
-unnumbered sections and descendants have no number prefix.
-A section with children occupies a directory with its own index.tex;
-a leaf occupies a .tex file. Names are derived from normalized,
-case-folded titles, replacing punctuation/whitespace with hyphens,
-bounded to 36 characters before the number prefix. Empty or reserved
-names get safe fallbacks; same-stem siblings receive stable ID-hash
-suffixes. Titles in the source itself remain unchanged.
-GUI saves transactionally update paths and main.tex when the outline
-changes. Historical flat ID-based layouts remain readable.
-Only the section directory layout changes; annotation and metadata
-paths remain ID-based. An Agent editing section titles or topology
-must update the corresponding directory and input paths together.
-Do not use arbitrary source paths or nested inputs in this version.
+## 图件与表格
 
-## Native Git
+图和表具有 PeTeX 编辑语义，不能仅用裸 `figure`、`tabular` 或 `longtable` 替换。
 
-Native documents now use their own non-bare .git, starting at their
-initial PE-TeX source tree. No old JSON commits are imported and no
-parallel JSON history repository is created for native documents.
-Commits track non-ignored project files, including TeX, images,
-bibliography and auxiliary project sources; local-only metadata is retained under
-.git/pe-private/<commit>.tex, not in the commit tree. PE's existing
-history/list/tag/restore API reads these source trees back through the
-codec. PE uses the checked-out branch and Git's index lock, preserves
-staged changes and stages only worktree changes. Historical image reads use Git blobs;
-restoring historical resources whose logical names collide with newer
-bytes still requires explicit validation.
+- 图使用 `\PEfigure{题注}{标签}{内容}`，图内保留 `\PEfigurerow{...}`、`\PEimage{alt}{布局元数据}{元数据存在标记}{图像布局}`、`\PEfigshape{形状}`、子图标签、`\PEsubcaption{...}` 和 `\PEfignote{...}`。`\includegraphics` 路径形如 `figures/diagram.png`。沿用当前文件或 GUI 创建的同类图件结构，不自行简化宏。图文件名使用 ASCII 字母、数字、点、连字符或下划线。添加图片后保留实体文件；GUI 会发现 `figures/` 中的新资源。
+- 表使用 `\begin{PEtable}`、`\PEtablemeta{表头行数}{宽度}{样式}{单元格ID顺序}`、`\PErow{行ID}{高度}`、`\PEcol{列ID}{宽度}`、带题注和标签的原生 `longtable` 以及 `\PEcell{ID}{行}{列}{跨行数}{跨列数}{水平对齐}{垂直对齐}{边线}{内容}`，最后 `\end{PEtable}`。保留行、列、单元格 ID 和布局；增删行列时同步调整单元格序号、跨行跨列及 ID 顺序。单元格内换行用 `\PEcellbreak{}`，表注用 `\PEtablenote{...}`。新增复杂图表可先通过 GUI 生成可验证的同类结构。
 
-The local PeTeX source service uses `PAPEREDITER_NATIVE_LOCAL_ONLY=1`, with its own `PAPEREDITER_USER_DIR` and `PAPEREDITER_HISTORY_DIR`, separate from the stable JSON management/public service. `PAPEREDITER_VENDOR_DIR` may point to the installed frontend dependencies. PeTeX projects are local-only; public JSON collaboration remains on the stable backend. The migration freeze prevents old replica sync against native projects; do not resume it against the native projects. Archived JSON snapshots and public user branches remain available for explicit content integration.
+## 批注
 
-## Native templates and compilation
+批注文件名为 `annotations/note-<encoded-id>.tex`，使用与章节相同的 ID 编码规则。头部记录身份、父批注、顺序和级别，空父批注用 `{}`；偏移未设定用 `{-}{-}`；`\PEbody{}` 后才是普通正文。例如一个文字范围批注：
 
-New native projects start blank, choosing Article or Book at creation.
-The project entry defines the class and heading mapping; the compile
-button does not choose an export template. Bibliography lives in
-refs.bib (existing source bibliography entries are collected at
-migration). Existing v1 books remain readable. Compile PDF captures an
-immutable source tree, validates shared math and managed structure,
-then runs the existing restricted XeLaTeX process on that tree.
-It does not regenerate section source from JSON. Legacy v1 books receive
-a bibliography-enabled entry in the isolated compile staging directory
-until explicitly upgraded. Ordinary LaTeX import/export is not implemented. Native project name defaults to its folder, with the
-editable document title preferred for the editor heading.
-The legacy example.json remains a regression fixture and stable-backend
-compatibility resource, not a new native project template.
+```latex
+\PEannotation{note-example}{}{0}{1}
+\PElegacyfield{file}{blocks/note-example.md}
+\PEtextplacement{sec-methods}{-}{-}
+\PEbody{}
+这里需要补充数据来源。
+```
 
-## Native history comparison and restore
+对应章节中使用 `\PEanchor{note-example}被批注的文字\PEendanchor{note-example}`；位置批注只用 `\PEanchor`。移动带批注的正文要一起维护锚点和所有者。修改批注正文只编辑 `\PEbody{}` 之后的内容，保留原身份、归属、偏移和作者信息。其他已有批注头部宏：
 
-The source comparison endpoint uses Git's diff and numstat for verified
-reachable commits and managed source paths only. The source comparison returns that patch plus changed-file statistics; an object scope selects
-the owning section/annotation files (including its metadata), not an
-isolated paragraph/figure patch. Explicit commits support read-only
-queries, while current-worktree comparisons require a saved PE version.
-The browser history context menu exposes source comparison to the current
-saved version. Patches exceeding 2 MiB are explicitly truncated in the API;
-the complete patch is available in the local project via Git.
+- `\PEauthor{created或modified}{账号ID}{姓名}`：创建和修改归属；两种记录成对保留。
+- `\PEobjectplacement{对象ID}{偏移X}{偏移Y}`：对象绑定。
+- `\PEfreeplacement{放置ID}{页面ID}{X}{Y}{偏移X}{偏移Y}`：自由位置绑定。
+- `\PEdeleted{时间戳}`：放在文件首行，软删除标记；恢复时移除该行。保留原锚点和对象。
+- `\PEemptyplacement{objectBindings或freePlacements}`：保留明确的空放置集合；`\PElegacyfield{file}{blocks/note-example.md}`：批注的唯一 GUI 逻辑路径，不创建实际 Markdown 文件；其他已有来源元数据保留。
 
-The visual Diff and incremental review continue to compare decoded
-semantic objects, retaining the existing formula/table/annotation
-presentation. The semantic per-object history index is used.
-Whole-project native restores now restore source files, template,
-bibliography, private historical metadata and registered image bytes
-through the recoverable storage journal, creating a new commit without
-resetting Git. Unregistered resources and Git configuration remain in
-place. Partial object restores still use the existing semantic operation.
+## 检查与提交
 
-## Portable project opening
-
-A PeTeX project can be copied or cloned without ignored files or PE's
-local registry. Image registrations are stored in the tracked
-metadata/resources.tex file using project-relative paths; image content
-and changes are tracked by Git, not by a separate SHA-256 registry.
-Opening a project initializes missing registrations from supported image
-files in figures/ and creates a Git repository if one is absent. Legacy
-machine-local import diagnostics may remain in .pe-local/local.tex, but
-that file and historical .git/pe-private sidecars are optional. No old
-history is rebuilt. Normal Git commits with portable metadata can be
-read without PE-specific sidecars. For older commits lacking both a
-registry and sidecar, image names can be recovered from the Git tree.
-The current checked-out Git branch is used on opening. The browser
-reuses the opened Document and displays its JSON projection before
-checking Git history. Background Git status detects image-only and
-source changes. History lists and node change indices are cached by
-commit ID inside .git; linear history extensions read only new commits.
-PE defers automatic commits during a Git operation, index lock, or staged changes.
-
-## GUI and Agent Git coordination
-
-Agents edit PeTeX files directly and use ordinary Git commands. PE uses
-the same Git configuration as the Agent. During an automatic commit, PE
-acquires Git's index lock, copies the existing index, stages only changed
-non-ignored project paths and checks the managed source blob hashes.
-The branch ref is updated with compare-and-swap before index publication.
-Runtime state and standard compilation products are excluded.
-
-When Git is busy or staged changes exist, PE saves the document source,
-leaves the index intact, reports historyPending, and retries on subsequent
-document scans. Pending saves can be combined into one Git snapshot.
-Browser autosaves send a projection at short intervals (150 ms) and
-acknowledge the validated server-memory version without waiting for TeX or Git.
-The service retains one live projection and a saved base per opened document;
-the background worker coalesces source writes after 600 ms of inactivity or
-after two seconds of continuous edits, subject to the scan interval and I/O.
-Ordinary editor state reads and saves do not take the background disk lock.
-Nonconflicting external TeX edits are merged against the saved base. On
-conflict or write failure, the received version stays in memory and the
-external source stays on disk; sourceError reports the issue.
-A normal service stop drains pending source writes and rejects shutdown if
-they cannot be completed. Unflushed edits exist only in process memory.
-Git commits are independently coalesced after five seconds of inactivity.
-Naming the current version, restoring history or comparing against the current
-Git version flushes queued source saves first. Direct explicit edit operations
-retain synchronous history recording.
-Agents requiring a separate commit should stage their changes before PE
-saves; concurrent edits to the same source file use revision checks.
-Long parallel Agent tasks should use a separate Git worktree.
-
-The focused regression suite covers staging, index locking, merge deferral, ordinary Agent commits, clone portability, history restore, and browser save/reopen.
-
-Browser save indicators distinguish pending transmission, server acceptance, source persistence and source errors, not Git completion.
-The history dialog explicitly checks/flushes current saved changes on its
-first page (or refresh), reports complete, pending, or error, and continues
-to list existing versions if a commit is blocked. Ordinary history pagination
-does not force a commit. Completeness concerns the latest saved source,
-not every intermediate autosave or unsaved browser draft.
+`petex check main.tex` 对磁盘源码执行格式、章节和批注解析、元数据与完整文档结构检查。返回 0 才表示检查通过；错误返回 1，并给出文件和可定位时的行号。该命令不替代 PDF 编译、文献与交叉引用核对或学术内容审阅。检查失败时直接修复对应源码，不更改 PE 程序绕过检查。

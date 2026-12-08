@@ -8,7 +8,7 @@ root = Path(SPECPATH)
 vendor = Path(os.environ.get("PAPEREDITER_VENDOR_DIR", str(root / "node_modules"))).resolve()
 resources = [(str(root / name), ".") for name in (
     "index.html", "app.js", "visual.js", "table.js", "review.js", "style.css", "visual.css",
-    "manifest.webmanifest", "app-icon-192.png", "app-icon-512.png", "example.json")]
+    "manifest.webmanifest", "app-icon-192.png", "app-icon-512.png", "example.json", "PE-TEX.md")]
 resources.append((str(root / "example-data"), "example-data"))
 for template in ("article", "sjtu-doctor"):
     for name in ("mapping.json", "main.tex"):
@@ -34,11 +34,14 @@ app = Analysis([str(root / "packaged_main.py")], pathex=[str(root)],
                datas=resources, hiddenimports=["server", "PIL.Image"])
 worker = Analysis([str(root / "latex_provider.py")], pathex=[str(root)],
                   datas=[], hiddenimports=["PIL.Image"])
+petex = Analysis([str(root / "petex.py")], pathex=[str(root)], datas=[], hiddenimports=["server", "PIL.Image"])
 app_pyz = PYZ(app.pure)
 worker_pyz = PYZ(worker.pure)
+petex_pyz = PYZ(petex.pure)
 gui = EXE(app_pyz, app.scripts, [], exclude_binaries=True, name="PaperEditer",
           console=False, upx=False)
 console = EXE(worker_pyz, worker.scripts, [], exclude_binaries=True, name="PaperEditer-LaTeX-Worker",
               console=True, upx=False)
-coll = COLLECT(gui, console, app.binaries, worker.binaries, app.datas, worker.datas,
+petex_console = EXE(petex_pyz, petex.scripts, [], exclude_binaries=True, name="petex", console=True, upx=False)
+coll = COLLECT(gui, console, petex_console, app.binaries, worker.binaries, petex.binaries, app.datas, worker.datas, petex.datas,
                strip=False, upx=False, name="PaperEditer")

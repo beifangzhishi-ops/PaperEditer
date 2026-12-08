@@ -1,6 +1,6 @@
 # PaperEditer 项目开发规则
 
-本规则适用于 PaperEditer 软件开发。仅编辑论文或批注的 Agent 使用 `thesis-workbench/AGENTS.md` 的文档读写约定。
+本规则仅适用于 PaperEditer 软件开发。后端设计和运行配置见 `thesis-workbench/PE-TEX-DEVELOPMENT.md`。文档编写 Agent 仅需执行 `petex rules` 和文档所属项目规则，不需要阅读本开发规则。
 
 ## 开发方式
 
@@ -131,7 +131,7 @@
 - 正文及批注首个空段落无论是否已经独立挂载，均支持 Backspace / Delete 删除；章节允许零段正文，空正文的临时输入占位不保存、不占行号，未聚焦及查看模式不占正文行高；编辑模式可通过章节标题旁的 + 或标题内 Enter 激活输入，删除最后一个空段落或对临时占位再次删除时收起输入位置。
 - 编辑模式下章节标题 Enter 在正文首部建立输入位置；整图、独立公式或表格选中时 Enter 在对象后建立正文输入位置，↓ 优先进入紧邻正文。章节末尾块级对象下方空白可点击输入正文；未编辑的临时正文失焦移除，不写入源码或历史。子图选中时 Enter 保留图内换行，图题、子图题和表格单元格保持原有行为。连续空段落按实际点击行定位，回车在当前空段落后新增一行，保留原生拖选和输入法行为。
 
-Use the `dev` source launcher for the owner's running PeTeX instance. Stop and restart with `python local_runtime.py --stop` and `python local_runtime.py --background` (from thesis-workbench), preserving the existing isolated PeTeX profile and environment described in [PE-TEX.md](thesis-workbench/PE-TEX.md). Do not rebuild or install the distribution unless the user requests a formal release or installation. Preserve the user's data and avoid forwarding-tool changes.
+Use the `dev` source launcher for the owner's running PeTeX instance. Stop and restart with `python local_runtime.py --stop` and `python local_runtime.py --background` (from thesis-workbench), preserving the existing isolated PeTeX profile and environment described in [PE-TEX-DEVELOPMENT.md](thesis-workbench/PE-TEX-DEVELOPMENT.md). Do not rebuild or install the distribution unless the user requests a formal release or installation. Preserve the user's data and avoid forwarding-tool changes.
 
 - 网页以独立 `/?doc=ID` 寻址文档；无 ID 为文档选择入口。网页所有文档 API、历史、资源和导出均按请求的文档 ID 解析，不使用账号或服务端当前网页文档。文档列表使用原生链接支持浏览器标签页；阅读进度按账号与文档 ID 保存，最近的主动阅读操作更新进度，非激活页面不自动跳转。旧 JSON 协作的分享行为独立于网页文档。
 

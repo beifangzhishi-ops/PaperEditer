@@ -30,6 +30,7 @@ jobs:
       - run: python -m unittest test_exports test_bundles test_latex_provider
       - run: python -m unittest test_document test_tables test_collab_branches
       - run: python -m unittest test_local_runtime
+      - run: python -m unittest test_petex
       - name: Browser regression tests
         run: PAPEREDITER_CHROME_PATH="$(command -v google-chrome)" node test_ui.cjs
       - name: Display math caret regression tests

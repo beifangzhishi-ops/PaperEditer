@@ -125,3 +125,6 @@
 !/thesis-workbench/test_tex_snapshot.py
 !/thesis-workbench/test_tex_document.py
 !/thesis-workbench/PE-TEX.md
+!/thesis-workbench/PE-TEX-DEVELOPMENT.md
+!/thesis-workbench/petex.py
+!/thesis-workbench/test_petex.py

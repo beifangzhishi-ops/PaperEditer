@@ -14,14 +14,14 @@ python local_runtime.py
 
 启动器自动打开默认浏览器，日志保存在用户数据 logs/。Windows 可双击 start_local.pyw。
 
-按 [PeTeX 配置](PE-TEX.md#native-git) 设置独立配置后启动源码服务。PeTeX 服务首页为文档选择界面，通过「打开文件」输入项目目录或 `main.tex` 的绝对路径；新建项目选择 Article 或 Book。独立 PeTeX 配置见 [PE-TEX.md](PE-TEX.md)。服务仅监听回环地址，不应直接暴露公网。
+按 [PeTeX 配置](PE-TEX-DEVELOPMENT.md#native-git) 设置独立配置后启动源码服务。PeTeX 服务首页为文档选择界面，通过「打开文件」输入项目目录或 `main.tex` 的绝对路径；新建项目选择 Article 或 Book。独立 PeTeX 配置见 [PE-TEX-DEVELOPMENT.md](PE-TEX-DEVELOPMENT.md)。服务仅监听回环地址，不应直接暴露公网。
 
 ## 后台导出与编译
 
 Export API: GET listing and download links carry the document ID in the query; POST start and cancel use document/workspace request headers.
 
 整页加载时，顶部栏先显示统一加载提示；首次工作区响应提供导出能力，待本地控件和工作区布局准备好后一次显示全部适用按钮。PeTeX 的导出任务列表独立加载。
-PeTeX 直接编译项目 PDF，详见 [PE-TEX.md](PE-TEX.md#native-templates-and-compilation)。以下模板映射、文档包与 LaTeX 压缩包说明仅适用于旧 JSON 后端。内置 Article 通用期刊和上海交通大学博士学位论文模板，安装 TeX Live 后即可编译 PDF；LaTeX 包生成不要求本机安装 TeX。模板与文档映射见 [LaTeX 模板说明](latex_templates/README.md)。提交前保存当前编辑内容；服务端核对 revision 并生成只读快照，后台子进程编译或压缩。关闭下拉面板后仍可编辑、保存，顶部显示进度；重新打开面板可查看阶段、错误、版本和下载文件。刷新网页不会中断同一服务内的任务。一次只运行一个导出任务，避免同时编译争用资源。
+PeTeX 直接编译项目 PDF，详见 [PE-TEX.md](PE-TEX-DEVELOPMENT.md#native-templates-and-compilation)。以下模板映射、文档包与 LaTeX 压缩包说明仅适用于旧 JSON 后端。内置 Article 通用期刊和上海交通大学博士学位论文模板，安装 TeX Live 后即可编译 PDF；LaTeX 包生成不要求本机安装 TeX。模板与文档映射见 [LaTeX 模板说明](latex_templates/README.md)。提交前保存当前编辑内容；服务端核对 revision 并生成只读快照，后台子进程编译或压缩。关闭下拉面板后仍可编辑、保存，顶部显示进度；重新打开面板可查看阶段、错误、版本和下载文件。刷新网页不会中断同一服务内的任务。一次只运行一个导出任务，避免同时编译争用资源。
 
 正文、文档导航、批注及批注导航使用编辑器的对象和范围操作；其他界面的文字选区与剪贴板快捷键由浏览器处理。导出面板轮询不会清除已选文字，其他任务继续刷新。面板显示在正文工具栏和选区把手上方。
 
@@ -220,7 +220,7 @@ alongside the installer at the same download location. Preserve third-party
 license notices. Modified network-accessible versions must offer corresponding
 source to remote users as required by section 13.
 
-The developer entry is `start_local.pyw` and the release entry is `PaperEditer.exe`. The service uses profile-specific runtime discovery and OS service locks. The running PeTeX source service uses an isolated profile, as described in [PE-TEX.md](PE-TEX.md). On Windows the executable is named PaperEditer.exe in both modes. Set PAPEREDITER_USER_DIR to an isolated directory for tests. Stop the corresponding profile before switching implementations.
+The developer entry is `start_local.pyw` and the release entry is `PaperEditer.exe`. The service uses profile-specific runtime discovery and OS service locks. The running PeTeX source service uses an isolated profile, as described in [PE-TEX-DEVELOPMENT.md](PE-TEX-DEVELOPMENT.md). On Windows the executable is named PaperEditer.exe in both modes. Set PAPEREDITER_USER_DIR to an isolated directory for tests. Stop the corresponding profile before switching implementations.
 Forced termination leaves a stale runtime record, but the next launch verifies
 the service identity and starts fresh. Unsent browser edits are not guaranteed
 to survive forced termination.
