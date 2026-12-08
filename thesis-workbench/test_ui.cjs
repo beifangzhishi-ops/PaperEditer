@@ -178,7 +178,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
         if(name.startsWith('/assets/')&&shared?.sectionCopy)(shared.assetReads??=[]).push({name,doc:u.searchParams.get('doc')});
         if(name==='/assets/demo.png'||name==='/assets/pe-copy-test--demo.png'||(shared?.sectionCopy&&currentState().assetPaths?.[name.slice('/assets/'.length)]==='C:/source/original.png'))return r.fulfill({body:Buffer.from(data.image,'base64'),contentType:'image/png'});
         if(name.startsWith('/assets/pe-copy-'))return r.fulfill({status:404,body:'Missing image'});
-        if(name==='/workbench.js')return r.fulfill({body:['app.js','visual.js','table.js','review.js'].map(n=>fs.readFileSync(path.join(__dirname,n),'utf8')).join('\n;\n'),contentType:'text/javascript'});
+        if(name==='/workbench.js')return r.fulfill({body:['app.js','visual.js','table.js','review.js'].map(n=>shared?.perfSources?.[n]||fs.readFileSync(path.join(__dirname,n),'utf8')).join('\n;\n'),contentType:'text/javascript'});
         const file=name==='/'?'index.html':name.startsWith('/vendor/')?'node_modules/'+name.slice(8):name.slice(1);
         const resolved=path.resolve(__dirname,file);
         if(!resolved.startsWith(__dirname+path.sep)||!fs.existsSync(resolved))return r.fulfill({status:404});
@@ -1454,6 +1454,44 @@ async function checkCloseSecondPane(browser,mobile){
 async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
+    if(process.argv.includes('--interaction-perf-only')){
+        try{
+            const baseline=process.env.PE_PERF_BASELINE;
+            for(const variant of baseline?['baseline','current']:['current']){
+                const state=structuredClone(data.state);
+                for(const node of state.thesis)node.body=Array.from({length:16},(_,i)=>'Synthetic paragraph '+i+' with $x^2+y^2=z^2$ and $a+b=c$.').join('\n\n');
+                const shared={workspace:state.workspace,state,reading:{}};
+                if(variant==='baseline')shared.perfSources=Object.fromEntries(['app.js','review.js'].map(n=>[n,execFileSync('git',['show',baseline+':thesis-workbench/'+n],{cwd:__dirname,encoding:'utf8'})]));
+                const {p,context,errors}=await fixture(browser,true,shared);
+                try{
+                    await p.evaluate(()=>{select('demo-start',0);$('dual').click();select('demo-method',1)});
+                    await p.waitForFunction(()=>document.querySelectorAll('.pane math-field').length>=64);
+                    await p.waitForTimeout(200);
+                    const result=await p.evaluate(async()=>{
+                        const originals=[...paneBox.children],navRows=[...nav.querySelectorAll('.treeNavRow')],bodyBefore=JSON.stringify(db.thesis);
+                        const samples=[],counts={renderPanes:0,renderNav:0,setEditorControlMode:0};
+                        for(const name of Object.keys(counts)){const old=window[name];window[name]=function(...args){counts[name]++;return old.apply(this,args)}}
+                        for(const name of ['page','mode'])for(let i=0;i<4;i++){
+                            const t=performance.now();
+                            if(name==='page')switchPane(1-active);else toggleEditMode();
+                            samples.push({name,ms:performance.now()-t});
+                            await new Promise(resolve=>setTimeout(resolve,80))
+                        }
+                        const afterToggle=editingEnabled;
+                        const hidden=paneBox.children[1-active],hiddenPending=hidden._modePending===true;
+                        switchPane(1-active);
+                        const visible=paneBox.children[active],correct=[...visible.querySelectorAll('.richText')].every(x=>x.isContentEditable===editingEnabled)&&[...visible.querySelectorAll('math-field')].every(x=>x.readOnly===!editingEnabled);
+                        return {samples,counts,afterToggle,hiddenPending,correct,bodyUnchanged:bodyBefore===JSON.stringify(db.thesis),samePanes:originals.every((x,i)=>x===paneBox.children[i]),sameNav:navRows.every((x,i)=>x===nav.querySelectorAll('.treeNavRow')[i]),selected:nav.querySelector('.treeNavRow.selected')?.dataset.nodeId===panes[active].id,math:document.querySelectorAll('.pane math-field').length}
+                    });
+                    console.log('PERF '+variant+' '+JSON.stringify(result));
+                    assert(result.correct&&result.bodyUnchanged&&result.samePanes&&result.selected);
+                    if(variant==='current'){assert(result.hiddenPending);assert(result.sameNav);assert.equal(result.counts.renderPanes,0);assert.equal(result.counts.renderNav,0)}
+                    assert.deepEqual(errors,[])
+                }finally{await context.close()}
+            }
+            console.log('PASS: mobile pane identity, navigation selection, deferred edit state and unchanged content');return
+        }finally{await browser.close()}
+    }
     if(process.argv.includes('--replica-sync-only')){
         try{
             const workspace={...data.state.workspace,history:true},shared={workspace,state:structuredClone(data.state),reading:{},recent:[workspace]};

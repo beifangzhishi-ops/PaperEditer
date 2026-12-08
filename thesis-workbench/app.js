@@ -330,16 +330,16 @@ async function restoreSavedHistory(p,saved){
 }
 async function restoreLayout(saved){
     const restored=saved.panes.slice(0,2).map(livePane);
-    for(let pi=restored.length-1;pi>=0;pi--){const history=saved.panes[pi]?.history;if(!history)continue;
-        try{if(!await restoreSavedHistory(restored[pi],history))throw new Error('History unavailable');restored[pi].id=saved.panes[pi].id||null}
+    await Promise.all(restored.map(async(p,pi)=>{const history=saved.panes[pi]?.history;if(!history)return;
+        try{if(!await restoreSavedHistory(p,history))throw new Error('History unavailable');p.id=saved.panes[pi].id||null}
         catch(e){console.warn(e);restored[pi]=livePane(saved.panes[pi]);showToast('无法恢复历史查看位置')}
-    }
-    for(const [pi,p] of restored.entries())if(!p.history){
+    }));
+    await Promise.all(restored.map(async(p,pi)=>{if(p.history)return;
         const s=saved.panes[pi],entry=s.liveComparison?.entry,mode=['normal','diff','review','additions'].includes(s.reviewMode)?s.reviewMode:'diff';
         try{if(entry?.id)p.setVersion(paneVersion('live',{entry,doc:await historySnapshot(currentWorkspace.id,entry.id)},mode));
             else if(liveDiff&&s.reviewMode!=='normal'&&!s.history)p.setVersion(paneVersion('live',{entry:liveDiff.entry,doc:liveDiff.past},s.reviewMode||liveDiff.mode));
         }catch(e){console.warn(e);p.setVersion(paneVersion());showToast('无法恢复正文 Diff 基准')}
-    }
+    }));
     return {panes:restored,active:Math.max(0,Math.min(restored.length-1,Number(saved.active)||0)),pageLocked:saved.pageLocked===true&&canLockPages(restored)};
 }
 function defaultHomeLayout(){return {panes:[makePane({id:db.thesis.find(n=>n.id==='chap:introduction')?.id||db.thesis[0]?.id||DOCUMENT_ROOT,edit:false})],active:0}}
@@ -464,10 +464,16 @@ function occupiedObjectIds(){return new Set(all().flatMap(n=>[n.id,...objectIds(
 function sectionNumbered(n){return n.numbered??!/^(abstract|front|back)-/.test(n.id)}
 function documentIndex(doc){
     const targets=new Map(),numbers=new Map(),aliases=new Map();
+    const byParent={thesis:new Map(),blocks:new Map()};
+    for(const space of ['thesis','blocks'])for(const n of doc[space]){
+        const parent=n.parent||null,group=byParent[space];
+        if(!group.has(parent))group.set(parent,[]);
+        group.get(parent).push(n)
+    }
     let chapter=0,counters={};
     function walk(space,parent,prefix,chap,parentNumbered=true){
         let sec=0;
-        for(const n of doc[space].filter(n=>(n.parent||null)===(parent||null))){
+        for(const n of byParent[space].get(parent||null)||[]){
             const isRoot=!parent, formal=space==='thesis'&&parentNumbered&&sectionNumbered(n);
             let number='';
             if(formal){
@@ -2201,10 +2207,12 @@ async function load(force=false,renderReady=null){
     if(dirty&&!force&&!confirm('当前有尚未保存的修改，重新加载将尝试恢复本地草稿。继续？'))return;
     syncLoading=true;while(saving||syncBusy)await new Promise(r=>setTimeout(r,30));
     await draftQueue;
-    await flushReading();await flushReviewWrite();
+    await Promise.all([flushReading(),flushReviewWrite()]);
     clearTimeout(timer);
     try{
-        const result=await api('/api/state?bootstrap=1');
+        const bootstrap=window.papereditBootstrap;
+        window.papereditBootstrap=null;
+        const result=(!db&&bootstrap?.id===documentId?await bootstrap.promise:null)||await api('/api/state?bootstrap=1');
         if(result.workspace?.id!==documentId)throw new Error('\u6587\u6863\u6807\u8bc6\u4e0d\u4e00\u81f4');
         const initialExports=result.exports;delete result.exports;
         const nextWorkspace=result.workspace||null;
@@ -2653,7 +2661,8 @@ let mobileMathKeyboardEnabled=false;
 function mathKeyboardPolicy(editable){return editable&&(!mobileMathQuery.matches||mobileMathKeyboardEnabled)?'auto':'manual'}
 function syncMathKeyboardInput(node,policy,editable){
     const sink=node.shadowRoot?.querySelector('[part="keyboard-sink"]');
-    if(sink)sink.inputMode=editable&&mobileMathQuery.matches&&policy==='manual'?'text':'none'
+    const mode=editable&&mobileMathQuery.matches&&policy==='manual'?'text':'none';
+    if(sink&&sink.inputMode!==mode)sink.inputMode=mode
 }
 function toggleMobileMathKeyboard(){
     const field=document.activeElement?.closest('math-field');
@@ -2684,29 +2693,52 @@ function requireEditMode(target=null){
 function setEditorControlMode(node){
     const editingEnabled=canEditControl(node);
     if(node.matches('.richText')){
-        node.contentEditable=String(editingEnabled);
-        node.setAttribute('aria-readonly',String(!editingEnabled));
+        if(node.contentEditable!==String(editingEnabled))node.contentEditable=String(editingEnabled);
+        if(node.getAttribute('aria-readonly')!==String(!editingEnabled))node.setAttribute('aria-readonly',String(!editingEnabled));
         if(editingEnabled)node.removeAttribute('inputmode');else node.setAttribute('inputmode','none')
     }else if(node.matches('.editableTitle,.subfigureCaptionInput')){
-        node.readOnly=!editingEnabled;
+        if(node.readOnly===editingEnabled)node.readOnly=!editingEnabled;
         if(editingEnabled)node.removeAttribute('inputmode');else node.setAttribute('inputmode','none')
     }else if(node.matches('math-field')){
         const policy=mathKeyboardPolicy(editingEnabled);
         node.toggleAttribute('read-only',!editingEnabled);
-        node.setAttribute('math-virtual-keyboard-policy',policy);
+        if(node.getAttribute('math-virtual-keyboard-policy')!==policy)node.setAttribute('math-virtual-keyboard-policy',policy);
         if(customElements.get('math-field')){
-            node.readOnly=!editingEnabled;
-            node.mathVirtualKeyboardPolicy=policy;
+            if(node.readOnly===editingEnabled)node.readOnly=!editingEnabled;
+            if(node.mathVirtualKeyboardPolicy!==policy)node.mathVirtualKeyboardPolicy=policy;
             syncMathKeyboardInput(node,policy,editingEnabled)
         }
         node.setAttribute('aria-label',editingEnabled?'可编辑数学公式':'数学公式（查看模式）');
         node.tabIndex=editingEnabled?0:-1
     }
 }
+const modeControls='.richText,.editableTitle,.subfigureCaptionInput,math-field';
+function syncModeScope(scope){
+    for(const node of scope.querySelectorAll(modeControls))setEditorControlMode(node);
+    const selection=getSelection()?.anchorNode;
+    for(const doc of scope.querySelectorAll('.visualDocument')){
+        if(editingEnabled)doc._clearInlineObject?.();
+        if(selection&&doc.contains(selection))doc._syncRange?.();else doc._syncScrollRange?.()
+    }
+}
+function syncPendingPaneModes(){
+    for(const pane of paneBox.children)if(pane._modePending&&(splitDesktop.matches||pane.classList.contains('activepane'))){
+        pane._modePending=false;syncModeScope(pane)
+    }
+}
+splitDesktop.addEventListener('change',syncPendingPaneModes);
 function syncEditMode(){
     document.body.classList.toggle('viewMode',!editingEnabled);
-    for(const node of document.querySelectorAll('.richText,.editableTitle,.subfigureCaptionInput,math-field'))setEditorControlMode(node);
-    for(const doc of document.querySelectorAll('.visualDocument')){if(editingEnabled)doc._clearInlineObject?.();doc._syncRange?.()}
+    for(const pane of paneBox.children){
+        if(!splitDesktop.matches&&!pane.classList.contains('activepane')){pane._modePending=true;continue}
+        pane._modePending=false;syncModeScope(pane)
+    }
+    for(const node of document.querySelectorAll(modeControls))if(!node.closest('.pane'))setEditorControlMode(node);
+    const selection=getSelection()?.anchorNode;
+    for(const doc of document.querySelectorAll('.visualDocument'))if(!doc.closest('.pane')){
+        if(editingEnabled)doc._clearInlineObject?.();
+        if(selection&&doc.contains(selection))doc._syncRange?.();else doc._syncScrollRange?.()
+    }
     if(!editingEnabled)for(const card of document.querySelectorAll('.academicTableActive'))if(!canEditControl(card))card._tableDeactivate?.();
     $('newNode').disabled=!editingEnabled||!!panes[active]?.history;
     for(const b of document.querySelectorAll('.annotationDelete,.createBlockButton'))b.disabled=!editingEnabled;
@@ -4229,7 +4261,23 @@ function renderDocumentTitle(page,pi){
     bindCommittedTextInput(input,edit=>{const title=input.value.trim();if(!title||title===documentTitle())return;checkpoint(edit,DOCUMENT_ROOT);db.title=title;updateDocumentIdentity();change(false);renderNav()});
     input.addEventListener('blur',()=>{input.value=documentTitle()});heading.append(input);page.append(heading);
 }
-function switchPane(pi){if(!panes[pi])return;captureReading();active=pi;renderNav();renderPanes(false,true);scheduleChapterWork(paneBox.children[pi])}
+function switchPane(pi){
+    if(!panes[pi]||pi===active)return;
+    const old=panes[active],next=panes[pi],pane=paneBox.children[pi];
+    if(!pane||pane._readingPane!==next){captureReading();active=pi;renderNav();renderPanes(false,true);return}
+    capturePane(paneBox.children[active]);active=pi;readingInteracted=true;
+    for(const [i,p] of [...paneBox.children].entries())p.classList.toggle('activepane',i===pi);
+    syncLiveComparison();
+    if(view==='thesis'&&!old.history&&!next.history){
+        const root=$('sideTools').querySelector('.documentRoot'),version=$('sideTools').querySelector('.navVersion');
+        if(root)root.classList.toggle('selected',next.id===DOCUMENT_ROOT);
+        for(const row of nav.querySelectorAll('.treeNavRow'))row.classList.toggle('selected',row.dataset.nodeId===next.id);
+        if(version){version.textContent=(pi===0?'\u5de6\u9875':'\u53f3\u9875')+' \u00b7 '+versionText(next);version.title=version.textContent}
+    }else renderNav();
+    syncPendingPaneModes();updateReviewToolbar();rememberPosition();
+    if(!splitDesktop.matches&&next.history)restorePane(pane,next);
+    scheduleChapterWork(pane);scheduleViewportLines();scheduleToolbarUpdate()
+}
 function renderPanes(preserveHome=false,preserveUnchanged=false){
     if(!db)return;
     syncLiveComparison();
@@ -4267,7 +4315,7 @@ function renderPanes(preserveHome=false,preserveUnchanged=false){
         if(panes.length>1)toolbar.append(btn('关闭本页',()=>closePane(pi),'closePane'));
         if(toolbar.childNodes.length)pane.append(toolbar);pane.append(page);paneBox.insertBefore(pane,paneBox.children[pi]||null);updatePageFoldButton(pi);restorePane(pane,p)
     });
-    applySplitWidths();
+    syncPendingPaneModes();applySplitWidths();
     for(const [pi,p] of panes.entries())if(p.history||retained.has(paneBox.children[pi])&&oldPanes.length!==panes.length)restorePane(paneBox.children[pi],p);
     refreshFreeNotes();
     refreshHistoricalAnnotationRanges();
@@ -4313,7 +4361,7 @@ async function openWorkspaceDialog(){
             while(saving||syncBusy)await new Promise(r=>setTimeout(r,50));
             if(dirty)await save();
             if(dirty||conflict)throw new Error('当前工作区有未保存的内容，不能切换。');
-            captureReading();await flushReading();await flushReviewWrite();
+            captureReading();await Promise.all([flushReading(),flushReviewWrite()]);
             const target=await api('/api/workspaces/'+mode,{path:path.trim(),...extra,...(publicEditor?{}:{browser:true})});
             window.location.assign(documentURL(target.id));
         }catch(e){message.textContent=e.message;input.disabled=submit.disabled=create.disabled=false;for(const button of list.querySelectorAll('button'))button.disabled=false}
@@ -4366,7 +4414,7 @@ async function openWorkspaceDialog(){
                         submit.disabled=true;
                         try{
                             if(db&&!await flushDocument())return;
-                            captureReading();await flushReading();await flushReviewWrite();
+                            captureReading();await Promise.all([flushReading(),flushReviewWrite()]);
                             window.location.assign(b.href);
                         }catch(err){message.textContent=err.message}
                         finally{submit.disabled=false}
@@ -5510,7 +5558,7 @@ function bootstrapExports(workspace,result){
     exportWorkspace=workspace?.id||null;
     updateExportTemplates(result);
     exportEnabled=!!result?.enabled;bundleEnabled=!!result?.bundleEnabled;exportRows=result?.jobs||[];
-    exportRender();scheduleExportPoll();
+    exportRender();if(result?.jobsDeferred)pollExports();else scheduleExportPoll();
 }
 async function pollExports(){
     if(publicEditor)return;

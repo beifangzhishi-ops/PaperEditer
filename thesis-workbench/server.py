@@ -18,6 +18,34 @@ import contextvars
 from http.cookies import SimpleCookie
 ROOT=Path(__file__).resolve().parent
 VENDOR_ROOT=Path(os.environ.get('PAPEREDITER_VENDOR_DIR',str(ROOT/'node_modules'))).resolve()
+WORKBENCH_SOURCES=tuple(ROOT/name for name in ('app.js','visual.js','table.js','review.js'))
+_STATIC_CACHE={}
+_STATIC_LOCK=threading.RLock()
+
+def static_bytes(paths):
+    with _STATIC_LOCK:
+        stamp=tuple((s.st_mtime_ns,s.st_size,s.st_ino) for s in (p.stat() for p in paths))
+        cached=_STATIC_CACHE.get(paths)
+        if cached is None or cached[0]!=stamp:
+            data=b'\n;\n'.join(p.read_bytes() for p in paths)
+            cached=(stamp,data,'"'+hashlib.sha256(data).hexdigest()+'"')
+            _STATIC_CACHE[paths]=cached
+        return cached[1],cached[2]
+
+def versioned_html():
+    # Only public static code and styles are versioned. Session / document
+    # responses are never cached. Public mounting happens after this rewrite.
+    def version(match):
+        path=match.group(1).decode('ascii')
+        if path=='/workbench.js':sources=WORKBENCH_SOURCES
+        elif path.startswith('/vendor/'):sources=(VENDOR_ROOT/path[len('/vendor/'):],)
+        elif path in ('/style.css','/visual.css'):sources=(ROOT/path[1:],)
+        else:return match.group(0)
+        try:_,etag=static_bytes(sources)
+        except OSError:return match.group(0)
+        return match.group(1)+b'?v='+etag.strip('"').encode('ascii')+b'"'
+    return re.sub(rb'(/(?:vendor/[^"?]+|workbench\.js|style\.css|visual\.css))(?:\?[^"]*)?"',version,(ROOT/'index.html').read_bytes())
+
 NATIVE_LOCAL_ONLY=os.environ.get('PAPEREDITER_NATIVE_LOCAL_ONLY')=='1'
 DEFAULT_WORKSPACE_DIR=user_dir()/'workspaces'
 DATA=Path(os.environ.get('PAPEREDITER_DATA_DIR',str(user_dir()/'data'))).expanduser().resolve()
@@ -493,12 +521,12 @@ def save_legacy(payload):
 class Handler(BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
     def log_message(self,fmt,*args):print(now(),fmt%args,flush=True)
-    def respond(self,code,data,ct='application/json; charset=utf-8',etag=None):
+    def respond(self,code,data,ct='application/json; charset=utf-8',etag=None,cache_control=None):
         if not isinstance(data,bytes):data=json.dumps(data,ensure_ascii=False).encode('utf-8')
         self.send_response(code);self.send_header('Content-Type',ct)
         if getattr(self,'session_cookie',None):self.send_header('Set-Cookie',self.session_cookie)
         if code!=304:self.send_header('Content-Length',str(len(data)))
-        self.send_header('Cache-Control','private, no-cache' if etag else 'no-store');self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Cache-Control',cache_control or ('private, no-cache' if etag else 'no-store'));self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Referrer-Policy','no-referrer')
         if etag:self.send_header('ETag',etag)
         self.send_header('Connection','close');self.close_connection=True
@@ -560,12 +588,21 @@ class Handler(BaseHTTPRequestHandler):
                     generation=CHANGE_GENERATION
                 self.wfile.write(b'event: change\ndata: update\n\n' if changed else b': heartbeat\n\n');self.wfile.flush()
         except (OSError,ConnectionError):pass
+    def static_response(self, data, etag, ct):
+        version=parse_qs(urlparse(self.path).query).get('v')
+        cache='private, max-age=31536000, immutable' if version==[etag.strip('"')] else 'private, no-cache'
+        if self.headers.get('If-None-Match')==etag:
+            return self.respond(304,b'',ct,etag=etag,cache_control=cache)
+        return self.respond(200,data,ct,etag=etag,cache_control=cache)
+
     def file(self,p,root):
         p=p.resolve()
         if not p.is_relative_to(root.resolve()) or not p.is_file():return self.respond(404,{'error':'Not found'})
         ct=mimetypes.guess_type(str(p))[0] or 'application/octet-stream'
         if p.suffix=='.js':ct='text/javascript'
-        self.respond(200,p.read_bytes(),ct)
+        if p==ROOT/'index.html':return self.respond(200,versioned_html(),'text/html; charset=utf-8')
+        data,etag=static_bytes((p,))
+        return self.static_response(data,etag,ct)
     def is_admin(self):
         return not isinstance(self,PublicHandler) and collaboration.ACTOR.get() is None
     def do_GET(self):
@@ -622,25 +659,28 @@ class Handler(BaseHTTPRequestHandler):
                 native=isinstance(package,Document) and package._native_buffer
                 with LOCK,(contextlib.nullcontext() if native else workspace_tx()):
                     if current_error():return self.respond(409,{'error':current_error()})
-                    s=package.native_state(metadata=True) if native else state();q=parse_qs(u.query)
+                    s=package.native_state(metadata=True,response=True) if native else state();q=parse_qs(u.query)
                     if isinstance(current_package(),Document) and current_package()._tex is not None:s['assetVersion']=current_package()._native_asset_tree
                     if (collaboration.ACTOR.get() or {}).get('guest'):
                         s['trash']=[]
                         active={n['id'] for n in s['blocks']}
                         s['annotationAuthors']={i:a for i,a in s.get('annotationAuthors',{}).items() if i in active}
-                    if q.get('since')==[s['revision']] and q.get('workspace')==[workspace_info()['id']]:
-                        return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':workspace_info(),'reviewState':review_state(),'collaborationBranch':bool(s.get('collaborationBranch')),'historyPending':s.get('historyPending'),'sourcePending':s.get('sourcePending',False),'sourceError':s.get('sourceError'),'assetVersion':s.get('assetVersion')})
+                    info=workspace_info()
+                    prefs=personal_settings()
+                    review=prefs.get('reviews',{}).get(info['id'],{'version':0,'state':None})
+                    if q.get('since')==[s['revision']] and q.get('workspace')==[info['id']]:
+                        return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':info,'reviewState':review,'collaborationBranch':bool(s.get('collaborationBranch')),'historyPending':s.get('historyPending'),'sourcePending':s.get('sourcePending',False),'sourceError':s.get('sourceError'),'assetVersion':s.get('assetVersion')})
                     if native:pass
                     elif isinstance(current_package(),Document):
                         s['assetPaths']=current_package().local.doc['assets'];s['originalLabels']=current_package().local.doc['originalLabels'];s['importReport']={} if collaboration.ACTOR.get() is not None else current_package().local.doc['importReport']
                     else:
                         s['originalLabels']=load(DATA/'original_labels.json');s['importReport']=load(DATA/'import-report.json')
-                    s['workspace']=workspace_info()
-                    s['readingPosition']=reading_position()
-                    s['reviewState']=review_state()
+                    s['workspace']=info
+                    s['readingPosition']=prefs.get('reading',{}).get(info['id'])
+                    s['reviewState']=review
                     if q.get('bootstrap')==['1'] and collaboration.ACTOR.get() is None:
                         doc=str(current_package().filename) if isinstance(current_package(),Document) else None
-                        try:s['exports']=export_jobs.listing(s['workspace']['id'],doc)
+                        try:s['exports']=export_jobs.listing(s['workspace']['id'],doc,include_jobs=not native)
                         except (OSError,ValueError,KeyError,TypeError) as e:
                             s['exports']={'enabled':False,'bundleEnabled':bool(doc),'jobs':[],'error':str(e)}
                 return self.respond(200,s)
@@ -705,7 +745,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.image_response(data,name)
             if p.startswith('/vendor/'):return self.file(VENDOR_ROOT/p[len('/vendor/'):],VENDOR_ROOT)
             if p=='/workbench.js':
-                return self.respond(200,('\n;\n'.join(read(ROOT/name) for name in ('app.js','visual.js','table.js','review.js'))).encode('utf-8'),'text/javascript; charset=utf-8')
+                data,etag=static_bytes(WORKBENCH_SOURCES)
+                return self.static_response(data,etag,'text/javascript; charset=utf-8')
             if p=='/manifest.webmanifest':return self.respond(200,(ROOT/'manifest.webmanifest').read_bytes(),'application/manifest+json')
             if p in ['/','/index.html','/app.js','/visual.js','/style.css','/visual.css','/app-icon-192.png','/app-icon-512.png']:return self.file(ROOT/('index.html' if p=='/' else p[1:]),ROOT)
             return self.respond(404,{'error':'Not found'})
@@ -718,7 +759,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(405);self.send_header('Content-Length','0');self.end_headers()
     def session_script(self,public,actor):
         data=json.dumps({'public':public,'user':actor,'basePath':self.base_path() if public else ''},ensure_ascii=True).replace('<','\\u003c')
-        return self.respond(200,('window.papereditSession='+data+';').encode('utf-8'),'text/javascript; charset=utf-8')
+        bootstrap=";(()=>{const id=new URLSearchParams(location.search).get('doc');if(id){const u=window.papereditSession.basePath+'/api/state?'+new URLSearchParams({bootstrap:'1',doc:id});window.papereditBootstrap={id,promise:fetch(u).then(r=>r.ok?r.json():null).catch(()=>null)}}})();"
+        return self.respond(200,('window.papereditSession='+data+bootstrap).encode('utf-8'),'text/javascript; charset=utf-8')
     def upload_image(self,data,staged=False):
         if len(data)>20*1024*1024:raise ValueError('Image too large')
         import io
@@ -1396,7 +1438,7 @@ class PublicHandler(Handler):
             if path=='/api/account':
                 if guest:return self.respond(403,{'error':'Login required'})
                 return self.respond(200,{'user':actor,'url':self.external_url()+'/mcp','key':collaboration.Accounts().key(actor['id'])})
-            if path in ('/','/index.html'):return self.respond(200,self.mounted_html((ROOT/'index.html').read_bytes()),'text/html; charset=utf-8')
+            if path in ('/','/index.html'):return self.respond(200,self.mounted_html(versioned_html()),'text/html; charset=utf-8')
             if path=='/manifest.webmanifest':
                 manifest=json.loads((ROOT/'manifest.webmanifest').read_text(encoding='utf-8'))
                 prefix=self.base_path()

@@ -8,19 +8,33 @@ const {chromium}=require(path.join(modules,'playwright-core'));
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
         const context=await browser.newContext({viewport:{width:1280,height:900}});
-        const page=await context.newPage();
         const errors=[];
-        page.on('pageerror',e=>errors.push(e.message));
-        // Use installed, unmodified vendor bundles from the primary worktree.
-        await context.route('**/vendor/**',async r=>{
-            const pathname=new URL(r.request().url()).pathname;
-            const file=path.resolve(modules,pathname.slice('/vendor/'.length));
-            if(!file.startsWith(path.resolve(modules)+path.sep))return r.abort();
-            await r.fulfill({path:file});
+        await context.addInitScript(()=>{
+            new MutationObserver((records,observer)=>{
+                if(records.some(r=>r.target.matches?.('header')&&!r.target.hasAttribute('data-initializing'))){
+                    performance.mark('pe-ready');observer.disconnect()
+                }
+            }).observe(document,{subtree:true,attributes:true,attributeFilter:['data-initializing']})
         });
         const url=process.argv[2]+'/?doc='+process.argv[3];
-        await page.goto(url);
-        await page.waitForFunction(()=>typeof db!=='undefined'&&db?.thesis?.length===2);
+        async function openDocument(label){
+            const page=await context.newPage(),requests=[];
+            page.on('pageerror',e=>errors.push(e.message));
+            page.on('request',r=>{const u=new URL(r.url());if(u.pathname==='/api/state'&&u.searchParams.get('bootstrap')==='1')requests.push(r.url())});
+            await page.goto(url);
+            await page.waitForFunction(()=>typeof db!=='undefined'&&db?.thesis?.length===2&&readingReady&&performance.getEntriesByName('pe-ready').length);
+            const metrics=await page.evaluate(()=>{
+                const resources=performance.getEntriesByType('resource');
+                const state=resources.find(x=>new URL(x.name).pathname==='/api/state'&&new URL(x.name).searchParams.get('bootstrap')==='1');
+                const staticFiles=resources.filter(x=>/\/(?:vendor\/|workbench\.js|style\.css|visual\.css)/.test(new URL(x.name).pathname));
+                return {ready:performance.getEntriesByName('pe-ready')[0].startTime,stateMs:state?.duration,stateStart:state?.startTime,staticTransfer:staticFiles.reduce((sum,x)=>sum+x.transferSize,0),staticCached:staticFiles.filter(x=>x.transferSize===0).length,staticCount:staticFiles.length}
+            });
+            assert.equal(requests.length,1);
+            if(label==='warm'&&!process.env.PE_PERF_BASELINE_RUN)assert(metrics.staticCached>0,'Warm open must reuse versioned resources');
+            console.log('OPEN '+label+' '+JSON.stringify(metrics));
+            return page
+        }
+        const page=await openDocument('cold');
         await page.evaluate(()=>{select(db.thesis[0].id);if(!editingEnabled)toggleEditMode()});
         const editor=page.locator('.pane .visualDocument .richText[contenteditable="true"]').first();
         await editor.waitFor({timeout:15000});
@@ -31,9 +45,7 @@ const {chromium}=require(path.join(modules,'playwright-core'));
         assert.equal(await page.evaluate(()=>db.sourcePending),true);
         assert.equal(await page.evaluate(()=>db.historyPending),'queued');
         await page.close();
-        const reopened=await context.newPage();
-        reopened.on('pageerror',e=>errors.push(e.message));
-        await reopened.goto(url);
+        const reopened=await openDocument('warm');
         await reopened.waitForFunction(()=>typeof db!=='undefined'&&db?.thesis?.[0]?.body?.includes('Native browser edit.'));
         assert.equal(await reopened.evaluate(()=>db.sourcePending),true);
         await reopened.close();

@@ -7,6 +7,8 @@ from pathlib import Path
 import tempfile
 import subprocess
 import threading
+from http.client import HTTPConnection
+import re
 import unittest
 from unittest.mock import patch
 
@@ -78,7 +80,7 @@ class NativeStorageTests(unittest.TestCase):
         entry=self.root/"browser"/"main.tex"
         info=server.new_workspace(str(entry))
         script=Path(__file__).with_name("test_tex_browser.cjs")
-        with server.WorkbenchServer(("127.0.0.1",0),server.Handler) as http:
+        with patch.object(server,"VENDOR_ROOT",Path(os.environ["PE_NATIVE_BROWSER_MODULES"]).resolve()), patch.dict(os.environ,{"PAPEREDITER_USER_DIR":str(self.root)}), server.WorkbenchServer(("127.0.0.1",0),server.Handler) as http:
             thread=threading.Thread(target=http.serve_forever,daemon=True)
             thread.start()
             try:
@@ -93,6 +95,60 @@ class NativeStorageTests(unittest.TestCase):
         self.assertFalse(doc.state()["sourcePending"])
         self.assertIn("Native browser edit.",Document(entry,server.validate_document_state).state()["thesis"][0]["body"])
 
+
+    def test_cached_native_open_state_and_static_assets(self):
+        info=server.new_workspace(str(self.root/"cache"/"main.tex"))
+        doc=server.PACKAGE
+        first=doc.native_state(metadata=True,response=True)
+        with patch("document.document_state",side_effect=AssertionError("unnecessary projection")):
+            self.assertEqual(first,doc.native_state(metadata=True,response=True))
+            detached=doc.state()
+            detached["thesis"][0]["body"]="not a live edit"
+            self.assertEqual(first,doc.native_state(metadata=True,response=True))
+        edited=doc.state()
+        edited["thesis"][0]["body"]+="\n\nNew paragraph.\n"
+        code,ack=server.save(edited)
+        self.assertEqual(code,200)
+        updated=doc.native_state(metadata=True,response=True)
+        self.assertNotEqual(first["revision"],updated["revision"])
+        self.assertEqual(updated["revision"],ack["revision"])
+        self.assertTrue(updated["sourcePending"])
+        self.assertNotEqual(first["thesis"],updated["thesis"])
+        with patch.object(server.export_jobs,"all_jobs",side_effect=AssertionError("bootstrap scanned export jobs")):
+            with server.WorkbenchServer(("127.0.0.1",0),server.Handler) as http:
+                th=threading.Thread(target=http.serve_forever,daemon=True);th.start()
+                def get(path,headers=None):
+                    c=HTTPConnection("127.0.0.1",http.server_port,timeout=15)
+                    try:
+                        c.request("GET",path,headers=headers or {})
+                        r=c.getresponse()
+                        return r.status,dict(r.getheaders()),r.read()
+                    finally:c.close()
+                try:
+                    code,headers,html=get("/?doc="+info["id"])
+                    self.assertEqual(code,200)
+                    self.assertEqual(headers["Cache-Control"],"no-store")
+                    match=re.search(rb'/workbench\.js\?v=([a-f0-9]{64})',html)
+                    self.assertIsNotNone(match)
+                    url=match.group(0).decode("ascii")
+                    code,headers,js=get(url)
+                    self.assertEqual(code,200)
+                    self.assertEqual(headers["ETag"],'"'+hashlib.sha256(js).hexdigest()+'"')
+                    self.assertIn("immutable",headers["Cache-Control"])
+                    self.assertEqual(get(url,{"If-None-Match":headers["ETag"]})[0],304)
+                    self.assertNotIn("immutable",get("/workbench.js?v=old")[1]["Cache-Control"])
+                    code,headers,session=get("/session.js")
+                    self.assertEqual(headers["Cache-Control"],"no-store")
+                    self.assertIn(b"papereditBootstrap",session)
+                    code,headers,raw=get("/api/state?bootstrap=1&doc="+info["id"])
+                    self.assertEqual(code,200)
+                    self.assertEqual(headers["Cache-Control"],"no-store")
+                    result=json.loads(raw)
+                    self.assertEqual(result["revision"],updated["revision"])
+                    self.assertTrue(result["exports"]["jobsDeferred"])
+                    self.assertTrue(result["exports"]["enabled"])
+                    self.assertTrue(result["sourcePending"])
+                finally:http.shutdown();th.join(timeout=5)
 
     def test_buffer_accepts_during_disk_write_and_reopens(self):
         entry=self.root/"buffer"/"main.tex"

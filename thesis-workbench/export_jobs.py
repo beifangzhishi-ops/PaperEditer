@@ -77,9 +77,13 @@ def all_jobs():
             if job:jobs[ident]=job
     return jobs
 
-def listing(workspace,document):
+def listing(workspace,document,*,include_jobs=True):
     native=bool(document and Path(document).name=='main.tex')
     settings={} if native else export_settings(document)
+    if not include_jobs:
+        return {'enabled':bool(document),'settings':settings,
+                'templates':latex_provider.catalog() if document and not native else [],
+                'bundleEnabled':bool(document) and not native,'native':native,'jobs':[],'jobsDeferred':True}
     with LOCK:
         jobs=all_jobs()
         rows=[public(j) for j in jobs.values() if j['workspace']==workspace]

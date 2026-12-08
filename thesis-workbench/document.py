@@ -1301,12 +1301,30 @@ def history_index():
             replace_bytes(path, json_bytes(index))
 
 
+_registered_paths_cache = {}
+
+def _registry_stamp(path):
+    stat = path.stat()
+    return stat.st_mtime_ns, stat.st_size, stat.st_ino
+
 def registered_history_paths():
     root = history_root()
-    if not (root / "index.json").exists():
+    path = root / "index.json"
+    try:
+        stamp = _registry_stamp(path)
+    except FileNotFoundError:
+        _registered_paths_cache.pop(path, None)
         return {}
+    cached = _registered_paths_cache.get(path)
+    if cached is not None and cached[0] == stamp:
+        return dict(cached[1])
     with file_lock(root / "index.lock", timeout=120):
-        return {rid: row["path"] for rid, row in json.loads((root / "index.json").read_bytes()).items()}
+        if not path.exists():
+            return {}
+        stamp = _registry_stamp(path)
+        result = {rid: row["path"] for rid, row in json.loads(path.read_bytes()).items()}
+        _registered_paths_cache[path] = (stamp, result)
+        return dict(result)
 
 
 def index_versions(history):
@@ -1778,20 +1796,33 @@ class Document:
                     "sourceError":self._native_error,
                     "historyPending":"queued" if self._native_live is not self._native_base else self.history.pending_reason}
 
-    def native_state(self, metadata=False):
+    def _native_projection(self):
+        # The live model is replaced, never mutated in place. Cache a detached
+        # projection by object identity; Git / persistence status stays dynamic.
+        doc=self._native_live
+        cached=getattr(self,"_native_projection_cache",None)
+        if cached is None or cached[0] is not doc:
+            state=document_state(doc)
+            metadata=dict(assetPaths=copy.deepcopy(doc["assets"]),
+                          originalLabels=copy.deepcopy(doc["originalLabels"]),
+                          importReport=copy.deepcopy(doc["importReport"]))
+            cached=(doc,state,metadata)
+            self._native_projection_cache=cached
+        return cached[1],cached[2]
+
+    def native_state(self, metadata=False, *, response=False):
         with self._native_live_lock:
-            doc=self._native_live
-            result={**document_state(doc),**self.native_status()}
-            if metadata:
-                result.update(assetPaths=copy.deepcopy(doc["assets"]),
-                              originalLabels=copy.deepcopy(doc["originalLabels"]),
-                              importReport=copy.deepcopy(doc["importReport"]))
-            return result
+            state,extra=self._native_projection()
+            result={**state,**self.native_status()}
+            if metadata:result.update(extra)
+            # HTTP only adds top-level request-specific fields and serializes
+            # the detached snapshot. Other callers get independent copies.
+            return result if response else copy.deepcopy(result)
 
     def _accept_native(self,payload,message,source,asset_resolver):
         with self._native_live_lock:
             doc=self._native_live
-            if payload.get("revision")!=revision(doc):
+            if payload.get("revision")!=self._native_projection()[0]["revision"]:
                 return 409,{"error":"Native project revision changed; synchronize before saving"}
             target=self._prepare_save(doc,payload,source,asset_resolver)
             if target!=doc:

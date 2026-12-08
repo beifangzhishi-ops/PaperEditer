@@ -359,13 +359,7 @@ function reviewShowsDeletions(node){
     return pane<0||reviewPaneMode(pane)!=='additions'
 }
 function savedLiveDiff(){return liveDiff?{entry:liveDiff.entry,mode:liveDiff.mode}:null}
-function activateReviewPane(pi){
-    if(!panes[pi]||active===pi)return;
-    captureReading();
-    active=pi;
-    for(const [i,p] of [...paneBox.children].entries())p.classList.toggle('activepane',i===pi);
-    renderNav()
-}
+function activateReviewPane(pi){switchPane(pi)}
 function resetReviewNavigation(pi=active){
     if(pendingReviewPointer?.model===panes[pi])pendingReviewPointer=null;
     if(panes[pi])reviewCaretTargets.delete(panes[pi]);
