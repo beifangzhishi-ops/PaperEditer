@@ -3302,8 +3302,16 @@ async function run(){
                 await p.waitForFunction(()=>document.querySelector('#floatingTools [data-tool="删除批注"]').getAttribute('aria-disabled')==='false');
                 await press(del);
                 await p.waitForFunction(()=>deletedAnnotation('demo-note')&&trashEntries().length===1&&find('demo-start').body.includes('[[embed:demo-note]]'));
+                const reading=await p.evaluate(()=>({view,ids:panes.map(p=>p.id),active,scroll:paneBox.children[active].scrollTop}));
+                assert.equal(reading.view,'thesis');
                 await p.evaluate(()=>undo(false));
                 await p.waitForFunction(()=>find('demo-note')&&!trashEntries().length);
+                assert.deepEqual(await p.evaluate(()=>({view,ids:panes.map(p=>p.id),active,scroll:paneBox.children[active].scrollTop})),reading);
+                assert.equal(await p.locator('.pane .inlineAnnotation[data-note-id="demo-note"]').count(),1);
+                await p.evaluate(()=>undo(true));
+                await p.waitForFunction(()=>deletedAnnotation('demo-note'));
+                assert.deepEqual(await p.evaluate(()=>({view,ids:panes.map(p=>p.id),active,scroll:paneBox.children[active].scrollTop})),reading);
+                await p.evaluate(()=>undo(false));
                 await p.evaluate(()=>setView('blocks'));
                 await p.locator('.annotationRow[data-note-id="demo-note"]').focus();
                 await p.waitForFunction(()=>document.querySelector('#floatingTools [data-tool="删除批注"]').getAttribute('aria-disabled')==='false');

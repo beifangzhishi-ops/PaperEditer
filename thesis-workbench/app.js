@@ -3613,7 +3613,7 @@ function deleteNode(n){
         if(count&&!confirm('删除“'+n.title+'”'+(kids.length?'及 '+kids.length+' 个下级':'')+'会导致 '+count+' 个节点中的交叉引用失效。仍然删除？'))return;
     }
     if(dialog.open&&ids.has(dialog._noteId))closeWorkbenchDialog();
-    checkpoint();
+    checkpoint(null,n.id);
     if(s==='blocks'){
         if(!n.deletedAt)n.deletedAt=new Date().toISOString();
         panes.forEach(p=>{if(!p.history&&p.id===n.id){p.id=null;p.edit=false}});
@@ -3624,7 +3624,7 @@ function deleteNode(n){
 function restoreTrash(entry){
     if(!requireEditMode())return;
     const n=find(entry.id);if(!n?.deletedAt)return;
-    checkpoint();delete n.deletedAt;change(true);showTrash()
+    checkpoint(null,n.id);delete n.deletedAt;change(true);showTrash()
 }
 function purgeTrash(entry){
     if(!requireEditMode()||!confirm('永久删除该批注及其关联锚点？'))return;
@@ -3739,6 +3739,7 @@ function undoLocation(before,after,origin){
         return {owner:fallback?.id,overview:note,pane:origin?.pane,title:true}
     }
     const previous=oldById.get(n.id);
+    if(note&&previous&&!!previous.deletedAt!==!!n.deletedAt)return {preserveView:true};
     if(note&&origin?.overview)return {owner:n.id,overview:true,pane:origin.pane};
     if(!previous||previous.body===n.body)return {owner:n.id,pane:origin?.pane,title:!note};
     return {owner:n.id,pane:origin?.pane,...undoBodyLocation(previous.body,n.body)}
@@ -3800,6 +3801,10 @@ function focusUndoCard(doc,location){
 }
 function focusUndoLocation(location,viewports){
     if(!location)return;
+    if(location.preserveView){
+        for(const pane of paneBox.children)restoreUndoViewport(pane,viewports);
+        rememberPosition();scheduleToolbarUpdate();return
+    }
     const {owner,overview}=location;
     if(owner===DOCUMENT_ROOT){const pi=livePaneIndex(location.pane);if(pi<0)return;if(panes[pi].id!==DOCUMENT_ROOT)select(DOCUMENT_ROOT,pi);const pane=paneBox.children[pi],title=pane?.querySelector('.documentTitleInput');if(title){restoreUndoViewport(pane,viewports);title.focus({preventScroll:true});revealUndoRect(pane,title.getBoundingClientRect())}return}
     if(overview){
