@@ -1,5 +1,6 @@
 // Real local HTTP backend and headless Chrome; no mocked document APIs.
 const path=require('node:path');
+const fs=require('node:fs');
 const assert=require('node:assert/strict');
 const modules=process.env.PE_NATIVE_BROWSER_MODULES;
 const {chromium}=require(path.join(modules,'playwright-core'));
@@ -72,10 +73,14 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             await page.locator('#refresh').click();
             await page.getByText('处理 TeX 落盘异常',{exact:true}).waitFor();
             const backup=page.waitForResponse(r=>r.url().endsWith('/api/native-memory-snapshot')&&r.request().method()==='POST');
-            await page.getByRole('button',{name:'保存内存快照',exact:true}).click();
+            const download=page.waitForEvent('download');
+            await page.getByRole('button',{name:'下载内存快照 (JSON)',exact:true}).click();
             const response=await backup;assert.equal(response.status(),200);
             const result=await response.json();assert.equal(result.sourcePending,true);assert(result.sourceError);
-            await page.getByText('已备份到本机：'+result.path,{exact:true}).waitFor();
+            const file=await download;assert.equal(file.suggestedFilename(),result.filename);
+            assert.equal(fs.readFileSync(await file.path(),'utf8'),result.snapshotJson);
+            assert.equal(fs.readFileSync(result.path,'utf8'),result.snapshotJson);
+            await page.getByText('已发起 JSON 下载；服务器备份：'+result.path,{exact:true}).waitFor();
             assert.equal(await page.evaluate(()=>db.sourcePending),true);
             await page.locator('#closeDialog').click();
             await page.setViewportSize({width:390,height:844});

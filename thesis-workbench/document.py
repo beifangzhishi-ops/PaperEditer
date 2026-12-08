@@ -1818,8 +1818,19 @@ class Document:
         data=dict(format="petex-memory-snapshot",version=1,documentId=self.id,
                   source=entry,capturedAt=captured.isoformat(),revision=rev,
                   status=status,document=live,base=base)
-        replace_bytes(target,json_bytes(data))
-        return dict(path=str(target),revision=rev,capturedAt=data["capturedAt"],**status)
+        encoded=json_bytes(data)
+        backup_path=None
+        backup_error=None
+        try:
+            replace_bytes(target,encoded)
+            backup_path=str(target)
+        except OSError as exc:
+            # A failed local recovery write must not prevent browser recovery.
+            backup_error=str(exc)
+        filename=f"petex-{self.id}-{stamp}-{target.stem.rsplit('-',1)[-1]}.json"
+        return dict(path=backup_path,backupError=backup_error,filename=filename,
+                    snapshotJson=encoded.decode("utf-8"),revision=rev,
+                    capturedAt=data["capturedAt"],**status)
 
     def _native_projection(self):
         # The live model is replaced, never mutated in place. Cache a detached
