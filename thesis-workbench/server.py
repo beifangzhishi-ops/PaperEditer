@@ -25,6 +25,8 @@ PACKAGE=None
 CONFIG=user_dir()/'settings.json'
 RUNTIME=None
 STOPPING=False
+SERVICE_EXIT=threading.Event()
+STOP_LOCK=threading.Lock()
 POST_DRAIN=threading.Condition()
 ACTIVE_POSTS=0
 WORKSPACE_ERROR=None
@@ -273,12 +275,18 @@ def register_workspace(filename,attach_from=None,new_copy=False):
     if candidate is None:
         candidate=Document(p,validate_document_state,attach_from,new_copy,background_history=p.suffix.lower()==".tex")
     record_workspace(candidate.filename,activate=False,previous=candidate.previous_path,rid=candidate.id)
-    if candidate._tex is not None:PUBLIC_DOCS[candidate.id]=candidate
+    if candidate._tex is not None:
+        candidate.enable_native_buffer()
+        PUBLIC_DOCS[candidate.id]=candidate
     return {'id':candidate.id,'path':str(candidate.filename),'name':workspace_name(candidate.filename),**workspace_kind(candidate.filename),'history':True}
 def open_workspace(filename,remember=True,attach_from=None,new_copy=False):
     global PACKAGE,WORKSPACE_ERROR
     p=workspace_path(filename)
-    candidate=Document(p,validate_document_state,attach_from,new_copy)
+    candidate=next((d for d in PUBLIC_DOCS.values() if path_key(d.filename)==path_key(p)),None) if p.suffix.lower()==".tex" and not (attach_from or new_copy) else None
+    if candidate is None:candidate=Document(p,validate_document_state,attach_from,new_copy,background_history=p.suffix.lower()==".tex")
+    if candidate._tex is not None:
+        candidate.enable_native_buffer()
+        PUBLIC_DOCS[candidate.id]=candidate
     previous,previous_error=PACKAGE,WORKSPACE_ERROR
     try:
         PACKAGE=candidate
@@ -610,17 +618,20 @@ class Handler(BaseHTTPRequestHandler):
             if p=='/api/shortcuts':
                 with LOCK:return self.respond(200,shortcut_settings(personal_settings()))
             if p=='/api/state':
-                with LOCK,workspace_tx():
+                package=current_package()
+                native=isinstance(package,Document) and package._native_buffer
+                with LOCK,(contextlib.nullcontext() if native else workspace_tx()):
                     if current_error():return self.respond(409,{'error':current_error()})
-                    s=state();q=parse_qs(u.query)
+                    s=package.native_state(metadata=True) if native else state();q=parse_qs(u.query)
                     if isinstance(current_package(),Document) and current_package()._tex is not None:s['assetVersion']=current_package()._native_asset_tree
                     if (collaboration.ACTOR.get() or {}).get('guest'):
                         s['trash']=[]
                         active={n['id'] for n in s['blocks']}
                         s['annotationAuthors']={i:a for i,a in s.get('annotationAuthors',{}).items() if i in active}
                     if q.get('since')==[s['revision']] and q.get('workspace')==[workspace_info()['id']]:
-                        return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':workspace_info(),'reviewState':review_state(),'collaborationBranch':bool(s.get('collaborationBranch')),'historyPending':s.get('historyPending'),'assetVersion':s.get('assetVersion')})
-                    if isinstance(current_package(),Document):
+                        return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':workspace_info(),'reviewState':review_state(),'collaborationBranch':bool(s.get('collaborationBranch')),'historyPending':s.get('historyPending'),'sourcePending':s.get('sourcePending',False),'sourceError':s.get('sourceError'),'assetVersion':s.get('assetVersion')})
+                    if native:pass
+                    elif isinstance(current_package(),Document):
                         s['assetPaths']=current_package().local.doc['assets'];s['originalLabels']=current_package().local.doc['originalLabels'];s['importReport']={} if collaboration.ACTOR.get() is not None else current_package().local.doc['importReport']
                     else:
                         s['originalLabels']=load(DATA/'original_labels.json');s['importReport']=load(DATA/'import-report.json')
@@ -871,15 +882,27 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(202,job)
             if self.path=='/api/settings/stop':
                 if not self.is_admin():return self.respond(403,{'error':'Management service required'})
-                with POST_DRAIN:
-                    first=not STOPPING
-                    STOPPING=True
-                    POST_DRAIN.notify_all()
-                    POST_DRAIN.wait_for(lambda:ACTIVE_POSTS==0)
-                try:
-                    self.respond(200,{'ok':True})
-                finally:
-                    if first:threading.Thread(target=self.server.shutdown,daemon=True).start()
+                with STOP_LOCK:
+                    with POST_DRAIN:
+                        first=not STOPPING
+                        STOPPING=True
+                        POST_DRAIN.notify_all()
+                        POST_DRAIN.wait_for(lambda:ACTIVE_POSTS==0)
+                    if first:
+                        try:
+                            with LOCK:
+                                documents=list({d.id:d for d in [*PUBLIC_DOCS.values(),PACKAGE] if isinstance(d,Document)}.values())
+                            for doc in documents:doc.flush_native_source()
+                        except Exception as exc:
+                            with POST_DRAIN:
+                                STOPPING=False
+                                POST_DRAIN.notify_all()
+                            notify_change()
+                            return self.respond(409,{'error':str(exc)})
+                    try:
+                        self.respond(200,{'ok':True})
+                    finally:
+                        if first:threading.Thread(target=self.server.shutdown,daemon=True).start()
                 return
             if self.path=='/api/settings/ai-rules':
                 if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
@@ -1071,6 +1094,7 @@ def registered_document(ident,local=False):
         doc=Document(workspace_path(filename),validate_document_state,background_history=local and Path(filename).suffix.lower()==".tex")
         if doc.id!=ident:raise ValueError('Document registration changed')
         PUBLIC_DOCS[ident]=doc
+    if local and doc._tex is not None:doc.enable_native_buffer()
     return doc
 
 
@@ -1482,36 +1506,40 @@ def apply_public_settings(value,save=False):
 def scan_workspaces():
     # Do not depend on an open browser. Observe the active document while the
     # service runs; failures are logged without overwriting invalid content.
-    previous_error=None
-    while not STOPPING:
-        try:
-            with LOCK:
-                if STOPPING:return
-                documents=list({d.id:d for d in [*PUBLIC_DOCS.values(),PACKAGE] if isinstance(d,Document)}.values())
-            for doc in documents:
-                try:
-                    before=(doc._known_head,doc._native_asset_tree);doc.scan(lock_timeout=0)
-                    if (doc._known_head,doc._native_asset_tree)!=before:notify_change()
-                except TimeoutError:pass
-            previous_error=None
-        except TimeoutError:
-            pass
-        except Exception as e:
-            if str(e)!=previous_error:
-                previous_error=str(e);print('Document scan:',previous_error,flush=True)
-        threading.Event().wait(2)
+    errors={}
+    next_scan={}
+    while not SERVICE_EXIT.is_set():
+        with LOCK:
+            documents=list({d.id:d for d in [*PUBLIC_DOCS.values(),PACKAGE] if isinstance(d,Document)}.values())
+        for doc in documents:
+            if STOPPING:break
+            now=time.monotonic()
+            due=next_scan.get(doc.id,0)
+            if not (doc.native_scan_due(now,due) if doc._native_buffer else now>=due):continue
+            next_scan[doc.id]=now+2
+            before=(doc._known_head,doc._native_asset_tree,getattr(doc,"_native_generation",0))
+            try:
+                doc.scan(lock_timeout=0)
+                errors.pop(doc.id,None)
+            except TimeoutError:pass
+            except Exception as exc:
+                if errors.get(doc.id)!=str(exc):
+                    errors[doc.id]=str(exc)
+                    print('Document scan:',exc,flush=True)
+            finally:
+                if (doc._known_head,doc._native_asset_tree,getattr(doc,"_native_generation",0))!=before:notify_change()
+        SERVICE_EXIT.wait(.2 if any(d._native_buffer for d in documents) else 2)
 
 def warm_history_indexes():
     # Independent of the document scan and all write locks. Yield between
     # bounded batches; opened collaboration documents share the same cache.
     errors = {}
-    while not STOPPING:
+    while not SERVICE_EXIT.is_set():
         with LOCK:
             documents = list({d.id: d for d in [*PUBLIC_DOCS.values(), PACKAGE] if isinstance(d, Document)}.values())
         pending = False
         for doc in documents:
-            if STOPPING:
-                return
+            if STOPPING:break
             try:
                 pending = doc.history.warm_history() or pending
                 errors.pop(doc.id, None)
@@ -1524,6 +1552,7 @@ def warm_history_indexes():
 def run_service():
     global PACKAGE,WORKSPACE_ERROR,RUNTIME,STOPPING,PUBLIC_HTTP,PUBLIC_MANAGER
     STOPPING=False
+    SERVICE_EXIT.clear()
     check_profile()
     directory=prepare_profile(user_dir())
     ensure_git()
@@ -1567,6 +1596,7 @@ def run_service():
             threading.Thread(target=warm_history_indexes,daemon=True).start()
             http.serve_forever()
         finally:
+            SERVICE_EXIT.set()
             http.server_close()
             manager=PUBLIC_MANAGER;PUBLIC_MANAGER=None
             if manager is not None:manager.close()

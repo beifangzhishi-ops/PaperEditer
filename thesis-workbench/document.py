@@ -1555,6 +1555,8 @@ class Document:
             self._tex=TexStorage(self.filename)
         self._native_background=bool(self._tex is not None and background_history)
         self._native_scan_ready=not self._native_background
+        self._native_buffer=False
+        self._native_live_lock=threading.RLock()
         self._native_asset_head=None
         self._native_asset_tree=None
         self.lock = threading.RLock()
@@ -1756,8 +1758,133 @@ class Document:
         self._known, self._known_head = copy.deepcopy(doc), oid
         return oid
 
+    def enable_native_buffer(self):
+        """One live projection per registered server document, never a JSON file."""
+        if self._tex is None or self._native_buffer:return
+        with self.lock, self._native_live_lock:
+            self._native_live=copy.deepcopy(self._tex_doc)
+            self._native_base=self._native_live
+            self._native_error=None
+            self._native_due=0
+            self._native_first=None
+            self._native_message=("Automatic save","editor")
+            self._native_generation=0
+            self._native_buffer=True
+            self._native_scan_ready=True
+
+    def native_status(self):
+        with self._native_live_lock:
+            return {"sourcePending":self._native_live is not self._native_base,
+                    "sourceError":self._native_error,
+                    "historyPending":"queued" if self._native_live is not self._native_base else self.history.pending_reason}
+
+    def native_state(self, metadata=False):
+        with self._native_live_lock:
+            doc=self._native_live
+            result={**document_state(doc),**self.native_status()}
+            if metadata:
+                result.update(assetPaths=copy.deepcopy(doc["assets"]),
+                              originalLabels=copy.deepcopy(doc["originalLabels"]),
+                              importReport=copy.deepcopy(doc["importReport"]))
+            return result
+
+    def _accept_native(self,payload,message,source,asset_resolver):
+        with self._native_live_lock:
+            doc=self._native_live
+            if payload.get("revision")!=revision(doc):
+                return 409,{"error":"Native project revision changed; synchronize before saving"}
+            target=self._prepare_save(doc,payload,source,asset_resolver)
+            if target!=doc:
+                now=time.monotonic()
+                if self._native_first is None:self._native_first=now
+                self._native_live=target
+                self._native_message=(message,source)
+                self._native_due=min(now+0.6,self._native_first+2.0)
+                self._native_generation+=1
+            return 200,{**self._save_result(target,source=source),**self.native_status()}
+
+    def _native_work(self,disk,force=False):
+        """Called under the disk lock; do not hold the live lock during I/O."""
+        with self._native_live_lock:
+            base,target=self._native_base,self._native_live
+            message,source=self._native_message
+            if target is not base and not force and time.monotonic()<self._native_due:
+                return disk,False
+        if target is base:
+            with self._native_live_lock:
+                if self._native_live is target:
+                    if disk!=target:
+                        self._native_live=self._native_base=copy.deepcopy(disk)
+                        self._native_generation+=1
+                    if self._native_error:
+                        self._native_error=None
+                        self._native_generation+=1
+            return disk,True
+        try:
+            if disk==base:
+                candidate=copy.deepcopy(target)
+            else:
+                candidate,conflicts=self._merge_full(base,target,disk)
+                if conflicts:raise ValueError("External TeX edit conflicts with received edits; both versions retained")
+            if candidate!=disk:
+                self.replace(self.local.raw,candidate)
+                self.queue_native_history(message,source)
+            saved=candidate
+        except Exception as exc:
+            with self._native_live_lock:
+                error=str(exc)
+                if self._native_error!=error:self._native_generation+=1
+                self._native_error=error
+                self._native_due=time.monotonic()+2
+            if force:raise
+            return disk,False
+        with self._native_live_lock:
+            if self._native_live is target:
+                self._native_live=self._native_base=copy.deepcopy(saved)
+                self._native_first=None
+            else:
+                # Later edits were based on target, not the merged/normalized
+                # disk projection. Rebase those edits on the next pass.
+                self._native_base=target
+            self._native_error=None
+            self._native_generation+=1
+        return saved,True
+
+    def native_scan_due(self,now,idle_due):
+        with self._native_live_lock:
+            if self._native_live is not self._native_base:return now>=self._native_due
+            return now>=idle_due
+
+    def flush_native_source(self):
+        if self._native_buffer:
+            with self._native_live_lock:
+                pending=self._native_live is not self._native_base
+            if pending:
+                with self.transaction(True):pass
+
     @contextlib.contextmanager
     def transaction(self, write=False, lock_timeout=15):
+        if not self._native_buffer or getattr(self.local,"doc",None) is not None:
+            with self._disk_transaction(write,lock_timeout) as doc:yield doc
+            return
+        # Explicit file-dependent operations are a barrier. Ordinary editor
+        # acceptance and state reads never enter this transaction.
+        with self.lock, self._native_live_lock:
+            with self._disk_transaction(write,lock_timeout) as disk:
+                saved,_=self._native_work(disk,force=True)
+                self.local.doc,self.local.raw=saved,self._tex_raw
+                try:yield saved
+                finally:
+                    if write:
+                        self._primary_read()
+                        actual=self._tex_doc
+                    else:actual=self._tex_doc
+                    if actual!=self._native_live:
+                        self._native_live=self._native_base=copy.deepcopy(actual)
+                        self._native_generation+=1
+
+    @contextlib.contextmanager
+    def _disk_transaction(self, write=False, lock_timeout=15):
         if self._tex is not None and collaboration.ACTOR.get() is not None:
             raise ValueError("Native TeX projects are local-only during development")
         existing = getattr(self.local, "doc", None)
@@ -1862,6 +1989,7 @@ class Document:
             readonly(self.filename)
 
     def state(self):
+        if self._native_buffer and getattr(self.local,"doc",None) is None:return self.native_state()
         with self.transaction() as doc:
             result=document_state(doc)
             if self._tex is not None:
@@ -2077,6 +2205,8 @@ class Document:
         return 200,self._save_result(result,source=source,branch=bool(getattr(self.local,"branch",None)),submitted=local)
 
     def save(self, payload, message="Automatic save", source="editor", asset_resolver=None, concurrent=True, defer_history=False):
+        if self._native_buffer and defer_history:
+            return self._accept_native(payload,message,source,asset_resolver)
         with self.transaction(True) as doc:
             if payload.get("revision") != revision(doc):
                 # Older clients cannot adopt an arbitrary merged response.
@@ -2311,7 +2441,7 @@ class Document:
         """Resolve a registered image without reading or copying its bytes."""
         if not ASSET.fullmatch(name) or Path(name).suffix.lower() not in IMAGE_TYPES:
             return None
-        with self.transaction() as doc:
+        with self.live_read() as doc:
             path = doc["assets"].get(name)
             if path:
                 return path, doc.get("assetHashes", {}).get(name)
@@ -2326,8 +2456,16 @@ class Document:
                     pass
             return None
 
+    @contextlib.contextmanager
+    def live_read(self):
+        if self._native_buffer:
+            with self._native_live_lock:doc=self._native_live
+            yield doc
+        else:
+            with self.transaction() as doc:yield doc
+
     def asset(self, name):
-        with self.transaction() as doc:
+        with self.live_read() as doc:
             path = doc["assets"].get(name)
             if not path and name == EXAMPLE_IMAGE:
                 path = EXAMPLE_IMAGE_PATH
@@ -2336,6 +2474,7 @@ class Document:
             return Path(path).read_bytes()
 
     def historical_asset(self, oid, name):
+        if self._native_buffer:return self.history.historical_image(oid,name)
         with self.transaction():
             if self._tex is not None:return self.history.historical_image(oid,name)
             past=self.history.item(oid)
@@ -2348,6 +2487,20 @@ class Document:
 
     def history_list(self, offset=0, limit=100, object_id=None, partial=False, list_head=None, refresh_history=False):
         history_status=None
+        if self._native_buffer:
+            with self.live_read() as doc:
+                node_scope=bool(object_id and any(n["id"]==object_id for space in SPACES for n in doc[space]))
+            if refresh_history:
+                try:
+                    with self.transaction() as doc:
+                        complete=self.flush_native_history(doc,force=True)
+                        history_status={"state":"complete" if complete else "pending",
+                                        "reason":None if complete else self.history.pending_reason}
+                except (OSError,ValueError,RuntimeError) as exc:
+                    history_status={"state":"error","reason":str(exc)}
+            result=self.history.list(offset,limit,object_id,node_scope,partial,list_head)
+            if history_status is not None:result["historyStatus"]=history_status
+            return result
         with self.transaction() as doc:
             node_scope = bool(object_id and any(n["id"] == object_id for space in SPACES for n in doc[space]))
             history=self.history
@@ -2367,6 +2520,7 @@ class Document:
         return result
 
     def history_item(self, oid):
+        if self._native_buffer:return strip_annotation_titles(self.history.item(oid))
         with self.transaction():
             return strip_annotation_titles(self.history.item(oid))
 
@@ -2391,6 +2545,26 @@ class Document:
             return self.history.tag(oid or self.history.head(), name, clear)
 
     def scan(self, lock_timeout=15):
+        if self._native_buffer:
+            source_checked=False
+            try:
+                with self._disk_transaction(True,lock_timeout) as disk:
+                    saved,complete=self._native_work(disk)
+                    source_checked=True
+                    if complete:
+                        self.flush_native_history(saved)
+                        head=self.history.head()
+                        if head!=self._native_asset_head:
+                            self._native_asset_tree=self.history.figure_tree(head)
+                            self._native_asset_head=head
+            except (OSError,ValueError,RuntimeError) as exc:
+                if not source_checked:
+                    with self._native_live_lock:
+                        if self._native_error!=str(exc):self._native_generation+=1
+                        self._native_error=str(exc)
+                        self._native_due=time.monotonic()+2
+                raise
+            return
         if self._tex is not None and not self._native_scan_ready:return
         with self.transaction(True, lock_timeout=lock_timeout) as doc:
             if self._tex is not None:

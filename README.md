@@ -118,6 +118,6 @@ The independent native LaTeX codec milestone and architecture are described in [
 
 The development native backend accepts an explicit absolute path to a PE project's main.tex in the existing local document interface. See thesis-workbench/PE-TEX.md for its temporary history and local-only constraints.
 
-PeTeX browser opening reuses the in-memory document projection. Git history is checked and cached incrementally in the background, and Git tracks image contents.
+PeTeX browser opening reuses the latest in-memory document projection. Browser edits are acknowledged in server memory before TeX persistence; background source writes and Git history continue after the browser closes. Normal service shutdown flushes pending source changes. Git history is checked and cached incrementally, and Git tracks image contents.
 
 On narrow screens (up to 760 px), Save and PDF compilation/export are in the top More menu. Desktop retains the direct buttons.

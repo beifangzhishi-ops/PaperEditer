@@ -331,14 +331,21 @@ Runtime state and standard compilation products are excluded.
 When Git is busy or staged changes exist, PE saves the document source,
 leaves the index intact, reports historyPending, and retries on subsequent
 document scans. Pending saves can be combined into one Git snapshot.
-Browser autosaves acknowledge the durable TeX transaction without waiting for Git.
-The background document scan combines saves after five seconds of inactivity
-(subject to the scan interval and Git availability). Reopening after interruption
-records the current saved source; no intermediate snapshot queue is required.
+Browser autosaves send a projection at short intervals (150 ms) and
+acknowledge the validated server-memory version without waiting for TeX or Git.
+The service retains one live projection and a saved base per opened document;
+the background worker coalesces source writes after 600 ms of inactivity or
+after two seconds of continuous edits, subject to the scan interval and I/O.
+Ordinary editor state reads and saves do not take the background disk lock.
+Nonconflicting external TeX edits are merged against the saved base. On
+conflict or write failure, the received version stays in memory and the
+external source stays on disk; sourceError reports the issue.
+A normal service stop drains pending source writes and rejects shutdown if
+they cannot be completed. Unflushed edits exist only in process memory.
+Git commits are independently coalesced after five seconds of inactivity.
 Naming the current version, restoring history or comparing against the current
-Git version flushes queued saves first. Direct explicit edit operations retain
-synchronous history recording. The background commit still holds the document
-lock, so an overlapping request can briefly wait.
+Git version flushes queued source saves first. Direct explicit edit operations
+retain synchronous history recording.
 Agents requiring a separate commit should stage their changes before PE
 saves; concurrent edits to the same source file use revision checks.
 Long parallel Agent tasks should use a separate Git worktree.
@@ -357,7 +364,7 @@ path reuses bounded body codec caches (encoding is keyed by math policy), the
 validated source projection, and unchanged asset registrations. Opening and
 history-index initialization were not redesigned in this change.
 
-Browser save indicators report source persistence, not Git completion.
+Browser save indicators distinguish pending transmission, server acceptance, source persistence and source errors, not Git completion.
 The history dialog explicitly checks/flushes current saved changes on its
 first page (or refresh), reports complete, pending, or error, and continues
 to list existing versions if a commit is blocked. Ordinary history pagination

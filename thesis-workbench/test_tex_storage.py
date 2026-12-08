@@ -25,7 +25,7 @@ class NativeStorageTests(unittest.TestCase):
         env=patch.dict(os.environ,{"PAPEREDITER_HISTORY_DIR":str(self.root/"history")})
         env.start();self.addCleanup(env.stop)
         for key,val in (("CONFIG",self.root/"settings.json"),("PACKAGE",None),
-                        ("WORKSPACE_ERROR",None),("DATA",self.root/"data")):
+                        ("WORKSPACE_ERROR",None),("DATA",self.root/"data"),("PUBLIC_DOCS",{})):
             ctx=patch.object(server,key,val);ctx.start();self.addCleanup(ctx.stop)
 
     def test_create_gui_save_cli_edit_and_reopen(self):
@@ -41,6 +41,10 @@ class NativeStorageTests(unittest.TestCase):
         initial["thesis"][0]["body"]+="\n\nNative edit.\n"
         code,saved=server.save(initial)
         self.assertEqual(code,200)
+        self.assertTrue(saved["sourcePending"])
+        self.assertEqual(before,doc._tex.text_map())
+        self.assertEqual(server.state()["revision"],saved["revision"])
+        doc.flush_native_source()
         after=doc._tex.text_map()
         changed={name for name in set(before)|set(after) if before.get(name)!=after.get(name)}
         self.assertIn(tex.section_paths(initial["thesis"])[owner],changed)
@@ -60,6 +64,8 @@ class NativeStorageTests(unittest.TestCase):
         # The snapshot reader reports document content, not live queue status.
         live=doc.state()
         self.assertIsNone(live.pop("historyPending",None))
+        self.assertFalse(live.pop("sourcePending"))
+        self.assertIsNone(live.pop("sourceError"))
         self.assertEqual(SnapshotDocument(entry,server.validate_document_state).state(),live)
         self.assertFalse(any(entry.parent.rglob("document.json")))
         self.assertNotIn(info["id"],server.shared_ids())
@@ -80,8 +86,128 @@ class NativeStorageTests(unittest.TestCase):
                                check=True,timeout=90)
             finally:
                 http.shutdown();thread.join(timeout=5)
+        doc=server.PACKAGE
+        self.assertTrue(doc.state()["sourcePending"])
+        doc._native_due=0
+        doc.scan()
+        self.assertFalse(doc.state()["sourcePending"])
         self.assertIn("Native browser edit.",Document(entry,server.validate_document_state).state()["thesis"][0]["body"])
 
+
+    def test_buffer_accepts_during_disk_write_and_reopens(self):
+        entry=self.root/"buffer"/"main.tex"
+        info=server.new_workspace(str(entry))
+        doc=server.PACKAGE
+        disk=doc._tex.text_map()
+        first=doc.state()
+        first["thesis"][0]["body"]+="\n\nFirst received.\n"
+        with patch.object(doc._tex,"save",side_effect=AssertionError("Foreground disk save")):
+            code,ack=server.save(first)
+        self.assertEqual(code,200)
+        self.assertTrue(ack["sourcePending"])
+        self.assertEqual(doc._tex.text_map(),disk)
+        self.assertIs(server.registered_document(info["id"],local=True),doc)
+        server.open_workspace(str(entry))
+        self.assertIs(server.PACKAGE,doc)
+        self.assertEqual(doc.state()["revision"],ack["revision"])
+        entered=threading.Event();release=threading.Event()
+        original=doc._tex.save
+        def slow(*args,**kwargs):
+            entered.set()
+            if not release.wait(10):raise RuntimeError("test release timed out")
+            return original(*args,**kwargs)
+        doc._native_due=0
+        with patch.object(doc._tex,"save",side_effect=slow):
+            worker=threading.Thread(target=doc.scan,daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                second=doc.state()
+                second["thesis"][1]["body"]+="\n\nSecond received.\n"
+                outcome=[]
+                sender=threading.Thread(target=lambda:outcome.append(server.save(second)),daemon=True)
+                sender.start();sender.join(3)
+                self.assertFalse(sender.is_alive(),"acceptance waited for disk I/O")
+                self.assertEqual(outcome[0][0],200)
+                self.assertTrue(outcome[0][1]["sourcePending"])
+                self.assertIn("Second received.",doc.state()["thesis"][1]["body"])
+            finally:
+                release.set();worker.join(10)
+            self.assertFalse(worker.is_alive())
+        self.assertTrue(doc.state()["sourcePending"])
+        doc._native_due=0
+        doc.scan()
+        self.assertFalse(doc.state()["sourcePending"])
+        saved=doc._tex.project_doc(doc._tex.text_map())
+        self.assertIn("First received.",saved["thesis"][0]["body"])
+        self.assertIn("Second received.",saved["thesis"][1]["body"])
+        result=doc.history_list(refresh_history=True)
+        self.assertEqual(result["historyStatus"]["state"],"complete")
+
+    def test_buffer_merges_external_edits_and_retains_conflict(self):
+        entry=self.root/"external-buffer"/"main.tex"
+        server.new_workspace(str(entry))
+        doc=server.PACKAGE
+        state=doc.state()
+        state["thesis"][0]["body"]+="\n\nGUI change.\n"
+        self.assertEqual(server.save(state)[0],200)
+        agent=Document(entry,server.validate_document_state)
+        a=agent.state()
+        other=a["thesis"][1]["id"]
+        self.assertEqual(agent.edit([dict(op="update",id=other,body="Agent change.\n")],a["revision"])[0],200)
+        doc.flush_native_source()
+        self.assertIn("GUI change.",doc.state()["thesis"][0]["body"])
+        self.assertIn("Agent change.",doc.state()["thesis"][1]["body"])
+        state=doc.state()
+        owner=state["thesis"][1]["id"]
+        state["thesis"][1]["body"]="GUI conflicting change.\n"
+        self.assertEqual(server.save(state)[0],200)
+        a=agent.state()
+        self.assertEqual(agent.edit([dict(op="update",id=owner,body="Agent conflicting change.\n")],a["revision"])[0],200)
+        disk=doc._tex.text_map()
+        doc._native_due=0
+        doc.scan()
+        current=doc.state()
+        self.assertTrue(current["sourcePending"])
+        self.assertTrue(current["sourceError"])
+        self.assertEqual(current["thesis"][1]["body"],"GUI conflicting change.\n")
+        self.assertEqual(doc._tex.text_map(),disk)
+        with self.assertRaisesRegex(ValueError,"conflicts"):
+            doc.flush_native_source()
+        # Resolving the live content to the disk version clears the conflict.
+        current["thesis"][1]["body"]="Agent conflicting change.\n"
+        self.assertEqual(server.save(current)[0],200)
+        doc.flush_native_source()
+        self.assertFalse(doc.state()["sourcePending"])
+        self.assertIsNone(doc.state()["sourceError"])
+
+    def test_buffer_retries_failed_write_and_stop_drains(self):
+        import urllib.request
+        entry=self.root/"stop-buffer"/"main.tex"
+        server.new_workspace(str(entry))
+        doc=server.PACKAGE
+        state=doc.state()
+        state["thesis"][0]["body"]+="\n\nPersist on stop.\n"
+        self.assertEqual(server.save(state)[0],200)
+        doc._native_due=0
+        with patch.object(doc._tex,"save",side_effect=OSError("test disk failure")):
+            doc.scan()
+            self.assertTrue(doc.state()["sourcePending"])
+            self.assertEqual(doc.state()["sourceError"],"test disk failure")
+            with self.assertRaises(OSError):doc.flush_native_source()
+        with patch.object(server,"STOPPING",False),server.WorkbenchServer(("127.0.0.1",0),server.Handler) as http:
+            thread=threading.Thread(target=http.serve_forever,daemon=True)
+            thread.start()
+            try:
+                req=urllib.request.Request(f"http://127.0.0.1:{http.server_port}/api/settings/stop",data=b"{}",headers={"Content-Type":"application/json"})
+                with urllib.request.urlopen(req,timeout=20) as response:self.assertEqual(response.status,200)
+                thread.join(10)
+                self.assertFalse(thread.is_alive())
+            finally:
+                http.shutdown();thread.join(5)
+        self.assertFalse(doc.state()["sourcePending"])
+        self.assertIsNone(doc.state()["sourceError"])
+        self.assertIn("Persist on stop.",doc._tex.project_doc(doc._tex.text_map())["thesis"][0]["body"])
 
     def test_article_template_and_native_compile_input(self):
         import export_jobs
