@@ -22,7 +22,7 @@ import time
 
 import collaboration
 from local_runtime import FROZEN, user_dir, write_json
-from replica_sync import Coordinator, DocumentEndpoint, ID, StaleReplica
+from replica_sync import Coordinator, document_endpoint, ID, StaleReplica
 from replica_transport import ControlClient, RemoteEndpoint
 import replica_sandbox as sandbox
 
@@ -35,6 +35,8 @@ PUBLIC_STATIC = ("index.html", "app.js", "visual.js", "table.js", "review.js",
                  "style.css", "visual.css", "manifest.webmanifest",
                  "app-icon-192.png", "app-icon-512.png")
 VENDORS = ("diff", "dompurify", "katex", "marked", "mathlive")
+NATIVE_PUBLIC_FILES = ("tex_document.py", "tex_snapshot.py", "pe_tex_parser.py", "tex_storage.py",
+                       "tex_history.py", "isolated_tex_history.py", "latex_templates/figure-layout.tex")
 INTERVAL = 10
 
 
@@ -122,15 +124,20 @@ def _trusted_stage(root, sid_string):
             (python_home/".ready").write_text("ready")
         sandbox.grant(python_home, sid_string, False)
         source=public_source()
-        version = fingerprint([source/name for name in PUBLIC_PY+PUBLIC_STATIC]+[source/"node_modules"/n/"package.json" for n in VENDORS])
+        frozen = migration_freeze() is not None
+        files = PUBLIC_PY + PUBLIC_STATIC + (() if frozen else NATIVE_PUBLIC_FILES)
+        # A development worktree can use separately installed trusted assets.
+        vendor = source/"node_modules" if frozen else Path(os.environ.get("PAPEREDITER_VENDOR_DIR", str(source/"node_modules"))).resolve()
+        version = fingerprint([source/name for name in files]+[vendor/n/"package.json" for n in VENDORS])
         code = root / ("app-" + version)
         if not (code/".ready").is_file():
             code.mkdir(parents=True, exist_ok=True)
-            for name in PUBLIC_PY+PUBLIC_STATIC:
+            for name in files:
+                (code/name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source/name, code/name)
             (code/"node_modules").mkdir(exist_ok=True)
             for name in VENDORS:
-                _copy_tree(source/"node_modules"/name, code/"node_modules"/name, dirs_exist_ok=True)
+                _copy_tree(vendor/name, code/"node_modules"/name, dirs_exist_ok=True)
             # Only the one built-in demo image is used by document.py.
             (code/"example-data"/"assets").mkdir(parents=True, exist_ok=True)
             shutil.copy2(source/"example-data"/"assets"/"demo.png", code/"example-data"/"assets"/"demo.png")
@@ -332,8 +339,8 @@ class Manager:
         if not self.supervisor.running():
             raise RuntimeError("Public replica is offline")
         doc = self.get_document(ident)
-        local = DocumentEndpoint(doc, user_dir()/"private-replica-resources"/ident, incoming_public=True)
-        remote = RemoteEndpoint(self.supervisor.control, ident, Path(catalog[ident]).name, self.validator)
+        local = document_endpoint(doc, user_dir()/"private-replica-resources"/ident, incoming_public=True)
+        remote = RemoteEndpoint(self.supervisor.control, ident, Path(catalog[ident]).name, self.validator, native=doc._tex is not None)
         return local, remote
 
     def update_visibility(self):

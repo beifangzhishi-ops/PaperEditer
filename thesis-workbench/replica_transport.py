@@ -48,10 +48,11 @@ class ControlClient:
 
 
 class RemoteEndpoint:
-    def __init__(self, control, ident, name, validator):
+    def __init__(self, control, ident, name, validator, *, native=False):
         if not ID.fullmatch(ident):
             raise ValueError("Invalid replica ID")
         self.control, self.ident, self.name, self.validator = control, ident, name, validator
+        self.native = native
 
     def read(self):
         value = self.control.call("read", id=self.ident)
@@ -118,4 +119,5 @@ class RemoteEndpoint:
             data = image_bytes(image(digest), digest, names[digest])
             self.control.call("put-image", id=self.ident, name=names[digest], digest=digest,
                               data=base64.b64encode(data).decode("ascii"))
-        self.control.call("apply", id=self.ident, name=self.name, expected=expected, snapshot=snapshot)
+        values = {"native": True} if self.native else {}
+        self.control.call("apply", id=self.ident, name=self.name, expected=expected, snapshot=snapshot, **values)

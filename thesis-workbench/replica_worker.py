@@ -23,7 +23,7 @@ import server
 import document
 from document import create_document
 from local_runtime import user_dir, write_json
-from replica_sync import DocumentEndpoint, HASH, ID, MAX_IMAGE, StaleReplica, image_bytes, token, validate
+from replica_sync import document_endpoint, HASH, ID, MAX_IMAGE, StaleReplica, image_bytes, token, validate
 from replica_transport import MAX_RPC
 
 CONTROL_SECRET = os.environ.get("PAPEREDITER_REPLICA_CONTROL", "")
@@ -42,7 +42,7 @@ def get_endpoint(ident):
         if ident not in server.registered_documents():
             return None
         doc = server.registered_document(ident)
-    return DocumentEndpoint(doc, ROOT / ident / "resources")
+    return document_endpoint(doc, ROOT / ident / "resources")
 
 
 def cached_image(ident, digest):
@@ -63,8 +63,13 @@ def name_check(value):
     return value
 
 
-def create_replica(ident, name, snapshot):
-    name = name_check(name)
+def create_replica(ident, name, snapshot, *, native=False):
+    ident = document_id(ident)
+    if type(native) is not bool:raise ValueError("Invalid replica storage kind")
+    if native:
+        if not isinstance(name,str) or not 1 <= len(name) <= 240 or any(ord(c)<32 for c in name):
+            raise ValueError("Invalid native replica name")
+    else:name = name_check(name)
     directory = ROOT / ident
     directory.mkdir(parents=True, exist_ok=True)
     resource_dir = directory / "resources"
@@ -88,10 +93,11 @@ def create_replica(ident, name, snapshot):
         initial["assets"][key] = str(path)
         initial["assetHashes"][key] = digest
     with server.LOCK:
-        doc = create_document(directory/name, server.validate_document_state, initial, record_id=ident)
+        entry = directory/"native"/"main.tex" if native else directory/name
+        doc = create_document(entry, server.validate_document_state, initial, record_id=ident)
         server.record_workspace(doc.filename, activate=False, rid=ident)
         server.PUBLIC_DOCS[ident] = doc
-    return DocumentEndpoint(doc, resource_dir)
+    return document_endpoint(doc, resource_dir)
 
 class ReplicaPublicHandler(server.PublicHandler):
     def do_POST(self):
@@ -266,8 +272,10 @@ class ControlHandler(BaseHTTPRequestHandler):
             if endpoint is None:
                 if payload["expected"] is not None:
                     raise StaleReplica("Replica missing")
-                endpoint = create_replica(ident, payload["name"], snapshot)
+                endpoint = create_replica(ident, payload["name"], snapshot, native=payload.get("native",False))
             else:
+                if payload.get("native",False) != bool(endpoint.document._tex is not None):
+                    raise ValueError("Replica storage kind changed; explicit migration required")
                 endpoint.compare_and_swap(payload["expected"], snapshot, lambda h:cached_image(ident, h))
             if token(endpoint.read()) != token(snapshot):
                 raise RuntimeError("Replica did not retain desired snapshot")

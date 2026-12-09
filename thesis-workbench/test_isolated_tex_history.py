@@ -116,6 +116,35 @@ class IsolatedNativeHistoryTests(unittest.TestCase):
                     self.assertFalse(master.history.worktree_dirty())
                     self.assertFalse(peer.history.worktree_dirty())
 
+    def test_worker_native_provision_reopen(self):
+        import replica_worker as worker
+        with tempfile.TemporaryDirectory(prefix=".test-native-provision-", dir=Path(__file__).parent) as tmp:
+            root = Path(tmp)
+            with patch.dict(os.environ, {"PAPEREDITER_USER_DIR": str(root), "PAPEREDITER_HISTORY_DIR": str(root / "history")}), patch.object(worker, "ROOT", root / "replicas"), patch.object(server, "CONFIG", root / "settings.json"), patch.object(server, "PACKAGE", None), patch.object(server, "PUBLIC_DOCS", {}), patch.object(document, "ISOLATED_HISTORY", True):
+                master = create_document(root / "master" / "main.tex", server.validate_document_state, server.example_content())
+                local = rs.document_endpoint(master, root / "incoming", incoming_public=True)
+                snapshot = local.read()
+                ident = "a" * 32
+                with patch.object(worker, "cached_image", side_effect=lambda ident, digest: local.image(digest)):
+                    remote = worker.create_replica(ident, "Test paper", snapshot, native=True)
+                self.assertEqual(remote.document.id, ident)
+                self.assertEqual(remote.read(), snapshot)
+                self.assertTrue(remote.document.filename.is_file())
+                self.assertEqual(remote.document.filename.name, "main.tex")
+                self.assertNotIn(ident, server.public_documents())
+                server.PUBLIC_DOCS.clear()
+                reopened = worker.get_endpoint(ident)
+                self.assertEqual(reopened.document.id, ident)
+                self.assertEqual(reopened.read(), snapshot)
+                state = master.state()
+                state["thesis"][0]["body"] += "\n\nNew source.\n"
+                self.assertEqual(master.save(state)[0], 200)
+                reopened.compare_and_swap(rs.token(snapshot), local.read(), local.image)
+                self.assertEqual(reopened.read(), local.read())
+                with self.assertRaises(FileExistsError):
+                    worker.create_replica(ident, "Duplicate paper", local.read(), native=True)
+                self.assertEqual(worker.get_endpoint(ident).read(), local.read())
+
 
 if __name__ == "__main__":
     unittest.main()

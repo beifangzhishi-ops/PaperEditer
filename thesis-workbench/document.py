@@ -364,16 +364,16 @@ def create_document(filename, validator, initial=None, *, record_id=None, templa
 
 
 def create_tex_document(filename,validator,initial=None,*,record_id=None,template="book"):
-    """Explicit local-only native project creation; never migrates in place."""
+    """Create a fresh native project; only the isolated worker may assign a replica ID."""
     from tex_storage import TexStorage
     filename=Path(filename)
     if not filename.is_absolute() or filename.name!="main.tex":
         raise ValueError("Specify an absolute path to a new PE main.tex")
-    if collaboration.ACTOR.get() is not None or record_id is not None:
-        raise ValueError("Native TeX projects are local-only during development")
+    if collaboration.ACTOR.get() is not None or (record_id is not None and (not ISOLATED_HISTORY or not isinstance(record_id,str) or not TAG.fullmatch(record_id))):
+        raise ValueError("Native project creation requires a trusted registration")
     filename=filename.resolve()
     with history_index() as index:
-        if any(path_key(row["path"])==path_key(filename) for row in index.values()):
+        if record_id in index or any(path_key(row["path"])==path_key(filename) for row in index.values()):
             raise FileExistsError("Document history already exists")
     doc=dict(format="paperediter",version=VERSION,thesis=[],blocks=[],trash=[],
              originalLabels={},importReport={},assets={},sources={},
@@ -394,7 +394,7 @@ def create_tex_document(filename,validator,initial=None,*,record_id=None,templat
     filename.parent.parent.mkdir(parents=True,exist_ok=True)
     with file_lock(filename.parent.with_name(filename.parent.name+".pe-create.lock")):
         TexStorage.create(filename.parent,doc,template=template)
-    return Document(filename,validator,new_copy=True)
+    return Document(filename,validator,new_copy=True,record_id=record_id)
 
 
 def digest(data):
@@ -1415,7 +1415,7 @@ def resolve_history(filename, doc=None, attach_from=None, recover=False, new_cop
 
 
 
-def resolve_native_history(filename,*,new_copy=False):
+def resolve_native_history(filename,*,new_copy=False,record_id=None):
     """Register a native project under its own ID, independent of JSON history."""
     filename=Path(filename).resolve()
     target=filename.parent/".git"
@@ -1423,10 +1423,12 @@ def resolve_native_history(filename,*,new_copy=False):
         found=next(((rid,row) for rid,row in index.items() if path_key(row["path"])==path_key(filename)),None)
         if found:
             rid,row=found
-            if new_copy:raise ValueError("Native project already registered")
+            if new_copy or (record_id is not None and record_id != rid):raise ValueError("Native project already registered")
             if row.get("versions") and not target.is_dir():raise ValueError("Native Git history is missing")
         else:
-            rid=uuid.uuid4().hex
+            rid=record_id or uuid.uuid4().hex
+            if record_id is not None and (not ISOLATED_HISTORY or not TAG.fullmatch(record_id) or record_id in index):
+                raise ValueError("Invalid native replica registration")
             index[rid]={"path":str(filename),"versions":{},"headHash":None}
         return rid,target,str(filename)
 
@@ -1587,8 +1589,8 @@ class Document:
                 check_document(index, self.validator)
             open_mark("document_validation")
             if self._tex is not None:
-                if attach_from or record_id:raise ValueError("Native project history is independent")
-                self.id,self.historypath,self.previous_path=resolve_native_history(self.filename,new_copy=new_copy)
+                if attach_from or (record_id is not None and not ISOLATED_HISTORY):raise ValueError("Native project history is independent")
+                self.id,self.historypath,self.previous_path=resolve_native_history(self.filename,new_copy=new_copy,record_id=record_id)
                 open_mark("history_registration")
                 from tex_history import native_history_class
                 self._main_history=native_history_class()(self.filename)
