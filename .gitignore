@@ -141,3 +141,6 @@
 !/thesis-workbench/native_public.py
 
 !/thesis-workbench/native_public_migrate.py
+
+!/thesis-workbench/git_replica.py
+!/thesis-workbench/test_git_replica.py

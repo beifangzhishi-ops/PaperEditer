@@ -1,0 +1,115 @@
+from pathlib import Path
+import tempfile
+import unittest
+
+from git_replica import Coordinator, Repository, create_replica
+
+
+class GitReplicaTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix=".test-replica-", dir=Path(__file__).parent)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        source = self.root / "master"
+        source.mkdir()
+        self.master = Repository(source)
+        self.master.command("init", "--initial-branch=main")
+        self.write(self.master, "main.tex", "base")
+        self.write(self.master, "other.tex", "base")
+        self.initial = self.commit(self.master, "Initial", "Original")
+        self.replica = create_replica(self.master, self.root / "account")
+        self.coordinator = Coordinator(lambda entry: entry.read_bytes())
+
+    def write(self, repo, path, data):
+        (repo.root / path).write_bytes(data.encode("utf-8"))
+
+    def commit(self, repo, message, author):
+        repo.command("add", "-A")
+        repo.command("-c", "user.name=" + author, "commit",
+                     "--author=" + author + " <test@example.invalid>", "-m", message)
+        return repo.version().commit
+
+    def test_separate_commits_and_bidirectional_merge(self):
+        self.write(self.master, "main.tex", "AI")
+        a = self.commit(self.master, "Agent changes", "Agent")
+        self.write(self.replica, "other.tex", "human")
+        b = self.commit(self.replica, "Human changes", "Human")
+        result = self.coordinator.sync(self.master, self.replica)
+        self.assertEqual(result["status"], "synced")
+        self.assertEqual(self.master.version().commit, self.replica.version().commit)
+        self.assertEqual(self.master.output("show", "-s", "--format=%P", "HEAD"), a + " " + b)
+        self.assertEqual(self.master.output("show", "-s", "--format=%an", a), "Agent")
+        self.assertEqual(self.master.output("show", "-s", "--format=%an", b), "Human")
+        self.assertEqual((self.replica.root / "main.tex").read_text(), "AI")
+        self.assertEqual((self.master.root / "other.tex").read_text(), "human")
+        self.write(self.replica, "other.tex", "second")
+        second = self.commit(self.replica, "Second change", "Human")
+        self.assertEqual(self.coordinator.sync(self.master, self.replica)["head"], second)
+        self.assertEqual(self.master.version().commit, second)
+        self.assertEqual(self.coordinator.sync(self.master, self.replica)["status"], "synced")
+
+    def test_dirty_master_never_staged_or_committed(self):
+        self.write(self.master, "main.tex", "AI uncommitted")
+        self.write(self.replica, "other.tex", "human")
+        self.commit(self.replica, "Human", "Human")
+        self.assertEqual(self.coordinator.sync(self.master, self.replica)["status"], "waiting")
+        self.assertEqual(self.master.version().commit, self.initial)
+        self.assertEqual((self.master.root / "main.tex").read_text(), "AI uncommitted")
+        self.assertEqual(self.master.output("diff", "--cached", "--name-only"), "")
+        self.master.command("add", "main.tex")
+        self.assertEqual(self.coordinator.sync(self.master, self.replica)["status"], "waiting")
+        self.assertEqual(self.master.output("diff", "--cached", "--name-only"), "main.tex")
+        self.commit(self.master, "AI", "Agent")
+        self.assertEqual(self.coordinator.sync(self.master, self.replica)["status"], "synced")
+
+    def test_conflict_leaves_both_versions(self):
+        self.write(self.master, "main.tex", "AI")
+        a = self.commit(self.master, "AI", "Agent")
+        self.write(self.replica, "main.tex", "human")
+        b = self.commit(self.replica, "Human", "Human")
+        result = self.coordinator.sync(self.master, self.replica)
+        self.assertEqual(result["status"], "conflict")
+        self.assertEqual(result["versions"], [a, b])
+        self.assertEqual(self.master.version().commit, a)
+        self.assertEqual(self.replica.version().commit, b)
+        self.assertTrue(self.master.clean() and self.replica.clean())
+        self.assertEqual((self.replica.root / "main.tex").read_text(), "human")
+
+    def test_new_edit_during_candidate_validation(self):
+        self.write(self.replica, "other.tex", "human")
+        b = self.commit(self.replica, "Human", "Human")
+        def validate(entry):
+            self.write(self.replica, "main.tex", "new edit")
+        result = Coordinator(validate).sync(self.master, self.replica)
+        self.assertEqual(result["status"], "waiting")
+        self.assertEqual(self.master.version().commit, self.initial)
+        self.assertEqual(self.replica.version().commit, b)
+        self.assertEqual((self.replica.root / "main.tex").read_text(), "new edit")
+        c = self.commit(self.replica, "New edit", "Human")
+        self.assertEqual(self.coordinator.sync(self.master, self.replica)["head"], c)
+
+    def test_rejected_candidate_keeps_both_versions(self):
+        self.write(self.replica, "main.tex", "invalid source")
+        b = self.commit(self.replica, "Human", "Human")
+        def validate(entry):
+            raise ValueError("Invalid PeTeX source")
+        result = Coordinator(validate).sync(self.master, self.replica)
+        self.assertEqual(result["status"], "conflict")
+        self.assertEqual(self.master.version().commit, self.initial)
+        self.assertEqual(self.replica.version().commit, b)
+
+    def test_partial_update_is_retryable(self):
+        self.write(self.replica, "other.tex", "human")
+        self.commit(self.replica, "Human", "Human")
+        from unittest.mock import patch
+        with patch.object(self.replica, "advance", return_value=False):
+            result = self.coordinator.sync(self.master, self.replica)
+        self.assertEqual(result["status"], "waiting")
+        self.write(self.replica, "main.tex", "more")
+        c = self.commit(self.replica, "More", "Human")
+        self.assertEqual(self.coordinator.sync(self.master, self.replica)["head"], c)
+        self.assertEqual(self.master.version().commit, c)
+
+
+if __name__ == "__main__":
+    unittest.main()
