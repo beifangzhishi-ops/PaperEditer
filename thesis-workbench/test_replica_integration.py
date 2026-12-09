@@ -201,6 +201,25 @@ class IntegrationTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt" and os.environ.get("PAPEREDITER_SANDBOX_PROBE") == "1", "Opt-in Windows integration")
 class NativeMigrationTests(unittest.TestCase):
+    def test_legacy_example_without_registered_builtin(self):
+        import native_public_migrate as migration
+        import document
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory(prefix="pe-example-migration-") as tmp:
+            root=prepare_profile(Path(tmp))
+            with patch.dict(os.environ,{"PAPEREDITER_USER_DIR":str(root),"PAPEREDITER_HISTORY_DIR":str(root/"history")}):
+                initial=server.example_content()
+                # The persisted legacy replica has already normalized range metadata.
+                document.strip_legacy_annotation_ranges(initial)
+                snapshot=replica_sync.snapshot_document({**initial,"assets":{},"paragraphs":document.rebuild({"thesis":[],"blocks":[]},initial)},server.validate_document_state)
+                old=Mock();old.read.return_value=snapshot
+                ident="2"*32
+                with patch.object(server,"record_workspace"):
+                    local=migration.example_master(old,ident)
+                    self.assertEqual(migration.example_master(old,ident),local)
+                self.assertEqual(migration.example_snapshot(snapshot)["images"],{document.EXAMPLE_IMAGE:replica_sync.file_hash(document.EXAMPLE_IMAGE_PATH)})
+                self.assertEqual(snapshot["images"],{})
+
     def test_offline_cutover_preserves_account_and_link(self):
         import native_public_migrate as migration
         import native_public

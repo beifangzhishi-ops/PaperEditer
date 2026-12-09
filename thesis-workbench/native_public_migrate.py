@@ -89,9 +89,20 @@ def visible_legacy(endpoint, legacy_profile, ident):
     return rv.checked_entries(result)
 
 
+def example_snapshot(snapshot):
+    # Legacy examples may serve the bundled swatch through Document.asset's
+    # fallback without a registered image in the portable snapshot. Native
+    # creation materializes this exact trusted built-in resource in Git.
+    snapshot=copy.deepcopy(snapshot)
+    name=document.EXAMPLE_IMAGE
+    if name in rs.referenced_assets(snapshot["state"]) and name not in snapshot["images"]:
+        snapshot["images"][name]=rs.file_hash(document.EXAMPLE_IMAGE_PATH)
+    return rs.validate(snapshot,server.validate_document_state)
+
+
 def example_master(old,ident):
     entry=user_dir()/"public-examples"/ident/"main.tex"
-    snapshot=old.read()
+    snapshot=example_snapshot(old.read())
     if entry.is_file():
         doc=document.Document(entry,server.validate_document_state)
         endpoint=rs.document_endpoint(doc,user_dir()/"private-replica-resources"/ident,incoming_public=True)
@@ -104,7 +115,10 @@ def example_master(old,ident):
         resources=user_dir()/"private-replica-resources"/ident
         resources.mkdir(parents=True,exist_ok=True)
         for name,digest in snapshot["images"].items():
-            data=rs.image_bytes(old.image(digest),digest,name)
+            data=(document.EXAMPLE_IMAGE_PATH.read_bytes()
+                  if name==document.EXAMPLE_IMAGE and digest==rs.file_hash(document.EXAMPLE_IMAGE_PATH)
+                  else old.image(digest))
+            data=rs.image_bytes(data,digest,name)
             target=resources/(digest+Path(name).suffix.lower())
             if not target.exists():replace_bytes(target,data)
             elif target.read_bytes()!=data:raise ValueError("Example resource collision")
