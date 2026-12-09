@@ -103,7 +103,7 @@ class NativeHistory(History):
             from replica_versions import Mirror
             if not any(e["id"]==oid for e in Mirror(self).manifest()["entries"]):
                 raise ValueError("Unknown history commit")
-            return self._snapshot(imported)
+            return self.replica_archive().snapshot(imported)
         return self._snapshot(self.require_commit(oid))
 
     def visible_rows(self):

@@ -24,6 +24,7 @@ import server
 
 @unittest.skipUnless(os.name == "nt" and os.environ.get("PAPEREDITER_SANDBOX_PROBE") == "1", "Opt-in Windows integration")
 class IntegrationTests(unittest.TestCase):
+    native = False
     def test_real_public_runtime(self):
         with tempfile.TemporaryDirectory(prefix="pe-replica-integration-") as tmp:
             root = Path(tmp)
@@ -36,7 +37,7 @@ class IntegrationTests(unittest.TestCase):
                 cfg = {**collaboration.DEFAULTS, "enabled":True, "port":port, "anonymousEnabled":True}
                 collaboration.save_config(cfg)
                 account = collaboration.Accounts().create("Test user", "Example-password-123")
-                master = create_document(root/"private-paper.json", server.validate_document_state)
+                master = create_document(root/"private-paper"/"main.tex" if self.native else root/"private-paper.json", server.validate_document_state)
                 state = master.state()
                 state["title"] = "Example"
                 state["thesis"] = [dict(id="sec", title="Chapter", parent=None, level=1, order=0,
@@ -48,8 +49,8 @@ class IntegrationTests(unittest.TestCase):
                 try:
                     control = supervisor.start(cfg)
                     self.assertEqual(control.call("accounts")[0]["id"], account)
-                    local = replica_sync.DocumentEndpoint(master, profile/"incoming", incoming_public=True)
-                    remote = RemoteEndpoint(control, master.id, master.filename.name, server.validate_document_state)
+                    local = replica_sync.document_endpoint(master, profile/"incoming", incoming_public=True)
+                    remote = RemoteEndpoint(control, master.id, master.filename.name, server.validate_document_state, native=self.native)
                     coordinator = replica_sync.Coordinator(profile/"journal", server.validate_document_state)
                     self.assertEqual(coordinator.sync(master.id, local, remote)["status"], "synced")
                     self.assertEqual(local.read(), remote.read())
@@ -111,7 +112,7 @@ class IntegrationTests(unittest.TestCase):
                     supervisor.stop()
                     control=supervisor.start(cfg)
                     control.call("visibility",ids=[ident])
-                    remote=RemoteEndpoint(control,ident,master.filename.name,server.validate_document_state)
+                    remote=RemoteEndpoint(control,ident,master.filename.name,server.validate_document_state,native=self.native)
                     self.assertTrue(webstate()["collaborationBranch"])
                     self.assertEqual(webstate()["thesis"][0]["body"],"First.\n\nPublic revised.\n")
                     publish()
@@ -144,7 +145,7 @@ class IntegrationTests(unittest.TestCase):
                         req("/api/collaboration", cookie=cookie)
                     self.assertEqual(exc.exception.code, 404)
                     # Closing access does not remove the replica or its history.
-                    remote=RemoteEndpoint(control, ident, master.filename.name, server.validate_document_state)
+                    remote=RemoteEndpoint(control, ident, master.filename.name, server.validate_document_state, native=self.native)
                     save_public("Unsynced edit.\n")
                     control.call("visibility",ids=[])
                     self.assertIsNotNone(remote.read())
@@ -196,6 +197,91 @@ class IntegrationTests(unittest.TestCase):
                         import replica_sandbox
                         ident = json.loads(supervisor.meta.read_bytes())["id"]
                         replica_sandbox.userenv.DeleteAppContainerProfile("PaperEditer.Public."+ident)
+
+
+@unittest.skipUnless(os.name == "nt" and os.environ.get("PAPEREDITER_SANDBOX_PROBE") == "1", "Opt-in Windows integration")
+class NativeMigrationTests(unittest.TestCase):
+    def test_offline_cutover_preserves_account_and_link(self):
+        import native_public_migrate as migration
+        import native_public
+        import document
+        from local_runtime import write_json
+        with tempfile.TemporaryDirectory(prefix="pe-migration-integration-") as tmp:
+            root=Path(tmp)
+            old_profile=prepare_profile(root/"legacy")
+            native_profile=prepare_profile(root/"native")
+            runtime=old_profile/"runtime"/"public-isolation"
+            supervisor=replica_manager.Supervisor(runtime)
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1",0));port=listener.getsockname()[1]
+            cfg={**collaboration.DEFAULTS,"enabled":True,"port":port,"anonymousEnabled":True}
+            try:
+                with patch.dict(os.environ,{"PAPEREDITER_USER_DIR":str(old_profile),"PAPEREDITER_HISTORY_DIR":str(old_profile/"history")}):
+                    collaboration.save_config(cfg)
+                    account=collaboration.Accounts().create("Migration test user","Example-password-123")
+                    initial=server.example_content()
+                    demo=root/"demo.png"
+                    shutil.copy2(document.EXAMPLE_IMAGE_PATH,demo)
+                    initial["assets"]={document.EXAMPLE_IMAGE:str(demo)}
+                    old=create_document(root/"legacy-paper.json",server.validate_document_state,initial)
+                    local=replica_sync.document_endpoint(old,old_profile/"resources",incoming_public=True)
+                    control=supervisor.start(cfg)
+                    remote=RemoteEndpoint(control,old.id,"legacy-paper.json",server.validate_document_state)
+                    coordinator=replica_sync.Coordinator(old_profile/"journal",server.validate_document_state)
+                    self.assertTrue(coordinator.sync(old.id,local,remote)["history"]["done"])
+                    first=old.history.head()
+                    old.tag(first,"Legacy milestone")
+                    self.assertTrue(coordinator.sync(old.id,local,remote)["history"]["done"])
+                    baseline=remote.read()
+                    expected=control.call("native-migration-status",id=old.id)["revision"]
+                    write_json(old_profile/"document-sharing.json",[old.id])
+                    supervisor.stop()
+                    # The migration verifies this marker is present; only the
+                    # native profile runs the new worker, never the old one.
+                    write_json(old_profile/"native-migration-freeze.json",{"version":1})
+                with patch.dict(os.environ,{"PAPEREDITER_USER_DIR":str(native_profile),"PAPEREDITER_HISTORY_DIR":str(native_profile/"history")}), patch.object(server,"NATIVE_LOCAL_ONLY",True),patch.object(server,"CONFIG",native_profile/"settings.json"),patch.object(server,"PACKAGE",None),patch.object(server,"PUBLIC_DOCS",{}):
+                    master=create_document(root/"native-paper"/"main.tex",server.validate_document_state,server.example_content())
+                    state=master.state();state["thesis"][0]["body"]+="\n\nNative update.\n";self.assertEqual(master.save(state)[0],200)
+                    master_ep=replica_sync.document_endpoint(master,native_profile/"resources",incoming_public=True)
+                    wanted=master_ep.read()
+                    migration.run(old_profile,{old.id:master.id},[],{old.id:expected})
+                    self.assertEqual(native_public.public_id(master.id),old.id)
+                    self.assertEqual(server.shared_ids(),{master.id})
+                    control=supervisor.start(cfg)
+                    control.call("visibility",ids=[old.id])
+                    native=RemoteEndpoint(control,old.id,"Native paper",server.validate_document_state,native=True)
+                    self.assertEqual(native.read(),wanted)
+                    self.assertEqual(control.call("status")["documents"],[old.id])
+                    self.assertEqual(control.call("accounts")[0]["id"],account)
+                    self.assertEqual(native.history_catalog()["entries"][0]["id"],first)
+                    self.assertEqual(native.history_catalog()["entries"][0]["tag"]["name"],"Legacy milestone")
+                    login=urllib.request.Request(f"http://127.0.0.1:{port}/api/auth/login",data=json.dumps({"name":"Migration test user","password":"Example-password-123"}).encode(),headers={"Content-Type":"application/json"})
+                    with urllib.request.urlopen(login,timeout=10) as response:cookie=response.headers["Set-Cookie"].split(";")[0]
+                    req=urllib.request.Request(f"http://127.0.0.1:{port}/api/state?doc="+old.id,headers={"Cookie":cookie})
+                    with urllib.request.urlopen(req,timeout=10) as response:public=json.load(response)
+                    self.assertIn("Native update.",public["thesis"][0]["body"])
+                    supervisor.stop()
+                    migration.undo(old_profile)
+                    self.assertIsNone(native_public.binding())
+                    control=supervisor.start(cfg)
+                    remote=RemoteEndpoint(control,old.id,"legacy-paper.json",server.validate_document_state)
+                    self.assertEqual(remote.read(),baseline)
+                    self.assertEqual(control.call("accounts")[0]["id"],account)
+                    self.assertEqual(control.call("status")["documents"],[old.id])
+            except BaseException:
+                for log in runtime.glob("data-*/worker-error.log"):
+                    print(log.read_text(encoding="utf-8"),flush=True)
+                raise
+            finally:
+                supervisor.stop()
+                if supervisor.meta.is_file():
+                    import replica_sandbox
+                    ident=json.loads(supervisor.meta.read_bytes())["id"]
+                    replica_sandbox.userenv.DeleteAppContainerProfile("PaperEditer.Public."+ident)
+
+
+class NativeIntegrationTests(IntegrationTests):
+    native = True
 
 
 if __name__ == "__main__":

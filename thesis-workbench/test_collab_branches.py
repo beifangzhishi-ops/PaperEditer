@@ -188,4 +188,38 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.write(BOB,base,base["thesis"][0]["body"])[0],200)
         self.assertFalse(self.doc.branches.listing())
 
+
+class NativeRecoveryTests(RecoveryTests):
+    def setUp(self):
+        import document
+        flag=patch.object(document,"ISOLATED_HISTORY",True)
+        flag.start();self.addCleanup(flag.stop)
+        tmp=tempfile.TemporaryDirectory(prefix="native-recovery-test-",dir=Path(__file__).parent)
+        self.addCleanup(tmp.cleanup)
+        root=Path(tmp.name)
+        env=patch.dict(os.environ,{"PAPEREDITER_USER_DIR":str(root/"profile"),"PAPEREDITER_HISTORY_DIR":str(root/"history")})
+        env.start();self.addCleanup(env.stop)
+        self.doc=create_document(root/"paper"/"main.tex",server.validate_document_state,
+            dict(thesis=[node("sec","First.\n\nSecond.\n")],blocks=[],trash=[]))
+
+    def test_native_personal_worktree_and_restart(self):
+        from document import Document
+        from native_collab import NativeStore
+        self.assertIsInstance(self.doc.branches,NativeStore)
+        base=self.doc.state()
+        self.assertEqual(self.write(BOB,base,"Bob.\n\nSecond.\n")[0],200)
+        key=collab_branches.account_key(BOB)
+        path=self.doc.branches.document_path(key)
+        self.assertEqual(path.name,"main.tex")
+        self.assertTrue(path.is_file())
+        self.assertTrue((path.parent/".git").is_dir())
+        self.assertFalse((self.doc.branches.folder(key)/"current.json").exists())
+        self.doc=Document(self.doc.filename,server.validate_document_state)
+        self.assertEqual(self.read(BOB)["thesis"][0]["body"],"Bob.\n\nSecond.\n")
+        self.assertEqual(self.doc.state()["revision"],base["revision"])
+        preview=self.doc.review_branch(key)
+        self.assertFalse(preview["conflicts"],preview)
+        self.assertEqual(self.doc.review_branch(key,{},preview["versions"])["status"],"merged")
+        self.assertEqual(self.doc.state()["thesis"][0]["body"],"Bob.\n\nSecond.\n")
+
 if __name__=="__main__":unittest.main()

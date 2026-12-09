@@ -1480,6 +1480,13 @@ def cleanup_legacy(filename, history):
                 time.sleep(min(.25 * (attempt + 1), 2))
 
 
+def recovery_store(filename, ident):
+    if Path(filename).suffix.lower()==".tex" and ISOLATED_HISTORY:
+        from native_collab import NativeStore
+        return NativeStore(history_root()/(ident+'.git'),ident)
+    return collab_branches.Store(history_root()/(ident+'.git'),ident)
+
+
 class SnapshotDocument:
     """Read saved v3 bytes and existing history without locks or initialization."""
     def __init__(self, filename, validator):
@@ -1502,7 +1509,7 @@ class SnapshotDocument:
             return None
         ident=self._registered_id()
         if not ident:return None
-        store=collab_branches.Store(history_root()/(ident+'.git'),ident)
+        store=recovery_store(self.filename,ident)
         return store if store.active() else None
 
     def state(self):
@@ -1531,7 +1538,8 @@ class SnapshotDocument:
                 raise ValueError('No registered history for this document; open it in PaperEditer first')
             if self.filename.suffix.lower()==".tex":
                 from tex_history import native_history_class
-                self._history=native_history_class()(self.filename,read_only=True)
+                store=self._recovery_store()
+                self._history=native_history_class()(store.document_path() if store else self.filename,read_only=True)
             else:
                 store=self._recovery_store()
                 self._history=History(store.history_path() if store else root/(self.id+'.git'),read_only=True)
@@ -1560,8 +1568,8 @@ class Document:
         self.validator = validator
         self._tex = None
         if self.filename.suffix.lower()==".tex":
-            if collaboration.ACTOR.get() is not None:
-                raise ValueError("Native TeX projects are local-only during development")
+            if collaboration.ACTOR.get() is not None and not ISOLATED_HISTORY:
+                raise ValueError("Native collaboration requires the isolated worker")
             from tex_storage import TexStorage
             self._tex=TexStorage(self.filename)
         self._native_background=bool(self._tex is not None and background_history)
@@ -1602,7 +1610,7 @@ class Document:
                 self._main_history = History(self.historypath)
             doc = index if self._tex is not None else self.read_doc()
             if self._native_background:self.history.pending_reason="opening"
-            self.branches = collab_branches.Store(self.historypath,self.id)
+            self.branches = recovery_store(self.filename,self.id)
             self._branch_histories = {}
             self.legacy_id = doc.get("id")
             if "id" in doc:
@@ -1748,7 +1756,7 @@ class Document:
 
     def branch_history(self,key):
         if key not in self._branch_histories:
-            self._branch_histories[key]=History(self.branches.history_path(key))
+            self._branch_histories[key]=self.branches.history(key) if self._tex is not None else History(self.branches.history_path(key))
         return self._branch_histories[key]
 
     def record(self, doc, message, source, *, background=False, force=False):
@@ -1985,20 +1993,29 @@ class Document:
 
     @contextlib.contextmanager
     def _disk_transaction(self, write=False, lock_timeout=15):
-        if self._tex is not None and collaboration.ACTOR.get() is not None:
-            raise ValueError("Native TeX projects are local-only during development")
+        if self._tex is not None and collaboration.ACTOR.get() is not None and not ISOLATED_HISTORY:
+            raise ValueError("Native collaboration requires the isolated worker")
         existing = getattr(self.local, "doc", None)
         if existing is not None:
             yield existing
             return
         with self.lock, file_lock(self.lockpath, timeout=lock_timeout):
             assert_history_path(self.id, self.filename)
-            key=collab_branches.account_key(collab_branches.actor()) if self._tex is None and collab_branches.enabled() else None
+            key=collab_branches.account_key(collab_branches.actor()) if (self._tex is None or ISOLATED_HISTORY) and collab_branches.enabled() else None
             branch=self.branches.active(key) if key else None
             if branch:
                 target=self.branches.document_path(key)
-                raw=target.read_bytes()
-                doc=check_document(json.loads(raw),self.validator)
+                if self._tex is not None:
+                    from tex_storage import TexStorage
+                    storage=TexStorage(target)
+                    storage.recover()
+                    data=storage.ensure_portable(storage.text_map())
+                    doc=check_document(storage.project_doc(data),self.validator)
+                    raw=json_bytes(doc)
+                    self.local.branch_storage,self.local.branch_data=storage,data
+                else:
+                    raw=target.read_bytes()
+                    doc=check_document(json.loads(raw),self.validator)
                 self.local.branch,self.local.branch_path,self.local.branch_history=branch,target,self.branch_history(key)
                 self.local.doc,self.local.raw=doc,raw
                 try:
@@ -2009,10 +2026,11 @@ class Document:
                         self.record(normalized,"Retire legacy trash","migration")
                         doc=normalized
                         self.local.doc=doc
-                        self.local.raw=target.read_bytes()
+                        self.local.raw=json_bytes(doc) if self._tex is not None else target.read_bytes()
                     yield doc
                 finally:
                     self.local.doc=self.local.raw=self.local.branch=self.local.branch_path=self.local.branch_history=None
+                    self.local.branch_storage=self.local.branch_data=None
                 return
             raw = self._primary_read()
             if raw == self._cached_raw:
@@ -2061,11 +2079,20 @@ class Document:
                 self.local.doc = self.local.raw = None
 
     def replace(self, expected, doc, *, asset_updates=None):
-        if asset_updates and (self._tex is None or getattr(self.local,"branch_path",None)):
-            raise ValueError("Prepared images require a native shared project")
+        if asset_updates and self._tex is None:
+            raise ValueError("Prepared images require a native project")
         check_document(doc, self.validator)
         target=getattr(self.local,"branch_path",None)
         if target:
+            if self._tex is not None:
+                storage=self.local.branch_storage
+                data=self.local.branch_data
+                old=storage.project_doc(data)
+                if json_bytes(old)!=expected:raise RuntimeError("Personal native version changed; retry")
+                self.branches.save_snapshot(doc)
+                self.local.branch_data=storage.save(doc,old,data,asset_updates=asset_updates)
+                self.branches.save_snapshot(doc)
+                return
             if target.read_bytes()!=expected:
                 raise RuntimeError("User branch changed during save; retry")
             self.branches.save_snapshot(doc)
@@ -2140,7 +2167,7 @@ class Document:
             added = copied_asset_names(next_doc) - copied_asset_names(doc) - next_doc["assets"].keys()
             for name in sorted(added):
                 path = clipboard.get(name)
-                if isinstance(path, str) and len(path) <= 4096 and "\x00" not in path and Path(path).is_absolute() and Path(path).suffix.lower() in IMAGE_TYPES:
+                if collaboration.ACTOR.get() is None and isinstance(path, str) and len(path) <= 4096 and "\x00" not in path and Path(path).is_absolute() and Path(path).suffix.lower() in IMAGE_TYPES:
                     entry = (path, None)
                 else:
                     entry = asset_resolver(name) if asset_resolver else None
@@ -2191,7 +2218,7 @@ class Document:
         return None,None
 
     def _needs_personal_branch(self):
-        return (self._tex is None and collab_branches.enabled()
+        return ((self._tex is None or ISOLATED_HISTORY) and collab_branches.enabled()
                 and collab_branches.actor()["id"] != collaboration.ADMIN_ID
                 and not getattr(self.local,"branch",None))
 
@@ -2203,9 +2230,10 @@ class Document:
         if local == base:
             return 200,self._save_result(main,source=source,submitted=local if main!=base else None)
         case=self.branches.attempt(base,local,main,source=source)
-        self.branches.activate(case,local,message=message,source=source)
-        self.branches.finish(case,result=local,status="branched")
-        return 200,self._save_result(local,source=source,branch=True,submitted=local)
+        saved=self.branches.activate(case,local,message=message,source=source)
+        result=local if saved is None else saved
+        self.branches.finish(case,result=result,status="branched")
+        return 200,self._save_result(result,source=source,branch=True,submitted=local)
 
     def queue_native_history(self,message,source):
         self._queued_history=(message,source)
@@ -2214,6 +2242,8 @@ class Document:
 
     def flush_native_history(self,doc,*,force=False):
         if self._tex is None:return True
+        if getattr(self.local,"branch",None):
+            return bool(self.record(doc,"Recovered personal source","recovery"))
         queued=getattr(self,"_queued_history",None)
         if not force and time.monotonic()<self.history.pending_retry_at:return False
         message,source=queued or ("External modification / recovered save","external")
@@ -2230,11 +2260,11 @@ class Document:
             started=time.perf_counter()
             self.replace(self.local.raw,next_doc)
             written=time.perf_counter()
-            if self._tex is not None and defer_history:
+            if self._tex is not None and defer_history and not getattr(self.local,"branch",None):
                 self.queue_native_history(message,source)
             else:
                 self.record(next_doc,message,source)
-                if self._tex is not None and not self.history.pending_reason:self._queued_history=None
+                if self._tex is not None and not getattr(self.local,"branch",None) and not self.history.pending_reason:self._queued_history=None
             if self._tex is not None:
                 timings={"sourceWriteMs":round((written-started)*1000,1),
                          "historyMs":round((time.perf_counter()-written)*1000,1)}
@@ -2315,7 +2345,7 @@ class Document:
                 # The first personal save is exact, so no cross-user merge is
                 # needed even if the shared head moved since the page opened.
                 personal=self._needs_personal_branch()
-                if self._tex is not None:return 409,{"error":"Native project revision changed; refresh before saving"}
+                if self._tex is not None and not ISOLATED_HISTORY:return 409,{"error":"Native project revision changed; refresh before saving"}
                 if not collab_branches.enabled() or source!="editor" or (not concurrent and not personal):
                     return 409, {"error": "Document revision changed"}
                 oid,base=self._base_for_submission(payload.get("revision"))
@@ -2336,14 +2366,18 @@ class Document:
         with collab_branches.editor_scope(False),self.transaction(True) as main:
             head=self.branches.active(key)
             if not head:raise ValueError("No active user recovery branch")
-            local=check_document(json.loads(self.branches.document_path(key).read_bytes()),self.validator)
-            base=self.branches.get_snapshot(head["base"],key)
-            current=[revision(local),revision(main)]
+            local=check_document(self.branches.read_current(key),self.validator)
+            base=self.branches.get_snapshot(head.get("frozenBase",head["base"]),key)
+            native_local=self.branches.archive_projection(local) if self._tex is not None else local
+            native_main=self.branches.archive_projection(main) if self._tex is not None else main
+            current=[revision(native_local),revision(native_main)]
             if choices is not None and versions!=current:
                 return {"status":"changed","versions":current}
             case=self.branches.attempt(base,local,main,source="branch-review" if choices is None else "branch-merge",key=key)
             try:
-                merged,conflicts=self._merge_full(base,local,main,choices)
+                if self._tex is not None:
+                    merged,conflicts=self._merge_full(base,native_local,native_main,choices)
+                else:merged,conflicts=self._merge_full(base,local,main,choices)
                 error=None
             except Exception:
                 merged=None;conflicts=[];error=traceback.format_exc()
@@ -2353,8 +2387,11 @@ class Document:
             if conflicts or error:
                 self.branches.finish(case,conflicts=conflicts,error=error,status="conflict",key=key)
                 return {"status":"conflict","versions":current,"conflicts":conflicts,"error":error}
-            if merged!=main:
-                self.replace(self.local.raw,merged)
+            if self._tex is not None:
+                merged,updates=self.branches.prepare_current(self._tex,main,merged)
+            else:updates=None
+            if merged!=main or updates:
+                self.replace(self.local.raw,merged,asset_updates=updates)
                 self.record(merged,"Merge user recovery branch","recovery-merge")
             self.branches.finish(case,result=merged,status="merged",key=key)
             self.branches.deactivate(key,case)
@@ -2370,7 +2407,7 @@ class Document:
             if expected == revision(doc):
                 next_doc = apply_operations(doc, operations)
             else:
-                if self._tex is not None:return 409,{"error":"Native project revision changed; read and retry"}
+                if self._tex is not None and not ISOLATED_HISTORY:return 409,{"error":"Native project revision changed; read and retry"}
                 if collab_branches.enabled():
                     oid,base=self._base_for_submission(expected)
                     if not base:return 409,{"error":"Document revision changed; read and retry"}
@@ -2416,6 +2453,13 @@ class Document:
             if self._tex is not None and not self.flush_native_history(doc,force=True):
                 return 409,{"error":"Git history is pending; finish Git operations before restoring"}
             past = strip_annotation_titles(self.history.item(oid))
+            if self._tex is not None and self._needs_personal_branch():
+                if object_id:raise ValueError("Create your personal version before restoring a single object")
+                desired=self.branches.archive_projection(past,image=lambda name:self.history.history_image_bytes(oid,name))
+                desired["uploadDirectory"]=doc["uploadDirectory"]
+                check_document(desired,self.validator)
+                validate_annotation_locations(desired)
+                return self._commit_personal(doc,desired,doc,message="Restore shared version "+oid[:12],source="restore")
             if self._tex is not None and not object_id and self.history.imported_commit(oid):
                 # Remote portable history contains the shared editor content,
                 # not the master's private preamble, bibliography or paths.
@@ -2455,8 +2499,9 @@ class Document:
                 validate_annotation_locations(past)
                 if not paragraph_index_valid(past):
                     raise ValueError("Invalid historical paragraph index")
-                restored=self.history.restore_files(oid,self._tex_data)
+                restored=self.history.restore_files(oid,self.local.branch_data if getattr(self.local,"branch",None) else self._tex_data)
                 if restored!=past:raise RuntimeError("Historical projection changed")
+                if getattr(self.local,"branch",None):self.local.branch_data=self.local.branch_storage.text_map()
                 self.record(restored,"Restore native project "+oid[:12],"restore")
                 return 200,self._save_result(restored,source="restore")
             if object_id:

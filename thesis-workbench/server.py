@@ -163,24 +163,48 @@ def settings_save(settings):
     settings.pop('roots',None)
     write_json(CONFIG,settings)
 
+def collaboration_available():
+    if not NATIVE_LOCAL_ONLY:return True
+    from native_public import binding
+    return binding() is not None
+
+
+def shared_kind(filename):
+    return bool(filename) and (Path(filename).suffix.lower()=='.tex')==NATIVE_LOCAL_ONLY
+
+
+def public_identity(ident):
+    if NATIVE_LOCAL_ONLY:
+        from native_public import public_id
+        return public_id(ident)
+    return ident
+
+
+def local_identity(ident):
+    if NATIVE_LOCAL_ONLY:
+        from native_public import local_id
+        return local_id(ident)
+    return ident
+
+
 def shared_ids():
     """Private, stable document identities; never stored in document history."""
-    if NATIVE_LOCAL_ONLY:return set()
+    if not collaboration_available():return set()
     with LOCK:
         path=CONFIG.with_name('document-sharing.json')
         registry=registered_history_paths()
         if not path.exists():
-            write_json(path, sorted(i for i,p in registry.items() if Path(p).suffix.lower()!='.tex'))
-        return {i for i in json.loads(path.read_text(encoding='utf-8')) if Path(registry.get(i,'')).suffix.lower()!='.tex'}
+            write_json(path, [] if NATIVE_LOCAL_ONLY else sorted(i for i,p in registry.items() if shared_kind(p)))
+        return {i for i in json.loads(path.read_text(encoding='utf-8')) if shared_kind(registry.get(i))}
 
 def shared_documents():
     with LOCK:
         ids=shared_ids()
-        return {i:p for i,p in registered_history_paths().items() if i in ids and Path(p).suffix.lower()!='.tex'}
+        return {i:p for i,p in registered_history_paths().items() if i in ids and shared_kind(p)}
 
 def replica_documents():
     """Once provisioned, keep synchronizing even with public access closed."""
-    if NATIVE_LOCAL_ONLY:return {}
+    if not collaboration_available():return {}
     with LOCK:
         path=CONFIG.with_name('document-replicas.json')
         shared=shared_ids()
@@ -188,7 +212,7 @@ def replica_documents():
         if not path.exists() or not shared.issubset(ids):
             ids.update(shared)
             write_json(path,sorted(ids))
-        return {i:p for i,p in registered_history_paths().items() if i in ids and Path(p).suffix.lower()!='.tex'}
+        return {i:p for i,p in registered_history_paths().items() if i in ids and shared_kind(p)}
 
 def save_sharing(ident, enabled):
     with LOCK:
@@ -204,7 +228,7 @@ def save_sharing(ident, enabled):
 def document_sharing(payload):
     ident=payload['id']
     if ident not in registered_history_paths():raise ValueError('Unknown registered document')
-    if Path(registered_history_paths()[ident]).suffix.lower()=='.tex':raise ValueError('Native TeX projects are local-only during development')
+    if not collaboration_available() or not shared_kind(registered_history_paths()[ident]):raise ValueError('Document is local-only in this profile')
     enabled=payload['shared']
     if type(enabled) is not bool:raise ValueError('Invalid sharing state')
     manager=PUBLIC_MANAGER
@@ -212,7 +236,7 @@ def document_sharing(payload):
     with manager.lock:
         if enabled:
             save_sharing(ident,True)
-            manager.publish_document(ident)
+            manager.publish_document(public_identity(ident))
         elif ident in shared_ids():
             save_sharing(ident,False)
             manager.update_visibility()
@@ -695,7 +719,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200,{'instance':RUNTIME['instance'],'proof':proof})
             if STOPPING and p.startswith('/api/'):
                 return self.respond(503,{'error':'Service is stopping'})
-            if NATIVE_LOCAL_ONLY and p in ('/api/share','/api/collaboration','/api/collaboration/credentials','/api/settings/replica-status'):
+            if not collaboration_available() and p in ('/api/share','/api/collaboration','/api/collaboration/credentials','/api/settings/replica-status'):
                 return self.respond(404,{'error':'Not found'})
             if p=='/api/settings/service':
                 with LOCK:return self.respond(200,service_status(self))
@@ -708,7 +732,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200,replica_status())
             if p=='/api/share':
                 ident=request_document_id(self)
-                return self.respond(200,{'shareUrl':managed_share_url(),'anonymousEnabled':collaboration.config()['anonymousEnabled'],'shared':ident in shared_ids()})
+                return self.respond(200,{'shareUrl':managed_share_url(),'anonymousEnabled':collaboration.config()['anonymousEnabled'],'shared':ident in shared_ids(),'publicId':public_identity(ident)})
             if p=='/api/collaboration':
                 return self.respond(200,collaboration_status())
             if p=='/api/collaboration/credentials':
@@ -836,7 +860,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.do_GET()
         self.send_response(405);self.send_header('Content-Length','0');self.end_headers()
     def session_script(self,public,actor):
-        data=json.dumps({'public':public,'user':actor,'basePath':self.base_path() if public else '', 'nativeProfile':NATIVE_LOCAL_ONLY},ensure_ascii=True).replace('<','\\u003c')
+        data=json.dumps({'public':public,'user':actor,'basePath':self.base_path() if public else '', 'nativeProfile':NATIVE_LOCAL_ONLY,'collaborationAvailable':collaboration_available()},ensure_ascii=True).replace('<','\\u003c')
         bootstrap=";(()=>{const id=new URLSearchParams(location.search).get('doc');if(id){const u=window.papereditSession.basePath+'/api/state?'+new URLSearchParams({bootstrap:'1',doc:id});window.papereditBootstrap={id,promise:fetch(u).then(r=>r.ok?r.json():null).catch(()=>null)}}})();"
         return self.respond(200,('window.papereditSession='+data+bootstrap).encode('utf-8'),'text/javascript; charset=utf-8')
     def upload_image(self,data,staged=False):
@@ -900,7 +924,7 @@ class Handler(BaseHTTPRequestHandler):
                 if origin.netloc.lower()!=self.headers.get('Host','').lower():return self.respond(403,{'error':'Origin mismatch'})
             n=int(self.headers.get('Content-Length',0))
             ct=self.headers.get('Content-Type','').split(';')[0]
-            if NATIVE_LOCAL_ONLY and self.path in ('/api/share','/api/collaboration','/api/bundle/upload','/api/bundle/import'):
+            if (not collaboration_available() and self.path in ('/api/share','/api/collaboration')) or (NATIVE_LOCAL_ONLY and self.path in ('/api/bundle/upload','/api/bundle/import')):
                 return self.respond(404,{'error':'Not found'})
             if self.path=='/api/upload' and ct=='application/octet-stream':
                 if not 0<n<=20*1024*1024:return self.respond(413,{'error':'Invalid request size'})
@@ -1169,13 +1193,15 @@ def registered_document(ident,local=False):
 
 
 def public_documents():
-    catalog={i:p for i,p in registered_documents().items() if Path(p).suffix.lower()!='.tex'}
+    import document
+    catalog={i:p for i,p in registered_documents().items() if Path(p).suffix.lower()!='.tex' or document.ISOLATED_HISTORY}
     if PUBLIC_ACCESS_IDS is None:return catalog
     return {i:p for i,p in catalog.items() if i in PUBLIC_ACCESS_IDS}
 
 
 def public_document(ident):
-    if Path(registered_documents().get(ident,'')).suffix.lower()=='.tex':raise ValueError('Native TeX projects are local-only during development')
+    import document
+    if Path(registered_documents().get(ident,'')).suffix.lower()=='.tex' and not document.ISOLATED_HISTORY:raise ValueError('Native TeX projects are local-only outside the isolated worker')
     if PUBLIC_ACCESS_IDS is not None and ident not in PUBLIC_ACCESS_IDS:
         raise ValueError('Document is not shared')
     return registered_document(ident)
@@ -1186,7 +1212,7 @@ def public_catalog(actor):
     favorites=prefs.get('favorites',[])
     catalog=public_documents()
     order=[i for i in favorites if i in catalog]+[i for i in catalog if i not in favorites]
-    return {'files':[{'id':ident,'path':ident,'name':Path(path).name,'title':catalog_title(path),'active':bool(current_package() and current_package().id==ident),
+    return {'files':[{'id':ident,'path':ident,'name':workspace_name(path),'title':catalog_title(path),'active':bool(current_package() and current_package().id==ident),
                       'favorite':ident in favorites,'availability':path_status(path)} for ident in order for path in [catalog[ident]]],
             'current':None,'error':None}
 
@@ -1222,11 +1248,11 @@ def managed_share_url():
 
 def replica_status():
     manager=PUBLIC_MANAGER
-    with LOCK:documents=[{'id':i,'name':Path(p).name,'shared':i in shared_ids()} for i,p in replica_documents().items()]
+    with LOCK:documents=[{'id':i,'name':workspace_name(p),'shared':i in shared_ids()} for i,p in replica_documents().items()]
     return {'enabled':collaboration.config()['enabled'],
             'running':bool(manager.supervisor.running() and manager.supervisor.public_enabled) if manager else False,
             'documents':documents,
-            'replica':{'paused':manager.paused,'error':manager.error,'documents':dict(manager.statuses)} if manager else None}
+            'replica':{'paused':manager.paused,'error':manager.error,'documents':{local_identity(i):v for i,v in manager.statuses.items()}} if manager else None}
 
 
 def collaboration_status():
@@ -1235,13 +1261,13 @@ def collaboration_status():
     observed=managed_observed_url()
     try:accounts=managed_accounts('accounts')
     except (OSError,RuntimeError,ValueError):accounts=[]
-    with LOCK:documents=[{'id':i,'name':Path(p).name,'shared':i in shared_ids()} for i,p in replica_documents().items()]
+    with LOCK:documents=[{'id':i,'name':workspace_name(p),'shared':i in shared_ids()} for i,p in replica_documents().items()]
     return {'config':cfg,'accounts':accounts,
             'running':bool(manager.supervisor.running() and manager.supervisor.public_enabled) if manager else PUBLIC_HTTP is not None,
             'configPath':str(collaboration.config_path()),
             'observedUrl':observed,'shareUrl':cfg['publicUrl'] or observed,
             'documents':documents,
-            'replica':{'paused':manager.paused,'error':manager.error,'documents':dict(manager.statuses)} if manager else None}
+            'replica':{'paused':manager.paused,'error':manager.error,'documents':{local_identity(i):v for i,v in manager.statuses.items()}} if manager else None}
 
 
 def service_status(handler):
@@ -1253,12 +1279,12 @@ def service_status(handler):
 
 def recovery_request(payload, *, replica=False):
     """Administrator-only, bounded, data-only branch access."""
-    from document import history_root
+    from document import recovery_store
     action=payload.get('action')
     catalog=registered_documents() if replica else registered_history_paths()
     def store(ident):
         if ident not in catalog:raise ValueError('Unknown registered document')
-        return collab_branches.Store(history_root()/(ident+'.git'),ident)
+        return recovery_store(catalog[ident],ident)
     if action=='branch-list':
         return {'items':[dict(item,document=ident,name=Path(path).name)
                          for ident,path in catalog.items()
@@ -1300,8 +1326,9 @@ def manage_recovery(payload):
                         remote=manager.supervisor.control.call('branch-list')
                         catalog=registered_history_paths()
                         for item in remote['items']:
-                            if item.get('document') in catalog and collab_branches.KEY.fullmatch(item.get('key','')):
-                                rows.append({**item,'side':'public','name':Path(catalog[item['document']]).name})
+                            ident=local_identity(item.get('document'))
+                            if ident in catalog and collab_branches.KEY.fullmatch(item.get('key','')):
+                                rows.append({**item,'document':ident,'side':'public','name':workspace_name(catalog[ident])})
             except (OSError,RuntimeError,ValueError,KeyError,TypeError):
                 return {'items':rows,'publicUnavailable':True}
         return {'items':rows}
@@ -1313,6 +1340,7 @@ def manage_recovery(payload):
     manager=PUBLIC_MANAGER
     if manager is None:raise ValueError('Public worker unavailable')
     fields={k:payload[k] for k in ('id','key','case','choices','versions','digest') if k in payload}
+    fields['id']=public_identity(fields['id'])
     with manager.lock:
         if not manager.supervisor.running():raise ValueError('Public worker unavailable')
         return manager.supervisor.control.call(action,**fields,binary=action=='branch-image',missing=action=='branch-image')
@@ -1333,7 +1361,7 @@ def manage_collaboration(payload):
             if any(x['name'].casefold()==value['adminName'].casefold() for x in managed_accounts('accounts')):raise ValueError('Administrator name is already in use')
             apply_public_settings(value,save=True)
     elif manager is not None and action=='sync-review':
-        return manager.review(payload['id'],payload.get('choices'),payload.get('versions'))
+        return manager.review(public_identity(payload['id']),payload.get('choices'),payload.get('versions'))
     elif manager is not None and action in ('sync-now','sync-pause','sync-resume'):
         with manager.lock:
             if action=='sync-pause':manager.paused=True
@@ -1510,7 +1538,7 @@ class PublicHandler(Handler):
                         if path.endswith('/open'):
                             if set(payload)!={'path'}:raise ValueError('Only registered documents can be opened')
                             doc=public_document(payload['path'])
-                            return self.respond(200,{'id':doc.id,'path':doc.id,'name':doc.filename.name,'history':not actor.get('guest')})
+                            return self.respond(200,{'id':doc.id,'path':doc.id,'name':workspace_name(doc.filename),**workspace_kind(doc.filename),'history':not actor.get('guest')})
                         favorites=[x for x in prefs.get('favorites',[]) if x in catalog]
                         if path.endswith('/favorite'):
                             ident=payload['path']
@@ -1531,7 +1559,7 @@ class PublicHandler(Handler):
 
 def apply_public_settings(value,save=False):
     global PUBLIC_HTTP
-    if NATIVE_LOCAL_ONLY and value['enabled']:
+    if not collaboration_available() and value['enabled']:
         raise RuntimeError("This native development profile is local-only")
     if PUBLIC_MANAGER is not None:
         with PUBLIC_MANAGER.lock:
@@ -1644,12 +1672,16 @@ def run_service():
             write_json(runtime_path(),RUNTIME)
             print(f'PaperEditer 127.0.0.1:{port}',flush=True)
             def replica_catalog():
-                return replica_documents()
+                return {public_identity(i):p for i,p in replica_documents().items()}
+            def replica_visibility():
+                return {public_identity(i):p for i,p in shared_documents().items()}
             def replica_document(ident):
-                with LOCK:return registered_document(ident,local=True)
-            if not NATIVE_LOCAL_ONLY:
+                with LOCK:return registered_document(local_identity(ident),local=True)
+            if collaboration_available():
                 from replica_manager import Manager
-                PUBLIC_MANAGER=Manager(replica_catalog,replica_document,validate_document_state,notify_change,visibility=shared_documents)
+                from native_public import binding
+                runtime=binding() if NATIVE_LOCAL_ONLY else None
+                PUBLIC_MANAGER=Manager(replica_catalog,replica_document,validate_document_state,notify_change,visibility=replica_visibility,runtime_root=runtime['runtimeRoot'] if runtime else None)
                 PUBLIC_MANAGER.start_background()
             threading.Thread(target=scan_workspaces,daemon=True).start()
             threading.Thread(target=warm_history_indexes,daemon=True).start()

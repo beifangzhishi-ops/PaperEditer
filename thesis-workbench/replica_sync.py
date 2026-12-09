@@ -490,7 +490,7 @@ class DocumentEndpoint:
                 if len(data)<=MAX_IMAGE and hashlib.sha256(data).hexdigest()==digest:return data
             return None
 
-    def history_put(self, values, image):
+    def history_put(self, values, image, *, legacy=False):
         from replica_versions import Mirror, OID, BATCH, checked_actor
         if not isinstance(values,list) or not 0<len(values)<=BATCH:
             raise ValueError('Invalid history page')
@@ -539,7 +539,12 @@ class DocumentEndpoint:
                 doc['annotationAuthors']={k:{field:checked_actor(v[field],public=self.incoming_public) for field in ('created','modified')} for k,v in authors.items() if isinstance(v,dict) and set(v)=={'created','modified'}}
                 check_document(doc,self.document.validator)
                 docs[ident]=doc
-            if docs:mirror.archive.put(docs)
+            if docs:
+                if legacy:
+                    if type(legacy) is not bool or not hasattr(self.document.history,"replica_archive"):
+                        raise ValueError("Legacy source archives require native Git")
+                    mirror.archive.put(docs,legacy=True)
+                else:mirror.archive.put(docs)
 
     def compare_and_swap(self, expected, snapshot, image):
         document = self.document
@@ -630,6 +635,10 @@ class NativeDocumentEndpoint(DocumentEndpoint):
     are verified before the native multi-file transaction begins.
     """
     native_images = True
+
+    def history_legacy_ids(self, ids):
+        with self.document.transaction():
+            return self.document.history.replica_archive().legacy_ids(ids)
 
     def _committed_snapshot(self, doc):
         # An image-only external edit has no semantic revision change. Commit

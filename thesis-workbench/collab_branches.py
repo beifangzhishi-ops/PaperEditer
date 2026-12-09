@@ -78,6 +78,9 @@ class Store:
     def document_path(self, key=None):
         return self.folder(key) / "current.json"
 
+    def read_current(self, key=None):
+        return read(self.document_path(key))
+
     def history_path(self, key=None):
         key = account_key(actor()) if key is None else key
         self.folder(key)  # validate before constructing the path
@@ -207,7 +210,7 @@ class Store:
                 from document import revision
                 value={"key":p.name,**h,"cases":count}
                 if h["active"]:
-                    value["revision"]=revision(read(self.document_path(p.name)))
+                    value["revision"]=revision(self.read_current(p.name))
                 result.append(value)
         return result
 

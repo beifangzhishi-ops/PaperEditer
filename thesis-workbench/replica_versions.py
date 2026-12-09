@@ -417,7 +417,10 @@ def synchronize(local, remote, base):
     missing = remote.history_missing(ids)
     if missing:
         batch = missing[:BATCH]
-        remote.history_put(local.history_get(batch), local.history_image)
+        legacy=local.history_legacy_ids(batch) if hasattr(local,"history_legacy_ids") else []
+        native=[i for i in batch if i not in legacy]
+        if legacy:remote.history_put(local.history_get(legacy),local.history_image,legacy=True)
+        if native:remote.history_put(local.history_get(native),local.history_image)
         if len(missing) > BATCH:
             return {"done": False, "incoming": 0, "remaining": len(missing)-len(batch), "total": len(ids)}
     remote.history_publish(b["stamp"], entries)
