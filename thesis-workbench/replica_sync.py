@@ -88,7 +88,7 @@ def token(snapshot):
     return revision(snapshot) if snapshot is not None else None
 
 
-def reconcile(base, local, remote, validator, choices=None, *, blocked_images=()):
+def reconcile(base, local, remote, validator, choices=None, *, blocked_images=(), native_images=False):
     for snapshot in (base, local, remote):
         validate(snapshot, validator)
     result = merge_content(base["state"], local["state"], remote["state"], choices or {})
@@ -100,6 +100,21 @@ def reconcile(base, local, remote, validator, choices=None, *, blocked_images=()
         if key in blocked_images:
             continue
         a, b, o = (x["images"].get(key) for x in (local, remote, base))
+        if native_images:
+            # Native Git stores image bytes by version. A same-name image can
+            # change on one side; only divergent replacements need a choice.
+            if a == b: selected = a
+            elif a is None or b is None: selected = a or b
+            elif a == o: selected = b
+            elif b == o: selected = a
+            else:
+                key_id = "image:" + key
+                choice = (choices or {}).get(key_id)
+                if choice not in ("local", "remote"):
+                    conflicts.append({"key": key_id, "label": "Concurrent image replacement", "local": a, "remote": b, "base": o})
+                selected = b if choice == "remote" else a
+            if selected: images[key] = selected
+            continue
         # Preserve the immutable identity of resources in historical views.
         if len({v for v in (a, b, o) if v is not None}) > 1:
             conflicts.append({"key": "image:" + key, "label": "Image identity collision", "local": a, "remote": b, "base": o})
@@ -264,7 +279,7 @@ class Coordinator:
                     return record
                 return self._save(ident, {"status": "synced", "base": a})
             else:
-                desired, conflicts = reconcile(base, a, b, self.validator, choices, blocked_images=local.blocked_images())
+                desired, conflicts = reconcile(base, a, b, self.validator, choices, blocked_images=local.blocked_images(), native_images=getattr(local,"native_images",False))
                 if conflicts:
                     return self._save(ident, {"status": "paused", "base": base, "versions": versions, "conflicts": conflicts})
             pending = {"local": versions[0], "remote": versions[1], "desired": desired,
@@ -278,7 +293,7 @@ class Coordinator:
             if record["status"] not in ("paused", "interrupted") or not record.get("base"):
                 raise ValueError("Document has no reviewable common baseline")
             a, b = local.read(), remote.read()
-            desired, conflicts = reconcile(record["base"], a, b, self.validator, blocked_images=local.blocked_images())
+            desired, conflicts = reconcile(record["base"], a, b, self.validator, blocked_images=local.blocked_images(), native_images=getattr(local,"native_images",False))
             return {"versions": [token(a), token(b)], "conflicts": conflicts, "automatic": desired,
                     "status": record["status"]}
 
@@ -598,3 +613,100 @@ class DocumentEndpoint:
                 check_document(next_doc, document.validator)
                 document.replace(document.local.raw, next_doc)
                 document.record(next_doc, "Synchronize private master", "replica-sync")
+
+
+class NativeDocumentEndpoint(DocumentEndpoint):
+    """Portable, revision-checked source updates for a native TeX worktree.
+
+    No peer paths, TeX programs, or Git objects cross the boundary. Images
+    are verified before the native multi-file transaction begins.
+    """
+    native_images = True
+
+    def _committed_snapshot(self, doc):
+        # An image-only external edit has no semantic revision change. Commit
+        # it before exposing a synchronization version that might overwrite
+        # its bytes. If an Agent owns the index, leave the worktree untouched.
+        if not self.document.flush_native_history(doc, force=True):
+            raise StaleReplica("Native Git history is pending")
+        return snapshot_document(doc, self.document.validator, self.resource_path)
+
+    def read(self):
+        with self.document.transaction() as doc:
+            return self._committed_snapshot(doc)
+
+    def compare_and_swap(self, expected, snapshot, image):
+        document = self.document
+        validate(snapshot, document.validator)
+        with document.transaction(True) as old:
+            current = self._committed_snapshot(old)
+            if token(current) != expected:
+                raise StaleReplica("Document changed during synchronization")
+            if current == snapshot:
+                return
+            state = copy.deepcopy(snapshot["state"])
+            next_doc = copy.deepcopy(old)
+            for space in ("thesis", "blocks"):
+                prior = {n["id"]: n for n in old[space]}
+                for node in state[space]:
+                    if node["id"] in prior:
+                        node["file"] = prior[node["id"]]["file"]
+                        if "source" in prior[node["id"]]:
+                            node["source"] = prior[node["id"]]["source"]
+                next_doc[space] = state[space]
+            if state["title"]:
+                next_doc["title"] = state["title"]
+            else:
+                next_doc.pop("title", None)
+            next_doc["trash"] = []
+            next_doc["paragraphs"] = copy.deepcopy(snapshot["paragraphs"])
+            updates = {}
+            names = set(snapshot["images"])
+            # The public worktree must not retain bytes excluded by the
+            # trusted master. Unreferenced images remain in native history.
+            if not self.incoming_public:
+                names |= referenced_assets(state) & old["assets"].keys()
+            for name in names:
+                desired = snapshot["images"].get(name)
+                existing = current["images"].get(name)
+                if desired == existing:
+                    continue
+                target = document._tex.path("figures/" + name)
+                if self.resource_path(target) != target:
+                    raise ValueError("Invalid managed native image path")
+                before = target.read_bytes() if target.is_file() else None
+                if existing is not None and (before is None or hashlib.sha256(before).hexdigest() != existing):
+                    raise StaleReplica("Native image changed during synchronization")
+                if name in old["assets"] and self.resource_path(old["assets"][name]) != target:
+                    raise StaleReplica("Local resource is outside synchronization roots")
+                if desired is None:
+                    if self.incoming_public:
+                        continue
+                    next_doc["assets"].pop(name, None)
+                    updates[name] = (before, None)
+                else:
+                    after = image_bytes(image(desired), desired, name)
+                    if self.incoming_public and existing is None and before is not None and before != after:
+                        raise ValueError("Unreferenced local image identity collision: " + name)
+                    next_doc["assets"][name] = str(target)
+                    updates[name] = (before, after)
+            validate_annotation_locations(next_doc)
+            reject_encoding_loss(old, next_doc)
+            actor = {"id": "public-sync", "name": "Public synchronization"} if self.incoming_public else None
+            with collaboration.as_actor(actor):
+                collaboration.stamp_annotations(old, next_doc)
+                check_document(next_doc, document.validator)
+                try:
+                    document.replace(document.local.raw, next_doc, asset_updates=updates)
+                except RuntimeError as exc:
+                    if "Project changed" in str(exc):
+                        raise StaleReplica(str(exc)) from exc
+                    raise
+                document.record(next_doc, "Synchronize native source", "public-sync" if self.incoming_public else "replica-sync", background=True, force=True)
+            if token(snapshot_document(next_doc, document.validator, self.resource_path)) != token(snapshot):
+                raise RuntimeError("Native replica did not retain desired snapshot")
+
+
+def document_endpoint(document, resource_dir, *, incoming_public=False):
+    cls = NativeDocumentEndpoint if document._tex is not None else DocumentEndpoint
+    return cls(document, resource_dir, incoming_public=incoming_public)

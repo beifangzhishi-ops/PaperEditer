@@ -347,3 +347,11 @@ class NativeHistory(History):
         finally:
             temp.unlink(missing_ok=True)
             if owns_lock:lock.unlink(missing_ok=True)
+
+
+def native_history_class():
+    from document import ISOLATED_HISTORY
+    if ISOLATED_HISTORY:
+        from isolated_tex_history import IsolatedNativeHistory
+        return IsolatedNativeHistory
+    return NativeHistory

@@ -210,11 +210,15 @@ class TexStorage:
             try:p.rmdir()
             except OSError:pass
 
-    def prepare_assets(self,doc,old=None):
+    def prepare_assets(self,doc,old=None,*,prepared=()):
         """Copy registered resources, preserving exact image bytes and names."""
         assets={}
         for name,source in doc["assets"].items():
             if not ASSET_NAME.fullmatch(name):raise ValueError("Unsupported asset name")
+            if name in prepared:
+                if source!=str(self.path("figures/"+name)):
+                    raise ValueError("Prepared image must use its project path")
+                continue
             # Existing registrations were verified on transaction entry.
             # Only new/changed resources require path resolution and copy.
             if old is not None and old["assets"].get(name)==source and old.get("assetHashes",{}).get(name)==doc.get("assetHashes",{}).get(name):
@@ -319,10 +323,11 @@ class TexStorage:
         try:self._discard(pending)
         except PermissionError:pass
 
-    def save(self,doc,old,data):
+    def save(self,doc,old,data,*,asset_updates=None):
         current=self.text_map()
         if current!=data:raise RuntimeError("Project changed during save; reopen and retry")
-        assets=self.prepare_assets(doc,old)
+        asset_updates=asset_updates or {}
+        assets=self.prepare_assets(doc,old,prepared=asset_updates)
         from latex_provider import SHARED_MATH
         policy=SHARED_MATH.get()
         cached=getattr(self,"_save_canonical",None)
@@ -339,6 +344,15 @@ class TexStorage:
         expected={n:data.get(n) for n in changes}
         for name,value in assets.items():
             changes[name]=value;expected[name]=None
+        # Only trusted replica synchronization can replace registered image
+        # bytes in place. The caller supplies the exact observed bytes, and
+        # the source journal performs a second compare-and-swap on disk.
+        for name,(before,after) in asset_updates.items():
+            if not ASSET_NAME.fullmatch(name) or (after is not None)!=(name in doc["assets"]):
+                raise ValueError("Invalid prepared image update")
+            path="figures/"+name
+            if before!=after:
+                changes[path]=after;expected[path]=before
         candidate=dict(data)
         for name,value in changes.items():
             if name.startswith("figures/"):continue

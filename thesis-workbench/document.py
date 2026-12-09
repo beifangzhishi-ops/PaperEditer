@@ -1528,8 +1528,8 @@ class SnapshotDocument:
             if not self.id:
                 raise ValueError('No registered history for this document; open it in PaperEditer first')
             if self.filename.suffix.lower()==".tex":
-                from tex_history import NativeHistory
-                self._history=NativeHistory(self.filename,read_only=True)
+                from tex_history import native_history_class
+                self._history=native_history_class()(self.filename,read_only=True)
             else:
                 store=self._recovery_store()
                 self._history=History(store.history_path() if store else root/(self.id+'.git'),read_only=True)
@@ -1590,8 +1590,8 @@ class Document:
                 if attach_from or record_id:raise ValueError("Native project history is independent")
                 self.id,self.historypath,self.previous_path=resolve_native_history(self.filename,new_copy=new_copy)
                 open_mark("history_registration")
-                from tex_history import NativeHistory
-                self._main_history=NativeHistory(self.filename)
+                from tex_history import native_history_class
+                self._main_history=native_history_class()(self.filename)
                 open_mark("git_init")
             else:
                 self.id, self.historypath, self.previous_path = resolve_history(
@@ -2058,7 +2058,9 @@ class Document:
             finally:
                 self.local.doc = self.local.raw = None
 
-    def replace(self, expected, doc):
+    def replace(self, expected, doc, *, asset_updates=None):
+        if asset_updates and (self._tex is None or getattr(self.local,"branch_path",None)):
+            raise ValueError("Prepared images require a native shared project")
         check_document(doc, self.validator)
         target=getattr(self.local,"branch_path",None)
         if target:
@@ -2070,7 +2072,7 @@ class Document:
         if self._tex is not None:
             if self._tex_raw!=expected:
                 raise RuntimeError("Document changed during save; retry")
-            data=self._tex.save(doc,self._tex_doc,self._tex_data)
+            data=self._tex.save(doc,self._tex_doc,self._tex_data,asset_updates=asset_updates)
             # Reuse the just-validated, transactionally written projection.
             self._tex_data=data
             self._tex_doc=copy.deepcopy(doc)

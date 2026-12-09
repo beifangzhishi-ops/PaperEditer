@@ -66,6 +66,9 @@ class ReplicaTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="replica-test-", dir=Path(__file__).parent)
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        env = patch.dict(os.environ, {"PAPEREDITER_USER_DIR": str(self.root / "profile"), "PAPEREDITER_HISTORY_DIR": str(self.root / "history")})
+        env.start()
+        self.addCleanup(env.stop)
         self.coordinator = rs.Coordinator(self.root / "journal", server.validate_document_state)
         self.ident = "a" * 32
         self.local, self.remote = MemoryEndpoint(snapshot()), MemoryEndpoint()
