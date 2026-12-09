@@ -581,7 +581,9 @@ async function checkMobileRangeKeyboard(browser){
     assert.equal(await doc.evaluate(d=>d._mixedRange()?.toString()),readingRange);
     const handle=await doc.locator('.rangeEnd:visible').boundingBox(),dest=await at(10);
     await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:handle.x+handle.width/2,y:handle.y+10}]});
+    assert.equal(await focused(),true,'grabbing the handle keeps the keyboard input focused');
     await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:dest.x,y:dest.y+10}]});
+    assert.equal(await focused(),true,'dragging the handle keeps the keyboard input focused');
     await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
     assert.equal(await focused(),true,'drag release restores keyboard input');
     assert.equal(await doc.evaluate(d=>d._mixedRange()?.toString()),'Alpha beta');
@@ -1808,6 +1810,36 @@ async function run(){
                 assert(limited.scroll>=nearTop&&limited.scroll-nearTop<100,JSON.stringify({nearTop,limited}));
                 const restored=await resize(initial.viewport);
                 assert(Math.abs(restored.scroll-nearTop)<=3,JSON.stringify({nearTop,restored}));
+                // Android can pan the visual viewport independently of resizing.
+                // The pane must reach its visible bottom, just like the floating toolbar.
+                await resize(380);
+                await p.evaluate(()=>{window.testKeyboardOffset=0;Object.defineProperty(visualViewport,'offsetTop',{configurable:true,get:()=>window.testKeyboardOffset})});
+                for(const offset of [160,90,0]){
+                    await p.evaluate(y=>{window.testKeyboardOffset=y;visualViewport.dispatchEvent(new Event('scroll'))},offset);
+                    await p.waitForFunction(()=>{const pane=document.querySelector('.pane.activepane'),v=visualViewport;return Math.abs(pane.getBoundingClientRect().bottom-v.offsetTop-v.height)<=2});
+                }
+                await p.evaluate(()=>{delete visualViewport.offsetTop});
+                await resize(initial.viewport);
+                // A real touch drag within the viewport must not change the
+                // reading position, even if the simulated IME resizes again.
+                await resize(380);
+                const cdp=await context.newCDPSession(p);
+                const position=await area.evaluate(a=>{
+                    const pane=a.closest('.pane'),n=a.querySelector('p').firstChild,r=document.createRange();
+                    r.setStart(n,3);r.collapse(true);a.focus({preventScroll:true});getSelection().collapse(n,3);
+                    pane.scrollTop+=r.getBoundingClientRect().top-180;
+                    const at=i=>{r.setStart(n,i);r.collapse(true);const b=r.getBoundingClientRect();return {x:b.left,y:(b.top+b.bottom)/2}};
+                    return {top:pane.scrollTop,start:at(3),end:at(14)}
+                });
+                const stable=async()=>assert(Math.abs(await area.evaluate(a=>a.closest('.pane').scrollTop)-position.top)<=3,'selection must not jump the scroll position');
+                await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[position.start]});
+                await p.waitForFunction(()=>[...document.querySelectorAll('.pane .visualDocument')].some(d=>d._mixedRange()));
+                await stable();
+                await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[position.end]});
+                await stable();await resize(350);await stable();
+                await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+                await p.waitForTimeout(350);await stable();
+                await resize(initial.viewport);await stable();
                 await p.evaluate(()=>{delete visualViewport.height;visualViewport.dispatchEvent(new Event('resize'))});
                 assert.deepEqual(errors,[]);
             }finally{await context.close()}

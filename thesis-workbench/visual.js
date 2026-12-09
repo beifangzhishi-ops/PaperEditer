@@ -552,6 +552,7 @@ let keyboardFrame=0,keyboardHeight=0,keyboardInset=0,keyboardPane=null,keyboardS
 function keyboardCaret(pane){
     const active=document.activeElement,selection=getSelection();
     if(!active||active.closest('.pane')!==pane)return null;
+    if(active.matches('.rangeInput')||mobileRangeGesture(pane))return null;
     if(active.matches('math-field,input,textarea'))return active.getBoundingClientRect();
     if(active.isContentEditable&&selection?.isCollapsed&&selection.rangeCount&&active.contains(selection.anchorNode))return caretBounds(selection.getRangeAt(0));
     return null
@@ -565,7 +566,10 @@ function updateKeyboardViewport(){
     const v=keyboardViewport;
     if(!v||Math.abs(v.scale-1)>=0.01)return;
     const inset=keyboardTouch.matches?Math.max(0,Math.round(innerHeight-v.height)):0;
-    const height=inset?Math.round(v.height):0;
+    // The browser may pan the visual viewport to reveal the focused input.
+    // The editor starts at the layout origin, so size it to the visible bottom,
+    // not just the visible height (which would leave a blank strip when panned).
+    const height=inset?Math.round(Math.min(innerHeight,v.offsetTop+v.height)):0;
     const change=inset-keyboardInset;
     const activePane=document.activeElement?.closest('.pane');
     if(!keyboardInset){keyboardPane=activePane;keyboardShift=0}
@@ -576,7 +580,7 @@ function updateKeyboardViewport(){
         if(height)document.body.style.setProperty('--editor-viewport-height',height+'px');
         else document.body.style.removeProperty('--editor-viewport-height');
     }
-    if(change&&movingPane&&!clipboardViewports.has(movingPane)){
+    if(change&&movingPane&&!clipboardViewports.has(movingPane)&&!mobileRangeGesture(movingPane)){
         let movement=change;
         if(change>0){
             // The caret must not disappear underneath the sticky toolbar.
@@ -595,7 +599,7 @@ function updateKeyboardViewport(){
     if(change<0)return;
     if(!height)return;
     const pane=activePane;
-    if(!pane||!pane.clientHeight||clipboardViewports.has(pane))return;
+    if(!pane||!pane.clientHeight||clipboardViewports.has(pane)||mobileRangeGesture(pane))return;
     const rect=keyboardCaret(pane);
     if(!rect?.height)return;
     const {top,bottom}=keyboardReadableBounds(pane,v);
@@ -606,7 +610,14 @@ function updateKeyboardViewport(){
 function scheduleKeyboardViewport(){
     if(!keyboardFrame)keyboardFrame=requestAnimationFrame(updateKeyboardViewport)
 }
+function mobileRangeGesture(scope){
+    return keyboardTouch.matches&&[...scope.querySelectorAll('.visualDocument')].some(d=>d._isTouchRangeDragging?.()||d._mixedRange?.());
+}
+function touchRangeDragging(scope=document){
+    return keyboardTouch.matches&&[...scope.querySelectorAll('.visualDocument')].some(d=>d._isTouchRangeDragging?.());
+}
 keyboardViewport?.addEventListener('resize',scheduleKeyboardViewport);
+keyboardViewport?.addEventListener('scroll',scheduleKeyboardViewport);
 window.addEventListener('resize',scheduleKeyboardViewport);
 for(const type of ['focusin','input','selectionchange'])document.addEventListener(type,()=>{
     if(keyboardHeight)scheduleKeyboardViewport()
@@ -913,6 +924,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     function releaseRangeInput(){if(rangeInput.hidden)return;rangeComposing=false;rangeInput.value='';if(document.activeElement===rangeInput)rangeInput.blur();rangeInput.hidden=true}
     function focusRangeInput(){
         if(!canEditControl(root)||!activeMixed()||!root.isConnected)return;
+        if(document.activeElement===rangeInput&&rangeInput.value==='\u200b'&&rangeInput.selectionStart===0&&rangeInput.selectionEnd===1)return;
         rangeInput.hidden=false;rangeInput.value='\u200b';rangeInput.focus({preventScroll:true});rangeInput.select()
     }
     root._focusMixedForEdit=()=>{
@@ -985,7 +997,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         for(const atom of next)if(!highlightedMath.has(atom))atom.classList.add('rangeMathSelected');
         highlightedMath=next
     }
-    function clearMixed(){mixed=null;anchorPoint=focusPoint=null;releaseRangeInput();clearReadingCaret();caretHandle.hidden=true;for(const c of cards())c.classList.remove('rangeSelected');for(const h of handles)h.hidden=true;clearRangeNotes();syncRangeMath(null);clearHighlight()}
+    function clearMixed(keepInput=false){mixed=null;anchorPoint=focusPoint=null;if(!keepInput)releaseRangeInput();clearReadingCaret();caretHandle.hidden=true;for(const c of cards())c.classList.remove('rangeSelected');for(const h of handles)h.hidden=true;clearRangeNotes();syncRangeMath(null);clearHighlight()}
     root._clearMixed=clearMixed;
     function syncRange(){
         const cross=mixed&&!mixed.collapsed&&body.contains(mixed.startContainer)&&body.contains(mixed.endContainer)?mixed:null,r=cross||nativeRange(),pieces=selectedPieces(r);
@@ -1007,7 +1019,11 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             if(!b){h.hidden=true;continue}const x=rr?b.left:i?b.right:b.left,y=rr?b.bottom:i?b.bottom:b.top;
             h.hidden=x<0||x>innerWidth||y<0||y>innerHeight;h.style.left=Math.max(9,Math.min(innerWidth-9,x))+'px';h.style.top=y+'px'
         }
-        rangeInput.style.left=handles[1].style.left;rangeInput.style.top=handles[1].style.top;
+        // A hidden keyboard proxy is not the selection endpoint. Keep it
+        // in the visible viewport even when either endpoint is off screen.
+        const v=window.visualViewport;
+        rangeInput.style.left=((v?.offsetLeft||0)+(v?.width||innerWidth)/2)+'px';
+        rangeInput.style.top=((v?.offsetTop||0)+Math.min(80,(v?.height||innerHeight)/4))+'px';
     }
     root._syncRange=syncRange;
     root._syncScrollRange=()=>{if(mixed||readingCaretActive||!caretHandle.hidden||handles.some(h=>!h.hidden))syncRange()};
@@ -1020,7 +1036,10 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     function setRange(a,b){
         if(dragging&&mixed&&anchorPoint?.node===a.node&&anchorPoint.offset===a.offset&&focusPoint?.node===b.node&&focusPoint.offset===b.offset)return;
         anchorPoint=a;focusPoint=b;const r=rangeOf(a,b);if(selectedObject||selectedInline)clearObject();mixed=r;
-        const s=getSelection();if(document.activeElement!==root)root.focus({preventScroll:true});
+        const s=getSelection(),active=document.activeElement;
+        // Do not dismiss the mobile IME by moving focus to the non-editable
+        // root every time a selection handle changes its endpoint.
+        if(active!==root&&!(keyboardTouch.matches&&dragging&&root.contains(active)&&(active===rangeInput||active.isContentEditable)))root.focus({preventScroll:true});
         // The logical range and CSS highlight are authoritative. Keeping a
         // native selection across independent hosts makes mobile Chromium
         // intercept the next toolbar tap to dismiss its native selection UI.
@@ -1220,16 +1239,17 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         const r=activeMixed()||nativeRange();if(!r)return;
         e.preventDefault();e.stopPropagation();dragging=true;$('menu').hidden=true;const h=handles[i],fixed=i?point(r.startContainer,r.startOffset):point(r.endContainer,r.endOffset);h.setPointerCapture(e.pointerId);
         const scroller=root.closest('.blankNoteDialog .visualDocument,.pane')||root;
+        const handleRect=h.getBoundingClientRect(),dx=handleRect.left+handleRect.width/2-e.clientX,dy=handleRect.top-10-e.clientY,startX=e.clientX,startY=e.clientY;
         let latest=null,frame=0;
-        const update=()=>{if(!latest)return;const b=pointAt(latest.x,latest.y-10,fixed);if(b)setRange(fixed,b)};
+        const update=()=>{if(!latest)return;const b=pointAt(latest.x+dx,latest.y+dy,fixed);if(b)setRange(fixed,b)};
         const autoscroll=()=>{
             frame=0;if(!dragging||!latest)return;
-            const rect=scroller.getBoundingClientRect(),top=Math.max(rect.top,0),bottom=Math.min(rect.bottom,innerHeight),margin=40;
+            const v=window.visualViewport,rect=scroller.getBoundingClientRect(),top=Math.max(rect.top,v?.offsetTop||0,scroller.querySelector(':scope > .toolbar')?.getBoundingClientRect().bottom||0),bottom=Math.min(rect.bottom,(v?.offsetTop||0)+(v?.height||innerHeight)),margin=40;
             const delta=latest.y<top+margin?-Math.min(20,(top+margin-latest.y)/3):latest.y>bottom-margin?Math.min(20,(latest.y-bottom+margin)/3):0;
             if(delta){const before=scroller.scrollTop;scroller.scrollTop+=delta;if(scroller.scrollTop!==before)update()}
             frame=requestAnimationFrame(autoscroll)
         };
-        const move=ev=>{latest={x:ev.clientX,y:ev.clientY};update();if(!frame)frame=requestAnimationFrame(autoscroll)};
+        const move=ev=>{if(!latest&&Math.hypot(ev.clientX-startX,ev.clientY-startY)<4)return;latest={x:ev.clientX,y:ev.clientY};update();if(!frame)frame=requestAnimationFrame(autoscroll)};
         const end=ev=>{dragging=false;cancelAnimationFrame(frame);h.removeEventListener('pointermove',move);h.removeEventListener('pointerup',end);h.removeEventListener('pointercancel',end);h.removeEventListener('lostpointercapture',end);syncRange();if(ev.type==='pointerup'&&ev.pointerType==='touch')rangeTouchRelease=true};
         h.addEventListener('pointermove',move);h.addEventListener('pointerup',end);h.addEventListener('pointercancel',end);h.addEventListener('lostpointercapture',end)
     });
@@ -1242,7 +1262,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         if(n?.nodeType!==Node.TEXT_NODE||!body.contains(n)||!n.textContent.trim())return;
         const segments=[...new Intl.Segmenter(undefined,{granularity:'word'}).segment(n.textContent)];
         const word=segments.find(x=>x.index<=r.startOffset&&x.index+x.segment.length>r.startOffset&&x.isWordLike);if(!word)return;
-        clearMixed();t.word=[point(n,word.index),point(n,word.index+word.segment.length)];
+        clearMixed(document.activeElement===rangeInput);t.word=[point(n,word.index),point(n,word.index+word.segment.length)];
         dragging=true;setRange(...t.word);$('menu').hidden=true
     }
     function updateProseTouch(t){
@@ -1256,7 +1276,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     }
     function scrollProseTouch(t){
         t.frame=0;if(proseTouch!==t||!root.isConnected)return;
-        const scroller=root.closest('.blankNoteDialog .visualDocument,.pane')||root,r=scroller.getBoundingClientRect(),top=Math.max(0,r.top),bottom=Math.min(innerHeight,r.bottom),y=t.latest.y;
+        const scroller=root.closest('.blankNoteDialog .visualDocument,.pane')||root,r=scroller.getBoundingClientRect(),v=window.visualViewport,top=Math.max(v?.offsetTop||0,r.top,scroller.querySelector(':scope > .toolbar')?.getBoundingClientRect().bottom||0),bottom=Math.min((v?.offsetTop||0)+(v?.height||innerHeight),r.bottom),y=t.latest.y;
         const delta=y<top+40?-Math.min(20,(top+40-y)/3):y>bottom-40?Math.min(20,(y-bottom+40)/3):0;
         if(delta){const before=scroller.scrollTop;scroller.scrollTop+=delta;if(before!==scroller.scrollTop)updateProseTouch(t)}
         if(proseTouch===t)t.frame=requestAnimationFrame(()=>scrollProseTouch(t))

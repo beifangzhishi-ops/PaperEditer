@@ -110,6 +110,18 @@ class NativeStorageTests(unittest.TestCase):
         self.assertIn("Native browser edit.",Document(entry,server.validate_document_state).state()["thesis"][0]["body"])
 
 
+    @unittest.skipUnless(os.environ.get('PE_NATIVE_BROWSER_MODULES'),'Optional browser test needs installed node modules')
+    def test_resume_document_browser(self):
+        with patch.object(server,'NATIVE_LOCAL_ONLY',True), patch.object(server,'VENDOR_ROOT',Path(os.environ['PE_NATIVE_BROWSER_MODULES']).resolve()):
+            first=server.new_workspace(str(self.root/'first'/'main.tex'))
+            second=server.new_workspace(str(self.root/'second'/'main.tex'))
+            with server.WorkbenchServer(('127.0.0.1',0),server.Handler) as http:
+                thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+                try:
+                    subprocess.run(['node',str(Path(__file__).with_name('test_tex_browser.cjs')),f'http://127.0.0.1:{http.server_port}',first['id'],'--resume-only',second['id']],check=True,timeout=90)
+                finally:
+                    http.shutdown();thread.join(timeout=5)
+
     def test_cached_native_open_state_and_static_assets(self):
         info=server.new_workspace(str(self.root/"cache"/"main.tex"))
         doc=server.PACKAGE

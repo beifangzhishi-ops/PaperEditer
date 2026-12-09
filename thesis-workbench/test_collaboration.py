@@ -169,6 +169,29 @@ class CollaborationTests(unittest.TestCase):
         a2=self.login('Alice')
         self.assertEqual(self.req('/api/state?doc='+first,cookie=a2)[1]['readingPosition']['panes'][0]['id'],'demo-start')
 
+    def test_last_document_is_account_scoped_and_available(self):
+        a=self.login('Alice');b=self.login('Bob')
+        first,second=self.first['id'],self.second['id']
+        def catalog(cookie):return self.req('/api/workspaces',cookie=cookie)[1]['lastDocument']
+        def remember(cookie,ident):return self.req('/api/workspaces/remember',{'id':ident},cookie=cookie)
+        self.assertIsNone(catalog(a));self.assertIsNone(catalog(b))
+        self.assertEqual(remember(a,first)[0],200)
+        self.assertEqual(catalog(self.login('Alice')),first)
+        self.assertIsNone(catalog(b))
+        self.assertEqual(remember(b,second)[0],200)
+        self.assertEqual(remember(a,second)[0],200)
+        self.assertEqual(catalog(a),second)
+        self.assertNotEqual(remember(a,'unknown')[0],200)
+        self.assertEqual(catalog(a),second)
+        with patch.object(server,'PUBLIC_ACCESS_IDS',{first}):
+            self.assertIsNone(catalog(a))
+            self.assertNotEqual(remember(a,second)[0],200)
+        self.assertEqual(catalog(b),second)
+        self.assertIsNone(self.req('/api/workspaces',local=True)[1]['lastDocument'])
+        self.assertEqual(self.req('/api/workspaces/remember',{'id':first},local=True)[0],200)
+        self.assertEqual(self.req('/api/workspaces',local=True)[1]['lastDocument'],first)
+        self.assertEqual(catalog(a),second)
+
     def test_public_export_and_import_are_unavailable(self):
         a=self.login('Alice')
         self.select(a,self.first)
