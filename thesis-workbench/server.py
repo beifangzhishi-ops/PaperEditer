@@ -303,7 +303,24 @@ def workspace_catalog():
         if isinstance(filename,str) and (not NATIVE_LOCAL_ONLY or Path(filename).name=="main.tex"):
             ident=settings.get('recordIds',{}).get(path_key(filename))
             files.append({'id':ident,'path':filename,'name':workspace_name(filename),**workspace_kind(filename),'title':catalog_title(filename),'active':current_package() is not None and path_key(filename)==path_key(current_package().filename),'favorite':filename in favorites,'availability':path_status(filename),'shared':ident in sharing})
-    return {'files':files,'current':workspace_info(),'error':current_error(),'nativeProfile':NATIVE_LOCAL_ONLY}
+    return {'files':files,'current':workspace_info(),'error':current_error(),'nativeProfile':NATIVE_LOCAL_ONLY,'lastDocument':available_last_document(settings,files)}
+
+def available_last_document(prefs,files):
+    ident=prefs.get('lastDocument')
+    return ident if ident and any(f['id']==ident and f['availability']=='present' for f in files) else None
+
+def remember_document(payload):
+    if not isinstance(payload,dict) or set(payload)!={'id'} or not isinstance(payload['id'],str):
+        raise ValueError('Invalid document ID')
+    ident=payload['id'];actor=collaboration.ACTOR.get()
+    if actor and actor.get('guest'):raise ValueError('Login required')
+    catalog=public_documents() if actor else registered_documents()
+    path=catalog.get(ident)
+    if not path or path_status(path)!='present':raise ValueError('Document unavailable')
+    prefs=personal_settings()
+    if prefs.get('lastDocument')!=ident:
+        prefs['lastDocument']=ident;save_personal_settings(prefs)
+    return {'lastDocument':ident}
 def record_workspace(p,remember=True,activate=True,previous=None,legacy_id=None,rid=None):
     settings=settings_load();filename=str(p);key=path_key(filename)
     reconcile_file_records(settings)
@@ -1045,6 +1062,8 @@ class Handler(BaseHTTPRequestHandler):
                     result=op(payload['path'],attach_from=payload.get('attachFrom'),new_copy=payload.get('newCopy',False))
                     if not payload.get('browser'):notify_change()
                 return self.respond(200,result)
+            if self.path=='/api/workspaces/remember':
+                with LOCK:return self.respond(200,remember_document(payload))
             if self.path=='/api/workspaces/new':
                 with LOCK:
                     result=new_workspace(payload['path'],activate=not (payload.get('background',False) or payload.get('browser')),blank=payload.get('blank',False),template=payload.get('template'))
@@ -1186,9 +1205,9 @@ def public_catalog(actor):
     favorites=prefs.get('favorites',[])
     catalog=public_documents()
     order=[i for i in favorites if i in catalog]+[i for i in catalog if i not in favorites]
-    return {'files':[{'id':ident,'path':ident,'name':Path(path).name,'title':catalog_title(path),'active':bool(current_package() and current_package().id==ident),
-                      'favorite':ident in favorites,'availability':path_status(path)} for ident in order for path in [catalog[ident]]],
-            'current':None,'error':None}
+    files=[{'id':ident,'path':ident,'name':Path(path).name,'title':catalog_title(path),'active':bool(current_package() and current_package().id==ident),
+            'favorite':ident in favorites,'availability':path_status(path)} for ident in order for path in [catalog[ident]]]
+    return {'files':files,'current':None,'error':None,'lastDocument':None if actor.get('guest') else available_last_document(prefs,files)}
 
 
 def managed_accounts(action, **values):
@@ -1503,6 +1522,9 @@ class PublicHandler(Handler):
                 accounts.logout(proof);accounts.update(actor['id'],password=payload['password']);self.set_session(None)
                 return self.respond(200,{'ok':True})
             with self.scope(actor,document=path in self.POST_ROUTES and path!='/api/shortcuts'):
+                if path=='/api/workspaces/remember':
+                    payload=self.json_body(4096)
+                    with LOCK:return self.respond(200,remember_document(payload))
                 if path in ('/api/workspaces/open','/api/workspaces/favorite','/api/workspaces/reorder'):
                     payload=self.json_body(65536)
                     with LOCK:

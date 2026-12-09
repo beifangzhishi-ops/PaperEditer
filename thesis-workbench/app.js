@@ -4526,7 +4526,7 @@ $('dual').onclick=()=>{if(view==='blocks')return;captureReading();readingInterac
 $('refresh').onclick=()=>{if(dialog._commitNote)closeWorkbenchDialog();if(conflict){showSyncConflict();return}if(workspaceChanged||!db){load();return}if(currentWorkspace?.native&&db?.sourceError){showNativeSourceReview();return}syncNow(true)};$('closeDialog').onclick=()=>closeWorkbenchDialog();
 $('saveVersion').onclick=markVersion;$('historyButton').onclick=()=>showHistory();
 $('shortcutSettings').onclick=shortcutSettings;
-async function openWorkspaceDialog(){
+async function openWorkspaceDialog(initialCatalog=null){
     if(dialog._commitNote)closeWorkbenchDialog();
     const d=showDialog('打开文件');
     const pathHelp=el('p','small',publicEditor?'\u9009\u62e9\u5df2\u5171\u4eab\u7684\u6587\u6863\u3002':'\u8f93\u5165\u670d\u52a1\u5668\u4e0a PE-TeX \u9879\u76ee\u76ee\u5f55\u6216 main.tex \u7684\u7edd\u5bf9\u8def\u5f84\u3002\u65b0\u5efa\u9879\u76ee\u9700\u6307\u5b9a\u8def\u5f84\u3002');
@@ -4642,7 +4642,7 @@ async function openWorkspaceDialog(){
     }
     const asCopy=btn('\u4f5c\u4e3a\u65b0\u526f\u672c\u6253\u5f00',()=>{if(input.value.trim()&&confirm('\u4e3a\u6b64\u6587\u4ef6\u5efa\u7acb\u72ec\u7acb\u5386\u53f2\uff1f'))openPath(input.value,'open',{newCopy:true})});actions.append(asCopy);
     try{
-        const catalog=await api('/api/workspaces');
+        const catalog=initialCatalog?.files?initialCatalog:await api('/api/workspaces');
         renderRecent(catalog);
     }catch(e){message.textContent=e.message}
 }
@@ -5875,12 +5875,32 @@ document.addEventListener('DOMContentLoaded',async()=>{
     if(publicEditor&&location.protocol==='https:')api('/api/access/observe',{url:location.origin+appBasePath}).catch(()=>{});
     if(documentId){
         await load(false,renderReady);
+        const resumed=new URLSearchParams(location.search).get('resume')==='1';
+        if(!db&&resumed){location.replace(appBasePath+'/?list=1');return}
+        if(db&&resumed)history.replaceState(history.state,'',documentURL(documentId));
+        if(db&&!guestEditor){
+            const remember=()=>{
+                if(document.hidden)return;
+                document.removeEventListener('visibilitychange',remember);
+                fetch(mountedURL('/api/workspaces/remember'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:documentId}),keepalive:true}).catch(e=>console.warn('Remember document:',e));
+            };
+            document.addEventListener('visibilitychange',remember);remember();
+        }
     }else{
+        let catalog=null;
+        if(!guestEditor&&new URLSearchParams(location.search).get('list')!=='1'){
+            try{
+                catalog=await api('/api/workspaces');
+                if(catalog.lastDocument&&catalog.files.some(f=>f.id===catalog.lastDocument&&f.availability==='present')){
+                    location.replace(documentURL(catalog.lastDocument)+'&resume=1');return;
+                }
+            }catch(e){console.warn('Resume document:',e)}
+        }
         for(const id of ['treeTab','blockTab','dual','newNode','search'])$(id).disabled=true;
         status('\u9009\u62e9\u6587\u6863');updateHistoryControls();bootstrapExports(null,null);revealInitialHeader();
         const openButton=btn('\u6253\u5f00\u6587\u6863',openWorkspaceDialog);
         const home=el('div','empty');home.append(openButton);paneBox.replaceChildren(home);
-        if(!guestEditor||sessionStorage.getItem('pe:guest-view:'+appBasePath))await openWorkspaceDialog();
+        if(!guestEditor||sessionStorage.getItem('pe:guest-view:'+appBasePath))await openWorkspaceDialog(catalog);
     }
     if(guestEditor){const login=btn('登录',guestLoginDialog);$('shortcutSettings').before(login);if(!sessionStorage.getItem('pe:guest-view:'+appBasePath)){sessionStorage.setItem('pe:guest-view:'+appBasePath,'1');guestLoginDialog()}}
 });

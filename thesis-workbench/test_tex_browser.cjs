@@ -24,7 +24,7 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             page.on('pageerror',e=>errors.push(e.message));
             page.on('request',r=>{const u=new URL(r.url());if(u.pathname==='/api/state'&&u.searchParams.get('bootstrap')==='1')requests.push(r.url())});
             await page.goto(url);
-            await page.waitForFunction(()=>typeof db!=='undefined'&&db?.thesis?.length===2&&readingReady&&performance.getEntriesByName('pe-ready').length);
+            await page.waitForFunction(resumeOnly=>typeof db!=='undefined'&&db&&(resumeOnly||db.thesis?.length===2)&&readingReady&&performance.getEntriesByName('pe-ready').length,process.argv.includes('--resume-only'));
             const metrics=await page.evaluate(()=>{
                 const resources=performance.getEntriesByType('resource');
                 const state=resources.find(x=>new URL(x.name).pathname==='/api/state'&&new URL(x.name).searchParams.get('bootstrap')==='1');
@@ -60,6 +60,26 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             return;
         }
         const page=await openDocument('cold');
+        if(process.argv.includes('--resume-only')){
+            const base=process.argv[2],id=process.argv[3],other=process.argv[process.argv.indexOf('--resume-only')+1];
+            await page.waitForFunction(async id=>(await (await fetch('/api/workspaces')).json()).lastDocument===id,id);
+            const another=await browser.newPage();another.on('pageerror',e=>errors.push(e.message));
+            await another.goto(base+'/');
+            await another.waitForFunction(id=>typeof db!=='undefined'&&db&&currentWorkspace?.id===id&&readingReady&&!location.search.includes('resume='),id);
+            await another.locator('#openWorkspace').click();
+            await another.locator('.workspaceRecent[href*="doc='+other+'"]').click();
+            await another.waitForFunction(id=>typeof db!=='undefined'&&db&&currentWorkspace?.id===id&&readingReady,other);
+            await another.waitForFunction(async id=>(await (await fetch('/api/workspaces')).json()).lastDocument===id,other);
+            assert.equal(await page.evaluate(()=>currentWorkspace.id),id);
+            await another.goto(base+'/?list=1');
+            await another.locator('.workspaceRecent[href*="doc='+other+'"]').waitFor();
+            assert.equal(new URL(another.url()).searchParams.get('doc'),null);
+            await another.goto(base+'/?doc='+id);
+            await another.waitForFunction(id=>typeof db!=='undefined'&&db&&currentWorkspace?.id===id&&readingReady,id);
+            assert.deepEqual(errors,[]);
+            console.log('PASS: account resume, document switch, explicit list and direct document URL');
+            return;
+        }
         if(process.argv.includes('--image-refresh')){
             const file=process.argv[process.argv.indexOf('--image-refresh')+1],name=path.basename(file);
             const selector='img[src*="/assets/'+name+'"]';
