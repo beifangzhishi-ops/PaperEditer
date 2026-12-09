@@ -828,14 +828,57 @@ class NativeStorageTests(unittest.TestCase):
             doc.scan()
             second=doc.history.head()
             self.assertNotEqual(first,second)
-            self.assertEqual(doc._native_asset_tree,doc.history.figure_tree(second))
-            self.assertNotEqual(doc.history.figure_tree(first),doc._native_asset_tree)
+            self.assertNotEqual(doc.history.figure_tree(first),doc.history.figure_tree(second))
+            self.assertIn(EXAMPLE_IMAGE,doc._native_asset_versions)
             self.assertEqual(doc.historical_asset(first,EXAMPLE_IMAGE),EXAMPLE_IMAGE_PATH.read_bytes())
             self.assertEqual(doc.historical_asset(second,EXAMPLE_IMAGE),image.read_bytes())
             self.assertEqual(before["revision"],doc.state()["revision"])
             with patch.object(doc.history,"append",side_effect=AssertionError("unchanged Git tree")):
                 doc.scan()
             self.assertEqual(second,doc.history.head())
+
+    def test_live_image_versions_independent_of_history(self):
+        entry=self.root/"image-refresh"/"main.tex"
+        doc=create_document(entry,server.validate_document_state,server.example_content())
+        image=entry.parent/"figures"/EXAMPLE_IMAGE
+        doc.scan()
+        before=doc._native_asset_versions.copy()
+        head=doc.history.head()
+        with patch.object(doc,"flush_native_history",return_value=False):
+            image.write_bytes(image.read_bytes()+b"changed")
+            doc.scan()
+            self.assertNotEqual(before[EXAMPLE_IMAGE],doc._native_asset_versions[EXAMPLE_IMAGE])
+            self.assertEqual(head,doc.history.head())
+            current=doc._native_asset_versions.copy()
+            doc.scan()
+            self.assertEqual(current,doc._native_asset_versions)
+
+    @unittest.skipUnless(os.environ.get("PE_NATIVE_BROWSER_MODULES"),"Optional browser test needs installed node modules")
+    def test_live_image_refresh_browser(self):
+        entry=self.root/"image-browser"/"main.tex"
+        info=server.new_workspace(str(entry))
+        doc=server.PACKAGE
+        state=doc.state()
+        state["thesis"][0]["body"]=":::figure fig-live-refresh\nLive image\n\n![Demo](/assets/"+EXAMPLE_IMAGE+")\n:::\n"
+        self.assertEqual(server.save(state)[0],200)
+        doc.flush_native_source()
+        doc.scan()
+        head=doc.history.head()
+        image=entry.parent/"figures"/EXAMPLE_IMAGE
+        script=Path(__file__).with_name("test_tex_browser.cjs")
+        stop=threading.Event()
+        def scan():
+            while not stop.wait(.2):
+                doc.scan()
+        with patch.object(doc,"flush_native_history",return_value=False), patch.object(server,"NATIVE_LOCAL_ONLY",True), patch.object(server,"VENDOR_ROOT",Path(os.environ["PE_NATIVE_BROWSER_MODULES"]).resolve()), server.WorkbenchServer(("127.0.0.1",0),server.Handler) as http:
+            thread=threading.Thread(target=http.serve_forever,daemon=True)
+            scanner=threading.Thread(target=scan,daemon=True)
+            thread.start();scanner.start()
+            try:
+                subprocess.run(["node",str(script),f"http://127.0.0.1:{http.server_port}",info["id"],"--image-refresh",str(image)],check=True,timeout=90)
+            finally:
+                stop.set();scanner.join(timeout=5);http.shutdown();thread.join(timeout=5)
+        self.assertEqual(head,doc.history.head())
 
     def test_native_log_cache_reuses_head_and_reads_only_new_commits(self):
         from tex_history import NativeHistory

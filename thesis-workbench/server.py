@@ -741,7 +741,7 @@ class Handler(BaseHTTPRequestHandler):
                     if current_error():return self.respond(409,{'error':current_error()})
                     s=package.native_state(metadata=True,response=True) if native else state();q=parse_qs(u.query)
                     open_mark("state_projection")
-                    if isinstance(current_package(),Document) and current_package()._tex is not None:s['assetVersion']=current_package()._native_asset_tree
+                    if isinstance(current_package(),Document) and current_package()._tex is not None:s['assetVersion']=current_package()._native_asset_versions
                     if (collaboration.ACTOR.get() or {}).get('guest'):
                         s['trash']=[]
                         active={n['id'] for n in s['blocks']}
@@ -1568,7 +1568,7 @@ def scan_workspaces():
                 due=next_scan.get(doc.id,0)
                 if not (doc.native_scan_due(now,due) if doc._native_buffer else now>=due):continue
                 next_scan[doc.id]=now+2
-                before=(doc._known_head,doc._native_asset_tree,getattr(doc,"_native_generation",0))
+                before=(doc._known_head,doc._native_asset_versions,getattr(doc,"_native_generation",0))
                 try:
                     doc.scan(lock_timeout=0)
                     errors.pop(doc.id,None)
@@ -1578,7 +1578,7 @@ def scan_workspaces():
                         errors[doc.id]=str(exc)
                         print('Document scan:',exc,flush=True)
                 finally:
-                    if (doc._known_head,doc._native_asset_tree,getattr(doc,"_native_generation",0))!=before:notify_change()
+                    if (doc._known_head,doc._native_asset_versions,getattr(doc,"_native_generation",0))!=before:notify_change()
         delay=.2 if any(d._native_buffer for d in documents) else 2
         documents.clear();doc=None
         SERVICE_EXIT.wait(delay)

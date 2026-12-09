@@ -184,7 +184,10 @@ registry and sidecar, image names can be recovered from the Git tree.
 The current checked-out Git branch is used on opening. The browser
 reuses the opened Document and displays its JSON projection before
 checking Git history. Background Git status detects image-only and
-source changes. History lists and node change indices are cached by
+source changes. Independently, the background document scan publishes transient
+per-image file-stat versions for browser cache invalidation. Live images update
+in place even when Git commits are deferred; historical images remain pinned to
+their commit. Newly rendered images use the same live cache keys. History lists and node change indices are cached by
 commit ID inside .git; linear history extensions read only new commits.
 PE defers automatic commits during a Git operation, index lock, or staged changes.
 

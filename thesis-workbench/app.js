@@ -27,11 +27,21 @@ function assetSource(img){
     const [path,query]=src.split('?'),parts=query.split('&').filter(x=>!x.startsWith('doc=')&&!x.startsWith('history=')&&!x.startsWith('peVersion='));
     return path+(parts.length?'?'+parts.join('&'):'');
 }
+function nativeImageURL(src){
+    const url=new URL(appURL(src),window.location.href);
+    if(!url.searchParams.has('history')&&db?.assetVersion){
+        const name=decodeURIComponent(url.pathname.split('/').pop());
+        const key=db?.assetVersion?.[name];
+        if(key!=null)url.searchParams.set('peVersion',key);
+        else url.searchParams.delete('peVersion');
+    }
+    return url.pathname+url.search;
+}
 function setMarkdownHTML(host,html){
     const template=document.createElement('template');template.innerHTML=html;
     for(const img of template.content.querySelectorAll('img')){
         const src=assetSource(img);
-        if(src.startsWith('/assets/'))img.setAttribute('src',appURL(src));
+        if(src.startsWith('/assets/'))img.setAttribute('src',nativeImageURL(src));
         img.removeAttribute('srcset');
     }
     host.replaceChildren(template.content);
@@ -722,14 +732,14 @@ function persistDraft(){
     draftPending.set(key,value);if(draftRunning)return;draftRunning=true;
     draftQueue=(async()=>{while(draftPending.size){const [key,value]=draftPending.entries().next().value;draftPending.delete(key);try{await draftAccess(key,value)}catch(e){console.warn(e);if(!draftWarning){draftWarning=true;showToast('浏览器无法保存本地草稿，请不要关闭页面。')}}}})().finally(()=>{draftRunning=false});
 }
-function refreshNativeImages(tree){
-    if(tree===undefined||tree===null||tree===db?.assetVersion)return;
-    db.assetVersion=tree;
-    // Git captures image-only commits without changing the JSON revision.
+function refreshNativeImages(versions){
+    if(versions==null||JSON.stringify(versions)===JSON.stringify(db?.assetVersion))return;
+    db.assetVersion=versions;
     for(const img of document.querySelectorAll('img[src*="/assets/"]')){
         const url=new URL(img.src,window.location.href);
         if(url.searchParams.has('history'))continue;
-        url.searchParams.set('peVersion',tree);img.src=url.pathname+url.search;
+        const next=nativeImageURL(assetSource(img));
+        if(next!==url.pathname+url.search)img.src=next;
     }
 }
 function syncStatus(){status(workspaceChanged?'工作区已切换 · 请刷新':conflict?'保存冲突 · 点击刷新处理':reconnecting?(dirty?'等待重连 · 草稿保留':'等待重连'):dirty?(currentWorkspace?.native?'待发送':'待保存'):currentWorkspace?.native?(db?.sourceError?'落盘异常 · 内存保留':db?.sourcePending?'已接收':'\u5df2\u4fdd\u5b58'):db?.collaborationBranch?'已保存 · 独立版本':'已同步')}
@@ -1365,7 +1375,7 @@ function historyRenderedPart(p){
                     for(const mark of marks){
                         const m=[...mark.matchAll(figureImagePattern())][0],wrap=el('div','historicalFigureImage'),img=el('img');
                         wrap.dataset.subfigure=figureImageId(m[3],p.id,index);wrap.style.width=figureRowWidthStyle(widths[row.children.length]);
-                        prepareLazyImage(img,m[2]);img.src=appURL(m[2]);img.alt=m[1];wrap.append(img);
+                        prepareLazyImage(img,m[2]);img.src=nativeImageURL(m[2]);img.alt=m[1];wrap.append(img);
                         const value=subfigureCaption(m[3]);if(count>1||value!==null)wrap.append(subfigureCaptionLine(index,value));
                         index++;row.append(wrap)
                     }
@@ -4000,7 +4010,7 @@ function refSpan(kind,id){
     context(s,()=>refMenu(t),()=>resolve(t.id)||t);return s
 }
 function showImagePreview(src,alt){
-    src=appURL(src);
+    src=nativeImageURL(src);
     const name=decodeURIComponent(new URL(src,location.href).pathname.split('/').pop());
     const d=showDialog(alt||name||'图片'),f=el('img','imagefull'),actions=el('div','imagePreviewActions'),status=el('div','imagePreviewStatus');
     f.src=src;f.alt=alt||name;f.draggable=false;
@@ -4014,7 +4024,7 @@ function showImagePreview(src,alt){
         try{
             // Start the clipboard write during the click, before awaiting
             // network/decoding work, to retain browser user activation.
-            const png=fetch(src).then(async response=>{
+            const png=fetch(f.src).then(async response=>{
                 if(!response.ok)throw new Error('Image unavailable');
                 const blob=await response.blob();
                 if(blob.type==='image/png')return blob;
@@ -4073,7 +4083,7 @@ function markdown(raw,host,trail=[],onImageResize=null){
         wrap._setImageWidth=value=>{w=value;wrap.style.width=wrap.parentElement?.matches('.figureImageRow')?figureRowWidthStyle(w):w+'%'};
         wrap._getImageWidth=()=>w;
         function activate(){document.querySelectorAll('.resizeImage.selectedImage').forEach(x=>{if(x!==wrap)x.classList.remove('selectedImage')});wrap.classList.add('selectedImage');wrap.closest('.visualCard')?._selectImage?.(wrap);wrap.closest('.visualDocument')?.focus({preventScroll:true})}
-        function full(){showImagePreview(src,img.alt)}
+        function full(){showImagePreview(img.getAttribute('src'),img.alt)}
         function commit(widths=null){if(onImageResize)onImageResize(src,w,index,widths);else localStorage.setItem(key,String(w))}
         // Freeze every other image's displayed width. The selected image can
         // only use the unoccupied width of its explicit row.

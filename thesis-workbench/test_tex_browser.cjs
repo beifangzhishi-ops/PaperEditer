@@ -60,6 +60,22 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             return;
         }
         const page=await openDocument('cold');
+        if(process.argv.includes('--image-refresh')){
+            const file=process.argv[process.argv.indexOf('--image-refresh')+1],name=path.basename(file);
+            const selector='img[src*="/assets/'+name+'"]';
+            await page.waitForFunction(sel=>{const img=document.querySelector(sel);return img?.complete&&img.naturalWidth>0&&new URL(img.src).searchParams.has('peVersion')},selector);
+            const before=await page.evaluate(sel=>{window.testLiveImage=document.querySelector(sel);return {src:testLiveImage.src,revision:db.revision}},selector);
+            fs.appendFileSync(file,Buffer.from('updated image bytes'));
+            await page.waitForFunction(({sel,src})=>{const img=document.querySelector(sel);return img?.src!==src&&img?.complete&&img.naturalWidth>0},{sel:selector,src:before.src},{timeout:20000});
+            const after=await page.evaluate(sel=>{const img=document.querySelector(sel),host=document.createElement('div');setMarkdownHTML(host,'<img src="/assets/'+new URL(img.src).pathname.split('/').pop()+'">');return {same:img===testLiveImage,src:img.src,rendered:host.querySelector('img').src,revision:db.revision}},selector);
+            assert(after.same,'Image replacement must preserve the DOM node');
+            assert.equal(after.revision,before.revision);
+            assert.equal(after.src,after.rendered);
+            assert.deepEqual(Buffer.from(await (await page.request.get(after.src)).body()),fs.readFileSync(file));
+            assert.deepEqual(errors,[]);
+            console.log('PASS: live image updated in place without Git commit; newly rendered URL matches');
+            return;
+        }
         if(process.argv.includes('--source-conflict')){
             assert.equal(await page.evaluate(()=>nativeProfile),true);
             await page.locator('#shortcutSettings').click();

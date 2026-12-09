@@ -1566,8 +1566,7 @@ class Document:
         self._native_scan_ready=not self._native_background
         self._native_buffer=False
         self._native_live_lock=threading.RLock()
-        self._native_asset_head=None
-        self._native_asset_tree=None
+        self._native_asset_versions=None
         self.lock = threading.RLock()
         self.local = threading.local()
         self.lockpath = self.filename.with_name(self.filename.name + ".lock")
@@ -2634,19 +2633,30 @@ class Document:
                 raise ValueError("Current version is saved but Git history is pending")
             return self.history.tag(oid or self.history.head(), name, clear)
 
+    def refresh_native_asset_versions(self,doc):
+        # Live image invalidation is independent of Git's history queue.
+        # Stat signatures are transient HTTP cache keys, not image history.
+        versions={}
+        for name,filename in sorted(doc["assets"].items()):
+            try:
+                stat=Path(filename).stat()
+                versions[name]="-".join(format(n,"x") for n in
+                    (stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns,stat.st_ino))
+            except OSError:
+                versions[name]="missing"
+        self._native_asset_versions=versions
+
     def scan(self, lock_timeout=15):
         if self._native_buffer:
             source_checked=False
             try:
                 with self._disk_transaction(True,lock_timeout) as disk:
+                    self.refresh_native_asset_versions(disk)
                     saved,complete=self._native_work(disk)
                     source_checked=True
                     if complete:
                         self.flush_native_history(saved)
-                        head=self.history.head()
-                        if head!=self._native_asset_head:
-                            self._native_asset_tree=self.history.figure_tree(head)
-                            self._native_asset_head=head
+
             except (OSError,ValueError,RuntimeError) as exc:
                 if not source_checked:
                     with self._native_live_lock:
@@ -2658,11 +2668,8 @@ class Document:
         if self._tex is not None and not self._native_scan_ready:return
         with self.transaction(True, lock_timeout=lock_timeout) as doc:
             if self._tex is not None:
+                self.refresh_native_asset_versions(doc)
                 self.flush_native_history(doc)
-                head=self.history.head()
-                if head!=self._native_asset_head:
-                    self._native_asset_tree=self.history.figure_tree(head)
-                    self._native_asset_head=head
                 return
             hashes = {}
             for name, filename in doc["assets"].items():
