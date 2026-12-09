@@ -453,7 +453,11 @@ class DocumentEndpoint:
                     index=rebuild(None,state)
                 images={}
                 for name in referenced_assets(state):
-                    fingerprint=self._historical_hash(doc,name)
+                    if name not in doc['assets']:continue
+                    if hasattr(h, 'history_image_bytes'):
+                        data=h.history_image_bytes(ident,name)
+                        fingerprint=hashlib.sha256(data).hexdigest() if len(data)<=MAX_IMAGE else None
+                    else:fingerprint=self._historical_hash(doc,name)
                     if fingerprint:images[name]=fingerprint
                 snapshot=validate({'state':state,'images':images,'paragraphs':index},self.document.validator,historical=True)
                 notes={n['id'] for n in state['blocks']}
@@ -476,10 +480,14 @@ class DocumentEndpoint:
                 return self.image(digest)
             doc=next(h.versions([ident]))
             for name in referenced_assets(project(doc)):
-                if self._historical_hash(doc,name)==digest:
+                if name not in doc['assets']:continue
+                if hasattr(h, 'history_image_bytes'):
+                    data=h.history_image_bytes(ident,name)
+                elif self._historical_hash(doc,name)==digest:
                     path=self.resource_path(doc['assets'][name])
                     data=path.read_bytes()
-                    if len(data)<=MAX_IMAGE and hashlib.sha256(data).hexdigest()==digest:return data
+                else:continue
+                if len(data)<=MAX_IMAGE and hashlib.sha256(data).hexdigest()==digest:return data
             return None
 
     def history_put(self, values, image):

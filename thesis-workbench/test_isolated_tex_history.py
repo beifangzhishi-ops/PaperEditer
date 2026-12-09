@@ -145,6 +145,70 @@ class IsolatedNativeHistoryTests(unittest.TestCase):
                     worker.create_replica(ident, "Duplicate paper", local.read(), native=True)
                 self.assertEqual(worker.get_endpoint(ident).read(), local.read())
 
+    def test_native_shared_history_uses_git_image_versions(self):
+        import replica_worker as worker
+        import replica_versions as rv
+        with tempfile.TemporaryDirectory(prefix=".test-native-history-sync-", dir=Path(__file__).parent) as tmp:
+            root = Path(tmp)
+            with patch.dict(os.environ, {"PAPEREDITER_USER_DIR": str(root), "PAPEREDITER_HISTORY_DIR": str(root / "history")}), patch.object(worker, "ROOT", root / "replicas"), patch.object(server, "CONFIG", root / "settings.json"), patch.object(server, "PACKAGE", None), patch.object(server, "PUBLIC_DOCS", {}), patch.object(document, "ISOLATED_HISTORY", True):
+                master = create_document(root / "master" / "main.tex", server.validate_document_state, server.example_content())
+                local = rs.document_endpoint(master, root / "incoming", incoming_public=True)
+                first = master.history.head()
+                original_image = master.historical_asset(first, EXAMPLE_IMAGE)
+                local.history_mark_start()
+                with patch.object(worker, "cached_image", side_effect=lambda ident, digest: local.image(digest)):
+                    remote = worker.create_replica("a"*32, "Test paper", local.read(), native=True)
+                peer = remote.document
+                coordinator = rs.Coordinator(root / "journal", server.validate_document_state)
+                coordinator._save(master.id, {"status": "synced", "base": local.read()})
+                self.assertTrue(coordinator.sync(master.id, local, remote)["history"]["done"])
+                self.assertEqual(peer.history_list()["items"][0]["id"], first)
+                self.assertEqual(peer.historical_asset(first, EXAMPLE_IMAGE), original_image)
+                self.assertTrue(peer.history.imported_commit(first))
+                self.assertFalse((peer.history.path / "paperediter-mirror.sqlite3").exists())
+                stream = io.BytesIO()
+                Image.new("RGB", (8, 8), "red").save(stream, format="PNG")
+                updated_image = stream.getvalue()
+                (master.filename.parent / "figures" / EXAMPLE_IMAGE).write_bytes(updated_image)
+                master.scan()
+                second = master.history.head()
+                self.assertNotEqual(first, second)
+                self.assertTrue(coordinator.sync(master.id, local, remote)["history"]["done"])
+                self.assertEqual(master.history_list()["items"], peer.history_list()["items"])
+                self.assertEqual(local.history_get([first,second]), remote.history_get([first,second]))
+                self.assertEqual(peer.historical_asset(first, EXAMPLE_IMAGE), original_image)
+                self.assertEqual(peer.historical_asset(second, EXAMPLE_IMAGE), updated_image)
+                peer.tag(first, "Old image")
+                self.assertTrue(coordinator.sync(master.id, local, remote)["history"]["done"])
+                self.assertEqual(master.history.tags()[first]["name"], "Old image")
+                self.assertEqual(peer.restore(first, peer.state()["revision"])[0], 200)
+                self.assertEqual((peer.filename.parent / "figures" / EXAMPLE_IMAGE).read_bytes(), original_image)
+                self.assertEqual(peer.historical_asset(second, EXAMPLE_IMAGE), updated_image)
+                self.assertFalse(peer.history.worktree_dirty())
+
+    def test_native_archive_host_git_roundtrip(self):
+        import replica_versions as rv
+        with tempfile.TemporaryDirectory(prefix=".test-native-host-archive-", dir=Path(__file__).parent) as tmp:
+            root = Path(tmp)
+            with patch.dict(os.environ, {"PAPEREDITER_USER_DIR": str(root), "PAPEREDITER_HISTORY_DIR": str(root / "history")}), patch.object(document, "ISOLATED_HISTORY", False):
+                doc = create_document(root / "master" / "main.tex", server.validate_document_state, server.example_content())
+                endpoint = rs.document_endpoint(doc, root / "resources", incoming_public=True)
+                first = doc.history.head()
+                archive_id = "b" * 40
+                value = endpoint.history_get([first])[0]
+                value["id"] = archive_id
+                endpoint.history_put([value], lambda _, digest: endpoint.history_image(first, digest))
+                self.assertEqual(endpoint.history_get([archive_id]), [value])
+                with self.assertRaises(ValueError):
+                    doc.history.item(archive_id)
+                mirror = rv.Mirror(doc.history)
+                catalog = mirror.catalog()
+                row = dict(catalog["pending"][-1], id=archive_id, parent=first)
+                mirror.publish(catalog["stamp"], catalog["pending"] + [row])
+                self.assertEqual(doc.historical_asset(archive_id, EXAMPLE_IMAGE), doc.historical_asset(first, EXAMPLE_IMAGE))
+                self.assertTrue(doc.history.imported_commit(archive_id))
+                subprocess.run([git_executable(), "-C", str(doc.filename.parent), "fsck", "--full"], check=True, capture_output=True)
+
 
 if __name__ == "__main__":
     unittest.main()

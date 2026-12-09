@@ -36,7 +36,7 @@ PUBLIC_STATIC = ("index.html", "app.js", "visual.js", "table.js", "review.js",
                  "app-icon-192.png", "app-icon-512.png")
 VENDORS = ("diff", "dompurify", "katex", "marked", "mathlive")
 NATIVE_PUBLIC_FILES = ("tex_document.py", "tex_snapshot.py", "pe_tex_parser.py", "tex_storage.py",
-                       "tex_history.py", "isolated_tex_history.py", "latex_templates/figure-layout.tex")
+                       "tex_history.py", "isolated_tex_history.py", "native_replica_archive.py", "latex_templates/figure-layout.tex")
 INTERVAL = 10
 
 

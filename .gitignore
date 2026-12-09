@@ -133,3 +133,5 @@
 
 !/thesis-workbench/isolated_tex_history.py
 !/thesis-workbench/test_isolated_tex_history.py
+
+!/thesis-workbench/native_replica_archive.py

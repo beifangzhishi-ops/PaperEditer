@@ -2416,6 +2416,37 @@ class Document:
             if self._tex is not None and not self.flush_native_history(doc,force=True):
                 return 409,{"error":"Git history is pending; finish Git operations before restoring"}
             past = strip_annotation_titles(self.history.item(oid))
+            if self._tex is not None and not object_id and self.history.imported_commit(oid):
+                # Remote portable history contains the shared editor content,
+                # not the master's private preamble, bibliography or paths.
+                # Restore only the portable projection and versioned figures.
+                next_doc=copy.deepcopy(doc)
+                for space in SPACES:
+                    prior={n["id"]:n for n in doc[space]}
+                    next_doc[space]=copy.deepcopy(past[space])
+                    for node in next_doc[space]:
+                        if node["id"] in prior:
+                            for field in ("file","source"):
+                                if field in prior[node["id"]]:node[field]=prior[node["id"]][field]
+                if "title" in past:next_doc["title"]=past["title"]
+                else:next_doc.pop("title",None)
+                next_doc["paragraphs"]=copy.deepcopy(past["paragraphs"])
+                next_doc["trash"]=[]
+                if "annotationAuthors" in past:next_doc["annotationAuthors"]=copy.deepcopy(past["annotationAuthors"])
+                else:next_doc.pop("annotationAuthors",None)
+                updates={}
+                for name in past["assets"]:
+                    target=self._tex.path("figures/"+name)
+                    before=target.read_bytes() if target.is_file() else None
+                    after=self.history.history_image_bytes(oid,name)
+                    next_doc["assets"][name]=str(target)
+                    updates[name]=(before,after)
+                check_document(next_doc,self.validator)
+                validate_annotation_locations(next_doc)
+                if not paragraph_index_valid(next_doc):raise ValueError("Invalid historical paragraph index")
+                self.replace(self.local.raw,next_doc,asset_updates=updates)
+                self.record(next_doc,"Restore shared native version "+oid[:12],"restore")
+                return 200,self._save_result(next_doc,source="restore")
             if self._tex is not None and not object_id:
                 # Whole-project restore is an exact native source restore,
                 # including preamble/template and bibliography changes that

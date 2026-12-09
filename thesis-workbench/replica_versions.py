@@ -212,7 +212,7 @@ class Mirror:
     def __init__(self, history):
         self.history = history
         self.path = history.path / "paperediter-mirror.json"
-        self.archive = Archive(history.path)
+        self.archive = history.replica_archive() if hasattr(history, "replica_archive") else Archive(history.path)
         self.start_path = history.path / 'paperediter-shared-start.json'
 
     def mark_start(self):

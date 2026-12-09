@@ -4,6 +4,7 @@ The public worker owns its worktree. Only managed source files and registered
 figures are versioned; private metadata is never part of the Git tree.
 """
 import os
+import re
 import uuid
 
 from dulwich.index import Index, commit_tree, index_entry_from_stat
@@ -88,6 +89,30 @@ class IsolatedNativeHistory(NativeHistory):
                 if mode != 0o040000:
                     raise ValueError("Invalid figures tree")
                 return value + b"\n"
+            if args == ("for-each-ref", "--format=%(refname)%00%(objectname)", "refs/pe-import/"):
+                return b"".join(ref + b"\0" + value + b"\n" for ref, value in sorted(repo.get_refs().items())
+                                if re.fullmatch(rb"refs/pe-import/[0-9a-f]{40,64}", ref))
+            if args == ("mktree", "-z"):
+                tree = Tree()
+                for row in data.split(b"\0"):
+                    if not row:continue
+                    match = re.fullmatch(rb"(100644|040000) (blob|tree) ([0-9a-f]{40})\t([^/\\\x00]+)", row)
+                    if not match or match[4] in (b".", b".."):
+                        raise ValueError("Invalid imported native tree entry")
+                    mode, kind, sha, name = match.groups()
+                    if (mode == b"100644" and kind == b"blob" and isinstance(repo[sha], Blob)):
+                        tree.add(name, 0o100644, sha)
+                    elif mode == b"040000" and kind == b"tree" and isinstance(repo[sha], Tree):
+                        tree.add(name, 0o040000, sha)
+                    else:raise ValueError("Invalid imported native tree object")
+                repo.object_store.add_object(tree)
+                return tree.id + b"\n"
+            if len(args) == 4 and args[0] == "update-ref" and re.fullmatch(r"refs/pe-import/[0-9a-f]{40,64}", args[1]):
+                if args[3] != "0" * 40 or not isinstance(repo[oid(args[2])], Commit):
+                    raise ValueError("Only immutable archive references are permitted")
+                if not repo.refs.add_if_new(args[1].encode("ascii"), oid(args[2])):
+                    raise RuntimeError("Imported version already exists")
+                return b""
             return dispatch(repo, args, data, env or self.env, allowed)
 
     def log_rows(self, head):
@@ -96,6 +121,8 @@ class IsolatedNativeHistory(NativeHistory):
 
     def annotation_order(self, ids):
         # Track changes using the actual TeX blobs, not decoded old chapters.
+        from replica_versions import Mirror
+        if Mirror(self).path.is_file():return History.annotation_order(self,ids)
         head = self.head()
         cached = self._annotation_order_cache
         if cached is None or cached[0] != head:

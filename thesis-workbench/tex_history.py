@@ -90,16 +90,32 @@ class NativeHistory(History):
         if oid not in reachable:raise ValueError("Unknown native history commit")
         return oid
 
+    def replica_archive(self):
+        from native_replica_archive import NativeArchive
+        return NativeArchive(self)
+
+    def imported_commit(self,oid):
+        return self.replica_archive().resolve(oid)
+
     def item(self,oid):
+        imported=self.imported_commit(oid)
+        if imported:
+            from replica_versions import Mirror
+            if not any(e["id"]==oid for e in Mirror(self).manifest()["entries"]):
+                raise ValueError("Unknown history commit")
+            return self._snapshot(imported)
         return self._snapshot(self.require_commit(oid))
 
     def visible_rows(self):
-        # Native projects have no replica archive or JSON history mirror.
+        from replica_versions import Mirror
+        if Mirror(self).path.is_file():return super().visible_rows()
         head=self.head()
         return self.log_rows(head) if head else []
 
     def annotation_order(self, ids):
         """Order notes by their latest Git file change, without decoding chapters."""
+        from replica_versions import Mirror
+        if Mirror(self).path.is_file():return History.annotation_order(self,ids)
         head=self.head()
         cached=self._annotation_order_cache
         if cached is None or cached[0]!=head:
@@ -230,12 +246,18 @@ class NativeHistory(History):
         for oid in ids:yield self._snapshot(oid)
 
     def versions(self,ids):
-        yield from self.native_versions(ids)
+        imported=self.replica_archive().read_many(ids)
+        for oid in ids:yield imported[oid] if oid in imported else self._snapshot(oid)
+
+    def history_image_bytes(self,oid,name):
+        if not ASSET_NAME.fullmatch(name):raise ValueError("Invalid historical image name")
+        commit=self.imported_commit(oid) or self.require_commit(oid)
+        return self.run("show",commit+":figures/"+name)
 
     def historical_image(self,oid,name):
         if not ASSET_NAME.fullmatch(name) or name not in self.item(oid)["assets"]:
             raise FileNotFoundError(name)
-        return self.run("show",oid+":figures/"+name)
+        return self.history_image_bytes(oid,name)
 
     def defer(self,reason):
         self.pending_reason=reason
