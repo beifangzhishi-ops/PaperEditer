@@ -1348,7 +1348,7 @@ window.addEventListener('pointerup',e=>{
 window.addEventListener('pointercancel',e=>{if(pendingReviewPointer?.id===e.pointerId)pendingReviewPointer=null},true);
 window.addEventListener('blur',()=>{pendingReviewPointer=null});
 function syncReviewCaretFromSelection(){
-    if(mouseRangeDragActive||editorComposing||!liveDiff&&!panes.some(p=>p.history))return;
+    if(mouseRangeDragActive||editorComposing||touchRangeDragging()||!liveDiff&&!panes.some(p=>p.history))return;
     const selection=getSelection();
     // Chromium can resolve an element-offset caret to the wrong side of a
     // shadow-DOM deletion ghost on the next native insertion. Express the

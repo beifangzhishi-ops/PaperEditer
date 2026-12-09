@@ -938,7 +938,7 @@ function restoreSyncCaret(info){
     area.focus({preventScroll:true});const s=getSelection();s.removeAllRanges();s.addRange(r);
 }
 function syncCanApply(){
-    if(dialog.open||dragging||!$('menu').hidden||imageUploads||editorComposing||editorPointer)return false;
+    if(dialog.open||dragging||!$('menu').hidden||imageUploads||editorComposing||editorPointer||touchRangeDragging()||document.activeElement?.matches('.rangeInput'))return false;
     const focus=document.activeElement;
     if(!focus?.closest('.richText,.editableTitle,math-field,textarea')||!canEditControl(focus))return true;
     const s=getSelection();if(s&&!s.isCollapsed&&focus.contains(s.anchorNode))return false;
@@ -946,7 +946,7 @@ function syncCanApply(){
 }
 function syncCanPreserve(local,merged){
     if(syncEqual(local,merged))return true;
-    if(dialog.open||dragging||!$('menu').hidden||imageUploads)return false;
+    if(dialog.open||dragging||!$('menu').hidden||imageUploads||touchRangeDragging())return false;
     // Keep the live editor DOM and node references intact for changes in
     // unrelated, non-rendered chapters. Structural/knowledge changes may
     // affect visible references and are deferred until the editor loses focus.
@@ -4363,7 +4363,7 @@ function scheduleChapterWork(pane){
             pane._chapterJobs=pane._chapterJobs.filter(j=>!j.cancelled&&j.node.isConnected);
             const jobs=pane._chapterJobs.filter(j=>!j.node.closest('details.child:not([open])'));
             if(!jobs.length)return;
-            if(editorComposing||editorPointer||Date.now()-lastEditorInput<120){scheduleChapterWork(pane);return}
+            if(editorComposing||editorPointer||touchRangeDragging(pane)||Date.now()-lastEditorInput<120){scheduleChapterWork(pane);return}
             const viewport=pane.getBoundingClientRect();
             const distance=j=>{const r=j.node.getBoundingClientRect();return Math.max(0,viewport.top-r.bottom,r.top-viewport.bottom)};
             let job=jobs[0],best=distance(job);
