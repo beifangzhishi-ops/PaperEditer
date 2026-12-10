@@ -1256,6 +1256,50 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(tex.paths_by_id(doc._tex.text_map()),paths)
 
 
+    def test_batched_journal_durable_writes_and_rollback(self):
+        import tex_storage
+        import zipfile
+        entry=self.root/"journal"/"main.tex"
+        store=TexStorage(entry)
+        a,b="metadata/a.tex","metadata/b.tex"
+        x,y=store.path(a),store.path(b)
+        replace_bytes(x,b"old-a")
+        replace_bytes(y,b"old-b")
+        before={a:b"old-a",b:b"old-b"}
+        after={a:b"new-a",b:b"new-b"}
+        with patch.object(os,"fsync",wraps=os.fsync) as flush:
+            store.commit(after,before)
+            self.assertEqual(flush.call_count,4)
+        self.assertFalse(store.pending.exists())
+        self.assertEqual((x.read_bytes(),y.read_bytes()),(b"new-a",b"new-b"))
+        # Leave the real new journal published with a partial application.
+        with patch.object(tex_storage,"replace_bytes",side_effect=lambda path,data:
+                (_ for _ in ()).throw(OSError("interrupted")) if path==y else replace_bytes(path,data)), \
+                patch.object(store,"recover",return_value=None):
+            with self.assertRaises(OSError):
+                store.commit(before,after)
+        self.assertEqual((x.read_bytes(),y.read_bytes()),(b"old-a",b"new-b"))
+        with zipfile.ZipFile(store.pending/"rollback.zip") as journal:
+            self.assertEqual(journal.read("0.old"),b"new-a")
+            self.assertEqual(journal.read("1.old"),b"new-b")
+        # An external edit must never be overwritten by recovery.
+        replace_bytes(y,b"external")
+        with self.assertRaisesRegex(RuntimeError,"External edit"):
+            store.recover()
+        self.assertEqual(y.read_bytes(),b"external")
+        self.assertTrue(store.pending.exists())
+        replace_bytes(y,b"new-b")
+        store.recover()
+        self.assertEqual((x.read_bytes(),y.read_bytes()),(b"new-a",b"new-b"))
+        self.assertFalse(store.pending.exists())
+        # A completed save whose cleanup was interrupted must not roll back.
+        with patch.object(store,"_discard",side_effect=PermissionError):
+            store.commit(before,after)
+        self.assertTrue((store.pending/"committed").exists())
+        store.recover()
+        self.assertEqual((x.read_bytes(),y.read_bytes()),(b"old-a",b"old-b"))
+        self.assertFalse(store.pending.exists())
+
     def test_rollback_and_external_edit(self):
         entry=self.root/"native"/"main.tex"
         doc=create_document(entry,server.validate_document_state,server.example_content())

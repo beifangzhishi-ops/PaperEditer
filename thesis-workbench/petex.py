@@ -1,5 +1,6 @@
 """Read-only PeTeX authoring rules and project validation."""
 import argparse
+from collections import OrderedDict
 from contextlib import closing
 from functools import lru_cache
 import hashlib
@@ -10,6 +11,7 @@ import re
 import sqlite3
 import stat
 import sys
+import threading
 import time
 
 
@@ -151,9 +153,9 @@ def remember_saved_projection(data, doc, canonical):
         # check can also reuse the result when its raw constraints hold.
         local = data.get(LOCAL, b"")
         if b"\r" not in local:
-            _remember_check(_check_key(data, data[RESOURCES]), paths, portable=portable)
+            _remember_check(_check_key(data, data[RESOURCES]), paths, portable=portable, deferred=True)
         else:
-            _remember_check(portable, paths)
+            _remember_check(portable, paths, deferred=True)
     except (OSError, ValueError, RuntimeError, KeyError, TypeError):
         # A failed certification means a normal check is still required.
         pass
@@ -251,11 +253,24 @@ def _cache_file():
     return user_dir() / "petex-check.sqlite3"
 
 
+# Only already validated editor snapshots are queued here. Synchronization
+# can consume their proof immediately; the optional disk cache is not part
+# of the source transaction. Scope entries by the exact profile path.
+_EDITOR_CHECK_LOCK = threading.Lock()
+_EDITOR_CHECKS = OrderedDict()
+_EDITOR_CHECK_PENDING = OrderedDict()
+
+
 def _cached_paths(key):
     if key is None:
         return None
     try:
         path = _cache_file()
+        with _EDITOR_CHECK_LOCK:
+            value = _EDITOR_CHECKS.get((path,key))
+            if value is not None:
+                _EDITOR_CHECKS.move_to_end((path,key))
+                return json.loads(value[0])
         if not path.is_file():
             return None
         with closing(sqlite3.connect(path, timeout=.25)) as db:
@@ -267,23 +282,49 @@ def _cached_paths(key):
     return None
 
 
-def _remember_check(key, paths, *, portable=None):
+def _remember_check(key, paths, *, portable=None, deferred=False):
     if key is None:
         return
+    path = _cache_file()
+    encoded = json.dumps(paths, ensure_ascii=False)
+    stamp = time.time_ns()
+    entries = [(key, encoded, stamp)]
+    if portable is not None and portable != key:
+        entries.append((portable, encoded, stamp))
+    if deferred:
+        with _EDITOR_CHECK_LOCK:
+            for k, value, checked in entries:
+                slot = (path,k)
+                _EDITOR_CHECKS[slot] = (value,checked)
+                _EDITOR_CHECKS.move_to_end(slot)
+                _EDITOR_CHECK_PENDING[slot] = (value,checked)
+                _EDITOR_CHECK_PENDING.move_to_end(slot)
+            for cache in (_EDITOR_CHECKS,_EDITOR_CHECK_PENDING):
+                while len(cache)>1024:cache.popitem(last=False)
+        return
+    _write_checks(path,entries)
+
+
+def _write_checks(path, entries):
     try:
-        path = _cache_file()
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(path, timeout=.25)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS successful_checks (key TEXT PRIMARY KEY, paths TEXT NOT NULL, checked INTEGER NOT NULL)")
-            db.execute("INSERT OR REPLACE INTO successful_checks VALUES (?, ?, ?)",
-                       (key, json.dumps(paths, ensure_ascii=False), time.time_ns()))
-            if portable is not None and portable != key:
-                db.execute("INSERT OR REPLACE INTO successful_checks VALUES (?, ?, ?)",
-                           (portable, json.dumps(paths, ensure_ascii=False), time.time_ns()))
+            db.executemany("INSERT INTO successful_checks VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET paths=excluded.paths, checked=excluded.checked WHERE excluded.checked>=successful_checks.checked",entries)
             db.execute("DELETE FROM successful_checks WHERE key IN (SELECT key FROM successful_checks ORDER BY checked DESC LIMIT -1 OFFSET 1024)")
     except (OSError, ValueError, sqlite3.Error):
         # An unavailable cache never blocks real validation.
         pass
+
+
+def flush_editor_checks():
+    """Best-effort batch persistence, called outside document locks."""
+    path = _cache_file()
+    with _EDITOR_CHECK_LOCK:
+        slots = [slot for slot in _EDITOR_CHECK_PENDING if slot[0]==path][:128]
+        entries = [(slot[1],*_EDITOR_CHECK_PENDING.pop(slot)) for slot in slots]
+    if entries:
+        _write_checks(path,entries)
 
 
 def _cached_paths_valid(paths):

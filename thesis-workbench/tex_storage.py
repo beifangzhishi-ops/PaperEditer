@@ -12,6 +12,7 @@ import stat
 from pathlib import Path
 import re
 import shutil
+import zipfile
 
 import tex_document as tex
 import tex_snapshot as codec
@@ -279,31 +280,42 @@ class TexStorage:
         pending=self._journal_path()
         if not pending.exists():return
         manifest=pending/"manifest.json"
+        archive=pending/"rollback.zip"
         if (pending/"committed").exists():
             self._discard(pending)
             return
-        if not manifest.is_file():
+        if not manifest.is_file() and not archive.is_file():
             # No target changes occur until the manifest is published.
             self._discard(pending)
             return
-        rows=json.loads(manifest.read_bytes())
+        if archive.is_file():
+            with zipfile.ZipFile(archive) as journal:
+                rows=json.loads(journal.read("manifest.json"))
+                self._rollback(rows,lambda i:journal.read(f"{i}.old"))
+        else:
+            # Recover journals left by earlier versions.
+            rows=json.loads(manifest.read_bytes())
+            self._rollback(rows,lambda i:(pending/f"{i}.old").read_bytes())
+        self._discard(pending)
+
+    def _rollback(self,rows,read_before):
         if not isinstance(rows,list):raise ValueError("Invalid transaction journal")
         for i,row in enumerate(rows):
             if set(row)!={"name","before","after"}:raise ValueError("Invalid journal entry")
             target=self.path(row["name"])
-            before=(pending/f"{i}.old").read_bytes() if row["before"] is not None else None
+            before=read_before(i) if row["before"] is not None else None
             if before is not None and checksum(before)!=row["before"]:raise ValueError("Corrupt rollback file")
             actual=target.read_bytes() if target.exists() else None
             sig=checksum(actual) if actual is not None else None
             if sig not in (row["before"],row["after"]):
                 raise RuntimeError("External edit during interrupted save; journal retained")
-        if not (pending/"committed").exists():
-            for i,row in enumerate(rows):
-                target=self.path(row["name"])
-                if row["before"] is None:target.unlink(missing_ok=True)
-                else:replace_bytes(target,(pending/f"{i}.old").read_bytes())
-        # Rollback is complete. The manifest is the publication marker.
-        self._discard(pending)
+        for i,row in enumerate(rows):
+            target=self.path(row["name"])
+            if row["before"] is None:target.unlink(missing_ok=True)
+            else:
+                before=read_before(i)
+                if target.exists() and target.read_bytes()==before:continue
+                replace_bytes(target,before)
 
     def _discard(self,pending):
         # Invalidate the manifest BEFORE removing backup files. If cleanup
@@ -313,6 +325,7 @@ class TexStorage:
         for attempt in range(8):
             try:
                 (pending/"manifest.json").unlink(missing_ok=True)
+                (pending/"rollback.zip").unlink(missing_ok=True)
                 shutil.rmtree(pending)
                 return
             except PermissionError:
@@ -327,16 +340,24 @@ class TexStorage:
         pending.mkdir(parents=True)
         rows=[]
         try:
-            for i,(name,after) in enumerate(sorted(changes.items())):
-                target=self.path(name)
-                before=expected[name]
-                actual=target.read_bytes() if target.exists() else None
-                if actual!=before:raise RuntimeError("Project changed during save: "+name)
-                if before is not None:replace_bytes(pending/f"{i}.old",before)
-                if after is not None:replace_bytes(pending/f"{i}.new",after)
-                rows.append({"name":name,"before":checksum(before) if before is not None else None,
-                             "after":checksum(after) if after is not None else None})
-            replace_bytes(pending/"manifest.json",json.dumps(rows).encode("utf-8"))
+            # One durable rollback archive contains every previous file
+            # and the manifest. New bytes need no separate durable copy:
+            # each target is replaced atomically after journal publication.
+            temp=pending/"rollback.tmp"
+            with temp.open("xb") as stream:
+                with zipfile.ZipFile(stream,"w",compression=zipfile.ZIP_STORED) as journal:
+                    for i,(name,after) in enumerate(sorted(changes.items())):
+                        target=self.path(name)
+                        before=expected[name]
+                        actual=target.read_bytes() if target.exists() else None
+                        if actual!=before:raise RuntimeError("Project changed during save: "+name)
+                        if before is not None:journal.writestr(f"{i}.old",before)
+                        rows.append({"name":name,"before":checksum(before) if before is not None else None,
+                                     "after":checksum(after) if after is not None else None})
+                    journal.writestr("manifest.json",json.dumps(rows).encode("utf-8"))
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp,pending/"rollback.zip")
             save_mark("journal_prepare")
             for i,row in enumerate(rows):
                 target=self.path(row["name"])
@@ -345,7 +366,7 @@ class TexStorage:
                 if sig!=row["before"]:raise RuntimeError("Project changed during save: "+row["name"])
                 after=changes[row["name"]]
                 if after is None:target.unlink(missing_ok=True)
-                else:replace_bytes(target,(pending/f"{i}.new").read_bytes())
+                else:replace_bytes(target,after)
             save_mark("journal_apply")
             replace_bytes(pending/"committed",b"1")
             save_mark("journal_commit_marker")

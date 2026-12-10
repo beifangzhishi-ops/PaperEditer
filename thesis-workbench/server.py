@@ -1974,6 +1974,8 @@ def warm_history_indexes():
     # bounded batches; opened collaboration documents share the same cache.
     errors = {}
     while not SERVICE_EXIT.is_set():
+        from petex import flush_editor_checks
+        flush_editor_checks()
         with LOCK:
             documents = resident_documents()
         pending = False
