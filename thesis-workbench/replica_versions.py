@@ -348,7 +348,7 @@ def merge_metadata(local, public):
     return result
 
 
-def synchronize(local, remote, base):
+def synchronize(local, remote, base, *, trusted=False):
     """Reconcile histories after content CAS, then publish one master order.
 
     The public initial backfill is bounded per pass; pending public edits
@@ -360,19 +360,22 @@ def synchronize(local, remote, base):
     existing = checked_entries(a["entries"])
     remote_base = checked_entries(b["entries"])
     if existing and not a['pending'] and not b['pending']:
-        shared=local.history_shared_entries(existing,remote_base)
+        shared=existing if trusted else local.history_shared_entries(existing,remote_base)
         if shared == remote_base:
             return {'done':True,'incoming':0,'remaining':0,'total':len(shared)}
-    remote_pending = checked_entries(b["pending"], public=True)
+    remote_pending = checked_entries(b["pending"], public=not trusted)
     remote_meta = {e["id"]: e for e in remote_base + remote_pending}
     known = {e["id"] for e in existing}
     local_pending = checked_entries(a["pending"])
     local_ids = known | {e["id"] for e in local_pending}
-    incoming = [checked_entry(e,public=True) for e in remote_meta.values() if e["id"] not in local_ids and e["source"] not in SYNTHETIC | {"initial", "migration", "external"}]
+    incoming = [checked_entry(e,public=not trusted) for e in remote_meta.values() if e["id"] not in local_ids and (trusted or e["source"] not in SYNTHETIC | {"initial", "migration", "external"})]
     need = local.history_missing([e["id"] for e in incoming])
     if need:
         ids = need[:BATCH]
-        local.history_put(remote.history_get(ids), remote.history_image)
+        legacy=remote.history_legacy_ids(ids) if trusted and hasattr(remote,"history_legacy_ids") else []
+        native=[i for i in ids if i not in legacy]
+        if legacy:local.history_put(remote.history_get(legacy),remote.history_image,legacy=True)
+        if native:local.history_put(remote.history_get(native),remote.history_image)
         if len(need) > BATCH:
             return {"done": False, "incoming": len(need)-len(ids), "remaining": None}
     entries = [merge_metadata(e, remote_meta.get(e["id"])) for e in existing]
@@ -411,7 +414,7 @@ def synchronize(local, remote, base):
     if (local_pending or remote_pending) and (token(local.read()) != token(base) or token(remote.read()) != token(base)):
         raise StaleReplica("Document changed during history synchronization")
     local.history_publish(a["stamp"], entries)
-    entries=local.history_shared_entries(entries,remote_base+remote_pending)
+    entries=entries if trusted else local.history_shared_entries(entries,remote_base+remote_pending)
     ids = [e["id"] for e in entries]
     missing = remote.history_missing(ids)
     if missing:

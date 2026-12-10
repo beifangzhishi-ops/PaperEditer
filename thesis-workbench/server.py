@@ -69,11 +69,27 @@ PUBLIC_DOCS={}
 ACCOUNT_DOCS={}
 ACCOUNT_SYNC_WAKE=threading.Condition()
 ACCOUNT_SYNC_PENDING=set()
+ACCOUNT_SYNC_ACTIVE=set()
+ACCOUNT_SYNC_GENERATION=0
+ACCOUNT_SYNC_EVENTS={}
 
 def request_account_sync(ident):
+    global ACCOUNT_SYNC_GENERATION
     with ACCOUNT_SYNC_WAKE:
         ACCOUNT_SYNC_PENDING.add(ident)
-        ACCOUNT_SYNC_WAKE.notify()
+        ACCOUNT_SYNC_GENERATION+=1
+        ACCOUNT_SYNC_EVENTS[ident]=ACCOUNT_SYNC_GENERATION
+        ACCOUNT_SYNC_WAKE.notify_all()
+
+
+def account_sync_events(cursor):
+    if type(cursor) is not int or not 0<=cursor<=2**63-1:raise ValueError("Invalid event cursor")
+    with ACCOUNT_SYNC_WAKE:
+        if cursor==ACCOUNT_SYNC_GENERATION:
+            ACCOUNT_SYNC_WAKE.wait_for(lambda:ACCOUNT_SYNC_GENERATION!=cursor or STOPPING,timeout=5)
+        ids=sorted(i for i,g in ACCOUNT_SYNC_EVENTS.items() if g>cursor or cursor>ACCOUNT_SYNC_GENERATION)
+        return {"cursor":ACCOUNT_SYNC_GENERATION,"documents":ids}
+
 
 def resident_documents():
     return list({id(d):d for d in [*PUBLIC_DOCS.values(),*ACCOUNT_DOCS.values(),PACKAGE] if isinstance(d,Document)}.values())
@@ -298,7 +314,8 @@ def workspace_kind(filename):
 
 def workspace_info():
     if current_package() is None:return {'id':'directory','name':'示例工作区'}
-    return {'id':current_package().id if isinstance(current_package(),Document) else sha(str(current_package().filename))[:24],'name':workspace_name(current_package().filename),**workspace_kind(current_package().filename),'path':current_package().id if collaboration.ACTOR.get() is not None else str(current_package().filename),'history':isinstance(current_package(),Document) and not (collaboration.ACTOR.get() or {}).get('guest')}
+    metadata=public_star_metadata(current_package().id) if collaboration.ACTOR.get() is not None and isinstance(current_package(),Document) else None
+    return {'id':current_package().id if isinstance(current_package(),Document) else sha(str(current_package().filename))[:24],'name':metadata['name'] if metadata else workspace_name(current_package().filename),**workspace_kind(current_package().filename),'path':current_package().id if collaboration.ACTOR.get() is not None else str(current_package().filename),'history':isinstance(current_package(),Document) and not (collaboration.ACTOR.get() or {}).get('guest')}
 def reconcile_file_records(settings):
     # External relocation may update the history registry before
     # the server sees the new path. Favorites follow the internal record.
@@ -353,7 +370,7 @@ def remember_document(payload):
     if actor and actor.get('guest'):raise ValueError('Login required')
     catalog=public_documents() if actor else registered_documents()
     path=catalog.get(ident)
-    if not path or path_status(path)!='present':raise ValueError('Document unavailable')
+    if not path or (not (actor and public_star_metadata(ident)) and path_status(path)!='present'):raise ValueError('Document unavailable')
     prefs=personal_settings()
     if prefs.get('lastDocument')!=ident:
         prefs['lastDocument']=ident;save_personal_settings(prefs)
@@ -588,7 +605,12 @@ def copied_asset_registration(name):
     # The public worker can only resolve its own registered replica catalog.
     # The private server never opens public JSON or accepts client paths.
     try:
-        source=public_document(ident) if collaboration.ACTOR.get() is not None else registered_document(ident,local=True)
+        actor=collaboration.ACTOR.get()
+        if actor and public_star_metadata(ident):
+            if ident not in public_documents():return None
+            source=star_account_document(ident,actor,wait=False)
+            if source is None:return None
+        else:source=public_document(ident) if actor is not None else registered_document(ident,local=True)
         return source.asset_registration(asset)
     except (ValueError, OSError, TimeoutError):
         return None
@@ -1114,6 +1136,10 @@ class Handler(BaseHTTPRequestHandler):
                         POST_DRAIN.wait_for(lambda:ACTIVE_POSTS==0)
                     if first:
                         try:
+                            with ACCOUNT_SYNC_WAKE:
+                                ACCOUNT_SYNC_WAKE.notify_all()
+                                if not ACCOUNT_SYNC_WAKE.wait_for(lambda:not ACCOUNT_SYNC_ACTIVE,timeout=60):
+                                    raise RuntimeError('????????????????')
                             with LOCK:
                                 documents=resident_documents()
                             for doc in documents:doc.flush_native_source()
@@ -1296,22 +1322,64 @@ def public_documents():
     return {i:p for i,p in catalog.items() if i in PUBLIC_ACCESS_IDS}
 
 
+def public_star_metadata(ident):
+    import document
+    if document.ISOLATED_HISTORY:
+        from account_replicas import star_registration
+        return star_registration(ident)
+    return None
+
+
+def star_account_document(ident,actor,*,wait=True):
+    from account_replicas import open_star_account, request_public_account
+    key=(ident,collab_branches.account_key(actor))
+    deadline=time.monotonic()+75
+    requested=False
+    while True:
+        with LOCK:
+            filename=registered_documents().get(ident)
+            if not filename or not public_star_metadata(ident):raise ValueError("Unknown star document")
+            doc=ACCOUNT_DOCS.get(key)
+            if doc is None:
+                doc=open_star_account(ident,filename,validate_document_state,actor)
+                if doc is not None:
+                    ACCOUNT_DOCS[key]=doc
+                    doc._account_commit_callback=request_account_sync
+                    request_account_sync(ident)
+            if doc is not None:
+                doc._account_actor={k:actor[k] for k in ("id","name","guest") if k in actor}
+                touch_resident(doc)
+                return doc
+            if not wait:return None
+            if not requested:
+                request_public_account(ident,actor)
+                requested=True
+        if STOPPING or time.monotonic()>=deadline:raise RuntimeError("?????????????")
+        # Wait without the registry lock so the host can provision this account.
+        with ACCOUNT_SYNC_WAKE:ACCOUNT_SYNC_WAKE.wait(.2)
+
+
 def public_document(ident):
     import document
     if Path(registered_documents().get(ident,'')).suffix.lower()=='.tex' and not document.ISOLATED_HISTORY:raise ValueError('Native TeX projects are local-only outside the isolated worker')
     if PUBLIC_ACCESS_IDS is not None and ident not in PUBLIC_ACCESS_IDS:
         raise ValueError('Document is not shared')
-    doc=registered_document(ident)
     actor=collaboration.ACTOR.get()
-    if document.ISOLATED_HISTORY and doc._tex is not None and actor:
-        return public_account_document(doc,actor)
-    return doc
+    if public_star_metadata(ident):
+        if not actor:raise ValueError("Star documents require an account")
+        return star_account_document(ident,actor)
+    with LOCK:
+        doc=registered_document(ident)
+        if document.ISOLATED_HISTORY and doc._tex is not None and actor:
+            return public_account_document(doc,actor)
+        return doc
 
 
 def public_account_document(shared,actor):
     from account_replicas import open_public
     key=(shared.id,collab_branches.account_key(actor))
     with LOCK:
+        if public_star_metadata(shared.id):raise RuntimeError("Document synchronization route changed; reopen")
         doc=ACCOUNT_DOCS.get(key)
         if doc is None:
             doc=open_public(shared,actor)
@@ -1329,8 +1397,14 @@ def public_catalog(actor):
     favorites=prefs.get('favorites',[])
     catalog=public_documents()
     order=[i for i in favorites if i in catalog]+[i for i in catalog if i not in favorites]
-    files=[{'id':ident,'path':ident,'name':workspace_name(path),'title':catalog_title(path),'active':bool(current_package() and current_package().id==ident),
-            'favorite':ident in favorites,'availability':path_status(path)} for ident in order for path in [catalog[ident]]]
+    files=[]
+    for ident in order:
+        path=catalog[ident]
+        metadata=public_star_metadata(ident)
+        files.append({'id':ident,'path':ident,'name':metadata['name'] if metadata else workspace_name(path),
+                      'title':metadata['title'] if metadata else catalog_title(path),
+                      'active':bool(current_package() and current_package().id==ident),
+                      'favorite':ident in favorites,'availability':'present' if metadata else path_status(path)})
     return {'files':files,'current':None,'error':None,'lastDocument':None if actor.get('guest') else available_last_document(prefs,files)}
 
 
@@ -1403,7 +1477,8 @@ def recovery_request(payload, *, replica=False):
         if ident not in catalog:raise ValueError('Unknown registered document')
         return recovery_store(catalog[ident],ident)
     if action=='branch-list':
-        return {'items':[dict(item,document=ident,name=Path(path).name)
+        return {'items':[dict(item,document=ident,name=Path(path).name,
+                              **({'active':False} if replica and public_star_metadata(ident) else {}))
                          for ident,path in catalog.items()
                          for item in store(ident).listing(include_inactive=True)]}
     ident=payload.get('id')
@@ -1415,6 +1490,7 @@ def recovery_request(payload, *, replica=False):
     if action=='branch-image':
         return branch_store.archived_image(payload['digest'])
     if action in ('branch-review','branch-retry'):
+        if replica and public_star_metadata(ident):raise ValueError('??????????????????')
         with registered_scope(ident,local=not replica) as doc:
             if action=='branch-review':
                 choices=payload.get('choices')
@@ -1574,7 +1650,7 @@ class PublicHandler(Handler):
             ident=request_document_id(self)
             if not ident and self.command=='GET':ident=parse_qs(urlparse(self.path).query).get('workspace',[None])[0]
             if not ident and self.command=='POST':ident=self.headers.get('X-PaperEditer-Workspace')
-            with LOCK:doc=public_document(ident) if document and ident else None
+            doc=public_document(ident) if document and ident else None
             token=PUBLIC_DOC.set(doc)
             try:yield
             finally:PUBLIC_DOC.reset(token)
@@ -1653,12 +1729,13 @@ class PublicHandler(Handler):
                     with LOCK:return self.respond(200,remember_document(payload))
                 if path in ('/api/workspaces/open','/api/workspaces/favorite','/api/workspaces/reorder'):
                     payload=self.json_body(65536)
+                    if path.endswith('/open'):
+                        if set(payload)!={'path'}:raise ValueError('Only registered documents can be opened')
+                        doc=public_document(payload['path'])
+                        metadata=public_star_metadata(doc.id)
+                        return self.respond(200,{'id':doc.id,'path':doc.id,'name':metadata['name'] if metadata else workspace_name(doc.filename),**workspace_kind(doc.filename),'history':not actor.get('guest')})
                     with LOCK:
                         prefs=personal_settings();catalog=public_documents()
-                        if path.endswith('/open'):
-                            if set(payload)!={'path'}:raise ValueError('Only registered documents can be opened')
-                            doc=public_document(payload['path'])
-                            return self.respond(200,{'id':doc.id,'path':doc.id,'name':workspace_name(doc.filename),**workspace_kind(doc.filename),'history':not actor.get('guest')})
                         favorites=[x for x in prefs.get('favorites',[]) if x in catalog]
                         if path.endswith('/favorite'):
                             ident=payload['path']
@@ -1768,6 +1845,7 @@ def manage_account_sync(payload):
     if payload.get("id") not in registered_history_paths():raise ValueError("Unknown document")
     fields={k:payload[k] for k in ("id","key","choices","versions") if k in payload}
     fields["id"]=public_identity(fields["id"])
+    if manager.native:return manager.review_native_account(fields["id"],fields["key"],fields.get("choices"),fields.get("versions"))
     return manager.supervisor.control.call("account-sync-review",**fields)
 
 
@@ -1777,7 +1855,7 @@ def sync_account_document(ident):
     from account_replicas import account_folder,public_accounts,sync_local,sync_public
     from replica_sync import StaleReplica
     if SERVICE_EXIT.is_set() or STOPPING:return
-    with LOCK:filename=registered_documents().get(ident)
+    with LOCK:filename=(registered_history_paths() if NATIVE_LOCAL_ONLY else registered_documents()).get(ident)
     if not filename or Path(filename).name!="main.tex":return
 
     def attempt(doc, operation):
@@ -1799,6 +1877,7 @@ def sync_account_document(ident):
                       round(elapsed*1000),"ms",flush=True)
 
     if document.ISOLATED_HISTORY:
+        if public_star_metadata(ident):return
         with LOCK:shared=registered_document(ident)
         actors={a["id"]:a for a in public_accounts(ident)}
         for row in shared.branches.listing():
@@ -1809,14 +1888,17 @@ def sync_account_document(ident):
             with LOCK:doc=public_account_document(shared,actor)
             attempt(doc,lambda:sync_public(shared,doc))
     elif NATIVE_LOCAL_ONLY:
-        if not (account_folder(ident,collaboration.administrator())/"project"/"main.tex").is_file():return
-        with LOCK:doc=registered_document(ident,local=True)
-        attempt(doc,lambda:sync_local(doc))
+        if (account_folder(ident,collaboration.administrator())/"project"/"main.tex").is_file():
+            with LOCK:doc=registered_document(ident,local=True)
+            attempt(doc,lambda:sync_local(doc))
+        manager=PUBLIC_MANAGER
+        if manager is not None and manager.native:
+            manager.sync_native_document(public_identity(ident))
 
 
 def sync_account_workspaces():
     """Coalesce commit events per document; periodically discover external changes."""
-    active=set()
+    active=ACCOUNT_SYNC_ACTIVE
     next_scan=0.0
 
     def finished(ident,future):
@@ -1833,7 +1915,9 @@ def sync_account_workspaces():
             now=time.monotonic()
             if now>=next_scan and not STOPPING:
                 try:
-                    with LOCK:catalog=registered_documents()
+                    with LOCK:
+                        catalog=registered_documents()
+                        if NATIVE_LOCAL_ONLY and PUBLIC_MANAGER is not None:catalog={**catalog,**replica_documents()}
                     with ACCOUNT_SYNC_WAKE:
                         ACCOUNT_SYNC_PENDING.update(ident for ident,path in catalog.items()
                                                     if Path(path).name=="main.tex" and ident not in active)
@@ -1956,7 +2040,7 @@ def run_service():
                 from replica_manager import Manager
                 from native_public import binding
                 runtime=binding() if NATIVE_LOCAL_ONLY else None
-                PUBLIC_MANAGER=Manager(replica_catalog,replica_document,validate_document_state,notify_change,visibility=replica_visibility,runtime_root=runtime['runtimeRoot'] if runtime else None)
+                PUBLIC_MANAGER=Manager(replica_catalog,replica_document,validate_document_state,notify_change,visibility=replica_visibility,runtime_root=runtime['runtimeRoot'] if runtime else None,native=NATIVE_LOCAL_ONLY,local_identity=local_identity,request_sync=request_account_sync)
                 PUBLIC_MANAGER.start_background()
             threading.Thread(target=scan_workspaces,daemon=True).start()
             threading.Thread(target=warm_history_indexes,daemon=True).start()
