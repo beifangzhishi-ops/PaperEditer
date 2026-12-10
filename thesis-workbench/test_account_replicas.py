@@ -1,0 +1,104 @@
+"""Account replica persistence and synchronization with actual PeTeX projects."""
+import copy
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import collaboration
+import document
+import server
+from account_replicas import open_local,open_public,sync_local,sync_public
+
+
+class AccountReplicaTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory(prefix=".test-accounts-",dir=Path(__file__).parent)
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)
+        env=patch.dict(os.environ,{"PAPEREDITER_USER_DIR":str(self.root/"profile"),
+                                  "PAPEREDITER_HISTORY_DIR":str(self.root/"history")})
+        env.start();self.addCleanup(env.stop)
+        for key,value in (("CONFIG",self.root/"profile"/"settings.json"),
+                          ("PACKAGE",None),("PUBLIC_DOCS",{}),("ACCOUNT_DOCS",{}),
+                          ("WORKSPACE_ERROR",None),("DATA",self.root/"data")):
+            ctx=patch.object(server,key,value);ctx.start();self.addCleanup(ctx.stop)
+        self.validator=server.validate_document_state
+
+    def create(self):
+        return document.create_document(self.root/"master"/"main.tex",self.validator,server.example_content())
+
+    def edit(self,doc,section,paragraph,actor=None):
+        with collaboration.as_actor(actor):
+            state=doc.state()
+            state["thesis"][section]["body"]+="\n\n"+paragraph+"\n"
+            status,result=doc.save(state,defer_history=True)
+            self.assertEqual(status,200,result)
+        return result
+
+    def finish(self,doc):
+        doc.flush_native_source()
+        with doc.transaction() as saved:
+            self.assertTrue(doc.flush_native_history(saved,force=True))
+        doc._native_last_edit=0
+        self.assertTrue(doc.account_ready())
+
+    def test_local_save_and_sync_keep_original_history(self):
+        master=self.create()
+        with patch.object(server,"NATIVE_LOCAL_ONLY",True):
+            server.record_workspace(master.filename,activate=False,rid=master.id)
+            account=server.registered_document(master.id,local=True)
+            self.assertTrue(account._account_replica)
+            self.assertEqual(account.filename,master.filename)
+            self.assertNotEqual(account._tex.root,master._tex.root)
+            base=master.history.head()
+            self.finish(account)
+            result=self.edit(account,0,"Human edit.")
+            self.assertTrue(result["sourcePending"])
+            self.assertEqual(sync_local(account)["status"],"waiting")
+            self.finish(account)
+            personal=account.history.head()
+            self.assertNotEqual(personal,base)
+            self.assertEqual(master.history.head(),base)
+            self.assertNotIn("Human edit.",master.state()["thesis"][0]["body"])
+            state=master.state()
+            state["thesis"][1]["body"]+="\n\nAgent edit.\n"
+            self.assertEqual(master.save(state)[0],200)
+            agent=master.history.head()
+            result=sync_local(account)
+            self.assertEqual(result["status"],"synced",result)
+            self.assertIn("Agent edit.",account.state()["thesis"][1]["body"])
+            self.assertIn("Human edit.",master.state()["thesis"][0]["body"])
+            self.assertEqual(account.history.head(),master.history.head())
+            ids={row[0] for row in account.history.log_rows(account.history.head())}
+            self.assertTrue({base,personal,agent}<=ids)
+            reopened=open_local(master.filename,self.validator)
+            self.assertEqual(reopened.history.head(),account.history.head())
+            self.assertEqual(reopened._tex.root,account._tex.root)
+
+    def test_public_account_sync_and_attribution(self):
+        with patch.object(document,"ISOLATED_HISTORY",True),patch.object(document,"ensure_git",side_effect=AssertionError("Native Git invoked")):
+            master=self.create()
+            alice={"id":"a"*32,"name":"Alice"}
+            bob={"id":"b"*32,"name":"Bob"}
+            a=open_public(master,alice);b=open_public(master,bob)
+            self.assertNotEqual(a._tex.root,b._tex.root)
+            self.finish(a);self.finish(b)
+            self.edit(a,0,"Alice edit.",alice)
+            self.edit(b,1,"Bob edit.",bob)
+            self.finish(a);self.finish(b)
+            personal=a.history.head()
+            self.assertEqual(a.history.log_rows(personal)[0][3],"Alice")
+            self.assertNotIn("Alice edit.",master.state()["thesis"][0]["body"])
+            for _ in range(3):
+                self.assertEqual(sync_public(master,a)["status"],"synced")
+                self.assertEqual(sync_public(master,b)["status"],"synced")
+            for doc in (master,a,b):
+                self.assertIn("Alice edit.",doc.state()["thesis"][0]["body"])
+                self.assertIn("Bob edit.",doc.state()["thesis"][1]["body"])
+            self.assertEqual(master.history.item(personal)["thesis"][0]["body"],a.history.item(personal)["thesis"][0]["body"])
+            self.assertEqual(open_public(master,alice)._tex.root,a._tex.root)
+
+
+if __name__=="__main__":unittest.main()

@@ -244,17 +244,16 @@ class Mirror:
         h = self.history
         rows = h.log_rows(h.head())
         if through:
-            boundary = next((i for i,r in enumerate(rows) if r[0] == through), None)
-            if boundary is None:
+            if not any(r[0] == through for r in rows):
                 raise ValueError("Native history changed; refusing to discard versions")
-        else:
-            boundary = len(rows)
-        if not boundary:
+            old=set(h.run("rev-list",through).decode().splitlines())
+            rows=[r for r in rows if r[0] not in old]
+        if not rows:
             return []
         tags, exports = h.native_tags(), h.native_export_tags()
         entries = []
         parent = through
-        for ident, time, message, author, email, source in reversed(rows[:boundary]):
+        for ident, time, message, author, email, source in reversed(rows):
             actor = {"id": email.split("@")[0], "name": author} if email.endswith("@paperediter.local") else collaboration.administrator()
             # Old native history may contain a legacy local author. Preserve
             # the displayed name while assigning a non-privileged origin ID.
@@ -369,7 +368,7 @@ def synchronize(local, remote, base):
     known = {e["id"] for e in existing}
     local_pending = checked_entries(a["pending"])
     local_ids = known | {e["id"] for e in local_pending}
-    incoming = [e for e in remote_pending if e["id"] not in local_ids and e["source"] not in SYNTHETIC | {"initial", "migration", "external"}]
+    incoming = [checked_entry(e,public=True) for e in remote_meta.values() if e["id"] not in local_ids and e["source"] not in SYNTHETIC | {"initial", "migration", "external"}]
     need = local.history_missing([e["id"] for e in incoming])
     if need:
         ids = need[:BATCH]

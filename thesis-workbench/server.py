@@ -65,6 +65,10 @@ PUBLIC_DOC=contextvars.ContextVar("public_document",default=None)
 PUBLIC_HTTP=None
 PUBLIC_MANAGER=None
 PUBLIC_DOCS={}
+ACCOUNT_DOCS={}
+
+def resident_documents():
+    return list({id(d):d for d in [*PUBLIC_DOCS.values(),*ACCOUNT_DOCS.values(),PACKAGE] if isinstance(d,Document)}.values())
 NATIVE_IDLE_SECONDS=30*60
 # None is used only by the in-process test listener. The isolated worker
 # starts with an empty access set, independent of its replica registrations.
@@ -92,7 +96,7 @@ def registered_scope(ident, *, local=True):
 def background_resident(doc):
     # A snapshot taken by either worker may predate eviction.
     with LOCK:
-        valid=PUBLIC_DOCS.get(doc.id) is doc or PACKAGE is doc
+        valid=PUBLIC_DOCS.get(doc.id) is doc or PACKAGE is doc or any(value is doc for value in ACCOUNT_DOCS.values())
         if valid:doc._resident_users=getattr(doc,"_resident_users",0)+1
     try:
         yield valid
@@ -112,6 +116,7 @@ def evict_idle_native(now=None):
             if now-getattr(doc,"_resident_access",now)<NATIVE_IDLE_SECONDS:continue
             status=doc.native_status()
             if status["sourcePending"] or status["sourceError"] or status["historyPending"]:continue
+            if doc._account_replica and doc._account_sync.get("status")!="synced":continue
             del PUBLIC_DOCS[ident]
             evicted.append(ident)
     return evicted
@@ -391,7 +396,7 @@ def register_workspace(filename,attach_from=None,new_copy=False):
     if NATIVE_LOCAL_ONLY and p.name!="main.tex":raise ValueError("Open a PeTeX project directory or main.tex")
     candidate=next((d for d in PUBLIC_DOCS.values() if path_key(d.filename)==path_key(p)),None) if p.suffix.lower()==".tex" and not (attach_from or new_copy) else None
     if candidate is None:
-        candidate=Document(p,validate_document_state,attach_from,new_copy,background_history=p.suffix.lower()==".tex")
+        candidate=open_registered_source(p,attach_from,new_copy)
     record_workspace(candidate.filename,activate=False,previous=candidate.previous_path,rid=candidate.id)
     if candidate._tex is not None:
         candidate.enable_native_buffer()
@@ -403,7 +408,7 @@ def open_workspace(filename,remember=True,attach_from=None,new_copy=False):
     p=workspace_path(filename)
     if NATIVE_LOCAL_ONLY and p.name!="main.tex":raise ValueError("Open a PeTeX project directory or main.tex")
     candidate=next((d for d in PUBLIC_DOCS.values() if path_key(d.filename)==path_key(p)),None) if p.suffix.lower()==".tex" and not (attach_from or new_copy) else None
-    if candidate is None:candidate=Document(p,validate_document_state,attach_from,new_copy,background_history=p.suffix.lower()==".tex")
+    if candidate is None:candidate=open_registered_source(p,attach_from,new_copy)
     if candidate._tex is not None:
         candidate.enable_native_buffer()
         PUBLIC_DOCS[candidate.id]=candidate
@@ -747,6 +752,9 @@ class Handler(BaseHTTPRequestHandler):
             if p=='/api/settings/replica-status':
                 if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
                 return self.respond(200,replica_status())
+            if p=='/api/account-sync':
+                if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
+                return self.respond(200,manage_account_sync({"action":"list"}))
             if p=='/api/share':
                 ident=request_document_id(self)
                 return self.respond(200,{'shareUrl':managed_share_url(),'anonymousEnabled':collaboration.config()['anonymousEnabled'],'shared':ident in shared_ids(),'publicId':public_identity(ident)})
@@ -792,7 +800,7 @@ class Handler(BaseHTTPRequestHandler):
                     review=prefs.get('reviews',{}).get(info['id'],{'version':0,'state':None})
                     open_mark("workspace_preferences")
                     if q.get('since')==[s['revision']] and q.get('workspace')==[info['id']]:
-                        return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':info,'reviewState':review,'collaborationBranch':bool(s.get('collaborationBranch')),'historyPending':s.get('historyPending'),'sourcePending':s.get('sourcePending',False),'sourceError':s.get('sourceError'),'assetVersion':s.get('assetVersion')})
+                        return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':info,'reviewState':review,'collaborationBranch':bool(s.get('collaborationBranch')),'historyPending':s.get('historyPending'),'sourcePending':s.get('sourcePending',False),'sourceError':s.get('sourceError'),'assetVersion':s.get('assetVersion'),'syncStatus':s.get('syncStatus')})
                     if native:pass
                     elif isinstance(current_package(),Document):
                         s['assetPaths']=current_package().local.doc['assets'];s['originalLabels']=current_package().local.doc['originalLabels'];s['importReport']={} if collaboration.ACTOR.get() is not None else current_package().local.doc['importReport']
@@ -991,6 +999,9 @@ class Handler(BaseHTTPRequestHandler):
                         return self.respond(200,{'data':base64.b64encode(result).decode('ascii')})
                     return self.respond(200,result)
                 return self.respond(200,manage_collaboration(payload))
+            if self.path=='/api/account-sync':
+                if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
+                return self.respond(200,manage_account_sync(payload))
             if self.path=='/api/share':
                 if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
                 return self.respond(200,document_sharing(payload))
@@ -1050,8 +1061,11 @@ class Handler(BaseHTTPRequestHandler):
                     if first:
                         try:
                             with LOCK:
-                                documents=list({d.id:d for d in [*PUBLIC_DOCS.values(),PACKAGE] if isinstance(d,Document)}.values())
+                                documents=resident_documents()
                             for doc in documents:doc.flush_native_source()
+                            manager=PUBLIC_MANAGER
+                            if manager is not None and manager.supervisor.running():
+                                manager.supervisor.control.call("flush-account-sources")
                         except Exception as exc:
                             with POST_DRAIN:
                                 STOPPING=False
@@ -1187,6 +1201,13 @@ def registered_documents():
     return result
 
 
+def open_registered_source(entry,attach_from=None,new_copy=False):
+    if NATIVE_LOCAL_ONLY and Path(entry).name=="main.tex":
+        from account_replicas import open_local
+        return open_local(entry,validate_document_state,attach_from=attach_from,new_copy=new_copy)
+    return Document(entry,validate_document_state,attach_from,new_copy,background_history=Path(entry).suffix.lower()==".tex")
+
+
 def registered_document(ident,local=False):
     filename=(registered_history_paths() if local else registered_documents()).get(ident)
     open_mark("registry_lookup")
@@ -1201,7 +1222,7 @@ def registered_document(ident,local=False):
     if cold:
         entry=workspace_path(filename)
         open_mark("workspace_path")
-        doc=Document(entry,validate_document_state,background_history=local and Path(filename).suffix.lower()==".tex")
+        doc=open_registered_source(entry) if local else Document(entry,validate_document_state)
         if doc.id!=ident:raise ValueError('Document registration changed')
         PUBLIC_DOCS[ident]=doc
     if local and doc._tex is not None:
@@ -1223,7 +1244,25 @@ def public_document(ident):
     if Path(registered_documents().get(ident,'')).suffix.lower()=='.tex' and not document.ISOLATED_HISTORY:raise ValueError('Native TeX projects are local-only outside the isolated worker')
     if PUBLIC_ACCESS_IDS is not None and ident not in PUBLIC_ACCESS_IDS:
         raise ValueError('Document is not shared')
-    return registered_document(ident)
+    doc=registered_document(ident)
+    actor=collaboration.ACTOR.get()
+    if document.ISOLATED_HISTORY and doc._tex is not None and actor:
+        return public_account_document(doc,actor)
+    return doc
+
+
+def public_account_document(shared,actor):
+    from account_replicas import open_public
+    key=(shared.id,collab_branches.account_key(actor))
+    with LOCK:
+        doc=ACCOUNT_DOCS.get(key)
+        if doc is None:
+            doc=open_public(shared,actor)
+            ACCOUNT_DOCS[key]=doc
+        else:
+            doc._account_actor={k:actor[k] for k in ("id","name","guest") if k in actor}
+        touch_resident(doc)
+        return doc
 
 
 def public_catalog(actor):
@@ -1599,6 +1638,116 @@ def apply_public_settings(value,save=False):
         threading.Thread(target=close,daemon=True).start()
 
 
+def _account_status(doc, result):
+    value={"status":result.get("status","error"),
+           "conflicts":len(result.get("conflicts",[]) or [])}
+    if result.get("history") is not None:value["history"]=result["history"]
+    with doc._native_live_lock:
+        changed=doc._account_sync!=value
+        doc._account_sync=value
+    if changed:notify_change()
+    return result
+
+
+def account_sync_rows():
+    with LOCK:
+        docs=resident_documents()
+    return [{"document":doc.id,"key":collab_branches.account_key(doc._account_actor),
+             "name":workspace_name(doc.filename),"actor":doc._account_actor,
+             **doc._account_sync}
+            for doc in docs if doc._account_replica]
+
+
+def account_sync_review(payload, *, public=False):
+    from account_replicas import sync_local,sync_public,public_accounts
+    ident=payload.get("id")
+    key=payload.get("key")
+    if not isinstance(key,str) or not collab_branches.KEY.fullmatch(key):
+        raise ValueError("Invalid account")
+    choices=payload.get("choices")
+    versions=payload.get("versions")
+    if choices is not None and (not isinstance(choices,dict) or any(v not in ("local","remote") for v in choices.values())):
+        raise ValueError("Invalid conflict choices")
+    if public:
+        with LOCK:
+            shared=registered_document(ident)
+            actor=next((a for a in public_accounts(ident) if collab_branches.account_key(a)==key),None)
+            if actor is None:raise ValueError("Unknown account replica")
+            doc=public_account_document(shared,actor)
+        result=sync_public(shared,doc,choices=choices,expected=versions,preview=choices is None)
+    else:
+        if key!=collab_branches.account_key(collaboration.administrator()):raise ValueError("Unknown administrator replica")
+        with LOCK:doc=registered_document(ident,local=True)
+        if not doc._account_replica:raise ValueError("Not an account replica")
+        result=sync_local(doc,choices=choices,expected=versions,preview=choices is None)
+    if choices is not None:_account_status(doc,result)
+    return result
+
+
+def manage_account_sync(payload):
+    action=payload.get("action")
+    manager=PUBLIC_MANAGER
+    if action=="list":
+        rows=[dict(row,side="local") for row in account_sync_rows()]
+        if manager is not None and manager.supervisor.running():
+            try:
+                remote=manager.supervisor.control.call("account-sync-list")
+                for row in remote["items"]:
+                    ident=local_identity(row["document"])
+                    if ident in registered_history_paths():
+                        rows.append({**row,"document":ident,"side":"public"})
+            except (OSError,RuntimeError,ValueError,KeyError,TypeError):
+                return {"items":rows,"publicUnavailable":True}
+        return {"items":rows}
+    if action!="review":raise ValueError("Invalid synchronization action")
+    side=payload.get("side")
+    if side=="local":return account_sync_review(payload)
+    if side!="public" or manager is None or not manager.supervisor.running():
+        raise ValueError("Unknown account synchronization side")
+    if payload.get("id") not in registered_history_paths():raise ValueError("Unknown document")
+    fields={k:payload[k] for k in ("id","key","choices","versions") if k in payload}
+    fields["id"]=public_identity(fields["id"])
+    return manager.supervisor.control.call("account-sync-review",**fields)
+
+
+def sync_account_workspaces():
+    """Synchronize independently from source persistence and history indexing."""
+    import document
+    from account_replicas import account_folder,public_accounts,sync_local,sync_public
+    from replica_sync import StaleReplica
+    while not SERVICE_EXIT.is_set():
+        try:
+            with LOCK:catalog=registered_documents()
+            for ident,filename in catalog.items():
+                if SERVICE_EXIT.is_set() or STOPPING:break
+                if Path(filename).name!="main.tex":continue
+                if document.ISOLATED_HISTORY:
+                    with LOCK:shared=registered_document(ident)
+                    actors={a["id"]:a for a in public_accounts(ident)}
+                    # Old independent saved work is carried forward, not published
+                    # by a separate confirmation workflow.
+                    for row in shared.branches.listing():
+                        actor=row["actor"]
+                        actors.setdefault(actor["id"],actor)
+                    for actor in actors.values():
+                        with LOCK:doc=public_account_document(shared,actor)
+                        try:_account_status(doc,sync_public(shared,doc))
+                        except StaleReplica:_account_status(doc,{"status":"waiting"})
+                        except Exception as exc:
+                            _account_status(doc,{"status":"error"})
+                            print("Account sync:",type(exc).__name__,str(exc),flush=True)
+                elif NATIVE_LOCAL_ONLY:
+                    if not (account_folder(ident,collaboration.administrator())/"project"/"main.tex").is_file():continue
+                    with LOCK:doc=registered_document(ident,local=True)
+                    try:_account_status(doc,sync_local(doc))
+                    except Exception as exc:
+                        _account_status(doc,{"status":"error"})
+                        print("Account sync:",type(exc).__name__,str(exc),flush=True)
+        except Exception as exc:
+            print("Account sync catalog:",type(exc).__name__,str(exc),flush=True)
+        SERVICE_EXIT.wait(5)
+
+
 def scan_workspaces():
     # Do not depend on an open browser. Observe the active document while the
     # service runs; failures are logged without overwriting invalid content.
@@ -1609,23 +1758,24 @@ def scan_workspaces():
             errors.pop(ident,None)
             next_scan.pop(ident,None)
         with LOCK:
-            documents=list({d.id:d for d in [*PUBLIC_DOCS.values(),PACKAGE] if isinstance(d,Document)}.values())
+            documents=resident_documents()
         for doc in documents:
             if STOPPING:break
             with background_resident(doc) as valid:
                 if not valid:continue
                 now=time.monotonic()
-                due=next_scan.get(doc.id,0)
+                key=(doc.id,str(doc.lockpath))
+                due=next_scan.get(key,0)
                 if not (doc.native_scan_due(now,due) if doc._native_buffer else now>=due):continue
-                next_scan[doc.id]=now+2
+                next_scan[key]=now+2
                 before=(doc._known_head,doc._native_asset_versions,getattr(doc,"_native_generation",0))
                 try:
                     doc.scan(lock_timeout=0)
-                    errors.pop(doc.id,None)
+                    errors.pop(key,None)
                 except TimeoutError:pass
                 except Exception as exc:
-                    if errors.get(doc.id)!=str(exc):
-                        errors[doc.id]=str(exc)
+                    if errors.get(key)!=str(exc):
+                        errors[key]=str(exc)
                         print('Document scan:',exc,flush=True)
                 finally:
                     if (doc._known_head,doc._native_asset_versions,getattr(doc,"_native_generation",0))!=before:notify_change()
@@ -1639,7 +1789,7 @@ def warm_history_indexes():
     errors = {}
     while not SERVICE_EXIT.is_set():
         with LOCK:
-            documents = list({d.id: d for d in [*PUBLIC_DOCS.values(), PACKAGE] if isinstance(d, Document)}.values())
+            documents = resident_documents()
         pending = False
         for doc in documents:
             if STOPPING:break
@@ -1707,6 +1857,7 @@ def run_service():
                 PUBLIC_MANAGER.start_background()
             threading.Thread(target=scan_workspaces,daemon=True).start()
             threading.Thread(target=warm_history_indexes,daemon=True).start()
+            if NATIVE_LOCAL_ONLY:threading.Thread(target=sync_account_workspaces,daemon=True).start()
             http.serve_forever()
         finally:
             SERVICE_EXIT.set()

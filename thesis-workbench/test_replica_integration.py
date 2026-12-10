@@ -6,6 +6,7 @@ from pathlib import Path
 import socket
 import tempfile
 import threading
+import time
 import subprocess
 import shutil
 import unittest
@@ -301,6 +302,64 @@ class NativeMigrationTests(unittest.TestCase):
 
 class NativeIntegrationTests(IntegrationTests):
     native = True
+
+    def test_real_public_runtime(self):
+        with tempfile.TemporaryDirectory(prefix='pe-account-integration-') as tmp:
+            root=Path(tmp); profile=prepare_profile(root/'private')
+            with patch.dict(os.environ,{'PAPEREDITER_USER_DIR':str(profile),'PAPEREDITER_HISTORY_DIR':str(profile/'history')}):
+                with socket.socket() as listener:
+                    listener.bind(('127.0.0.1',0));port=listener.getsockname()[1]
+                cfg={**collaboration.DEFAULTS,'enabled':True,'port':port,'anonymousEnabled':True}
+                collaboration.save_config(cfg)
+                account=collaboration.Accounts().create('Test user','Example-password-123')
+                master=create_document(root/'paper'/'main.tex',server.validate_document_state,server.example_content())
+                local=replica_sync.document_endpoint(master,profile/'resources',incoming_public=True)
+                coordinator=replica_sync.Coordinator(profile/'journal',server.validate_document_state)
+                supervisor=replica_manager.Supervisor(profile/'runtime'/'public-isolation')
+                try:
+                    control=supervisor.start(cfg)
+                    remote=RemoteEndpoint(control,master.id,'Example',server.validate_document_state,native=True)
+                    self.assertEqual(coordinator.sync(master.id,local,remote)['status'],'synced')
+                    control.call('visibility',ids=[master.id])
+                    url='http://127.0.0.1:'+str(port)
+                    def req(path,body=None,cookie=None):
+                        headers={'Content-Type':'application/json','X-PaperEditer-Workspace':master.id,'X-PaperEditer-Document':master.id}
+                        if cookie:headers['Cookie']=cookie
+                        request=urllib.request.Request(url+path,data=json.dumps(body).encode() if body is not None else None,headers=headers)
+                        try:
+                            with urllib.request.urlopen(request,timeout=20) as response:return json.load(response),response.headers
+                        except urllib.error.HTTPError as exc:
+                            print('HTTP',path,exc.code,exc.read().decode('utf-8',errors='replace'),flush=True)
+                            raise
+                    _,headers=req('/api/auth/login',{'name':'Test user','password':'Example-password-123'})
+                    cookie=headers['Set-Cookie'].split(';')[0]
+                    def state():return req('/api/state?doc='+master.id,cookie=cookie)[0]
+                    initial=state(); initial['thesis'][0]['body']+='\n\nPublic account edit.\n'
+                    req('/api/save',initial,cookie)
+                    self.assertIn('Public account edit.',state()['thesis'][0]['body'])
+                    self.assertNotIn('Public account edit.',master.state()['thesis'][0]['body'])
+                    # No publication request: only the ordinary periodic account sync.
+                    def wait_for(predicate):
+                        deadline=time.monotonic()+60
+                        while time.monotonic()<deadline:
+                            coordinator.sync(master.id,local,remote)
+                            if predicate():return
+                            time.sleep(.5)
+                        self.fail('Automatic account synchronization did not converge')
+                    wait_for(lambda:'Public account edit.' in master.state()['thesis'][0]['body'])
+                    wait_for(lambda:any(r['authorId']==account for r in local.history_catalog()['entries']))
+                    with self.assertRaises(urllib.error.HTTPError) as exc:req('/api/account-sync',cookie=cookie)
+                    self.assertEqual(exc.exception.code,404)
+                    supervisor.stop();control=supervisor.start(cfg)
+                    control.call('visibility',ids=[master.id])
+                    self.assertIn('Public account edit.',state()['thesis'][0]['body'])
+                    self.assertIn('syncStatus',state())
+                finally:
+                    supervisor.stop()
+                    if supervisor.meta.is_file():
+                        import replica_sandbox
+                        ident=json.loads(supervisor.meta.read_bytes())['id']
+                        replica_sandbox.userenv.DeleteAppContainerProfile('PaperEditer.Public.'+ident)
 
 
 if __name__ == "__main__":

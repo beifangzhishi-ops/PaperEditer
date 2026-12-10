@@ -551,7 +551,7 @@ class History:
         if ISOLATED_HISTORY:
             from replica_history import run
             return run(self.path, args, data, env or self.env, allowed)
-        cmd = [git_executable() if self.read_only else ensure_git(), "-c", "core.hooksPath=" + os.devnull, "-c", "gc.auto=0",
+        cmd = [git_executable() if self.read_only else ensure_git(), "-c", "core.longpaths=true", "-c", "core.hooksPath=" + os.devnull, "-c", "gc.auto=0",
                "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"]
         if bare:
             cmd += ["--git-dir=" + str(self.path)]
@@ -1563,15 +1563,19 @@ def document_state(doc):
 
 
 class Document:
-    def __init__(self, filename, validator, attach_from=None, new_copy=False, record_id=None, *, background_history=False):
+    def __init__(self, filename, validator, attach_from=None, new_copy=False, record_id=None, *, background_history=False, replica_entry=None, account_actor=None):
         self.filename = Path(filename).resolve()
         self.validator = validator
+        self._account_replica = replica_entry is not None
+        self._account_actor = account_actor
+        self._account_sync = {"status":"waiting"} if self._account_replica else None
+        self._native_last_edit = 0.0
         self._tex = None
         if self.filename.suffix.lower()==".tex":
             if collaboration.ACTOR.get() is not None and not ISOLATED_HISTORY:
                 raise ValueError("Native collaboration requires the isolated worker")
             from tex_storage import TexStorage
-            self._tex=TexStorage(self.filename)
+            self._tex=TexStorage(replica_entry or self.filename)
         self._native_background=bool(self._tex is not None and background_history)
         self._native_scan_ready=not self._native_background
         self._native_buffer=False
@@ -1579,7 +1583,8 @@ class Document:
         self._native_asset_versions=None
         self.lock = threading.RLock()
         self.local = threading.local()
-        self.lockpath = self.filename.with_name(self.filename.name + ".lock")
+        physical = self._tex.entry if self._tex is not None else self.filename
+        self.lockpath = physical.with_name(physical.name + ".lock")
         self._known = None
         self._known_head = None
         self._last_gc = time.monotonic()
@@ -1601,7 +1606,8 @@ class Document:
                 self.id,self.historypath,self.previous_path=resolve_native_history(self.filename,new_copy=new_copy,record_id=record_id)
                 open_mark("history_registration")
                 from tex_history import native_history_class
-                self._main_history=native_history_class()(self.filename)
+                self._main_history=native_history_class()(self._tex.entry)
+                if self._account_replica:self.historypath=self._main_history.path
                 open_mark("git_init")
             else:
                 self.id, self.historypath, self.previous_path = resolve_history(
@@ -1785,7 +1791,8 @@ class Document:
         if oid is None and self._tex is not None:
             return head
         self._known_tex=native_files
-        update_history_index(self.id, self.filename, self.history, doc, oid)
+        if not self._account_replica:
+            update_history_index(self.id, self.filename, self.history, doc, oid)
         if oid != head:
             self._writes_since_gc += 1
         self._known, self._known_head = copy.deepcopy(doc), oid
@@ -1807,9 +1814,18 @@ class Document:
 
     def native_status(self):
         with self._native_live_lock:
-            return {"sourcePending":self._native_live is not self._native_base,
+            result={"sourcePending":self._native_live is not self._native_base,
                     "sourceError":self._native_error,
                     "historyPending":"queued" if self._native_live is not self._native_base else self.history.pending_reason}
+            if self._account_replica:result["syncStatus"]=dict(self._account_sync)
+            return result
+
+    def account_ready(self):
+        if not self._account_replica:return True
+        with self._native_live_lock:
+            return (self._native_live is self._native_base and not self._native_error
+                    and not self.history.pending_reason
+                    and time.monotonic()-self._native_last_edit>=3)
 
     def save_native_memory_snapshot(self):
         """Explicit local recovery copy; never flush, merge or encode TeX."""
@@ -1873,6 +1889,8 @@ class Document:
             target=self._prepare_save(doc,payload,source,asset_resolver)
             if target!=doc:
                 now=time.monotonic()
+                self._native_last_edit=now
+                if self._account_replica:self._account_sync={"status":"waiting"}
                 if self._native_first is None:self._native_first=now
                 self._native_live=target
                 self._native_message=(message,source)
@@ -2001,7 +2019,7 @@ class Document:
             return
         with self.lock, file_lock(self.lockpath, timeout=lock_timeout):
             assert_history_path(self.id, self.filename)
-            key=collab_branches.account_key(collab_branches.actor()) if (self._tex is None or ISOLATED_HISTORY) and collab_branches.enabled() else None
+            key=collab_branches.account_key(collab_branches.actor()) if not self._account_replica and (self._tex is None or ISOLATED_HISTORY) and collab_branches.enabled() else None
             branch=self.branches.active(key) if key else None
             if branch:
                 target=self.branches.document_path(key)
@@ -2218,7 +2236,7 @@ class Document:
         return None,None
 
     def _needs_personal_branch(self):
-        return ((self._tex is None or ISOLATED_HISTORY) and collab_branches.enabled()
+        return (not self._account_replica and (self._tex is None or ISOLATED_HISTORY) and collab_branches.enabled()
                 and collab_branches.actor()["id"] != collaboration.ADMIN_ID
                 and not getattr(self.local,"branch",None))
 
@@ -2247,7 +2265,13 @@ class Document:
         queued=getattr(self,"_queued_history",None)
         if not force and time.monotonic()<self.history.pending_retry_at:return False
         message,source=queued or ("External modification / recovered save","external")
-        oid=self.record(doc,message,source,background=True,force=force)
+        if self._account_replica and self._account_actor:
+            # A background writer has no HTTP request context. Attribute
+            # saved account source to its actual owner, including recovery.
+            with collaboration.as_actor(self._account_actor):
+                oid=self.record(doc,message,source if queued else "editor",background=True,force=force)
+        else:
+            oid=self.record(doc,message,source,background=True,force=force)
         if self.history.pending_reason:return False
         self._queued_history=None
         return bool(oid)
