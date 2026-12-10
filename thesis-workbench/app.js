@@ -1060,7 +1060,7 @@ function refreshObjectLabels(){
     }
     for(const wrap of document.querySelectorAll('[data-subfigure]')){const t=resolve(wrap.dataset.subfigure);if(t&&wrap.title!=='子图 '+t.number)wrap.title='子图 '+t.number}
 }
-function change(structural=false,localTextDoc=null){dirty=true;version++;reindex();reviewDocumentChanged('local',localTextDoc);syncStatus();persistDraft();if(currentWorkspace?.native){if(!timer&&!saving)timer=setTimeout(()=>{timer=null;save()},150)}else{clearTimeout(timer);timer=setTimeout(save,850)}if(structural){renderNav();renderPanes()}else{if(view==='thesis'&&search.trim())renderNav();refreshObjectLabels();refreshObjectAnnotations();refreshFreeNotes();refreshAnnotationLists();refreshHistoryDiff()}scheduleToolbarUpdate()}
+function change(structural=false,localTextDoc=null,annotationVisibility=false){dirty=true;version++;reindex();if(annotationVisibility)refreshSoftAnnotationTokens();reviewDocumentChanged('local',localTextDoc);syncStatus();persistDraft();if(currentWorkspace?.native){if(!timer&&!saving)timer=setTimeout(()=>{timer=null;save()},150)}else{clearTimeout(timer);timer=setTimeout(save,850)}if(structural){renderNav();renderPanes()}else{if(view==='thesis'&&search.trim())renderNav();refreshObjectLabels();refreshObjectAnnotations();refreshFreeNotes();refreshAnnotationLists();refreshHistoryDiff()}scheduleToolbarUpdate()}
 function acceptSaveResult(r,snapshot,v){
     if(r.savedState&&v===version){
         const merged=snapshotContent(r.savedState),local=snapshotContent(snapshot);
@@ -3945,6 +3945,24 @@ function mergePrev(n){
     for(const a of all())a.body=a.body.replace(refPattern(),(m,k,id)=>id===n.id?'[['+k+':'+p.id+']]':m);
     db[s]=db[s].filter(x=>x!==n);normalizeOrder(s);panes.forEach(x=>{if(!x.history&&x.id===n.id)x.id=p.id});change(true);
 }
+// Soft deletion changes annotation visibility, not the prose model. Keep the
+// mounted editors, chapter loading jobs and reading anchors intact.
+function changeSoftAnnotationVisibility(){
+    const positions=[...paneBox.children].filter(p=>p.clientHeight).map(p=>({pane:p,card:firstVisibleChapterCard(p),top:p.scrollTop,left:p.scrollLeft}));
+    for(const r of positions)r.offset=r.card?.getBoundingClientRect().top;
+    if(selectedNoteId&&deletedAnnotation(selectedNoteId))clearNoteLabel();
+    let invalid=false;
+    for(const p of panes)if(!p.history&&p.id&&deletedAnnotation(p.id)){p.id=null;p.edit=false;invalid=true}
+    change(false,null,true);
+    if(view==='blocks')renderNav();
+    if(invalid)renderPanes(false,true);
+    for(const {pane,card,top,left,offset} of positions){
+        if(!pane.isConnected)continue;
+        pane.scrollTop=card?.isConnected&&!card.hidden?pane.scrollTop+card.getBoundingClientRect().top-offset:top;
+        pane.scrollLeft=left;capturePane(pane)
+    }
+    rememberPosition();scheduleViewportLines()
+}
 function deleteNode(n){
     if(!n)return;
     const s=spaceOf(n.id);if(s==='blocks'?!canEditAnnotation(n.id):!requireEditMode())return;
@@ -3960,15 +3978,14 @@ function deleteNode(n){
     checkpoint(null,n.id);
     if(s==='blocks'){
         if(!n.deletedAt)n.deletedAt=new Date().toISOString();
-        panes.forEach(p=>{if(!p.history&&p.id===n.id){p.id=null;p.edit=false}});
-        change(true);return
+        changeSoftAnnotationVisibility();return
     }
     db[s]=db[s].filter(x=>!nodeIds.has(x.id));panes.forEach(p=>{if(!p.history&&nodeIds.has(p.id)){p.id=null;p.edit=false}});change(true)
 }
 function restoreTrash(entry){
     if(!canEditAnnotation(entry.id))return;
     const n=find(entry.id);if(!n?.deletedAt)return;
-    checkpoint(null,n.id);delete n.deletedAt;change(true);showTrash()
+    checkpoint(null,n.id);delete n.deletedAt;changeSoftAnnotationVisibility();showTrash()
 }
 function purgeTrash(entry){
     if(!canEditAnnotation(entry.id)||!confirm('永久删除该批注及其关联锚点？'))return;
@@ -4249,6 +4266,18 @@ function restoreLocalUndoBody(current,snapshot,location){
     if(liveDiff)refreshReviewProjection();
     return true
 }
+function restoreSoftAnnotationUndo(current,snapshot){
+    if(!syncEqual(current.thesis,snapshot.thesis)||!syncEqual(current.trash,snapshot.trash)||current.title!==snapshot.title||current.blocks.length!==snapshot.blocks.length)return false;
+    const edits=[];
+    for(let i=0;i<current.blocks.length;i++){
+        const {deletedAt:before,...a}=current.blocks[i],{deletedAt:after,...b}=snapshot.blocks[i];
+        if(!syncEqual(a,b))return false;
+        if(before!==after)edits.push([a.id,after])
+    }
+    if(!edits.length)return false;
+    for(const [id,deletedAt] of edits){const n=find(id);if(deletedAt)n.deletedAt=deletedAt;else delete n.deletedAt}
+    changeSoftAnnotationVisibility();return true
+}
 function undo(redo){
     endTypingUndo();if(reviewBusy||!canUndoInMode(redo)||(!dialog.open&&panes[active]?.history))return;const only=reviewOnlyUndo(redo);
     const a=redo?redoStack:undoStack,b=redo?undoStack:redoStack;if(!a.length){showToast('无可'+(redo?'重做':'撤销')+'的操作');return}
@@ -4257,6 +4286,7 @@ function undo(redo){
     const viewports=new Map([...paneBox.children].filter(p=>p.clientHeight).map(p=>[p._readingPane,{id:p._readingId,top:p.scrollTop,left:p.scrollLeft}]));
     reviewRestoreUndo(s.review);if(s.review?.taskId===reviewTask?.taskId)reviewSelected=s.reviewSelected||null;
     if(only){refreshReviewUI();const u=currentReviewUnits().find(u=>u.key===reviewSelected);if(u)jumpReview(u);scheduleToolbarUpdate();return}
+    if(restoreSoftAnnotationUndo(current,s))return;
     if(restoreLocalUndoBody(current,s,location)){focusUndoLocation(location,viewports);return}
     db.thesis=s.thesis;db.blocks=s.blocks;db.trash=s.trash;if(s.title)db.title=s.title;else delete db.title;updateDocumentIdentity();panes.forEach(p=>{if(!p.history&&p.id!==DOCUMENT_ROOT&&(!find(p.id)||deletedAnnotation(p.id)))p.id=null});change(true);for(const pane of paneBox.children)restoreUndoViewport(pane,viewports);focusUndoLocation(location,viewports)
 }

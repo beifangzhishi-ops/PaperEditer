@@ -387,16 +387,37 @@ document.addEventListener('click',e=>{
     const hit=textAnnotationAt(e);
     if(hit){e.preventDefault();hit.chip._openNote?.()}
 });
+function setAnnotationTokenHidden(chip,hidden){
+    if(hidden===!!chip._annotationHidden)return;
+    if(hidden){
+        chip._annotationHidden={className:chip.className,text:chip.textContent};
+        chip.className='hiddenAnnotationToken';chip.textContent='';chip.hidden=true
+    }else{
+        const state=chip._annotationHidden;delete chip._annotationHidden;
+        chip.className=state.className;chip.textContent=state.text;chip.hidden=false
+    }
+}
+function refreshSoftAnnotationTokens(){
+    for(const chip of document.querySelectorAll('.visualDocument [data-token]')){
+        if(chip.closest('.historicalPane,.reviewGhost,.reviewInlineGhost'))continue;
+        const m=/^\[\[([^:]+):([^\]]+)\]\]$/.exec(chip.dataset.token);
+        if(!m||['cite','endembed'].includes(m[1]))continue;
+        if(!chip.matches('.visualRef,.hiddenAnnotationToken'))continue;
+        const hidden=deletedAnnotationTargets.has(m[2]);
+        setAnnotationTokenHidden(chip,hidden);
+        const card=chip.closest('.visualCard.part-embed');if(card)card.hidden=hidden
+    }
+}
 function visualRef(kind,id){
     const chip=el('span','visualRef');chip.contentEditable='false';chip.dataset.token='[['+kind+':'+id+']]';
     if(kind==='cite')chip.classList.add('citationRef');
     if(kind==='endembed'){chip.className='annotationEnd';chip.hidden=true;return chip}
-    if(kind!=='cite'&&deletedAnnotationTargets.has(id)){chip.className='hiddenAnnotationToken';chip.hidden=true;return chip}
     if(kind==='embed'){const n=find(id);chip.textContent='※';chip.classList.add('inlineAnnotation');chip.setAttribute('aria-label','批注');chip.title='批注不存在';if(n)setupNoteLabel(chip,id,e=>{const current=find(id);if(current)openAnnotationNote(current,chip,e)},()=>{
         const area=chip.closest('.richText');if(!area)return;
         annotationEdit(()=>{const note=find(id);if(note)clearAnnotationPlacement(note);const root=chip.closest('.visualDocument');if(root?._detachRangeAnnotation)root._detachRangeAnnotation(id);else{chip.remove();area.dispatchEvent(new Event('input',{bubbles:true}))}});
     });}
     else {const t=resolve(id),note=db.blocks.find(n=>n.id===id);chip.textContent=kind!=='cite'&&note?blockLabel(note.body):referenceLabel(kind,id);if(note)chip.classList.add('legacyNoteRef');else if(['ref','eqref'].includes(kind)&&texTarget(t)){chip.title=t.title;context(chip,()=>refMenu(t),()=>resolve(id)||t);chip.addEventListener('click',e=>{e.stopPropagation();jump(id,e.shiftKey)})}}
+    setAnnotationTokenHidden(chip,kind!=='cite'&&deletedAnnotationTargets.has(id));
     return chip
 }
 // The browser owns the provisional IME text and selection until compositionend.

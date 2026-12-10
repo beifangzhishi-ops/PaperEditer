@@ -1392,6 +1392,36 @@ async function checkUndoLocation(browser,mobile){
         assert.deepEqual(errors,[])
     }finally{await context.close()}
 }
+async function checkSoftAnnotationUndoViewport(browser,mobile){
+    const {p,context,errors}=await fixture(browser,mobile);
+    try{
+        await p.evaluate(()=>{
+            const n=find('demo-start');
+            n.body=Array.from({length:80},(_,i)=>'Paragraph '+i+' '+('long text '.repeat(8))+(i===1?'[[embed:demo-note]]':'' )).join('\n\n');
+            reindex();select(n.id,0);
+            if(editingEnabled)toggleEditMode();
+        });
+        await p.waitForFunction(()=>document.querySelectorAll('.pane.activepane .part-text').length>=80);
+        await p.evaluate(()=>{
+            const pane=document.querySelector('.pane.activepane'),cards=[...pane.querySelectorAll('.part-text')];
+            pane._restoringReading=false;pane.scrollTop+=cards[40].getBoundingClientRect().top-pane.getBoundingClientRect().top-100;
+            window.softUndoPane=pane;window.softUndoCard=cards[40];window.softUndoBody=find('demo-start');
+            undoStack=[];redoStack=[];
+        });
+        const state=()=>p.evaluate(()=>({view,active,id:panes[active].id,top:softUndoPane.scrollTop,offset:softUndoCard.getBoundingClientRect().top,
+            same:softUndoPane===paneBox.children[active]&&softUndoCard.isConnected&&softUndoBody===find('demo-start'),deleted:!!find('demo-note').deletedAt,
+            marker:!!softUndoPane.querySelector('.inlineAnnotation[data-note-id="demo-note"]'),hidden:!!softUndoPane.querySelector('.hiddenAnnotationToken[data-token="[[embed:demo-note]]"]')}));
+        const before=await state();assert(before.same&&before.marker&&before.top>0,JSON.stringify(before));
+        await p.evaluate(()=>deleteNode(find('demo-note')));
+        for(const [action,deleted] of [[null,true],[false,false],[true,true],[false,false]]){
+            if(action!==null)await p.evaluate(redo=>toolbarUndo(redo),action);
+            await p.waitForTimeout(450);
+            const after=await state();
+            assert(after.same&&after.view===before.view&&after.active===before.active&&after.id===before.id&&Math.abs(after.offset-before.offset)<=3&&after.deleted===deleted&&after.marker===!deleted&&after.hidden===deleted,JSON.stringify({mobile,action,before,after}));
+        }
+        assert.deepEqual(errors,[]);
+    }finally{await context.close()}
+}
 async function checkUndoViewport(browser,mobile){
     const {p,context,errors}=await fixture(browser,mobile);
     try{
@@ -1592,6 +1622,9 @@ async function checkCloseSecondPane(browser,mobile){
 async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
+    if(process.argv.includes('--soft-annotation-undo-viewport-only')){
+        try{for(const mobile of [false,true])await checkSoftAnnotationUndoViewport(browser,mobile);console.log('PASS: soft annotation delete, undo and redo preserve the mounted reading viewport on desktop/mobile');return}finally{await browser.close()}
+    }
     if(process.argv.includes('--lazy-body-mode-only')){
         try{
             for(const mobile of [false,true]){
