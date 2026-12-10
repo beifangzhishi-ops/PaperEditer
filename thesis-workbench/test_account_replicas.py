@@ -142,6 +142,28 @@ class AccountReplicaTests(unittest.TestCase):
             self.assertIn("verified_content",output.getvalue())
             self.assertIn("Validated editor change.",master.state()["thesis"][0]["body"])
 
+    def test_idle_probe_skips_redundant_work_and_detects_agent_commit(self):
+        from git_replica import Repository
+        master=self.create()
+        with patch.object(server,"NATIVE_LOCAL_ONLY",True):
+            server.record_workspace(master.filename,activate=False,rid=master.id)
+            account=server.registered_document(master.id,local=True)
+            self.finish(account)
+            server._account_status(account,sync_local(account))
+            # A completed sync with unchanged immutable refs is not another
+            # authorization to write; the periodic probe does not run status.
+            with patch.object(Repository,"clean",side_effect=AssertionError("Repeated status")), \
+                    patch("account_replicas._sync_trusted_history",side_effect=AssertionError("Repeated history sync")):
+                self.assertEqual(sync_local(account,periodic=True)["status"],"synced")
+            self.edit(master,0,"New committed Agent change.")
+            self.finish(master)
+            self.assertEqual(sync_local(account,periodic=True)["status"],"synced")
+            self.assertIn("New committed Agent change.",account.state()["thesis"][0]["body"])
+            # Explicit synchronization must check actual cleanliness even if
+            # the previous observation is recent.
+            (master.filename.parent/"uncommitted.txt").write_text("agent draft",encoding="utf-8")
+            self.assertEqual(sync_local(account)["status"],"waiting")
+
     def test_account_commit_defers_for_external_staged_changes(self):
         from git_replica import Repository
         master=self.create()

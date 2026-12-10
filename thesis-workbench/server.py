@@ -1891,7 +1891,7 @@ def manage_account_sync(payload):
     return manager.supervisor.control.call("account-sync-review",**fields)
 
 
-def sync_account_document(ident):
+def sync_account_document(ident, *, periodic=False):
     """One task per document; individual public accounts share its merge lock."""
     import document
     from account_replicas import account_folder,public_accounts,sync_local,sync_public
@@ -1934,7 +1934,7 @@ def sync_account_document(ident):
     elif NATIVE_LOCAL_ONLY:
         if (account_folder(ident,collaboration.administrator())/"project"/"main.tex").is_file():
             with LOCK:doc=registered_document(ident,local=True)
-            attempt(doc,lambda:sync_local(doc))
+            attempt(doc,lambda:sync_local(doc,periodic=periodic))
         manager=PUBLIC_MANAGER
         if manager is not None and manager.native:
             manager.sync_native_document(public_identity(ident))
@@ -1944,6 +1944,7 @@ def sync_account_workspaces():
     """Coalesce commit events per document; periodically discover external changes."""
     active=ACCOUNT_SYNC_ACTIVE
     next_scan=0.0
+    probes=set()
 
     def finished(ident,future):
         try:future.result()
@@ -1963,17 +1964,22 @@ def sync_account_workspaces():
                         catalog=registered_documents()
                         if NATIVE_LOCAL_ONLY and PUBLIC_MANAGER is not None:catalog={**catalog,**replica_documents()}
                     with ACCOUNT_SYNC_WAKE:
-                        ACCOUNT_SYNC_PENDING.update(ident for ident,path in catalog.items()
-                                                    if Path(path).name=="main.tex" and ident not in active)
+                        probes.update(ident for ident,path in catalog.items()
+                                      if Path(path).name=="main.tex" and ident not in active)
                 except Exception as exc:
                     print("Account sync catalog:",type(exc).__name__,str(exc),flush=True)
                 next_scan=now+5
             with ACCOUNT_SYNC_WAKE:
                 if not STOPPING:
-                    for ident in list(ACCOUNT_SYNC_PENDING-active)[:max(0,3-len(active))]:
-                        ACCOUNT_SYNC_PENDING.remove(ident)
+                    events=ACCOUNT_SYNC_PENDING-active
+                    candidates=list(events)+list(probes-active-events)
+                    for ident in candidates[:max(0,3-len(active))]:
+                        periodic=ident not in events
+                        ACCOUNT_SYNC_PENDING.discard(ident)
+                        probes.discard(ident)
                         active.add(ident)
-                        future=pool.submit(sync_account_document,ident)
+                        future=(pool.submit(sync_account_document,ident,periodic=True) if periodic
+                                else pool.submit(sync_account_document,ident))
                         future.add_done_callback(lambda f,i=ident:finished(i,f))
                 ACCOUNT_SYNC_WAKE.wait(timeout=min(0.5,max(0,next_scan-time.monotonic())) if not STOPPING else 0.5)
 

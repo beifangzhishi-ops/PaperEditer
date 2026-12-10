@@ -113,7 +113,25 @@ def _adopt(doc):
     doc.refresh_native_asset_versions(doc._tex_doc)
 
 
-def sync_local(doc, *, choices=None, expected=None, preview=False):
+def _history_sync_key(master, replica):
+    """Read only refs and metadata stamps; never authorize a Git write."""
+    def stamp(path):
+        try:
+            s=path.stat()
+            return s.st_mtime_ns,s.st_ctime_ns,s.st_size
+        except FileNotFoundError:
+            return None
+    result=[]
+    for repo in (master,replica):
+        git=repo.root/".git"
+        if not git.is_dir():return None
+        result.append((repo.version(), *(stamp(git/name) for name in (
+            "pe-private","paperediter-mirror.json","paperediter-shared-start.json",
+            "packed-refs","refs/tags","refs/pe-import"))))
+    return tuple(result)
+
+
+def sync_local(doc, *, choices=None, expected=None, preview=False, periodic=False):
     from git_replica import Coordinator, Repository
     from petex import verified_git_content
     git = ensure_git()
@@ -125,6 +143,18 @@ def sync_local(doc, *, choices=None, expected=None, preview=False):
     started = time.perf_counter()
     with document_merge_lock(doc.id):
         acquired = time.perf_counter()
+        # Periodic discovery observes committed Agent changes. Unchanged
+        # refs need neither worktree scans nor a semantic history roundtrip.
+        # Explicit events/reviews and periodic health checks still use the
+        # complete coordinator; no cached observation permits a write.
+        if periodic and not preview and choices is None and expected is None:
+            key=_history_sync_key(master,replica)
+            previous=getattr(doc,"_idle_sync_observation",None)
+            if (key is not None and previous is not None and key==previous[0]
+                    and acquired-previous[1]<60 and doc.account_ready()
+                    and doc._known_head==key[1][0].commit
+                    and doc._account_sync.get("status")=="synced"):
+                return dict(previous[2])
         cache=getattr(doc,"_git_conflict_cache",None)
         if cache is None:
             cache=doc._git_conflict_cache={}
@@ -136,7 +166,22 @@ def sync_local(doc, *, choices=None, expected=None, preview=False):
         if result["status"]=="synced" and not preview:cache.clear()
         source_done = time.perf_counter()
         if result["status"]=="synced" and not preview:
-            _sync_trusted_history(doc,master,replica,result)
+            key=_history_sync_key(master,replica)
+            previous=getattr(doc,"_history_sync_observation",None)
+            if key is not None and previous is not None and key==previous[0]:
+                if previous[1] is not None:result["history"]=dict(previous[1])
+            else:
+                _sync_trusted_history(doc,master,replica,result)
+            after=_history_sync_key(master,replica)
+            history=result.get("history")
+            if (key is not None and key==after and all(v[0].commit==result.get("head") for v in key)
+                    and (history is None or history.get("done"))):
+                doc._history_sync_observation=(key,dict(history) if history is not None else None)
+                doc._idle_sync_observation=(key,time.perf_counter(),copy.deepcopy(result))
+            else:
+                doc._history_sync_observation=doc._idle_sync_observation=None
+        elif not preview:
+            doc._idle_sync_observation=None
         done = time.perf_counter()
         if done-started >= 3 or len(set(result.get("versions", []))) > 1:
             print("Account sync breakdown:", doc.id, json.dumps({

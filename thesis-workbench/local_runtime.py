@@ -251,29 +251,12 @@ def _ensure_git_locked():
     return git_executable()
 
 
-def migrate_legacy(source, destination):
-    """Copy only editor-owned data; caller must stop legacy service first."""
-    source, destination = Path(source).resolve(), Path(destination).resolve()
-    if destination.exists():
-        raise FileExistsError("User data already exists; refusing to merge")
-    prepare_profile(destination)
-    marker = destination / ".migration-in-progress"
-    marker.touch()
-    if (source / "history").exists():
-        shutil.copytree(source / "history", destination / "history", ignore=shutil.ignore_patterns("*.lock"))
-    if (source / "data").exists():
-        shutil.copytree(source / "data", destination / "data")
-    if (source / "workspace.local.json").exists():
-        shutil.copy2(source / "workspace.local.json", destination / "settings.json")
-    marker.unlink()
-
-
 def check_profile():
     directory = user_dir()
     if (directory / ".migration-in-progress").exists():
         raise RuntimeError("User data migration is incomplete; original data is retained")
     if not os.environ.get("PAPEREDITER_USER_DIR") and not (directory / "settings.json").exists() and not (directory / "history/index.json").exists() and ((ROOT / "workspace.local.json").exists() or (ROOT / "history/index.json").exists()):
-        raise RuntimeError("Stop the legacy service and run local_runtime.py --migrate-legacy first")
+        raise RuntimeError("Legacy checkout data detected; select an explicit PeTeX user profile")
 
 
 def stop():
@@ -377,11 +360,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--background", action="store_true")
     parser.add_argument("--stop", action="store_true", help="Stop the running local service")
-    parser.add_argument("--migrate-legacy", action="store_true", help="Copy legacy settings/history after stopping old service")
     args = parser.parse_args()
-    if args.migrate_legacy:
-        migrate_legacy(ROOT, user_dir())
-    elif args.stop:
+    if args.stop:
         print("Stopped" if stop() else "No verified local service")
     else:
         print(launch(args.background))

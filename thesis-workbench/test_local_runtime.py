@@ -76,19 +76,6 @@ foreach ($directory in @($env:ACL_TEST_OLD,$env:ACL_TEST_NEW)) {
             self.assertEqual(http.server_address[0],'127.0.0.1')
         self.assertNotIn('lanEnabled',rt.service_settings({'service':{'lanEnabled':True}}))
 
-    def test_migration_preserves_originals(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            source = root / "legacy"
-            source.mkdir()
-            rt.write_json(source / "workspace.local.json", {"favorites": ["C:/example.json"]})
-            rt.write_json(source / "history/index.json", {"example": {"path": "C:/example.json"}})
-            rt.migrate_legacy(source, root / "profile")
-            self.assertEqual((source / "workspace.local.json").read_bytes(), (root / "profile/settings.json").read_bytes())
-            self.assertEqual((source / "history/index.json").read_bytes(), (root / "profile/history/index.json").read_bytes())
-            with self.assertRaises(FileExistsError):
-                rt.migrate_legacy(source, root / "profile")
-
     def test_discovery_and_admin(self):
         with tempfile.TemporaryDirectory() as temp:
             with patch.dict(os.environ, {"PAPEREDITER_USER_DIR": temp}):
