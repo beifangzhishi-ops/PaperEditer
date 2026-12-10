@@ -952,7 +952,7 @@ function restoreSyncCaret(info){
     else if(info.paragraphId){const i=db.paragraphs?.[info.owner]?.findIndex(p=>p.id===info.paragraphId);if(i>=0)card=cards.find(c=>c.dataset.paragraphIndex===String(i))}
     else{const matching=cards.filter(c=>c._part?.raw===info.raw);card=matching.length===1?matching[0]:cards[info.index]?._part?.raw===info.raw?cards[info.index]:null}
     if(!card)return;
-    if(info.math){const field=card.querySelector('math-field');if(field){field.focus({preventScroll:true});try{field.selection=info.selection}catch{}}return}
+    if(info.math){const field=card.querySelector('math-field');if(field){activateMobileFormula(field);field.focus({preventScroll:true});try{field.selection=info.selection}catch{}}return}
     const area=card.querySelectorAll('.richText')[info.areaIndex];if(!area||!canEditControl(area))return;
     const walker=document.createTreeWalker(area,NodeFilter.SHOW_TEXT);let n,left=info.offset,r=document.createRange();
     while(n=walker.nextNode()){if(left<=n.length){r.setStart(n,left);r.collapse(true);break}left-=n.length}
@@ -2753,7 +2753,7 @@ const MORE_ACTIONS=new Set(['复制为 MathML','复制章节','粘贴章节','�
 const mobileMathQuery=matchMedia('(pointer:coarse), (max-width:760px)');
 // The system IME is an explicit mobile tool, not a side effect of a caret,
 // logical range, edit-mode switch or MathLive focus.
-let mobileKeyboardRequested=false,systemKeyboardOwner=null;
+let mobileKeyboardRequested=false,systemKeyboardOwner=null,systemKeyboardResume=null;
 const systemKeyboardControls='.richText,.editableTitle,.subfigureCaptionInput,.rangeInput,math-field';
 function systemKeyboardPolicy(node,editable=true){
     if(!mobileMathQuery.matches)return;
@@ -2763,7 +2763,7 @@ function systemKeyboardPolicy(node,editable=true){
 }
 function updateSystemKeyboardTarget(node){
     if(!node?.isConnected||!node.matches(systemKeyboardControls))return;
-    const editable=canEditControl(node);
+    const editable=canEditControl(node)&&(!node.matches('math-field')||node===mobileFormulaOwner);
     systemKeyboardPolicy(node,editable&&(!node.matches('math-field')||mathKeyboardPolicy(editable)==='manual'));
     if(node.matches('math-field'))syncMathKeyboardInput(node,mathKeyboardPolicy(editable),editable)
 }
@@ -2775,6 +2775,7 @@ function prepareSystemKeyboardTarget(node){
 }
 for(const event of ['pointerdown','focusin'])document.addEventListener(event,e=>{
     const target=e.target.closest?.(systemKeyboardControls);
+    if(event==='pointerdown'&&!isActionSurface(e.target))systemKeyboardResume=null;
     if(target)prepareSystemKeyboardTarget(target)
 },true);
 function systemKeyboardTarget(){
@@ -2782,9 +2783,19 @@ function systemKeyboardTarget(){
     if(!scope)return null;
     const mixed=[...scope.querySelectorAll('.visualDocument')].find(d=>d._mixedRange?.()&&canEditControl(d));
     if(mixed){mixed._focusMixedForEdit?.();return document.activeElement}
+    const s=getSelection();
+    const resume=systemKeyboardResume;systemKeyboardResume=null;
+    if(resume?.node.isConnected&&scope.contains(resume.node)&&canEditControl(resume.node)){
+        const target=resume.node;activateMobileFormula(target);prepareSystemKeyboardTarget(target);target.focus({preventScroll:true});
+        if(target.matches('math-field')&&document.activeElement!==target)target.shadowRoot?.querySelector('[part="keyboard-sink"]')?.focus({preventScroll:true});
+        if(resume.range&&target.contains(resume.range.startContainer)&&target.contains(resume.range.endContainer)){s.removeAllRanges();s.addRange(resume.range)}
+        if(resume.start!=null&&resume.end!=null)target.setSelectionRange(resume.start,resume.end);
+        if(resume.math)try{target.selection=resume.math}catch{}
+        return target
+    }
     const focus=document.activeElement;
     if(scope.contains(focus)&&focus.matches(systemKeyboardControls)&&canEditControl(focus)&&!focus.readOnly&&(!focus.matches('.richText')||focus.isContentEditable)){prepareSystemKeyboardTarget(focus);return focus}
-    const s=getSelection(),area=s?.rangeCount?localRangeArea(s.getRangeAt(0)):null;
+    const area=s?.rangeCount?localRangeArea(s.getRangeAt(0)):null;
     if(area?.isContentEditable&&scope.contains(area)){const range=s.getRangeAt(0).cloneRange();prepareSystemKeyboardTarget(area);area.focus({preventScroll:true});s.removeAllRanges();s.addRange(range);return area}
     const bounds=scope.getBoundingClientRect(),target=[...scope.querySelectorAll('.richText[contenteditable=true],.editableTitle:not([readonly])')].find(n=>{const r=n.getBoundingClientRect();return r.height&&r.bottom>Math.max(0,bounds.top)&&r.top<Math.min(innerHeight,bounds.bottom)});
     if(target){prepareSystemKeyboardTarget(target);target.focus({preventScroll:true});return target}
@@ -2803,14 +2814,17 @@ function toggleSystemKeyboard(){
     if(!mobileMathQuery.matches)return;
     const vk=navigator.virtualKeyboard,focus=document.activeElement;
     if(mobileKeyboardRequested){
-        // Hide before applying inputmode=none (required by VirtualKeyboard).
-        vk?.hide();mobileKeyboardRequested=false;syncSystemKeyboardControls();
-        if(!vk&&focus?.matches(systemKeyboardControls)&&focus.isConnected){
-            const s=getSelection(),r=s?.rangeCount?s.getRangeAt(0).cloneRange():null;
-            const start=focus.selectionStart,end=focus.selectionEnd;
-            focus.blur();focus.focus({preventScroll:true});
-            if(r&&focus.contains(r.startContainer)&&focus.contains(r.endContainer)){s.removeAllRanges();s.addRange(r)}
-            if(start!=null&&end!=null)focus.setSelectionRange(start,end)
+        // The VirtualKeyboard API is advisory: on Android it may ignore
+        // hide() while the input is still focused. Never refocus on close.
+        if(focus?.matches(systemKeyboardControls)&&focus.isConnected){
+            const s=getSelection(),r=s?.rangeCount?s.getRangeAt(0):null;
+            systemKeyboardResume={node:focus,range:r&&focus.contains(r.startContainer)&&focus.contains(r.endContainer)?r.cloneRange():null,
+                start:focus.selectionStart,end:focus.selectionEnd,math:focus.matches('math-field')?focus.selection:null};
+        }
+        try{vk?.hide()}catch{}
+        mobileKeyboardRequested=false;syncSystemKeyboardControls();
+        if(focus?.matches(systemKeyboardControls)&&focus.isConnected){
+            focus.shadowRoot?.activeElement?.blur?.();focus.blur()
         }
     }else{
         if(!editingEnabled&&!canEditControl(document.activeElement)){
@@ -2823,7 +2837,7 @@ function toggleSystemKeyboard(){
         const target=systemKeyboardTarget();
         if(!target){mobileKeyboardRequested=false;syncSystemKeyboardControls();showToast('请先选择可编辑的内容');return}
         prepareSystemKeyboardTarget(target);
-        if(vk)vk.show();
+        if(vk){try{vk.show()}catch{}}
         else if(target===focus&&!target.matches('math-field')){
             const s=getSelection(),r=s?.rangeCount?s.getRangeAt(0).cloneRange():null;
             const start=target.selectionStart,end=target.selectionEnd;
@@ -2834,8 +2848,29 @@ function toggleSystemKeyboard(){
     }
     scheduleToolbarUpdate()
 }
+let observedSystemKeyboard=false,keyboardGeometryTimer=0;
+function observeSystemKeyboard(){
+    if(!mobileMathQuery.matches)return;
+    const v=visualViewport;if(!v||Math.abs(v.scale-1)>.01)return;
+    const visible=(navigator.virtualKeyboard?.boundingRect?.height||0)>100||innerHeight-v.height>120;
+    if(visible){observedSystemKeyboard=true;clearTimeout(keyboardGeometryTimer);return}
+    if(!observedSystemKeyboard)return;
+    clearTimeout(keyboardGeometryTimer);
+    keyboardGeometryTimer=setTimeout(()=>{
+        const v=visualViewport;
+        if(!v||Math.abs(v.scale-1)>.01||(navigator.virtualKeyboard?.boundingRect?.height||0)>100||innerHeight-v.height>120)return;
+        observedSystemKeyboard=false;
+        if(mobileKeyboardRequested){
+            mobileKeyboardRequested=false;syncSystemKeyboardControls();
+            const focus=document.activeElement;
+            if(focus?.matches(systemKeyboardControls)){focus.shadowRoot?.activeElement?.blur?.();focus.blur()}
+        }
+    },120)
+}
+visualViewport?.addEventListener('resize',observeSystemKeyboard);
+navigator.virtualKeyboard?.addEventListener('geometrychange',observeSystemKeyboard);
 mobileMathQuery.addEventListener('change',()=>{
-    systemKeyboardOwner=null;
+    systemKeyboardOwner=null;systemKeyboardResume=null;observedSystemKeyboard=false;
     for(const n of document.querySelectorAll(systemKeyboardControls)){
         if(n.matches('.rangeInput'))systemKeyboardPolicy(n,canEditControl(n));
         else setEditorControlMode(n)
@@ -2857,7 +2892,7 @@ function syncMathKeyboardInput(node,policy,editable){
 function toggleMobileMathKeyboard(){
     const field=document.activeElement?.closest('math-field');
     mobileMathKeyboardEnabled=!mobileMathKeyboardEnabled;
-    for(const node of document.querySelectorAll('math-field'))setEditorControlMode(node);
+    if(mobileFormulaOwner?.isConnected)setEditorControlMode(mobileFormulaOwner);
     if(!mobileMathKeyboardEnabled)window.mathVirtualKeyboard?.hide();
     else if(field&&canEditControl(field)){field.focus();window.mathVirtualKeyboard?.show()}
     scheduleToolbarUpdate()
@@ -2880,6 +2915,22 @@ function requireEditMode(target=null){
     if(canEditControl(target))return true;
     showToast('当前为查看模式，请先切换到编辑模式');return false
 }
+let mobileFormulaOwner=null;
+function activateMobileFormula(field){
+    if(!mobileMathQuery.matches||!field?.matches('math-field')||!canEditControl(field))return;
+    const previous=mobileFormulaOwner;mobileFormulaOwner=field;
+    if(previous!==field&&previous?.isConnected)setEditorControlMode(previous);
+    setEditorControlMode(field)
+}
+function releaseMobileFormula(){
+    const previous=mobileFormulaOwner;mobileFormulaOwner=null;
+    if(previous?.isConnected)setEditorControlMode(previous)
+}
+for(const type of ['pointerdown','focusin'])document.addEventListener(type,e=>{
+    const field=e.target.closest?.('math-field');
+    if(field&&canEditControl(field))activateMobileFormula(field);
+    else if(!isActionSurface(e.target)&&mobileFormulaOwner)releaseMobileFormula()
+},true);
 function setEditorControlMode(node){
     const editingEnabled=canEditControl(node);
     if(node.matches('.richText')){
@@ -2890,23 +2941,26 @@ function setEditorControlMode(node){
         if(node.readOnly===editingEnabled)node.readOnly=!editingEnabled;
         if(mobileMathQuery.matches)systemKeyboardPolicy(node,editingEnabled);else if(editingEnabled)node.removeAttribute('inputmode');else node.setAttribute('inputmode','none')
     }else if(node.matches('math-field')){
-        const policy=mathKeyboardPolicy(editingEnabled);
-        systemKeyboardPolicy(node,editingEnabled&&policy==='manual');
-        node.toggleAttribute('read-only',!editingEnabled);
+        const nativeEditable=editingEnabled&&(!mobileMathQuery.matches||node===mobileFormulaOwner);
+        const policy=mathKeyboardPolicy(nativeEditable);
+        systemKeyboardPolicy(node,nativeEditable&&policy==='manual');
+        if(node.hasAttribute('read-only')===nativeEditable)node.toggleAttribute('read-only',!nativeEditable);
         if(node.getAttribute('math-virtual-keyboard-policy')!==policy)node.setAttribute('math-virtual-keyboard-policy',policy);
         if(customElements.get('math-field')){
-            if(node.readOnly===editingEnabled)node.readOnly=!editingEnabled;
+            if(node.readOnly===nativeEditable)node.readOnly=!nativeEditable;
             if(node.mathVirtualKeyboardPolicy!==policy)node.mathVirtualKeyboardPolicy=policy;
-            syncMathKeyboardInput(node,policy,editingEnabled)
+            syncMathKeyboardInput(node,policy,nativeEditable)
         }
-        const label=editingEnabled?'可编辑数学公式':'数学公式（查看模式）';
+        const label=nativeEditable?'可编辑数学公式':'数学公式';
         if(node.getAttribute('aria-label')!==label)node.setAttribute('aria-label',label);
-        const tab=editingEnabled?0:-1;if(node.tabIndex!==tab)node.tabIndex=tab
+        const tab=nativeEditable?0:-1;if(node.tabIndex!==tab)node.tabIndex=tab
     }
 }
 const modeControls='.richText,.editableTitle,.subfigureCaptionInput,math-field';
 function syncModeScope(scope){
-    for(const node of scope.querySelectorAll(modeControls))setEditorControlMode(node);
+    const selector=mobileMathQuery.matches?'.richText,.editableTitle,.subfigureCaptionInput':modeControls;
+    for(const node of scope.querySelectorAll(selector))setEditorControlMode(node);
+    if(mobileFormulaOwner?.isConnected&&scope.contains(mobileFormulaOwner))setEditorControlMode(mobileFormulaOwner);
     const selection=getSelection()?.anchorNode;
     for(const doc of scope.querySelectorAll('.visualDocument')){
         if(editingEnabled)doc._clearInlineObject?.();
@@ -2955,7 +3009,8 @@ function toggleEditMode(){
     if(editingEnabled){
         const focus=document.activeElement;
         if(focus?.closest('.richText,.editableTitle,math-field'))focus.blur();
-        window.mathVirtualKeyboard?.hide()
+        if(mobileMathQuery.matches)releaseMobileFormula();
+        if(window.mathVirtualKeyboard?.visible)window.mathVirtualKeyboard.hide()
     }
     editingEnabled=!editingEnabled;
     $('menu').hidden=true;hideToolHint();syncEditMode();
@@ -3045,7 +3100,7 @@ function installToolHint(button){
         clearTimeout(hintTimer);const fired=press.fired;press=null;
         if(fired){suppressClick=true;hintDismiss=setTimeout(hideToolHint,1400)}
         else if(type!=='pointerup'){suppressClick=true;hideToolHint()}
-        else if((button.id==='systemKeyboardToggle'||button.id==='editModeToggle'||['剪切','复制','粘贴','新建批注'].includes(button.dataset.tool))&&button.getAttribute('aria-disabled')!=='true'&&([...document.querySelectorAll('.visualDocument')].some(d=>d._mixedRange?.())||toolbarContext()?.event.target.closest('.selectedInlineObject,.selectedObject,.selectedImage'))){
+        else if(button.getAttribute('aria-disabled')!=='true'&&(button.id==='systemKeyboardToggle'||button.id==='editModeToggle'||['剪切','复制','粘贴','新建批注'].includes(button.dataset.tool)&&([...document.querySelectorAll('.visualDocument')].some(d=>d._mixedRange?.())||toolbarContext()?.event.target.closest('.selectedInlineObject,.selectedObject,.selectedImage')))){
             // Chromium may suppress the compatibility click after dragging
             // a touch selection. Execute the short tap once on pointerup.
             button.click();suppressClick=true

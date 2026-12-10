@@ -580,8 +580,13 @@ async function checkMobileRangeKeyboard(browser){
     await keyboard.tap();
     assert.equal(await p.evaluate(()=>editingEnabled),true);
     assert.equal(await keyboard.getAttribute('aria-pressed'),'true');
+    // A browser may expose VirtualKeyboard but ignore hide() while the
+    // editable target remains focused. Assert actual blur, not just the flag.
+    await p.evaluate(()=>{window.keyboardHideCalls=0;const vk=navigator.virtualKeyboard;if(vk)Object.defineProperty(vk,'hide',{configurable:true,value:()=>window.keyboardHideCalls++})});
     await keyboard.tap();
     assert.equal(await p.evaluate(()=>editingEnabled),true,'hiding keyboard retains edit mode');
+    assert.equal(await p.evaluate(()=>document.activeElement.matches(systemKeyboardControls)),false,'close must release actual input focus even with a no-op hide API');
+    assert.equal(await p.evaluate(()=>!navigator.virtualKeyboard||window.keyboardHideCalls===1),true);
     await p.locator('#editModeToggle').tap();
     assert.equal(await p.evaluate(()=>editingEnabled),false);
     await longPress();assert.equal(await focused(),false,'reading selection does not focus a keyboard input');
@@ -605,6 +610,7 @@ async function checkMobileRangeKeyboard(browser){
     await keyboard.tap();
     assert.equal(await keyboard.getAttribute('aria-pressed'),'false');
     assert.equal(await doc.locator('.rangeInput').getAttribute('inputmode'),'none');
+    assert.equal(await focused(),false,'closing the system keyboard blurs the range proxy');
     assert.equal(await doc.evaluate(d=>d._mixedRange()?.toString()),'Alpha beta');
     await keyboard.tap();
     assert.equal(await doc.evaluate(d=>d._mixedRange()?.toString()),'Alpha beta');
@@ -1560,6 +1566,39 @@ async function checkCloseSecondPane(browser,mobile){
 async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
+    if(process.argv.includes('--mobile-keyboard-response-only')){
+        try{
+            const {p,context,errors}=await fixture(browser,true);
+            try{
+                await p.evaluate(()=>{const n=find('demo-start');n.body='Before $x^2$ after $y^2$.\n\nSecond $z^2$.\n';reindex();select(n.id)});
+                const keyboard=p.locator('#systemKeyboardToggle'),mode=p.locator('#editModeToggle'),fields=p.locator('.pane.activepane math-field');
+                await p.waitForFunction(()=>document.querySelectorAll('.pane.activepane math-field').length===3);
+                await mode.tap();
+                assert.equal(await fields.evaluateAll(a=>a.every(f=>f.readOnly)),true);
+                await fields.first().tap();
+                await p.waitForFunction(()=>document.activeElement===document.querySelector('.pane.activepane math-field')&&!document.activeElement.readOnly);
+                assert.deepEqual(await fields.evaluateAll(a=>a.map(f=>f.readOnly)),[false,true,true]);
+                await keyboard.tap();
+                assert.equal(await keyboard.getAttribute('aria-pressed'),'true');
+                await keyboard.tap();
+                assert.equal(await keyboard.getAttribute('aria-pressed'),'false');
+                assert.equal(await p.evaluate(()=>document.activeElement.matches(systemKeyboardControls)),false);
+                await keyboard.tap();
+                assert.equal(await p.evaluate(()=>document.activeElement===document.querySelector('.pane.activepane math-field')),true);
+                await keyboard.tap();
+                await fields.nth(1).tap();
+                await p.waitForFunction(()=>document.activeElement===document.querySelectorAll('.pane.activepane math-field')[1]&&!document.activeElement.readOnly);
+                assert.deepEqual(await fields.evaluateAll(a=>a.map(f=>f.readOnly)),[true,false,true]);
+                await p.evaluate(()=>{document.activeElement.executeCommand('selectAll');document.activeElement.insert('q',{format:'latex'})});
+                await p.waitForFunction(()=>find('demo-start').body.includes('$q$'));
+                await mode.tap();
+                assert.equal(await fields.evaluateAll(a=>a.every(f=>f.readOnly)),true);
+                assert.deepEqual(errors,[]);
+            }finally{await context.close()}
+            await checkMobileRangeKeyboard(browser);
+            console.log('PASS: native keyboard focus release, selection restoration, and per-formula activation');return
+        }finally{await browser.close()}
+    }
     if(process.argv.includes('--mobile-interaction-latency-only')){
         try{
             const baseline=process.env.PE_PERF_BASELINE;
@@ -1645,7 +1684,7 @@ async function run(){
                         const afterToggle=editingEnabled;
                         const hidden=paneBox.children[1-active],hiddenPending=hidden._modePending===true;
                         switchPane(1-active);
-                        const visible=paneBox.children[active],correct=[...visible.querySelectorAll('.richText')].every(x=>x.isContentEditable===editingEnabled)&&[...visible.querySelectorAll('math-field')].every(x=>x.readOnly===!editingEnabled);
+                        const visible=paneBox.children[active],correct=[...visible.querySelectorAll('.richText')].every(x=>x.isContentEditable===editingEnabled)&&[...visible.querySelectorAll('math-field')].every(x=>typeof mobileFormulaOwner==='undefined'?x.readOnly===!editingEnabled:x.readOnly===(!editingEnabled||x!==mobileFormulaOwner));
                         return {samples,counts,afterToggle,hiddenPending,correct,bodyUnchanged:bodyBefore===JSON.stringify(db.thesis),samePanes:originals.every((x,i)=>x===paneBox.children[i]),sameNav:navRows.every((x,i)=>x===nav.querySelectorAll('.treeNavRow')[i]),selected:nav.querySelector('.treeNavRow.selected')?.dataset.nodeId===panes[active].id,math:document.querySelectorAll('.pane math-field').length}
                     });
                     console.log('PERF '+variant+' '+JSON.stringify(result));
@@ -6278,7 +6317,7 @@ async function run(){
         assert.equal(await mode.getAttribute('aria-pressed'),'true');
         assert.equal(await target.getAttribute('contenteditable'),'true');
         assert.equal(await q.evaluate(()=>document.activeElement?.isContentEditable),true);
-        await q.waitForFunction(()=>Array.from(document.querySelectorAll('math-field')).every(f=>!f.readOnly&&f.mathVirtualKeyboardPolicy==='manual'));
+        await q.waitForFunction(()=>Array.from(document.querySelectorAll('math-field')).every(f=>f.readOnly===(f!==mobileFormulaOwner)&&f.mathVirtualKeyboardPolicy==='manual'));
         if(process.argv.includes('--view-mode-only')){
             await q.evaluate(()=>{document.activeElement?.blur();getSelection().removeAllRanges();scheduleToolbarUpdate()});
             await q.waitForFunction(()=>document.querySelector('#floatingTools').getBoundingClientRect().bottom>=innerHeight-25);
