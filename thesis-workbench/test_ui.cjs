@@ -560,7 +560,7 @@ async function checkContinuousTouchRange(browser){
             await dispatch('touchEnd');
             await p.waitForTimeout(650);
             assert.match((await state()).text,/^Alpha[\s\S]*Omega$/);
-            assert.equal((await state()).keyboard,edit);
+            assert.equal((await state()).keyboard,false,'drag release must not enable the keyboard');
             assert.equal((await state()).native.replace(/\u200b/g,''),'','only the keyboard input sentinel may be natively selected');
             await doc.locator('.rangeEnd:visible').waitFor();
             assert.deepEqual(errors,[]);
@@ -577,7 +577,13 @@ async function checkMobileRangeKeyboard(browser){
     await longPress();assert.equal(await focused(),false,'reading selection does not focus a keyboard input');
     const readingRange=await doc.evaluate(d=>d._mixedRange()?.toString());
     await p.waitForTimeout(550);await p.locator('#editModeToggle').tap();
-    assert.equal(await focused(),true,'switching to edit mode focuses the selection input');
+    assert.equal(await focused(),false,'switching to edit mode must not enable the keyboard');
+    const keyboard=p.locator('#systemKeyboardToggle');
+    assert.equal(await keyboard.getAttribute('aria-pressed'),'false');
+    assert.equal(await area.getAttribute('inputmode'),'none');
+    await keyboard.tap();
+    assert.equal(await keyboard.getAttribute('aria-pressed'),'true');
+    assert.equal(await focused(),true,'explicit keyboard toggle focuses the logical selection');
     assert.equal(await doc.evaluate(d=>d._mixedRange()?.toString()),readingRange);
     const handle=await doc.locator('.rangeEnd:visible').boundingBox(),dest=await at(10);
     await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:handle.x+handle.width/2,y:handle.y+10}]});
@@ -585,7 +591,13 @@ async function checkMobileRangeKeyboard(browser){
     await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:dest.x,y:dest.y+10}]});
     assert.equal(await focused(),true,'dragging the handle keeps the keyboard input focused');
     await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
-    assert.equal(await focused(),true,'drag release restores keyboard input');
+    assert.equal(await focused(),true,'drag release retains keyboard input');
+    assert.equal(await keyboard.getAttribute('aria-pressed'),'true');
+    await keyboard.tap();
+    assert.equal(await keyboard.getAttribute('aria-pressed'),'false');
+    assert.equal(await doc.locator('.rangeInput').getAttribute('inputmode'),'none');
+    assert.equal(await doc.evaluate(d=>d._mixedRange()?.toString()),'Alpha beta');
+    await keyboard.tap();
     assert.equal(await doc.evaluate(d=>d._mixedRange()?.toString()),'Alpha beta');
     await cdp.send('Input.insertText',{text:'Replacement'});
     await p.waitForFunction(()=>find('demo-start').body==='Replacement gamma\n');
@@ -600,6 +612,7 @@ async function checkMobileRangeKeyboard(browser){
     await p.waitForFunction(()=>find('demo-start').body.trim()==='gamma');
     await p.waitForTimeout(550);await longPress();await p.locator('#editModeToggle').tap();
     assert.equal(await focused(),false,'switching to reading mode releases the input');
+    assert.equal(await keyboard.getAttribute('aria-pressed'),'true','mode switch must not change keyboard request');
     assert.deepEqual(errors,[]);await context.close()
 }
 async function checkModeSelection(browser){
@@ -1545,7 +1558,7 @@ async function run(){
                 const state=structuredClone(data.state);
                 for(const node of state.thesis)node.body=Array.from({length:16},(_,i)=>'Synthetic paragraph '+i+' with $x^2+y^2=z^2$ and $a+b=c$.').join('\n\n');
                 const shared={workspace:state.workspace,state,reading:{}};
-                if(variant==='baseline')shared.perfSources=Object.fromEntries(['app.js','review.js'].map(n=>[n,execFileSync('git',['show',baseline+':thesis-workbench/'+n],{cwd:__dirname,encoding:'utf8'})]));
+                if(variant==='baseline')shared.perfSources=Object.fromEntries(['app.js','visual.js','table.js','review.js'].map(n=>[n,execFileSync('git',['show',baseline+':thesis-workbench/'+n],{cwd:__dirname,encoding:'utf8'})]));
                 const {p,context,errors}=await fixture(browser,true,shared);
                 try{
                     await p.evaluate(()=>{select('demo-start',0);$('dual').click();select('demo-method',1)});
@@ -1787,29 +1800,16 @@ async function run(){
                 };
                 for(const height of [640,500,380]){
                     const result=await resize(height);
-                    assert(Math.abs(result.scroll-initial.scroll-(initial.viewport-height))<=3,JSON.stringify({height,initial,result}));
+                    assert(Math.abs(result.scroll-initial.scroll)<=1,JSON.stringify({height,initial,result}));
+                    assert.equal(result.offset,initial.offset);
+                    assert(result.active);
                 }
-                const after=await area.evaluate(a=>({scroll:a.closest('.pane').scrollTop,offset:getSelection().anchorOffset,active:document.activeElement===a}));
-                assert.equal(after.offset,initial.offset);assert(after.active);
-                await p.waitForFunction(()=>{const pane=document.querySelector('.pane.activepane'),r=caretBounds(getSelection().getRangeAt(0));return r.bottom<=pane.getBoundingClientRect().bottom-10});
-                await p.keyboard.type('a few words ');
-                await p.waitForFunction(()=>{const pane=document.querySelector('.pane.activepane'),r=caretBounds(getSelection().getRangeAt(0));return r.bottom<=pane.getBoundingClientRect().bottom-10});
-                // Closing also reverses intermediate keyboard steps, even after blur.
-                const beforeClose=await area.evaluate(a=>{a.blur();const pane=a.closest('.pane');pane.scrollTop+=90;return pane.scrollTop});
+                // Closing preserves the position after intentional manual scrolling.
+                const beforeClose=await area.evaluate(a=>{const pane=a.closest('.pane');pane.scrollTop+=90;return pane.scrollTop});
                 for(const height of [520,700,initial.viewport]){
                     const result=await resize(height);
-                    assert(Math.abs(result.scroll-Math.max(0,beforeClose-(height-380)))<=3,JSON.stringify({height,beforeClose,result}));
+                    assert(Math.abs(result.scroll-beforeClose)<=1,JSON.stringify({height,beforeClose,result}));
                 }
-                // A caret near the top limits movement; reverse only what was applied.
-                const nearTop=await area.evaluate(a=>{
-                    const pane=a.closest('.pane');a.focus({preventScroll:true});
-                    const r=getSelection().getRangeAt(0),top=pane.querySelector('.toolbar').getBoundingClientRect().bottom+45;
-                    pane.scrollTop+=caretBounds(r).top-top;return pane.scrollTop;
-                });
-                const limited=await resize(380);
-                assert(limited.scroll>=nearTop&&limited.scroll-nearTop<100,JSON.stringify({nearTop,limited}));
-                const restored=await resize(initial.viewport);
-                assert(Math.abs(restored.scroll-nearTop)<=3,JSON.stringify({nearTop,restored}));
                 // Android can pan the visual viewport independently of resizing.
                 // The pane must reach its visible bottom, just like the floating toolbar.
                 await resize(380);
@@ -1843,7 +1843,7 @@ async function run(){
                 await p.evaluate(()=>{delete visualViewport.height;visualViewport.dispatchEvent(new Event('resize'))});
                 assert.deepEqual(errors,[]);
             }finally{await context.close()}
-            console.log('PASS: mobile keyboard proportional opening/closing, caret visibility, typing, blur and boundary restoration');return;
+            console.log('PASS: mobile keyboard viewport resizing without scroll translation, stable touch selection');return;
         }
         if(process.argv.includes('--history-loading-only')){
             for(const mobile of [false,true]){
@@ -5151,7 +5151,7 @@ async function run(){
             await mf.tap();
             await mp.locator('.mathPalette').waitFor({state:'visible'});
             await mp.waitForFunction(()=>!window.mathVirtualKeyboard.visible&&document.activeElement?.mathVirtualKeyboardPolicy==='manual');
-            assert.equal(await mf.evaluate(f=>f.shadowRoot.querySelector('[part="keyboard-sink"]').inputMode),'text');
+            assert.equal(await mf.evaluate(f=>f.shadowRoot.querySelector('[part="keyboard-sink"]').inputMode),'none');
             assert.equal(await mp.locator('.mathPalette').getByRole('button',{name:'数学键盘',exact:true}).count(),0);
             await more.tap();await menu(mp,'开启公式键盘').tap();
             await mp.waitForFunction(()=>window.mathVirtualKeyboard.visible);

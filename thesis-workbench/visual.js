@@ -544,68 +544,20 @@ for(const type of ['pointerdown','keydown','wheel','touchstart','touchmove'])doc
     for(const [scroller,state] of clipboardViewports)releaseClipboardViewport(scroller,state)
 },{capture:true,passive:true});
 window.visualViewport?.addEventListener('resize',()=>{for(const state of clipboardViewports.values())state.restore()});
-// The system keyboard shrinks the visual viewport, not the layout viewport
-// used by dvh. Move the document with the keyboard, then reverse that movement
-// on dismissal without undoing intervening typing or manual scrolling.
+// Resize only the visible workspace; do not translate the document or
+// automatically reveal a caret as the system keyboard opens/closes.
 const keyboardViewport=window.visualViewport,keyboardTouch=matchMedia('(pointer:coarse), (max-width:760px)');
-let keyboardFrame=0,keyboardHeight=0,keyboardInset=0,keyboardPane=null,keyboardShift=0;
-function keyboardCaret(pane){
-    const active=document.activeElement,selection=getSelection();
-    if(!active||active.closest('.pane')!==pane)return null;
-    if(active.matches('.rangeInput')||mobileRangeGesture(pane))return null;
-    if(active.matches('math-field,input,textarea'))return active.getBoundingClientRect();
-    if(active.isContentEditable&&selection?.isCollapsed&&selection.rangeCount&&active.contains(selection.anchorNode))return caretBounds(selection.getRangeAt(0));
-    return null
-}
-function keyboardReadableBounds(pane,v){
-    const bounds=pane.getBoundingClientRect(),toolbar=pane.querySelector('.toolbar');
-    return {top:Math.max(bounds.top,toolbar?.getBoundingClientRect().bottom||bounds.top,v.offsetTop)+8,bottom:Math.min(bounds.bottom,v.offsetTop+v.height)-12}
-}
+let keyboardFrame=0,keyboardHeight=0;
 function updateKeyboardViewport(){
     keyboardFrame=0;
     const v=keyboardViewport;
     if(!v||Math.abs(v.scale-1)>=0.01)return;
     const inset=keyboardTouch.matches?Math.max(0,Math.round(innerHeight-v.height)):0;
-    // The browser may pan the visual viewport to reveal the focused input.
-    // The editor starts at the layout origin, so size it to the visible bottom,
-    // not just the visible height (which would leave a blank strip when panned).
     const height=inset?Math.round(Math.min(innerHeight,v.offsetTop+v.height)):0;
-    const change=inset-keyboardInset;
-    const activePane=document.activeElement?.closest('.pane');
-    if(!keyboardInset){keyboardPane=activePane;keyboardShift=0}
-    const movingPane=keyboardPane?.isConnected&&keyboardPane.clientHeight?keyboardPane:null;
-    const before=movingPane?.scrollTop||0;
-    if(height!==keyboardHeight){
-        keyboardHeight=height;
-        if(height)document.body.style.setProperty('--editor-viewport-height',height+'px');
-        else document.body.style.removeProperty('--editor-viewport-height');
-    }
-    if(change&&movingPane&&!clipboardViewports.has(movingPane)&&!mobileRangeGesture(movingPane)){
-        let movement=change;
-        if(change>0){
-            // The caret must not disappear underneath the sticky toolbar.
-            const rect=keyboardCaret(movingPane),{top}=keyboardReadableBounds(movingPane,v);
-            if(rect?.height)movement=Math.min(movement,Math.max(0,rect.top-top));
-        }else{
-            // Reverse only the displacement actually applied on opening.
-            movement=keyboardShift*change/keyboardInset;
-        }
-        movingPane._restoringReading=false;
-        movingPane.scrollTop=before+movement;
-        keyboardShift=Math.max(0,keyboardShift+movingPane.scrollTop-before);
-    }
-    keyboardInset=inset;
-    if(!inset){keyboardPane=null;keyboardShift=0;return}
-    if(change<0)return;
-    if(!height)return;
-    const pane=activePane;
-    if(!pane||!pane.clientHeight||clipboardViewports.has(pane)||mobileRangeGesture(pane))return;
-    const rect=keyboardCaret(pane);
-    if(!rect?.height)return;
-    const {top,bottom}=keyboardReadableBounds(pane,v);
-    if(bottom<=top)return;
-    const delta=rect.bottom>bottom?rect.bottom-bottom:rect.top<top?rect.top-top:0;
-    if(Math.abs(delta)>1){pane._restoringReading=false;pane.scrollTop+=delta}
+    if(height===keyboardHeight)return;
+    keyboardHeight=height;
+    if(height)document.body.style.setProperty('--editor-viewport-height',height+'px');
+    else document.body.style.removeProperty('--editor-viewport-height');
 }
 function scheduleKeyboardViewport(){
     if(!keyboardFrame)keyboardFrame=requestAnimationFrame(updateKeyboardViewport)
@@ -619,9 +571,6 @@ function touchRangeDragging(scope=document){
 keyboardViewport?.addEventListener('resize',scheduleKeyboardViewport);
 keyboardViewport?.addEventListener('scroll',scheduleKeyboardViewport);
 window.addEventListener('resize',scheduleKeyboardViewport);
-for(const type of ['focusin','input','selectionchange'])document.addEventListener(type,()=>{
-    if(keyboardHeight)scheduleKeyboardViewport()
-},true);
 function proseLineRects(area){
     const rects=[];
     const add=(r)=>{if(r.height>0&&Number.isFinite(r.left))rects.push(r)};
@@ -919,21 +868,21 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     for(const h of handles){h.hidden=true;root.append(h);h.setAttribute('aria-hidden','true')}
     // A logical range spans separate editing hosts. Give the soft keyboard an
     // input target without creating a native selection in the document.
-    const rangeInput=el('textarea','rangeInput');rangeInput.hidden=true;rangeInput.tabIndex=-1;rangeInput.setAttribute('aria-label','Selection input');root.append(rangeInput);
+    const rangeInput=el('textarea','rangeInput');rangeInput.hidden=true;rangeInput.tabIndex=-1;systemKeyboardPolicy(rangeInput);rangeInput.setAttribute('aria-label','Selection input');root.append(rangeInput);
     let rangeComposing=false;
     function releaseRangeInput(){if(rangeInput.hidden)return;rangeComposing=false;rangeInput.value='';if(document.activeElement===rangeInput)rangeInput.blur();rangeInput.hidden=true}
     function focusRangeInput(){
         if(!canEditControl(root)||!activeMixed()||!root.isConnected)return;
         if(document.activeElement===rangeInput&&rangeInput.value==='\u200b'&&rangeInput.selectionStart===0&&rangeInput.selectionEnd===1)return;
-        rangeInput.hidden=false;rangeInput.value='\u200b';rangeInput.focus({preventScroll:true});rangeInput.select()
+        rangeInput.hidden=false;systemKeyboardPolicy(rangeInput);rangeInput.value='\u200b';rangeInput.focus({preventScroll:true});rangeInput.select()
     }
     root._focusMixedForEdit=()=>{
         const r=activeMixed();if(!r||!canEditControl(root))return;
         if(!mixed){
             const s=getSelection();
             setRange(point(s.anchorNode,s.anchorOffset),point(s.focusNode,s.focusOffset))
-        }else root.focus({preventScroll:true});
-        if(matchMedia('(pointer:coarse), (max-width:760px)').matches)focusRangeInput()
+        }else if(!mobileKeyboardRequested||document.activeElement!==rangeInput)root.focus({preventScroll:true});
+        if(keyboardTouch.matches&&mobileKeyboardRequested)focusRangeInput()
     };
     function commitRangeInput(){
         const r=activeMixed(),text=rangeInput.value.replace(/\u200b/g,'');
@@ -1174,13 +1123,13 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     root.addEventListener('touchend',e=>{
         if(proseTouch&&[...e.changedTouches].some(x=>x.identifier===proseTouch.identifier)){
             const claimed=!!proseTouch.word;finishProseTouch();
-            if(claimed){e.preventDefault();suppressDragClick=true;if(canEditControl(root))focusRangeInput();return}
+            if(claimed){e.preventDefault();suppressDragClick=true;if(canEditControl(root)&&mobileKeyboardRequested)focusRangeInput();return}
         }
         if(objectTouchRelease){objectTouchRelease=false;e.preventDefault();e.stopImmediatePropagation();return}
         if(!rangeTouchRelease)return;rangeTouchRelease=false;
         // Prevent the compatibility click from focusing the original paragraph
-        // after the user gesture has opened the keyboard for the logical range.
-        e.preventDefault();suppressDragClick=true;if(canEditControl(root))focusRangeInput()
+        // after releasing the logical range. Keyboard visibility is independent.
+        e.preventDefault();suppressDragClick=true;if(canEditControl(root)&&mobileKeyboardRequested)focusRangeInput()
     },{capture:true,passive:false});
     root.addEventListener('touchcancel',()=>finishProseTouch(),true);
     const cancelTouchPointer=e=>{if(touchTap?.id===e.pointerId){if(!touchTap.word)touchTap.moved=true;touchTap=null;clearTimeout(touchLongPressTimer)}};
@@ -1263,7 +1212,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         const segments=[...new Intl.Segmenter(undefined,{granularity:'word'}).segment(n.textContent)];
         const word=segments.find(x=>x.index<=r.startOffset&&x.index+x.segment.length>r.startOffset&&x.isWordLike);if(!word)return;
         clearMixed(document.activeElement===rangeInput);t.word=[point(n,word.index),point(n,word.index+word.segment.length)];
-        dragging=true;setRange(...t.word);$('menu').hidden=true
+        dragging=true;setRange(...t.word);if(mobileKeyboardRequested&&canEditControl(root))focusRangeInput();$('menu').hidden=true
     }
     function updateProseTouch(t){
         if(!root.isConnected||!body.contains(t.word[0].node)){finishProseTouch();return}

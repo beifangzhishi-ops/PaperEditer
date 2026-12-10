@@ -958,7 +958,7 @@ function restoreSyncCaret(info){
     area.focus({preventScroll:true});const s=getSelection();s.removeAllRanges();s.addRange(r);
 }
 function syncCanApply(){
-    if(dialog.open||dragging||!$('menu').hidden||imageUploads||editorComposing||editorPointer||touchRangeDragging()||document.activeElement?.matches('.rangeInput'))return false;
+    if(dialog.open||dragging||!$('menu').hidden||imageUploads||editorComposing||editorPointer||touchRangeDragging()||mobileRangeGesture(document))return false;
     const focus=document.activeElement;
     if(!focus?.closest('.richText,.editableTitle,math-field,textarea')||!canEditControl(focus))return true;
     const s=getSelection();if(s&&!s.isCollapsed&&focus.contains(s.anchorNode))return false;
@@ -2733,6 +2733,70 @@ const MODE_TOOL='切换查看/编辑模式';
 const MORE_TOOL='更多操作';
 const MORE_ACTIONS=new Set(['复制为 MathML','复制章节','粘贴章节','添加公式','添加独立公式','插入交叉引用','插入空行','删除空行','添加子图题','编辑子图题','仅显示子图编号','删除子图题']);
 const mobileMathQuery=matchMedia('(pointer:coarse), (max-width:760px)');
+// The system IME is an explicit mobile tool, not a side effect of a caret,
+// logical range, edit-mode switch or MathLive focus.
+let mobileKeyboardRequested=false;
+const systemKeyboardControls='.richText,.editableTitle,.subfigureCaptionInput,.rangeInput,math-field';
+function systemKeyboardPolicy(node,editable=true){
+    if(!mobileMathQuery.matches)return;
+    if(node.getAttribute('virtualkeyboardpolicy')!=='manual')node.setAttribute('virtualkeyboardpolicy','manual');
+    const mode=editable&&mobileKeyboardRequested?'text':'none';
+    if(node.inputMode!==mode)node.inputMode=mode;
+}
+function systemKeyboardTarget(){
+    const scope=dialog.open?dialog:paneBox.children[active];
+    if(!scope)return null;
+    const mixed=[...scope.querySelectorAll('.visualDocument')].find(d=>d._mixedRange?.()&&canEditControl(d));
+    if(mixed){mixed._focusMixedForEdit?.();return document.activeElement}
+    const focus=document.activeElement;
+    if(scope.contains(focus)&&focus.matches(systemKeyboardControls)&&canEditControl(focus)&&!focus.readOnly&&(!focus.matches('.richText')||focus.isContentEditable))return focus;
+    const s=getSelection(),area=s?.rangeCount?localRangeArea(s.getRangeAt(0)):null;
+    if(area?.isContentEditable&&scope.contains(area)){const range=s.getRangeAt(0).cloneRange();area.focus({preventScroll:true});s.removeAllRanges();s.addRange(range);return area}
+    const bounds=scope.getBoundingClientRect(),target=[...scope.querySelectorAll('.richText[contenteditable=true],.editableTitle:not([readonly])')].find(n=>{const r=n.getBoundingClientRect();return r.height&&r.bottom>Math.max(0,bounds.top)&&r.top<Math.min(innerHeight,bounds.bottom)});
+    if(target){target.focus({preventScroll:true});return target}
+    return null
+}
+function syncSystemKeyboardControls(){
+    for(const n of document.querySelectorAll(systemKeyboardControls)){
+        if(n.matches('.rangeInput'))systemKeyboardPolicy(n,canEditControl(n));
+        else setEditorControlMode(n)
+    }
+    const b=$('systemKeyboardToggle');if(b){
+        b.hidden=!mobileMathQuery.matches;
+        b.classList.toggle('active',mobileKeyboardRequested);
+        b.setAttribute('aria-pressed',String(mobileKeyboardRequested));
+        b.setAttribute('aria-label',mobileKeyboardRequested?'隐藏键盘':'弹出键盘')
+    }
+}
+function toggleSystemKeyboard(){
+    if(!mobileMathQuery.matches)return;
+    const vk=navigator.virtualKeyboard,focus=document.activeElement;
+    if(mobileKeyboardRequested){
+        // Hide before applying inputmode=none (required by VirtualKeyboard).
+        vk?.hide();mobileKeyboardRequested=false;syncSystemKeyboardControls();
+        if(!vk&&focus?.matches(systemKeyboardControls)&&focus.isConnected){
+            const s=getSelection(),r=s?.rangeCount?s.getRangeAt(0).cloneRange():null;
+            focus.blur();focus.focus({preventScroll:true});
+            if(r&&focus.contains(r.startContainer)&&focus.contains(r.endContainer)){s.removeAllRanges();s.addRange(r)}
+        }
+    }else{
+        mobileKeyboardRequested=true;syncSystemKeyboardControls();
+        const target=systemKeyboardTarget();
+        if(!target){mobileKeyboardRequested=false;syncSystemKeyboardControls();showToast('请先选择可编辑的内容');return}
+        systemKeyboardPolicy(target,canEditControl(target));
+        if(vk)vk.show();
+        else if(target===focus&&!target.matches('math-field')){
+            const s=getSelection(),r=s?.rangeCount?s.getRangeAt(0).cloneRange():null;
+            const start=target.selectionStart,end=target.selectionEnd;
+            target.blur();target.focus({preventScroll:true});
+            if(r&&target.contains(r.startContainer)&&target.contains(r.endContainer)){s.removeAllRanges();s.addRange(r)}
+            if(start!=null&&end!=null)target.setSelectionRange(start,end)
+        }
+    }
+    scheduleToolbarUpdate()
+}
+mobileMathQuery.addEventListener('change',syncSystemKeyboardControls);
+
 function editorEnterAction(e){
     if(e.key!=='Enter'||e.ctrlKey||e.metaKey||e.altKey||e.isComposing||e.keyCode===229)return null;
     return e.target.closest?.('.blankNoteDialog')&&!mobileMathQuery.matches&&!e.shiftKey?'save':'break'
@@ -2741,8 +2805,8 @@ let mobileMathKeyboardEnabled=false;
 function mathKeyboardPolicy(editable){return editable&&(!mobileMathQuery.matches||mobileMathKeyboardEnabled)?'auto':'manual'}
 function syncMathKeyboardInput(node,policy,editable){
     const sink=node.shadowRoot?.querySelector('[part="keyboard-sink"]');
-    const mode=editable&&mobileMathQuery.matches&&policy==='manual'?'text':'none';
-    if(sink&&sink.inputMode!==mode)sink.inputMode=mode
+    const mode=editable&&mobileMathQuery.matches&&policy==='manual'&&mobileKeyboardRequested?'text':'none';
+    if(sink){if(sink.inputMode!==mode)sink.inputMode=mode;if(mobileMathQuery.matches&&sink.getAttribute('virtualkeyboardpolicy')!=='manual')sink.setAttribute('virtualkeyboardpolicy','manual')}
 }
 function toggleMobileMathKeyboard(){
     const field=document.activeElement?.closest('math-field');
@@ -2775,12 +2839,13 @@ function setEditorControlMode(node){
     if(node.matches('.richText')){
         if(node.contentEditable!==String(editingEnabled))node.contentEditable=String(editingEnabled);
         if(node.getAttribute('aria-readonly')!==String(!editingEnabled))node.setAttribute('aria-readonly',String(!editingEnabled));
-        if(editingEnabled)node.removeAttribute('inputmode');else node.setAttribute('inputmode','none')
+        if(mobileMathQuery.matches)systemKeyboardPolicy(node,editingEnabled);else if(editingEnabled)node.removeAttribute('inputmode');else node.setAttribute('inputmode','none')
     }else if(node.matches('.editableTitle,.subfigureCaptionInput')){
         if(node.readOnly===editingEnabled)node.readOnly=!editingEnabled;
-        if(editingEnabled)node.removeAttribute('inputmode');else node.setAttribute('inputmode','none')
+        if(mobileMathQuery.matches)systemKeyboardPolicy(node,editingEnabled);else if(editingEnabled)node.removeAttribute('inputmode');else node.setAttribute('inputmode','none')
     }else if(node.matches('math-field')){
         const policy=mathKeyboardPolicy(editingEnabled);
+        systemKeyboardPolicy(node,editingEnabled&&policy==='manual');
         node.toggleAttribute('read-only',!editingEnabled);
         if(node.getAttribute('math-virtual-keyboard-policy')!==policy)node.setAttribute('math-virtual-keyboard-policy',policy);
         if(customElements.get('math-field')){
@@ -2788,13 +2853,42 @@ function setEditorControlMode(node){
             if(node.mathVirtualKeyboardPolicy!==policy)node.mathVirtualKeyboardPolicy=policy;
             syncMathKeyboardInput(node,policy,editingEnabled)
         }
-        node.setAttribute('aria-label',editingEnabled?'可编辑数学公式':'数学公式（查看模式）');
-        node.tabIndex=editingEnabled?0:-1
+        const label=editingEnabled?'可编辑数学公式':'数学公式（查看模式）';
+        if(node.getAttribute('aria-label')!==label)node.setAttribute('aria-label',label);
+        const tab=editingEnabled?0:-1;if(node.tabIndex!==tab)node.tabIndex=tab
     }
 }
 const modeControls='.richText,.editableTitle,.subfigureCaptionInput,math-field';
-function syncModeScope(scope){
-    for(const node of scope.querySelectorAll(modeControls))setEditorControlMode(node);
+const pendingModeFields=new Map();
+let modeFieldFrame=0;
+function flushModeFields(){
+    modeFieldFrame=0;const until=performance.now()+5;
+    for(const [field,scope] of pendingModeFields){
+        pendingModeFields.delete(field);
+        if(field.isConnected&&scope.isConnected&&!scope._modePending)setEditorControlMode(field);
+        if(performance.now()>=until)break
+    }
+    if(pendingModeFields.size)modeFieldFrame=requestAnimationFrame(flushModeFields)
+}
+function ensureModeField(event){
+    const field=event.target.closest?.('math-field');
+    if(field&&pendingModeFields.delete(field))setEditorControlMode(field)
+}
+for(const type of ['pointerdown','focusin','keydown','beforeinput'])document.addEventListener(type,ensureModeField,true);
+function syncModeScope(scope,defer=false){
+    const nodes=[...scope.querySelectorAll(modeControls)];
+    // Read geometry once before writes. Only offscreen MathLive widgets are
+    // deferred; native text controls and visible equations change immediately.
+    const bounds=defer?scope.getBoundingClientRect():null,activeField=document.activeElement;
+    const deferred=new Set(bounds?nodes.filter(n=>{
+        if(!n.matches('math-field')||n===activeField)return false;
+        const r=n.getBoundingClientRect();return r.bottom<bounds.top-100||r.top>Math.min(bounds.bottom,visualViewport?.height||innerHeight)+100
+    }):[]);
+    for(const node of nodes){
+        pendingModeFields.delete(node);
+        if(deferred.has(node))pendingModeFields.set(node,scope);else setEditorControlMode(node)
+    }
+    if(pendingModeFields.size&&!modeFieldFrame)modeFieldFrame=requestAnimationFrame(flushModeFields);
     const selection=getSelection()?.anchorNode;
     for(const doc of scope.querySelectorAll('.visualDocument')){
         if(editingEnabled)doc._clearInlineObject?.();
@@ -2811,14 +2905,9 @@ function syncEditMode(){
     document.body.classList.toggle('viewMode',!editingEnabled);
     for(const pane of paneBox.children){
         if(!splitDesktop.matches&&!pane.classList.contains('activepane')){pane._modePending=true;continue}
-        pane._modePending=false;syncModeScope(pane)
+        pane._modePending=false;syncModeScope(pane,mobileMathQuery.matches)
     }
-    for(const node of document.querySelectorAll(modeControls))if(!node.closest('.pane'))setEditorControlMode(node);
-    const selection=getSelection()?.anchorNode;
-    for(const doc of document.querySelectorAll('.visualDocument'))if(!doc.closest('.pane')){
-        if(editingEnabled)doc._clearInlineObject?.();
-        if(selection&&doc.contains(selection))doc._syncRange?.();else doc._syncScrollRange?.()
-    }
+    if(dialog.open)syncModeScope(dialog);
     if(!editingEnabled)for(const card of document.querySelectorAll('.academicTableActive'))if(!canEditControl(card))card._tableDeactivate?.();
     $('newNode').disabled=!editingEnabled||!!panes[active]?.history;
     for(const b of document.querySelectorAll('.annotationDelete,.createBlockButton'))b.disabled=!editingEnabled;
@@ -2835,16 +2924,16 @@ function toggleEditMode(){
     let editFocus=null,mixedFocus=null;
     if(!editingEnabled&&!dialog.open&&!panes[active]?.history){
         const mobile=matchMedia('(pointer:coarse), (max-width:760px)').matches;
-        const pane=paneBox.children[active],box=pane?.getBoundingClientRect(),s=getSelection();
+        const pane=paneBox.children[active],s=getSelection();
         const mixedDoc=[...(pane?.querySelectorAll('.visualDocument')||[])].find(d=>d._mixedRange?.());
         const r=s?.rangeCount?s.getRangeAt(0).cloneRange():null;
         const area=localRangeArea(r);
         if(mixedDoc)mixedFocus=mixedDoc;
         else if(area&&pane?.contains(area)&&area.getClientRects().length&&(!r.collapsed||mobile)){
             editFocus={area,range:r,backward:s.anchorNode===r.endContainer&&s.anchorOffset===r.endOffset&&!r.collapsed}
-        }else if(mobile&&box){
-            const candidates=[...pane.querySelectorAll('.part-text .richText')].filter(a=>{const b=a.getBoundingClientRect();return b.height&&b.bottom>Math.max(box.top,0)&&b.top<Math.min(box.bottom,innerHeight)});
-            const target=candidates[0];if(target){const b=target.getBoundingClientRect(),y=Math.max(b.top+1,box.top+1,pane.querySelector(':scope > .toolbar')?.getBoundingClientRect().bottom+1||0);const hit=document.caretRangeFromPoint?.(b.left+4,y+8);const range=hit&&target.contains(hit.startContainer)?hit:document.createRange();if(range!==hit){range.selectNodeContents(target);range.collapse(true)}editFocus={area:target,range}}
+        }else if(mobile&&pane&&mobileKeyboardRequested){
+            const box=pane.getBoundingClientRect();
+            const target=[...pane.querySelectorAll('.part-text .richText')].find(a=>{const b=a.getBoundingClientRect();return b.height&&b.bottom>Math.max(box.top,0)&&b.top<Math.min(box.bottom,innerHeight)});if(target){const b=target.getBoundingClientRect(),y=Math.max(b.top+1,box.top+1,pane.querySelector(':scope > .toolbar')?.getBoundingClientRect().bottom+1||0);const hit=document.caretRangeFromPoint?.(b.left+4,y+8);const range=hit&&target.contains(hit.startContainer)?hit:document.createRange();if(range!==hit){range.selectNodeContents(target);range.collapse(true)}editFocus={area:target,range}}
         }
     }
     if(editingEnabled){
@@ -2873,6 +2962,7 @@ for(const type of ['beforeinput','cut','paste','drop','dragstart'])document.addE
 let toolbarTarget=null,toolbarPoint=null;
 let toolbarShortcutText='';
 const toolPaths={
+    keyboard:'<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h1m4 0h1m4 0h1M6 12h1m4 0h1m4 0h1M7 16h10"/>',
     eye:'<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
     edit:'<path d="m15 5 4 4M4 20l4-1 12-12a2.8 2.8 0 0 0-4-4L4 15zM4 20h16"/>',
     cut:'<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="m8.2 8.2 12 12M8.2 15.8 20 4"/>',
@@ -2939,7 +3029,7 @@ function installToolHint(button){
         clearTimeout(hintTimer);const fired=press.fired;press=null;
         if(fired){suppressClick=true;hintDismiss=setTimeout(hideToolHint,1400)}
         else if(type!=='pointerup'){suppressClick=true;hideToolHint()}
-        else if(['剪切','复制','粘贴','新建批注'].includes(button.dataset.tool)&&button.getAttribute('aria-disabled')!=='true'&&([...document.querySelectorAll('.visualDocument')].some(d=>d._mixedRange?.())||toolbarContext()?.event.target.closest('.selectedInlineObject,.selectedObject,.selectedImage'))){
+        else if((button.id==='systemKeyboardToggle'||['剪切','复制','粘贴','新建批注'].includes(button.dataset.tool))&&button.getAttribute('aria-disabled')!=='true'&&([...document.querySelectorAll('.visualDocument')].some(d=>d._mixedRange?.())||toolbarContext()?.event.target.closest('.selectedInlineObject,.selectedObject,.selectedImage'))){
             // Chromium may suppress the compatibility click after dragging
             // a touch selection. Execute the short tap once on pointerup.
             button.click();suppressClick=true
@@ -3083,7 +3173,7 @@ function scheduleToolbarUpdate(){
         for(const b of bar.querySelectorAll('[data-tool]')){
             const label=b.dataset.tool;
             if((dialog.open?dialog.querySelector('.historyPreview'):panes[active]?.history)&&label!=='复制'){b.setAttribute('aria-disabled','true');continue}
-            if(label===MODE_TOOL){b.setAttribute('aria-disabled','false');continue}
+            if(label===MODE_TOOL||b.id==='systemKeyboardToggle'){b.setAttribute('aria-disabled','false');continue}
             if(label===MORE_TOOL){b.setAttribute('aria-disabled',String(!toolbarMoreItems(items).some(i=>!i[2])));continue}
             if(!canEditControl(toolbarContext()?.event.target)&&!readOnlyActions.has(label)&&label!=='新建批注'&&!(['撤销','重做'].includes(label)&&reviewOnlyUndo(label==='重做'))){b.setAttribute('aria-disabled','true');continue}
             if(label==='撤销'||label==='重做'){
@@ -3124,6 +3214,7 @@ function showFloatingTools(e,items){
 function initFloatingTools(){
     const bar=$('floatingTools');
     const mode=toolIcon(btn('',toggleEditMode),'eye',MODE_TOOL);mode.id='editModeToggle';bar.append(mode);
+    const keyboard=toolIcon(btn('',toggleSystemKeyboard),'keyboard','弹出键盘');keyboard.id='systemKeyboardToggle';bar.append(keyboard);syncSystemKeyboardControls();
     for(const [name,label] of [['cut','剪切'],['copy','复制'],['paste','粘贴'],['note','新建批注'],['noteDelete','删除批注']])bar.append(toolIcon(btn('',()=>toolbarAction(label)),name,label));
     bar.append(toolIcon(btn('',()=>toolbarUndo(false)),'undo','撤销'),toolIcon(btn('',()=>toolbarUndo(true)),'redo','重做'));
     const more=toolIcon(btn('',toolbarMore),'more',MORE_TOOL);more.id='toolbarMore';more.setAttribute('aria-haspopup','menu');bar.append(more);
