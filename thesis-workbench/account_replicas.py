@@ -98,6 +98,13 @@ def _apply_guard(doc):
 
 
 def _adopt(doc):
+    # A PE-authored commit already has the exact resident projection.
+    # Advancing only the canonical repository must not reload the account.
+    if (getattr(doc.history,"_prepared_head",None)==doc._known_head and
+            doc.history.head()==doc._known_head and doc._known_tex==doc._tex_data
+            and doc._native_base==doc._tex_doc and
+            doc.history.has_saved_projection(doc._tex_data,doc._tex_doc)):
+        return
     doc._primary_read()
     doc._native_live = doc._native_base = copy.deepcopy(doc._tex_doc)
     doc._native_generation += 1

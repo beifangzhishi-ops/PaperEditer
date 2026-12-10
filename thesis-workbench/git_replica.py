@@ -245,6 +245,8 @@ class Repository:
         """Never force a checkout or reset a dirty working tree."""
         if self.version() != expected or not self.clean():
             return False
+        if expected.commit == target:
+            return True
         if expected.commit != target:
             try:
                 self.command("merge", "--ff-only", "--no-edit", "--no-overwrite-ignore", target)
@@ -299,10 +301,14 @@ class Coordinator:
 
     def _validate(self, repo, commit):
         timing = _sync_timing.get()
+        if timing is not None and self.verified is not None:
+            timing.mark("verify_content")
         if self.verified is not None and self.verified(repo.root, commit):
             if timing is not None:
                 timing.mark("verified_content")
             return
+        if timing is not None:
+            timing.mark("candidate_checkout")
         # An independent index materializes the exact candidate without
         # creating another Git directory or changing either live worktree.
         with tempfile.TemporaryDirectory(prefix="pe-merge-", dir=repo.root.parent) as tmp:
@@ -478,7 +484,10 @@ class Coordinator:
             if preview:
                 return result("ready", conflicts=[])
             timing.mark("recheck_before_transfer")
-            if not unchanged():
+            # Object transfer is append-only; it cannot overwrite either
+            # worktree. Check versions/readiness here, and check cleanliness
+            # immediately before applying instead of scanning twice.
+            if not (ready() and master.version() == a and replica.version() == b):
                 return result("waiting")
             timing.mark("fetch_from_account")
             if candidate == b.commit:
@@ -494,7 +503,11 @@ class Coordinator:
                 finally:
                     replica.command("update-ref", "-d", pending, candidate)
             timing.mark("recheck_before_apply")
-            if not unchanged():
+            # advance() checks the destination before and after its Git
+            # update. Check the other side once before touching the master;
+            # it will be checked again under the editor lock.
+            if not (ready() and master.version() == a and
+                    replica.version() == b and replica.clean()):
                 return result("waiting")
             timing.mark("advance_master")
             if not master.advance(a, candidate):

@@ -50,6 +50,19 @@ class PeTeXCommandTests(unittest.TestCase):
         self.assertNotIn('PAPEREDITER_NATIVE_LOCAL_ONLY', out.getvalue())
         self.assertFalse(petex.ai_rules_path().exists())
 
+    def test_virtual_path_checks_batch_normal_paths_and_reject_escape(self):
+        import server
+        data=self.root/"virtual"
+        (data/"thesis").mkdir(parents=True)
+        (data/"blocks").mkdir()
+        (data/"thesis"/"existing.md").write_text("test",encoding="utf-8")
+        paths={"thesis":["thesis/existing.md","thesis/missing.md"],"blocks":["blocks/note.md"]}
+        with patch.object(server,"DATA",data):
+            with patch.object(server,"path",side_effect=AssertionError("Per-file resolve")):
+                self.assertTrue(petex._cached_paths_valid(paths))
+            self.assertFalse(petex._cached_paths_valid({"thesis":["thesis/../escape.md"],"blocks":[]}))
+            self.assertFalse(petex._cached_paths_valid({"thesis":["thesis/existing.md"]*2,"blocks":[]}))
+
     def test_rule_api_and_cli_use_same_profile(self):
         import server
         with patch.object(server, 'NATIVE_LOCAL_ONLY', True), server.WorkbenchServer(('127.0.0.1', 0), server.Handler) as http:

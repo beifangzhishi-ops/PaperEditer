@@ -1781,12 +1781,20 @@ class Document:
         if background and self._tex is not None:
             # HEAD alone cannot reveal uncommitted worktree changes (including
             # image-only edits). Let Git inspect its own incremental index.
-            dirty=self.history.worktree_dirty()
-            if same and not dirty:return head
-            if head and not dirty:
-                oid=head
-                self.history.pending_reason=None
-            else:oid=self.history.append(doc,message,source)
+            if (self._account_replica and not ISOLATED_HISTORY and
+                    getattr(self,"_queued_history",None) and
+                    self.history.has_saved_projection(native_files,doc)):
+                # The account source has just been read or written under
+                # its disk lock. Append checks the real Git index itself;
+                # no separate status scan or duplicate source decode.
+                oid=self.history.append(doc,message,source,prepared=native_files)
+            else:
+                dirty=self.history.worktree_dirty()
+                if same and not dirty:return head
+                if head and not dirty:
+                    oid=head
+                    self.history.pending_reason=None
+                else:oid=self.history.append(doc,message,source)
         else:
             if same:return head
             oid=self.history.append(doc, message, source)
@@ -1957,6 +1965,8 @@ class Document:
         with self._native_live_lock:
             if self._native_live is not self._native_base:
                 return now>=self._native_due or (not self._native_error and self._history_max_due(now))
+            if self._account_replica and not ISOLATED_HISTORY and self.history.pending_reason=="queued":
+                return now>=self.history.pending_retry_at
             if self.history.pending_reason and now>=self.history.pending_retry_at:return True
             return now>=idle_due
 
@@ -2803,10 +2813,43 @@ class Document:
                 versions[name]="missing"
         self._native_asset_versions=versions
 
+    def _prepared_account_due(self):
+        if not self._account_replica or ISOLATED_HISTORY:return False
+        with self._native_live_lock:
+            return (self._native_live is self._native_base and not self._native_error and
+                    self.history.pending_reason=="queued" and
+                    time.monotonic()>=self.history.pending_retry_at and
+                    self._native_base==self._tex_doc and
+                    self.history.has_saved_projection(self._tex_data,self._tex_doc))
+
+    def _flush_prepared_account(self,lock_timeout):
+        """Commit a completed account save without reading all sources again.
+
+        Native status and staged blob IDs still detect unexpected external
+        changes. No working-tree files are modified by history publication.
+        """
+        if not self._prepared_account_due():return False
+        from tex_history import PreparedSnapshotChanged
+        with self.lock, file_lock(self.lockpath,timeout=lock_timeout):
+            if not self._prepared_account_due() or self._tex.pending.exists():return False
+            assert_history_path(self.id,self.filename)
+            try:
+                self.flush_native_history(self._tex_doc)
+            except PreparedSnapshotChanged:
+                # No ref was published. Reopen the disk projection and
+                # perform the normal reconciliation of external changes.
+                return False
+            self._native_history_error=None
+            return True
+
     def scan(self, lock_timeout=15):
         if self._native_buffer:
             source_checked=False
             try:
+                if self._prepared_account_due():
+                    source_checked=True
+                    if self._flush_prepared_account(lock_timeout):return
+                    source_checked=False
                 with self._disk_transaction(True,lock_timeout) as disk:
                     self.refresh_native_asset_versions(disk)
                     saved,complete=self._native_work(disk)

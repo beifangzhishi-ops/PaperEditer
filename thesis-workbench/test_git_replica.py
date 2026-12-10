@@ -142,6 +142,7 @@ class GitReplicaTests(unittest.TestCase):
             self.assertIn(phase, phases)
         self.assertAlmostEqual(sum(phases.values()), profile["total_ms"], delta=1)
         self.assertGreaterEqual(profile["git_commands"]["status"]["count"], 1)
+        self.assertLessEqual(profile["git_commands"]["status"]["count"],6)
         self.assertGreaterEqual(profile["git_commands"]["dulwich.version"]["count"], 1)
         self.assertNotIn("dulwich.status", profile["git_commands"])
         self.assertEqual(profile["git_commands"]["fetch.cached"]["count"], 1)

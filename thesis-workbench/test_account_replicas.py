@@ -100,9 +100,24 @@ class AccountReplicaTests(unittest.TestCase):
             self.finish(account)
             self.edit(account,0,"Validated editor change.")
             account.flush_native_source()
+            account.history.pending_retry_at=0
             # Git history must reuse the already checked source projection.
-            with patch.object(account.history.storage,"project_doc",side_effect=AssertionError("Duplicate source decode")):
-                self.finish(account)
+            with patch.object(account.history.storage,"project_doc",side_effect=AssertionError("Duplicate source decode")), \
+                    patch.object(account.history.storage,"text_map",side_effect=AssertionError("Duplicate source scan")), \
+                    patch.object(account._tex,"text_map",side_effect=AssertionError("Duplicate account disk scan")), \
+                    patch.object(account.history,"run",wraps=account.history.run) as commands, \
+                    patch.object(account.history,"_make_prepared_commit",wraps=account.history._make_prepared_commit) as prepared:
+                account.scan()
+                self.assertTrue(account.account_ready())
+                prepared.assert_called_once()
+                self.assertFalse(any(call.args[0] in ("write-tree","ls-tree","commit-tree") for call in commands.call_args_list))
+                self.assertEqual(sum("status" in call.args for call in commands.call_args_list),1)
+            # Check the new commit's full reachable object graph. Some
+            # portable Git clones have an unrelated dangling origin/HEAD.
+            repo=Repository(account._tex.root)
+            self.assertFalse(any(line.startswith("?") for line in
+                                 repo.output("rev-list","--objects","--missing=print","HEAD").splitlines()))
+            self.assertTrue(repo.clean())
             self.assertTrue(verified_git_content(account._tex.root,account.history.head()))
             output=io.StringIO()
             original=Repository.command
@@ -111,10 +126,35 @@ class AccountReplicaTests(unittest.TestCase):
                     raise AssertionError("Verified content must not be materialized")
                 return original(repo,*args,**kwargs)
             with patch("account_replicas._validate",side_effect=AssertionError("Duplicate source check")), \
+                    patch.object(account._tex,"text_map",side_effect=AssertionError("Unchanged account reloaded")), \
                     patch.object(Repository,"command",command), redirect_stdout(output):
                 self.assertEqual(sync_local(account)["status"],"synced")
             self.assertIn("verified_content",output.getvalue())
             self.assertIn("Validated editor change.",master.state()["thesis"][0]["body"])
+
+    def test_account_commit_defers_for_external_staged_changes(self):
+        from git_replica import Repository
+        master=self.create()
+        with patch.object(server,"NATIVE_LOCAL_ONLY",True):
+            server.record_workspace(master.filename,activate=False,rid=master.id)
+            account=server.registered_document(master.id,local=True)
+            self.finish(account)
+            repo=Repository(account._tex.root)
+            head=account.history.head()
+            self.edit(account,0,"Uncommitted editor change.")
+            account.flush_native_source()
+            (repo.root/"external.txt").write_bytes(b"External work")
+            repo.command("add","external.txt")
+            index=(repo.root/".git/index").read_bytes()
+            with account.transaction() as saved:
+                self.assertFalse(account.flush_native_history(saved,force=True))
+            self.assertEqual(account.history.pending_reason,"staged-changes")
+            self.assertEqual((repo.root/".git/index").read_bytes(),index)
+            self.assertEqual(account.history.head(),head)
+            repo.command("commit","-m","External change")
+            self.finish(account)
+            self.assertEqual(repo.output("show","HEAD:external.txt"),"External work")
+            self.assertTrue(repo.clean())
 
     @unittest.skipUnless(os.environ.get("PE_NATIVE_BROWSER_MODULES"),"Optional browser test needs installed node modules")
     def test_rendered_git_conflict_browser_review(self):

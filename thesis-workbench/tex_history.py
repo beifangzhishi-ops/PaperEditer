@@ -28,6 +28,10 @@ RUNTIME_FILES={"main.tex.lock","main.aux","main.log","main.out","main.toc",
                "main.synctex.gz","main.bbl","main.blg","main.bcf","main.run.xml"}
 
 
+class PreparedSnapshotChanged(ValueError):
+    """The exact saved projection no longer matches the account index."""
+
+
 def runtime_path(name):
     return name.startswith(b".pe-local/") or name.decode("utf-8") in RUNTIME_FILES
 
@@ -388,11 +392,62 @@ class NativeHistory(History):
         self._verified_projection = (dict(files), copy.deepcopy(doc))
 
     def matches_projection(self, files, doc):
-        verified = getattr(self, "_verified_projection", None)
-        return (verified is not None and verified[0] == files and verified[1] == doc
-                or self.storage.project_doc(files) == doc)
+        return self.has_saved_projection(files,doc) or self.storage.project_doc(files) == doc
 
-    def append(self,doc,message,source="editor",date=None):
+    def has_saved_projection(self, files, doc):
+        verified = getattr(self, "_verified_projection", None)
+        return verified is not None and verified[0] == files and verified[1] == doc
+
+    def _prepared_tree(self, temp, previous, files, doc):
+        """Read the already staged native index in-process.
+
+        Git still stages changed paths so attributes, ignore rules and file
+        modes are honored. Only the PE-owned account uses this shortcut.
+        """
+        from dulwich.repo import Repo
+        from dulwich.index import Index, TreeExtension
+        from dulwich.objects import Commit
+        with Repo(str(self.root)) as repo:
+            if repo.object_store.object_format.name != "sha1":
+                return None
+            index = Index(str(temp))
+            # Split/sparse indexes and required extensions are Git's domain.
+            if any(not isinstance(ext, TreeExtension) for ext in index._extensions):
+                return None
+            entries = list(index.iterobjects())
+            blobs = {}
+            for path, oid, mode in entries:
+                name = path.decode("utf-8")
+                if mode not in (0o100644, 0o100755):
+                    return None
+                blobs[name] = oid.decode("ascii")
+            self._verify_staged(blobs, files, doc)
+            tree = index.commit(repo.object_store).decode("ascii")
+            parent = repo[previous.encode("ascii")] if previous else None
+            if parent is not None and not isinstance(parent, Commit):
+                return None
+            return tree, parent is not None and parent.tree.decode("ascii")==tree
+
+    @staticmethod
+    def _verify_staged(blobs,files,doc):
+        for name,value in files.items():
+            if name==LOCAL:continue
+            blob=blobs.get(name,"")
+            h=hashlib.sha256() if len(blob)==64 else hashlib.sha1()
+            h.update(("blob "+str(len(value))+"\0").encode("ascii"))
+            h.update(value)
+            if h.hexdigest()!=blob:raise ValueError("Git source bytes changed: "+name)
+        for name in doc["assets"]:
+            if "figures/"+name not in blobs:raise ValueError("Missing Git image: "+name)
+
+    def _make_prepared_commit(self, tree, previous, msg, actor):
+        from dulwich.repo import Repo
+        from replica_history import dispatch
+        args=["commit-tree",tree]+(["-p",previous] if previous else [])
+        with Repo(str(self.root)) as repo:
+            return dispatch(repo,args,msg,actor,(0,)).decode("ascii").strip()
+
+    def append(self,doc,message,source="editor",date=None,*,prepared=None):
         if self.git_operation():return self.defer("git-operation")
         index=self.path/"index"
         lock=self.path/"index.lock"
@@ -413,7 +468,8 @@ class NativeHistory(History):
                 shutil.copyfile(index,temp)
             else:
                 self.run("read-tree",previous or "--empty",env=env)
-            files=self.storage.text_map()
+            fast = prepared is not None and self.has_saved_projection(prepared,doc)
+            files=prepared if fast else self.storage.text_map()
             if not self.matches_projection(files,doc):raise ValueError("History must match current TeX project")
             # Git status compares against the copied real index. Only
             # changed files are staged; unchanged binary blobs are reused.
@@ -431,22 +487,33 @@ class NativeHistory(History):
             if paths:
                 self.run(*work,"--literal-pathspecs","add","-A","--pathspec-from-file=-",
                          "--pathspec-file-nul",data=b"\0".join(sorted(paths))+b"\0",env=env)
-            tree=self.run("write-tree",env=env).decode().strip()
-            # Validate the exact managed text blobs without decoding and
-            # reading the entire Git snapshot again.
-            blobs=self._tree(tree)
-            for name,value in files.items():
-                if name==LOCAL:continue
-                blob=blobs.get(name,"")
-                h=hashlib.sha256() if len(blob)==64 else hashlib.sha1()
-                h.update(("blob "+str(len(value))+"\0").encode("ascii"))
-                h.update(value)
-                if h.hexdigest()!=blob:raise ValueError("Git source bytes changed: "+name)
-            for name in doc["assets"]:
-                if "figures/"+name not in blobs:raise ValueError("Missing Git image: "+name)
-            if self.storage.text_map()!=files:raise ValueError("Native project changed during Git snapshot")
+            # Unknown external changes use the original full native path.
+            # Deletions of managed text are safe: the real index and current
+            # projection already describe them. Other files (including
+            # images) retain the normal snapshot checks.
+            fast = fast and all(p.decode("utf-8") in files or
+                                TEXT_NAME.fullmatch(p.decode("utf-8")) and
+                                not (self.root/p.decode("utf-8")).exists()
+                                for p in paths)
+            built=None
+            if fast:
+                try:built=self._prepared_tree(temp,previous,files,doc)
+                except ValueError as exc:raise PreparedSnapshotChanged(str(exc)) from exc
+                except (ImportError,AttributeError,KeyError,TypeError,RuntimeError,OSError):
+                    pass
+            fast=built is not None
+            if fast:
+                tree,same=built
+            else:
+                tree=self.run("write-tree",env=env).decode().strip()
+                try:
+                    self._verify_staged(self._tree(tree),files,doc)
+                    if self.storage.text_map()!=files:raise ValueError("Native project changed during Git snapshot")
+                except ValueError as exc:
+                    if prepared is not None:raise PreparedSnapshotChanged(str(exc)) from exc
+                    raise
+                same=previous and self.run("rev-parse",previous+"^{tree}").decode().strip()==tree
             if self.active_ref()!=ref or self.git_operation():return self.defer("git-operation")
-            same=previous and self.run("rev-parse",previous+"^{tree}").decode().strip()==tree
             if same:
                 # Private diagnostics must not create a new source version.
                 with lock.open("wb") as f:
@@ -460,7 +527,11 @@ class NativeHistory(History):
             msg=(str(message or "Save").replace("\x00","")[:1000]+"\n\nPaperEditer-Source: "+source+
                  "\nPaperEditer-Revision: "+revision(doc)+"\n").encode("utf-8")
             args=["commit-tree",tree]+(["-p",previous] if previous else [])
-            oid=self.run(*args,data=msg,env=actor).decode().strip()
+            if fast:
+                try:oid=self._make_prepared_commit(tree,previous,msg,actor)
+                except (ImportError,AttributeError,KeyError,TypeError,RuntimeError,OSError,ValueError):
+                    oid=self.run(*args,data=msg,env=actor).decode().strip()
+            else:oid=self.run(*args,data=msg,env=actor).decode().strip()
             if LOCAL in files:replace_bytes(self._private(oid),files[LOCAL])
             # Prepare the replacement under Git's real lock, then use a
             # compare-and-swap ref update. An intervening commit cannot be
@@ -476,6 +547,7 @@ class NativeHistory(History):
             os.replace(lock,index)
             owns_lock=False
             self.pending_reason=None
+            self._prepared_head=oid if fast else None
             return oid
         finally:
             temp.unlink(missing_ok=True)

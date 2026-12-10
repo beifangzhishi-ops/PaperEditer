@@ -287,13 +287,49 @@ def _remember_check(key, paths, *, portable=None):
 
 
 def _cached_paths_valid(paths):
-    from server import path
+    from server import DATA, path
+
+    def ordinary_paths(names,space):
+        # These are virtual editor paths, not the TeX project files. Resolve
+        # their common directory once; ordinary single-component filenames
+        # have the same resolution as the individual path() checks.
+        prefix=space+"/"
+        leaves=[]
+        for name in names:
+            if not name.startswith(prefix):
+                return None
+            leaf=name[len(prefix):]
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+\.md",leaf):
+                return None
+            if leaf.split(".",1)[0].upper() in {"CON","PRN","AUX","NUL",
+                    *(f"COM{i}" for i in range(10)),*(f"LPT{i}" for i in range(10))}:
+                return None
+            leaves.append(leaf)
+        key=str.casefold if os.name=="nt" else lambda x:x
+        wanted={key(n) for n in leaves}
+        if len(wanted)!=len(leaves):
+            return None
+        folder=(DATA/space).resolve()
+        try:
+            with os.scandir(folder) as entries:
+                for item in entries:
+                    if key(item.name) not in wanted:
+                        continue
+                    info=item.stat(follow_symlinks=False)
+                    if not stat.S_ISREG(info.st_mode) or getattr(info,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                        return None
+        except FileNotFoundError:
+            pass
+        return True
+
     try:
         if not isinstance(paths, dict) or set(paths) != {"thesis", "blocks"}:
             return False
         for space, names in paths.items():
             if not isinstance(names, list) or any(not isinstance(n, str) for n in names):
                 return False
+            if ordinary_paths(names,space):
+                continue
             resolved = [path({"file": name}, space) for name in names]
             if len(set(resolved)) != len(resolved):
                 return False
