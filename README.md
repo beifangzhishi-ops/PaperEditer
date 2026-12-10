@@ -6,7 +6,7 @@
 
 ## PeTeX
 
-PeTeX 以项目目录中的 LaTeX 源文件与图片为权威数据，Agent 直接编辑项目文件，GUI 使用同一 Git 仓库记录历史。编写前运行 `petex rules`，在文档根目录编辑后运行 `petex check`，通过后使用 Git 提交。设置中的「AI 规则」可编辑全局编写行为，保存后 `petex rules` 同时输出固定源码规范和这些行为规则。源码环境可用 `python petex.py rules` 和 `python petex.py check <main.tex>`（脚本位于 `thesis-workbench`，使用与 GUI 相同的用户配置目录）。两条命令均不修改文档。详见 [编写规范](thesis-workbench/PE-TEX.md)；软件开发和运行配置见 [开发文档](thesis-workbench/PE-TEX-DEVELOPMENT.md)。
+PeTeX 以项目目录中的 LaTeX 源文件与图片为权威数据，Agent 直接编辑原项目，各 GUI 账户使用独立、持久化的 TeX 与 Git 副本。保存、历史提交与后台同步分别处理；无冲突时自动合并，有冲突时由管理员处理。编写前运行 `petex rules`，在文档根目录编辑后运行 `petex check`，通过后使用 Git 提交。设置中的「AI 规则」可编辑全局编写行为，保存后 `petex rules` 同时输出固定源码规范和这些行为规则。源码环境可用 `python petex.py rules` 和 `python petex.py check <main.tex>`（脚本位于 `thesis-workbench`，使用与 GUI 相同的用户配置目录）。两条命令均不修改文档。详见 [编写规范](thesis-workbench/PE-TEX.md)；软件开发和运行配置见 [开发文档](thesis-workbench/PE-TEX-DEVELOPMENT.md)。
 
 ## 功能
 
@@ -86,7 +86,7 @@ node test_ui.cjs
 
 ## 数据与代码
 
-程序代码位于 thesis-workbench。用户的正文、批注、图片、历史记录和原始绘图文件均为本地私有资料，不属于公开代码；默认 Git 忽略这些内容。PeTeX 以项目内 LaTeX 源文件为权威数据，使用项目自己的 Git 历史。GUI 和 Agent 共用这些文件，打开项目不要求额外的本地元数据文件。
+程序代码位于 thesis-workbench。用户的正文、批注、图片、历史记录和原始绘图文件均为本地私有资料，不属于公开代码；默认 Git 忽略这些内容。PeTeX 使用项目自己的 Git 历史。GUI 账户在服务端私有副本中编辑，Agent 在原项目中编辑，自动同步保留各自的历史。打开原项目不要求额外的本地元数据文件。
 
 PaperEditer 采用 [GNU AGPL-3.0-only](LICENSE) 开源许可证。第三方依赖保留各自的许可条款。用户使用软件创作的独立文档不受本软件许可证约束。分发二进制或通过网络提供修改版时，应按许可证提供对应源代码。源代码仓库：https://github.com/beifangzhishi-ops/PaperEditer 。
 
