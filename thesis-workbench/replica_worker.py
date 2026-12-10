@@ -19,6 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # directory is added, never the writable profile or working directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import collaboration
+import collab_branches
 import server
 import document
 from document import create_document
@@ -37,15 +38,23 @@ def document_id(value):
     return value
 
 
-def get_endpoint(ident):
+def get_endpoint(ident, account=None):
     with server.LOCK:
         if ident not in server.registered_documents():
             return None
         doc = server.registered_document(ident)
+        if account is not None:
+            from account_replicas import public_accounts, account_folder
+            if not document.ISOLATED_HISTORY or doc._tex is None or not isinstance(account,str) or not collab_branches.KEY.fullmatch(account):
+                raise ValueError("Invalid native account endpoint")
+            actor=next((a for a in public_accounts(ident) if collab_branches.account_key(a)==account),None)
+            if actor is None:return None
+            doc=server.public_account_document(doc,actor)
+            return document_endpoint(doc, account_folder(ident,actor)/"resources")
     return document_endpoint(doc, ROOT / ident / "resources")
 
 
-def cached_image(ident, digest):
+def cached_image(ident, digest, account=None):
     if not isinstance(digest, str) or not HASH.fullmatch(digest):
         raise ValueError("Invalid image digest")
     path = ROOT / ident / "incoming" / digest
@@ -53,7 +62,7 @@ def cached_image(ident, digest):
         data = path.read_bytes()
         if hashlib.sha256(data).hexdigest() == digest:
             return data
-    endpoint = get_endpoint(ident)
+    endpoint = get_endpoint(ident, account)
     return endpoint.image(digest) if endpoint else None
 
 
@@ -292,6 +301,11 @@ class ControlHandler(BaseHTTPRequestHandler):
 
     def dispatch(self, payload):
         action = payload["action"]
+        if action == "account-peers":
+            from account_replicas import public_accounts
+            ident=document_id(payload["id"])
+            if ident not in server.registered_documents():return {"keys":[]}
+            return {"keys":sorted(collab_branches.account_key(a) for a in public_accounts(ident))}
         if action == "account-sync-list":
             return {"items":server.account_sync_rows()}
         if action == "account-sync-review":
@@ -349,16 +363,22 @@ class ControlHandler(BaseHTTPRequestHandler):
                 blocked_network = True
             return {"readDenied": blocked_read, "writeDenied": blocked_write, "loopbackDenied": blocked_network}
         ident = document_id(payload["id"])
+        account = payload.get("account")
+        if account is not None and action not in ("read","image","missing-images","put-image","apply",
+                "history-catalog","history-missing","history-get","history-image","history-missing-images","history-put","history-publish"):
+            raise ValueError("Invalid account endpoint action")
+        if account is not None and (not isinstance(account,str) or not collab_branches.KEY.fullmatch(account)):
+            raise ValueError("Invalid account identity")
         if action == "native-migration-status":return migration_status(ident)
         if action == "native-activate":return activate_native(ident,payload["candidate"],payload["expected"],payload["candidateToken"])
         if action == "native-rollback":return rollback_native(ident,payload["candidate"])
         if action == "native-abandon":return abandon_native_candidate(ident,payload["expected"])
         if action == "read":
-            endpoint = get_endpoint(ident)
+            endpoint = get_endpoint(ident, account)
             return endpoint.read() if endpoint else None
         if action.startswith('history-'):
             from replica_versions import packed, unpacked
-            endpoint=get_endpoint(ident)
+            endpoint=get_endpoint(ident, account)
             if endpoint is None:raise ValueError('Unknown replica document')
             if action=='history-catalog':return endpoint.history_catalog()
             if action=='history-missing':return endpoint.history_missing(payload['ids'])
@@ -379,7 +399,7 @@ class ControlHandler(BaseHTTPRequestHandler):
             if action=='history-put':
                 legacy=payload.get('legacy',False)
                 if type(legacy) is not bool:raise ValueError('Invalid archive format')
-                endpoint.history_put(unpacked(payload['page']),lambda version,digest:cached_image(ident,digest),legacy=legacy)
+                endpoint.history_put(unpacked(payload['page']),lambda version,digest:cached_image(ident,digest,account),legacy=legacy)
                 return {'ok':True}
             if action=='history-publish':
                 endpoint.history_publish(payload['expected'],unpacked(payload['entries']))
@@ -387,13 +407,13 @@ class ControlHandler(BaseHTTPRequestHandler):
                 return {'ok':True}
             raise ValueError('Unknown history action')
         if action == "image":
-            data = cached_image(ident, payload["digest"])
+            data = cached_image(ident, payload["digest"],account)
             return data if data is not None else MISSING
         if action == "missing-images":
             digests = payload["digests"]
             if not isinstance(digests, list) or len(digests) > 20000:
                 raise ValueError("Invalid image list")
-            return [h for h in digests if cached_image(ident, h) is None]
+            return [h for h in digests if cached_image(ident, h,account) is None]
         if action == "put-image":
             digest, name = payload["digest"], payload["name"]
             if not isinstance(digest, str) or not HASH.fullmatch(digest) or not isinstance(name, str):
@@ -410,15 +430,16 @@ class ControlHandler(BaseHTTPRequestHandler):
             return {"ok": True}
         if action == "apply":
             snapshot = validate(payload["snapshot"], server.validate_document_state)
-            endpoint = get_endpoint(ident)
+            endpoint = get_endpoint(ident, account)
             if endpoint is None:
+                if account is not None:raise StaleReplica("Account replica missing")
                 if payload["expected"] is not None:
                     raise StaleReplica("Replica missing")
                 endpoint = create_replica(ident, payload["name"], snapshot, native=payload.get("native",False))
             else:
                 if payload.get("native",False) != bool(endpoint.document._tex is not None):
                     raise ValueError("Replica storage kind changed; explicit migration required")
-                endpoint.compare_and_swap(payload["expected"], snapshot, lambda h:cached_image(ident, h))
+                endpoint.compare_and_swap(payload["expected"], snapshot, lambda h:cached_image(ident, h,account))
             if token(endpoint.read()) != token(snapshot):
                 raise RuntimeError("Replica did not retain desired snapshot")
             server.notify_change()

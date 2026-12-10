@@ -47,11 +47,25 @@ class ControlClient:
             conn.close()
 
 
+class AccountControl:
+    """Bind a validated account identity to document-only RPC calls."""
+    def __init__(self, control, key):
+        import re
+        if not isinstance(key,str) or not re.fullmatch(r"[0-9a-f]{64}",key):
+            raise ValueError("Invalid replica account key")
+        self.control,self.key=control,key
+
+    def call(self, action, **values):
+        if "id" not in values or "account" in values:
+            raise ValueError("Account RPC requires a document identity")
+        return self.control.call(action, account=self.key, **values)
+
+
 class RemoteEndpoint:
-    def __init__(self, control, ident, name, validator, *, native=False):
+    def __init__(self, control, ident, name, validator, *, native=False, account=None):
         if not ID.fullmatch(ident):
             raise ValueError("Invalid replica ID")
-        self.control, self.ident, self.name, self.validator = control, ident, name, validator
+        self.control, self.ident, self.name, self.validator = (AccountControl(control,account) if account is not None else control), ident, name, validator
         self.native = native
 
     def read(self):

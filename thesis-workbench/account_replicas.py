@@ -111,7 +111,8 @@ def sync_local(doc, *, choices=None, expected=None, preview=False):
     replica = Repository(doc._tex.root, git)
     # Only the final fast-forward holds the editor's write lock. Preparing a
     # candidate never blocks the editor or rewrites either live worktree.
-    with _lock(("local", doc.id)):
+    from star_sync import document_merge_lock
+    with document_merge_lock(doc.id):
         return Coordinator(_validate).sync(master, replica, ready=doc.account_ready,
                                           guard=lambda: _apply_guard(doc), applied=lambda: _adopt(doc),
                                           choices=choices, expected=expected, preview=preview)
