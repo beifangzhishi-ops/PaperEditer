@@ -84,6 +84,15 @@ class AccountReplicaTests(unittest.TestCase):
             self.assertIn("Agent edit.",account.state()["thesis"][1]["body"])
             self.assertIn("Human edit.",master.state()["thesis"][0]["body"])
             self.assertEqual(account.history.head(),master.history.head())
+            self.assertEqual(account._known_head,account.history.head())
+            self.assertIsNone(account.native_job_deadline())
+            with patch.object(account._tex,"text_map",side_effect=AssertionError("Idle account source scan")):
+                self.assertEqual(sync_local(account)["status"],"synced")
+            # If an adoption was interrupted after the fast-forward,
+            # matching heads must not prevent recovery of the projection.
+            account._known_head=personal
+            self.assertEqual(sync_local(account)["status"],"synced")
+            self.assertEqual(account._known_head,account.history.head())
             ids={row[0] for row in account.history.log_rows(account.history.head())}
             self.assertTrue({base,personal,agent}<=ids)
             reopened=open_local(master.filename,self.validator)
@@ -210,6 +219,96 @@ class AccountReplicaTests(unittest.TestCase):
                 self.assertIn("Bob edit.",doc.state()["thesis"][1]["body"])
             self.assertEqual(master.history.item(personal)["thesis"][0]["body"],a.history.item(personal)["thesis"][0]["body"])
             self.assertEqual(open_public(master,alice)._tex.root,a._tex.root)
+
+    def test_native_jobs_independent_deadlines_and_no_idle_scans(self):
+        import time
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+        first=threading.Event()
+        release=threading.Event()
+        other=threading.Event()
+        again=threading.Event()
+        wake=threading.Event()
+        stop=threading.Event()
+        def fake(ident):
+            doc=Mock(id=ident,_native_buffer=True,_account_replica=True,
+                     _known_head=None,_native_asset_versions=None,_native_generation=0)
+            doc.deadline=None
+            doc.native_job_deadline.side_effect=lambda:doc.deadline
+            return doc
+        a,b,idle=(fake(name) for name in ("a","b","idle"))
+        def save_a(**kwargs):
+            if a.scan.call_count==1:
+                first.set()
+                release.wait(5)
+            else:
+                a.deadline=None
+                again.set()
+        def save_b(**kwargs):
+            b.deadline=None
+            other.set()
+        a.scan.side_effect=save_a
+        b.scan.side_effect=save_b
+        with patch.object(server,"SERVICE_EXIT",stop),patch.object(server,"STOPPING",False), \
+                patch.object(server,"NATIVE_JOBS_WAKE",wake),patch.object(server,"NATIVE_JOBS_ACTIVE",set()), \
+                patch.object(server,"resident_documents",return_value=[a,b,idle]), \
+                patch.object(server,"background_resident",side_effect=lambda doc:nullcontext(True)):
+            worker=threading.Thread(target=server.run_native_jobs)
+            worker.start()
+            try:
+                a.deadline=time.monotonic()+.25
+                wake.set()
+                self.assertFalse(first.wait(.1))
+                self.assertTrue(first.wait(2))
+                b.deadline=time.monotonic()
+                wake.set()
+                self.assertTrue(other.wait(2))
+                self.assertEqual(a.scan.call_count,1)
+                idle.scan.assert_not_called()
+                release.set()
+                self.assertTrue(again.wait(2))
+                self.assertEqual(a.scan.call_count,2)
+                idle.scan.assert_not_called()
+            finally:
+                release.set()
+                stop.set()
+                wake.set()
+                worker.join(5)
+            self.assertFalse(worker.is_alive())
+            self.assertFalse(server.NATIVE_JOBS_ACTIVE)
+
+    def test_native_account_save_jobs_persist_and_commit_without_idle_scan(self):
+        import time
+        master=self.create()
+        with patch.object(server,"NATIVE_LOCAL_ONLY",True):
+            server.record_workspace(master.filename,activate=False,rid=master.id)
+            account=server.registered_document(master.id,local=True)
+            self.finish(account)
+            self.assertIsNone(account.native_job_deadline())
+            stop=threading.Event()
+            wake=threading.Event()
+            committed=threading.Event()
+            with patch.object(server,"SERVICE_EXIT",stop),patch.object(server,"STOPPING",False), \
+                    patch.object(server,"NATIVE_JOBS_WAKE",wake),patch.object(server,"NATIVE_JOBS_ACTIVE",set()), \
+                    patch.object(account,"_account_commit_callback",side_effect=lambda ident:committed.set()), \
+                    patch.object(account,"scan",wraps=account.scan) as scans:
+                worker=threading.Thread(target=server.run_native_jobs)
+                worker.start()
+                try:
+                    time.sleep(.45)
+                    scans.assert_not_called()
+                    self.edit(account,0,"Deadline job edit.")
+                    self.assertTrue(committed.wait(15))
+                    self.assertTrue(account.account_ready())
+                    self.assertIsNone(account.native_job_deadline())
+                    time.sleep(.45)
+                    count=scans.call_count
+                    time.sleep(.45)
+                    self.assertEqual(scans.call_count,count)
+                    self.assertIn("Deadline job edit.",account.history.item(account.history.head())["thesis"][0]["body"])
+                finally:
+                    stop.set();wake.set();worker.join(5)
+                self.assertFalse(worker.is_alive())
 
     def test_sync_scheduler_coalesces_same_document_and_runs_others(self):
         first=threading.Event()

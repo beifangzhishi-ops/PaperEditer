@@ -72,6 +72,9 @@ ACCOUNT_SYNC_PENDING=set()
 ACCOUNT_SYNC_ACTIVE=set()
 ACCOUNT_SYNC_GENERATION=0
 ACCOUNT_SYNC_EVENTS={}
+NATIVE_JOBS_WAKE=threading.Event()
+NATIVE_JOBS_LOCK=threading.Condition()
+NATIVE_JOBS_ACTIVE=set()
 
 def request_account_sync(ident):
     global ACCOUNT_SYNC_GENERATION
@@ -101,7 +104,11 @@ REQUEST_DOC=contextvars.ContextVar("request_document",default=None)
 
 def touch_resident(doc):
     # All registry and lease changes are serialized by LOCK.
-    if doc._native_buffer:doc._resident_access=time.monotonic()
+    if doc._native_buffer:
+        doc._resident_access=time.monotonic()
+        if doc._account_replica and getattr(doc,"_native_job_wake",None) is not NATIVE_JOBS_WAKE:
+            doc._native_job_wake=NATIVE_JOBS_WAKE
+            NATIVE_JOBS_WAKE.set()
 
 @contextlib.contextmanager
 def registered_scope(ident, *, local=True):
@@ -1174,6 +1181,7 @@ class Handler(BaseHTTPRequestHandler):
                                 ACCOUNT_SYNC_WAKE.notify_all()
                                 if not ACCOUNT_SYNC_WAKE.wait_for(lambda:not ACCOUNT_SYNC_ACTIVE,timeout=60):
                                     raise RuntimeError('????????????????')
+                            drain_native_jobs()
                             with LOCK:
                                 documents=resident_documents()
                             for doc in documents:doc.flush_native_source()
@@ -1897,6 +1905,7 @@ def sync_account_document(ident):
             if not valid or STOPPING:return
             started=time.perf_counter()
             before=doc._account_sync.get("status")
+            generation=getattr(doc,"_native_generation",0)
             try:
                 result=operation()
                 _account_status(doc,result)
@@ -1905,6 +1914,7 @@ def sync_account_document(ident):
                 _account_status(doc,{"status":"error"})
                 print("Account sync:",type(exc).__name__,str(exc),flush=True)
             elapsed=time.perf_counter()-started
+            if getattr(doc,"_native_generation",0)!=generation:notify_change()
             after=doc._account_sync.get("status")
             if before!=after:
                 print("Account sync timing:",ident,before,"->",after,
@@ -1968,6 +1978,87 @@ def sync_account_workspaces():
                 ACCOUNT_SYNC_WAKE.wait(timeout=min(0.5,max(0,next_scan-time.monotonic())) if not STOPPING else 0.5)
 
 
+def drain_native_jobs():
+    """Called after STOPPING is set, before flushing accepted sources."""
+    NATIVE_JOBS_WAKE.set()
+    with NATIVE_JOBS_LOCK:
+        if not NATIVE_JOBS_LOCK.wait_for(lambda:not NATIVE_JOBS_ACTIVE,timeout=60):
+            raise RuntimeError("Native save jobs did not stop")
+
+
+def run_native_jobs():
+    """Dispatch due account writes independently of compatibility scans.
+
+    The dispatcher reads only in-memory deadlines. A single in-flight job
+    per document preserves ordering; a bounded pool limits disk contention.
+    """
+    retry={}
+    errors={}
+
+    def work(doc):
+        with background_resident(doc) as valid:
+            if not valid or STOPPING:return
+            deadline=doc.native_job_deadline()
+            if deadline is None or deadline>time.monotonic():return
+            before=(doc._known_head,doc._native_asset_versions,doc._native_generation)
+            try:
+                doc.scan(lock_timeout=0)
+            finally:
+                if (doc._known_head,doc._native_asset_versions,doc._native_generation)!=before:
+                    notify_change()
+
+    def finished(doc,future):
+        with NATIVE_JOBS_LOCK:
+            try:
+                future.result()
+                retry.pop(doc,None)
+                errors.pop(doc,None)
+            except TimeoutError:
+                retry[doc]=time.monotonic()+.1
+            except Exception as exc:
+                retry[doc]=time.monotonic()+1
+                if errors.get(doc)!=str(exc):
+                    errors[doc]=str(exc)
+                    print("Native save job:",doc.id,type(exc).__name__,flush=True)
+            finally:
+                NATIVE_JOBS_ACTIVE.discard(doc)
+                NATIVE_JOBS_LOCK.notify_all()
+                NATIVE_JOBS_WAKE.set()
+
+    with ThreadPoolExecutor(max_workers=4,thread_name_prefix="native-save") as pool:
+        while not SERVICE_EXIT.is_set():
+            NATIVE_JOBS_WAKE.clear()
+            delay=.2  # discover new resident documents even without a wake
+            if not STOPPING:
+                # Do not wait behind a long-running registry operation.
+                if LOCK.acquire(blocking=False):
+                    try:
+                        docs=[d for d in resident_documents() if d._native_buffer and d._account_replica]
+                    finally:
+                        LOCK.release()
+                    with NATIVE_JOBS_LOCK:
+                        for old in list(retry):
+                            if old not in docs and old not in NATIVE_JOBS_ACTIVE:
+                                retry.pop(old,None);errors.pop(old,None)
+                        now=time.monotonic()
+                        due=[]
+                        for doc in docs:
+                            doc._native_job_wake=NATIVE_JOBS_WAKE
+                            if doc in NATIVE_JOBS_ACTIVE:continue
+                            deadline=doc.native_job_deadline()
+                            if deadline is None:continue
+                            deadline=max(deadline,retry.get(doc,0))
+                            if deadline<=now:due.append((deadline,doc))
+                            else:delay=min(delay,deadline-now)
+                        for _,doc in sorted(due,key=lambda row:row[0]):
+                            if STOPPING or SERVICE_EXIT.is_set() or len(NATIVE_JOBS_ACTIVE)>=4:break
+                            NATIVE_JOBS_ACTIVE.add(doc)
+                            future=pool.submit(work,doc)
+                            future.add_done_callback(lambda f,d=doc:finished(d,f))
+                    docs.clear();due.clear();doc=None
+            NATIVE_JOBS_WAKE.wait(delay)
+
+
 def scan_workspaces():
     # Do not depend on an open browser. Observe the active document while the
     # service runs; failures are logged without overwriting invalid content.
@@ -1981,6 +2072,9 @@ def scan_workspaces():
             documents=resident_documents()
         for doc in documents:
             if STOPPING:break
+            # Account source and history are scheduled only when pending.
+            # External committed changes enter through the sync layer.
+            if doc._native_buffer and doc._account_replica:continue
             with background_resident(doc) as valid:
                 if not valid:continue
                 now=time.monotonic()
@@ -1999,7 +2093,7 @@ def scan_workspaces():
                         print('Document scan:',exc,flush=True)
                 finally:
                     if (doc._known_head,doc._native_asset_versions,getattr(doc,"_native_generation",0))!=before:notify_change()
-        delay=.2 if any(d._native_buffer for d in documents) else 2
+        delay=.2 if any(d._native_buffer and not d._account_replica for d in documents) else 2
         documents.clear();doc=None
         SERVICE_EXIT.wait(delay)
 
@@ -2078,12 +2172,14 @@ def run_service():
                 runtime=binding() if NATIVE_LOCAL_ONLY else None
                 PUBLIC_MANAGER=Manager(replica_catalog,replica_document,validate_document_state,notify_change,visibility=replica_visibility,runtime_root=runtime['runtimeRoot'] if runtime else None,native=NATIVE_LOCAL_ONLY,local_identity=local_identity,request_sync=request_account_sync)
                 PUBLIC_MANAGER.start_background()
+            threading.Thread(target=run_native_jobs,daemon=True).start()
             threading.Thread(target=scan_workspaces,daemon=True).start()
             threading.Thread(target=warm_history_indexes,daemon=True).start()
             if NATIVE_LOCAL_ONLY:threading.Thread(target=sync_account_workspaces,daemon=True).start()
             http.serve_forever()
         finally:
             SERVICE_EXIT.set()
+            NATIVE_JOBS_WAKE.set()
             http.server_close()
             manager=PUBLIC_MANAGER;PUBLIC_MANAGER=None
             if manager is not None:manager.close()

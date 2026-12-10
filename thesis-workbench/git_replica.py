@@ -435,20 +435,20 @@ class Coordinator:
             return repo.command("write-tree", env=env).stdout.decode("ascii").strip()
 
     def sync(self, master, replica, *, ready=lambda: True, guard=nullcontext,
-             applied=lambda: None, choices=None, expected=None, preview=False, document_id=None):
+             applied=lambda: None, needs_adopt=lambda head: False, choices=None, expected=None, preview=False, document_id=None):
         timing = SyncTiming(document_id)
         token = _sync_timing.set(timing)
         status = "error"
         try:
             result = self._sync(master, replica, timing, ready=ready, guard=guard,
-                                applied=applied, choices=choices, expected=expected, preview=preview)
+                                applied=applied, needs_adopt=needs_adopt, choices=choices, expected=expected, preview=preview)
             status = result["status"]
             return result
         finally:
             _sync_timing.reset(token)
             timing.finish(status)
 
-    def _sync(self, master, replica, timing, *, ready, guard, applied, choices, expected, preview):
+    def _sync(self, master, replica, timing, *, ready, guard, applied, needs_adopt, choices, expected, preview):
         with self.lock:
             timing.mark("read_versions")
             a, b = master.version(), replica.version()
@@ -469,7 +469,14 @@ class Coordinator:
             if not same_versions():
                 return result("waiting")
             if a.commit == b.commit:
+                # Retry adoption after an interrupted update even if the
+                # refs already match. Ordinary idle sync avoids holding
+                # the editor lock during Git status.
                 if not unchanged():return result("waiting")
+                if not preview and needs_adopt(b.commit):
+                    with guard():
+                        if not unchanged():return result("waiting")
+                        applied()
                 return result("synced", head=a.commit)
             if choices is None and self.conflict_cache is not None:
                 cached=self.conflict_cache.get("result")

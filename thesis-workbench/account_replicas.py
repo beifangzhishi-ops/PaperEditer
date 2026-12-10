@@ -98,15 +98,16 @@ def _apply_guard(doc):
 
 
 def _adopt(doc):
-    # A PE-authored commit already has the exact resident projection.
-    # Advancing only the canonical repository must not reload the account.
-    if (getattr(doc.history,"_prepared_head",None)==doc._known_head and
-            doc.history.head()==doc._known_head and doc._known_tex==doc._tex_data
-            and doc._native_base==doc._tex_doc and
-            doc.history.has_saved_projection(doc._tex_data,doc._tex_doc)):
+    # The sync layer owns adoption and the known-head marker. An unchanged
+    # committed account does not need a periodic source read.
+    head=doc.history.head()
+    if (head==doc._known_head and getattr(doc,"_known_tex",None)==doc._tex_data
+            and doc._native_base==doc._tex_doc):
         return
     doc._primary_read()
     doc._native_live = doc._native_base = copy.deepcopy(doc._tex_doc)
+    doc._known_tex=doc._tex_data
+    doc._known,doc._known_head=copy.deepcopy(doc._tex_doc),head
     doc._native_generation += 1
     doc._native_projection_cache = None
     doc.refresh_native_asset_versions(doc._tex_doc)
@@ -129,6 +130,7 @@ def sync_local(doc, *, choices=None, expected=None, preview=False):
             cache=doc._git_conflict_cache={}
         result=Coordinator(_validate, verified=verified_git_content, conflict_cache=cache).sync(master, replica, ready=doc.account_ready,
                                            guard=lambda: _apply_guard(doc), applied=lambda: _adopt(doc),
+                                           needs_adopt=lambda head: doc._known_head!=head,
                                            choices=choices, expected=expected, preview=preview,
                                            document_id=doc.id)
         if result["status"]=="synced" and not preview:cache.clear()

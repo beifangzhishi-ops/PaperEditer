@@ -428,6 +428,7 @@ class ControlHandler(BaseHTTPRequestHandler):
                 server.STOPPING=True
                 server.POST_DRAIN.wait_for(lambda:server.ACTIVE_POSTS==0)
             try:
+                server.drain_native_jobs()
                 with server.LOCK:docs=server.resident_documents()
                 for doc in docs:doc.flush_native_source()
             except BaseException:
@@ -597,6 +598,7 @@ def run():
         server.PUBLIC_HTTP = public
         threading.Thread(target=public.serve_forever, daemon=True).start()
     threading.Thread(target=server.warm_history_indexes, daemon=True).start()
+    threading.Thread(target=server.run_native_jobs, daemon=True).start()
     threading.Thread(target=server.scan_workspaces, daemon=True).start()
     threading.Thread(target=server.sync_account_workspaces, daemon=True).start()
     control.serve_forever()

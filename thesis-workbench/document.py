@@ -1922,6 +1922,7 @@ class Document:
                 self._native_due=min(now+0.6,self._native_first+2.0)
                 self._note_history_edit(now)
                 self._native_generation+=1
+                self._wake_native_jobs()
                 save_fields(result="accepted",generation=self._native_generation)
             save_mark("publish_memory")
             result={**self._save_result(target,source=source),**self.native_status()}
@@ -1991,15 +1992,39 @@ class Document:
             self._native_error=None
             self._native_generation+=1
             save_fields(result="persisted",source_pending=self._native_live is not self._native_base)
+        if self._account_replica and candidate==disk and self.account_ready() and self._account_commit_callback:
+            self._account_commit_callback(self.id)
         save_mark("publish_saved_status")
         return saved,True
 
+    def _wake_native_jobs(self):
+        wake=getattr(self,"_native_job_wake",None)
+        if wake is not None:wake.set()
+
+    def native_job_deadline(self):
+        """Only pending source/history work, never periodic source scans."""
+        # A busy receiver must not delay the dispatcher for other documents.
+        if not self._native_live_lock.acquire(blocking=False):
+            return time.monotonic()+.05
+        try:
+            if self._native_live is not self._native_base:
+                due=self._native_due
+                if not self._native_error and self._history_first_edit is not None:
+                    due=min(due,self._history_first_edit+30.0)
+                return due
+            if self.history.pending_reason:
+                return self.history.pending_retry_at
+            return None
+        finally:
+            self._native_live_lock.release()
+
     def native_scan_due(self,now,idle_due):
+        if self._account_replica:
+            due=self.native_job_deadline()
+            return due is not None and now>=due
         with self._native_live_lock:
             if self._native_live is not self._native_base:
                 return now>=self._native_due or (not self._native_error and self._history_max_due(now))
-            if self._account_replica and not ISOLATED_HISTORY and self.history.pending_reason=="queued":
-                return now>=self.history.pending_retry_at
             if self.history.pending_reason and now>=self.history.pending_retry_at:return True
             return now>=idle_due
 
@@ -2057,6 +2082,7 @@ class Document:
                     if write:
                         self._primary_read()
                         actual=self._tex_doc
+                        if self._account_replica:self.refresh_native_asset_versions(actual)
                     else:actual=self._tex_doc
                     if actual!=self._native_live:
                         self._native_live=self._native_base=copy.deepcopy(actual)
@@ -2348,6 +2374,7 @@ class Document:
         self._history_last_edit=now
         if self.history.pending_reason=="queued":
             self.history.pending_retry_at=self._history_edit_deadline()
+            self._wake_native_jobs()
 
     def queue_native_history(self,message,source):
         with self._native_live_lock:
@@ -2358,6 +2385,7 @@ class Document:
             self._queued_history=(message,source)
             self.history.pending_reason="queued"
             self.history.pending_retry_at=self._history_edit_deadline()
+            self._wake_native_jobs()
 
     def flush_native_history(self,doc,*,force=False):
         if self._tex is None:return True
@@ -2925,6 +2953,9 @@ class Document:
                     saved,complete=self._native_work(disk)
                     source_checked=True
                     if complete:
+                        if self._account_replica and saved!=disk:
+                            self.refresh_native_asset_versions(saved)
+                            save_mark("saved_image_versions")
                         self.flush_native_history(saved)
                         save_mark("history_job")
                         self._native_history_error=None

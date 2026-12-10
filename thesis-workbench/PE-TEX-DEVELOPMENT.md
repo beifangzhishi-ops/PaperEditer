@@ -215,10 +215,11 @@ read without PE-specific sidecars. For older commits lacking both a
 registry and sidecar, image names can be recovered from the Git tree.
 The current checked-out Git branch is used on opening. The browser
 reuses the opened Document and displays its JSON projection before
-checking Git history. Background Git status detects image-only and
-source changes. Independently, the background document scan publishes transient
-per-image file-stat versions for browser cache invalidation. Live images update
-in place even when Git commits are deferred; historical images remain pinned to
+checking Git history. On account replicas, synchronization detects committed
+external source and image changes and adopts the new projection and history head.
+Source writes and synchronization refresh transient per-image file-stat versions
+for browser cache invalidation. Direct-file compatibility mode retains the
+background external-change scan. Historical images remain pinned to
 their commit. Newly rendered images use the same live cache keys. History lists and node change indices are cached by
 commit ID inside .git; linear history extensions read only new commits.
 PE defers automatic commits during a Git operation, index lock, or staged changes.
@@ -261,7 +262,7 @@ The download location follows the browser's normal download settings. It does
 not flush, encode TeX, read the source, modify history, clear errors or acknowledge source
 persistence. Recovery files are manual artifacts, not a second document store;
 they record image paths, not image bytes, and are not loaded automatically.
-Git commits are coalesced after two seconds without a newly accepted edit, with a maximum 30-second batching window during continuous editing. This clock starts at server acceptance, overlaps source persistence, and is not restarted by disk writes. The background scan wakes for a due commit without waiting for its next idle scan. The maximum deadline also permits immediately persisting the latest accepted source; a commit still requires successful source persistence and Git concurrency checks. A new edit accepted during a commit belongs to the next batch. History timing logs distinguish batching wait from actual commit work.
+Git commits are coalesced after two seconds without a newly accepted edit, with a maximum 30-second batching window during continuous editing. This clock starts at server acceptance, overlaps source persistence, and is not restarted by disk writes. Account replicas publish in-memory deadlines and wake a separate save/history dispatcher. It runs at most four jobs concurrently, with at most one in flight per document. Idle accounts have no source job: the periodic compatibility scan skips them entirely. The dispatcher also checks resident deadline metadata at most every 200 ms to discover new accounts and recover missed wakeups. Opening recovery and pending Git retries remain scheduled even without browser activity. The maximum deadline also permits immediately persisting the latest accepted source; a commit still requires successful source persistence and Git concurrency checks. A new edit accepted during a commit belongs to the next batch. Normal shutdown stops dispatching and drains in-flight jobs before flushing received sources. The sync layer owns external-commit detection and updates the resident history head on adoption; an interrupted adoption can be retried even when Git heads already match. History timing logs distinguish batching wait from actual commit work.
 
 Native automatic-save diagnostics use `Native save profile:` records in the service log. Acceptance records report preparation, validation and response preparation; pending-source scan records report time since the accepted edit, lateness relative to the persistence deadline, lock wait, source reads, encoding cache hit, round-trip verification, journal preparation/application/commit marker/cleanup, and publication of the saved status. Phases are ordered elapsed durations in milliseconds, not cumulative timestamps; any history work in the same scan is separately labelled. The generation fields correlate the selected snapshot with the accepted edit even if newer edits arrive during a write. These diagnostics contain document IDs, counts, timing and status only, not document text, filenames or request payloads. Idle scans are not profiled.
 
