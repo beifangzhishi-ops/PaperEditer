@@ -2859,36 +2859,8 @@ function setEditorControlMode(node){
     }
 }
 const modeControls='.richText,.editableTitle,.subfigureCaptionInput,math-field';
-const pendingModeFields=new Map();
-let modeFieldFrame=0;
-function flushModeFields(){
-    modeFieldFrame=0;const until=performance.now()+5;
-    for(const [field,scope] of pendingModeFields){
-        pendingModeFields.delete(field);
-        if(field.isConnected&&scope.isConnected&&!scope._modePending)setEditorControlMode(field);
-        if(performance.now()>=until)break
-    }
-    if(pendingModeFields.size)modeFieldFrame=requestAnimationFrame(flushModeFields)
-}
-function ensureModeField(event){
-    const field=event.target.closest?.('math-field');
-    if(field&&pendingModeFields.delete(field))setEditorControlMode(field)
-}
-for(const type of ['pointerdown','focusin','keydown','beforeinput'])document.addEventListener(type,ensureModeField,true);
-function syncModeScope(scope,defer=false){
-    const nodes=[...scope.querySelectorAll(modeControls)];
-    // Read geometry once before writes. Only offscreen MathLive widgets are
-    // deferred; native text controls and visible equations change immediately.
-    const bounds=defer?scope.getBoundingClientRect():null,activeField=document.activeElement;
-    const deferred=new Set(bounds?nodes.filter(n=>{
-        if(!n.matches('math-field')||n===activeField)return false;
-        const r=n.getBoundingClientRect();return r.bottom<bounds.top-100||r.top>Math.min(bounds.bottom,visualViewport?.height||innerHeight)+100
-    }):[]);
-    for(const node of nodes){
-        pendingModeFields.delete(node);
-        if(deferred.has(node))pendingModeFields.set(node,scope);else setEditorControlMode(node)
-    }
-    if(pendingModeFields.size&&!modeFieldFrame)modeFieldFrame=requestAnimationFrame(flushModeFields);
+function syncModeScope(scope){
+    for(const node of scope.querySelectorAll(modeControls))setEditorControlMode(node);
     const selection=getSelection()?.anchorNode;
     for(const doc of scope.querySelectorAll('.visualDocument')){
         if(editingEnabled)doc._clearInlineObject?.();
@@ -2905,7 +2877,7 @@ function syncEditMode(){
     document.body.classList.toggle('viewMode',!editingEnabled);
     for(const pane of paneBox.children){
         if(!splitDesktop.matches&&!pane.classList.contains('activepane')){pane._modePending=true;continue}
-        pane._modePending=false;syncModeScope(pane,mobileMathQuery.matches)
+        pane._modePending=false;syncModeScope(pane)
     }
     if(dialog.open)syncModeScope(dialog);
     if(!editingEnabled)for(const card of document.querySelectorAll('.academicTableActive'))if(!canEditControl(card))card._tableDeactivate?.();
@@ -2917,7 +2889,8 @@ function syncEditMode(){
         b.setAttribute('aria-label',editingEnabled?'编辑模式（切换到查看模式）':'查看模式（切换到编辑模式）');
         b.setAttribute('aria-pressed',String(editingEnabled));b.classList.toggle('active',editingEnabled);
     }
-    if(db)updateReviewToolbar();scheduleToolbarUpdate()
+    if(db&&[...paneBox.children].some((p,i)=>reviewPaneMode(i)==='review'))updateReviewToolbar();
+    scheduleToolbarUpdate()
 }
 function toggleEditMode(){
     if(guestEditor){guestLoginDialog();return}
@@ -2931,9 +2904,6 @@ function toggleEditMode(){
         if(mixedDoc)mixedFocus=mixedDoc;
         else if(area&&pane?.contains(area)&&area.getClientRects().length&&(!r.collapsed||mobile)){
             editFocus={area,range:r,backward:s.anchorNode===r.endContainer&&s.anchorOffset===r.endOffset&&!r.collapsed}
-        }else if(mobile&&pane&&mobileKeyboardRequested){
-            const box=pane.getBoundingClientRect();
-            const target=[...pane.querySelectorAll('.part-text .richText')].find(a=>{const b=a.getBoundingClientRect();return b.height&&b.bottom>Math.max(box.top,0)&&b.top<Math.min(box.bottom,innerHeight)});if(target){const b=target.getBoundingClientRect(),y=Math.max(b.top+1,box.top+1,pane.querySelector(':scope > .toolbar')?.getBoundingClientRect().bottom+1||0);const hit=document.caretRangeFromPoint?.(b.left+4,y+8);const range=hit&&target.contains(hit.startContainer)?hit:document.createRange();if(range!==hit){range.selectNodeContents(target);range.collapse(true)}editFocus={area:target,range}}
         }
     }
     if(editingEnabled){
