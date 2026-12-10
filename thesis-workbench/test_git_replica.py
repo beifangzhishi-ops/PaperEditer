@@ -1,4 +1,7 @@
 from pathlib import Path
+from contextlib import redirect_stdout
+import io
+import json
 import tempfile
 import unittest
 
@@ -119,6 +122,27 @@ class GitReplicaTests(unittest.TestCase):
         c = self.commit(self.replica, "More", "Human")
         self.assertEqual(self.coordinator.sync(self.master, self.replica)["head"], c)
         self.assertEqual(self.master.version().commit, c)
+
+    def test_sync_profile_reports_phases_and_git_calls(self):
+        self.write(self.replica, "other.tex", "human")
+        self.commit(self.replica, "Human", "Human")
+        output = io.StringIO()
+        with redirect_stdout(output):
+            result = self.coordinator.sync(self.master, self.replica, document_id="test-doc")
+        self.assertEqual(result["status"], "synced")
+        profile = json.loads(output.getvalue().split("Git replica sync profile: ", 1)[1])
+        self.assertEqual(profile["document"], "test-doc")
+        self.assertEqual(profile["status"], "synced")
+        phases = profile["phases_ms"]
+        for phase in ("initial_readiness", "fetch_from_master", "prepare_merge",
+                      "candidate_checkout", "petex_check", "candidate_cleanup",
+                      "fetch_from_account", "advance_master", "editor_lock_wait",
+                      "advance_account", "adopt_projection"):
+            self.assertIn(phase, phases)
+        self.assertAlmostEqual(sum(phases.values()), profile["total_ms"], delta=1)
+        self.assertGreaterEqual(profile["git_commands"]["status"]["count"], 1)
+        self.assertGreaterEqual(profile["git_commands"]["fetch"]["count"], 2)
+        self.assertNotIn(str(self.root), output.getvalue())
 
 
 if __name__ == "__main__":

@@ -5,13 +5,56 @@ or committed by this coordinator. Public transport must use validated portable
 data rather than this local Git object transport.
 """
 from contextlib import nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import threading
 import time
+
+
+_sync_timing = ContextVar("git_replica_sync_timing", default=None)
+
+
+class SyncTiming:
+    """One profile per synchronization attempt, isolated across workers."""
+    def __init__(self, document_id=None):
+        self.started = self.last = time.perf_counter()
+        self.document_id = document_id
+        self.phase = "lock_wait"
+        self.phases = {}
+        self.commands = {}
+        self.versions = []
+
+    def mark(self, phase):
+        now = time.perf_counter()
+        self.phases[self.phase] = self.phases.get(self.phase, 0) + now - self.last
+        self.last, self.phase = now, phase
+
+    def command(self, name, elapsed):
+        row = self.commands.setdefault(name, [0, 0.0])
+        row[0] += 1
+        row[1] += elapsed
+
+    def finish(self, status):
+        self.mark("done")
+        total = self.last - self.started
+        # Periodic unchanged checks must not flood the service log.
+        if total < 3 and status != "error" and len(set(self.versions)) < 2:
+            return
+        print(datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+              "Git replica sync profile:", json.dumps({
+                  "document": self.document_id,
+                  "status": status, "versions": [v[:12] for v in self.versions],
+                  "total_ms": round(total * 1000, 1),
+                  "phases_ms": {k: round(v * 1000, 1) for k, v in self.phases.items()},
+                  "git_commands": {k: {"count": v[0], "ms": round(v[1] * 1000, 1)}
+                                   for k, v in self.commands.items()},
+              }), flush=True)
 
 
 class GitFailure(RuntimeError):
@@ -36,13 +79,20 @@ class Repository:
                         GIT_COMMITTER_EMAIL="sync@paperediter.local")
 
     def command(self, *args, allowed=(0,), data=None, env=None):
-        result = subprocess.run(
-            [self.git, "-c", "core.longpaths=true", "-c", "core.hooksPath=" + os.devnull,
-             "-c", "gc.auto=0", "-c", "commit.gpgSign=false",
-             "-c", "protocol.file.allow=always", "-C", str(self.root), *map(str, args)],
-            input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=self.env if env is None else env, timeout=120,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        timing = _sync_timing.get()
+        started = time.perf_counter() if timing is not None else 0
+        try:
+            result = subprocess.run(
+                [self.git, "-c", "core.longpaths=true", "-c", "core.hooksPath=" + os.devnull,
+                 "-c", "gc.auto=0", "-c", "commit.gpgSign=false",
+                 "-c", "protocol.file.allow=always", "-C", str(self.root), *map(str, args)],
+                input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=self.env if env is None else env, timeout=120,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        finally:
+            if timing is not None:
+                name = args[0] if args[0] != "--literal-pathspecs" else args[1]
+                timing.command(name, time.perf_counter() - started)
         if result.returncode not in allowed:
             raise GitFailure(result.stderr.decode("utf-8", "replace").strip()
                              or result.stdout.decode("utf-8", "replace").strip())
@@ -139,7 +189,12 @@ class Coordinator:
             env = dict(repo.env, GIT_INDEX_FILE=str(Path(tmp) / "index"))
             repo.command("read-tree", commit, env=env)
             repo.command("checkout-index", "--all", "--prefix="+tree.as_posix()+"/", env=env)
+            timing = _sync_timing.get()
+            if timing is not None:
+                timing.mark("petex_check")
             self.validate(tree / "main.tex")
+            if timing is not None:
+                timing.mark("candidate_cleanup")
 
     @staticmethod
     def _entry(repo, commit, path):
@@ -187,10 +242,25 @@ class Coordinator:
             return repo.command("write-tree", env=env).stdout.decode("ascii").strip()
 
     def sync(self, master, replica, *, ready=lambda: True, guard=nullcontext,
-             applied=lambda: None, choices=None, expected=None, preview=False):
+             applied=lambda: None, choices=None, expected=None, preview=False, document_id=None):
+        timing = SyncTiming(document_id)
+        token = _sync_timing.set(timing)
+        status = "error"
+        try:
+            result = self._sync(master, replica, timing, ready=ready, guard=guard,
+                                applied=applied, choices=choices, expected=expected, preview=preview)
+            status = result["status"]
+            return result
+        finally:
+            _sync_timing.reset(token)
+            timing.finish(status)
+
+    def _sync(self, master, replica, timing, *, ready, guard, applied, choices, expected, preview):
         with self.lock:
+            timing.mark("read_versions")
             a, b = master.version(), replica.version()
             versions = [a.commit, b.commit]
+            timing.versions = versions
             def result(status, **fields):
                 return dict(status=status, versions=versions, **fields)
             def unchanged():
@@ -200,11 +270,14 @@ class Coordinator:
                 return result("waiting")
             if choices is not None and expected is None:
                 raise ValueError("Conflict review requires both commit IDs")
+            timing.mark("initial_readiness")
             if not unchanged():
                 return result("waiting")
             if a.commit == b.commit:
                 return result("synced", head=a.commit)
+            timing.mark("fetch_from_master")
             replica.fetch(master, a)
+            timing.mark("prepare_merge")
             if replica.ancestor(a.commit, b.commit):
                 candidate = b.commit
             elif replica.ancestor(b.commit, a.commit):
@@ -232,13 +305,16 @@ class Coordinator:
                 candidate = replica.output("commit-tree", tree, "-p", a.commit, "-p", b.commit,
                                            "-m", "Synchronize PaperEditer replica", "-m", "PaperEditer-Source: replica-sync")
             try:
+                timing.mark("candidate_checkout")
                 self._validate(replica, candidate)
             except (ValueError, GitFailure) as exc:
                 return result("conflict", detail=str(exc), conflicts=[])
             if preview:
                 return result("ready", conflicts=[])
+            timing.mark("recheck_before_transfer")
             if not unchanged():
                 return result("waiting")
+            timing.mark("fetch_from_account")
             master.fetch(replica, Version(b.ref, b.commit))
             if candidate not in (a.commit, b.commit):
                 # Make the merge commit reachable for local upload-pack.
@@ -249,12 +325,19 @@ class Coordinator:
                     master.fetch(replica, Version(pending, candidate))
                 finally:
                     replica.command("update-ref", "-d", pending, candidate)
-            if not unchanged() or not master.advance(a, candidate):
+            timing.mark("recheck_before_apply")
+            if not unchanged():
+                return result("waiting")
+            timing.mark("advance_master")
+            if not master.advance(a, candidate):
                 return result("waiting")
             # New browser edits or commits after the first update are not
             # included in the just-prepared merge. Keep them for the next round.
+            timing.mark("editor_lock_wait")
             with guard():
+                timing.mark("advance_account")
                 if not ready() or not replica.advance(b, candidate):
                     return result("waiting", head=candidate)
+                timing.mark("adopt_projection")
                 applied()
             return result("synced", head=candidate)

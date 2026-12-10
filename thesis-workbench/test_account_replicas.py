@@ -1,5 +1,8 @@
 """Account replica persistence and synchronization with actual PeTeX projects."""
 import copy
+from contextlib import redirect_stdout
+import io
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -68,8 +71,15 @@ class AccountReplicaTests(unittest.TestCase):
             state["thesis"][1]["body"]+="\n\nAgent edit.\n"
             self.assertEqual(master.save(state)[0],200)
             agent=master.history.head()
-            result=sync_local(account)
+            output=io.StringIO()
+            with redirect_stdout(output):
+                result=sync_local(account)
             self.assertEqual(result["status"],"synced",result)
+            breakdown=json.loads(next(line.split(f"Account sync breakdown: {master.id} ",1)[1]
+                                      for line in output.getvalue().splitlines()
+                                      if line.startswith(f"Account sync breakdown: {master.id} ")))
+            self.assertAlmostEqual(breakdown["total_ms"], breakdown["merge_lock_ms"]+
+                                   breakdown["source_sync_ms"]+breakdown["history_sync_ms"],delta=1)
             self.assertIn("Agent edit.",account.state()["thesis"][1]["body"])
             self.assertIn("Human edit.",master.state()["thesis"][0]["body"])
             self.assertEqual(account.history.head(),master.history.head())

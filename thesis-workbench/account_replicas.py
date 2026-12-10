@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import threading
+import time
 import uuid
 
 import collaboration
@@ -112,12 +113,25 @@ def sync_local(doc, *, choices=None, expected=None, preview=False):
     # Only the final fast-forward holds the editor's write lock. Preparing a
     # candidate never blocks the editor or rewrites either live worktree.
     from star_sync import document_merge_lock
+    started = time.perf_counter()
     with document_merge_lock(doc.id):
+        acquired = time.perf_counter()
         result=Coordinator(_validate).sync(master, replica, ready=doc.account_ready,
                                            guard=lambda: _apply_guard(doc), applied=lambda: _adopt(doc),
-                                           choices=choices, expected=expected, preview=preview)
+                                           choices=choices, expected=expected, preview=preview,
+                                           document_id=doc.id)
+        source_done = time.perf_counter()
         if result["status"]=="synced" and not preview:
             _sync_trusted_history(doc,master,replica,result)
+        done = time.perf_counter()
+        if done-started >= 3 or len(set(result.get("versions", []))) > 1:
+            print("Account sync breakdown:", doc.id, json.dumps({
+                "status": result["status"],
+                "merge_lock_ms": round((acquired-started)*1000, 1),
+                "source_sync_ms": round((source_done-acquired)*1000, 1),
+                "history_sync_ms": round((done-source_done)*1000, 1),
+                "total_ms": round((done-started)*1000, 1),
+            }), flush=True)
         return result
 
 
