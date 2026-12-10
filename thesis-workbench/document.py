@@ -1580,6 +1580,8 @@ class Document:
         self._native_scan_ready=not self._native_background
         self._native_buffer=False
         self._native_live_lock=threading.RLock()
+        self._history_first_edit=None
+        self._history_last_edit=None
         self._native_asset_versions=None
         self.lock = threading.RLock()
         self.local = threading.local()
@@ -1896,6 +1898,7 @@ class Document:
                 self._native_live=target
                 self._native_message=(message,source)
                 self._native_due=min(now+0.6,self._native_first+2.0)
+                self._note_history_edit(now)
                 self._native_generation+=1
             return 200,{**self._save_result(target,source=source),**self.native_status()}
 
@@ -1904,7 +1907,9 @@ class Document:
         with self._native_live_lock:
             base,target=self._native_base,self._native_live
             message,source=self._native_message
-            if target is not base and not force and time.monotonic()<self._native_due:
+            now=time.monotonic()
+            if target is not base and not force and now<self._native_due and not (
+                    not self._native_error and self._history_max_due(now)):
                 return disk,False
         if target is base:
             with self._native_live_lock:
@@ -1938,6 +1943,8 @@ class Document:
             if self._native_live is target:
                 self._native_live=self._native_base=copy.deepcopy(saved)
                 self._native_first=None
+                if not self.history.pending_reason and not getattr(self,"_queued_history",None):
+                    self._history_first_edit=self._history_last_edit=None
             else:
                 # Later edits were based on target, not the merged/normalized
                 # disk projection. Rebase those edits on the next pass.
@@ -1948,7 +1955,9 @@ class Document:
 
     def native_scan_due(self,now,idle_due):
         with self._native_live_lock:
-            if self._native_live is not self._native_base:return now>=self._native_due
+            if self._native_live is not self._native_base:
+                return now>=self._native_due or (not self._native_error and self._history_max_due(now))
+            if self.history.pending_reason and now>=self.history.pending_retry_at:return True
             return now>=idle_due
 
     def flush_native_source(self):
@@ -2263,17 +2272,43 @@ class Document:
         self.branches.finish(case,result=result,status="branched")
         return 200,self._save_result(result,source=source,branch=True,submitted=local)
 
+    def _history_max_due(self,now):
+        return self._history_first_edit is not None and now>=self._history_first_edit+30.0
+
+    def _history_edit_deadline(self):
+        return min(self._history_last_edit+2.0,self._history_first_edit+30.0)
+
+    def _note_history_edit(self,now):
+        # Called under the live lock. The history clock begins at acceptance,
+        # not after the (independently coalesced) source write completes.
+        if self._history_first_edit is None:self._history_first_edit=now
+        self._history_last_edit=now
+        if self.history.pending_reason=="queued":
+            self.history.pending_retry_at=self._history_edit_deadline()
+
     def queue_native_history(self,message,source):
-        self._queued_history=(message,source)
-        self.history.pending_reason="queued"
-        self.history.pending_retry_at=time.monotonic()+5.0
+        with self._native_live_lock:
+            if not self._native_buffer or self._history_first_edit is None:
+                if not self._native_buffer and not getattr(self,"_queued_history",None):
+                    self._history_first_edit=None
+                self._note_history_edit(time.monotonic())
+            self._queued_history=(message,source)
+            self.history.pending_reason="queued"
+            self.history.pending_retry_at=self._history_edit_deadline()
 
     def flush_native_history(self,doc,*,force=False):
         if self._tex is None:return True
         if getattr(self.local,"branch",None):
             return bool(self.record(doc,"Recovered personal source","recovery"))
-        queued=getattr(self,"_queued_history",None)
-        if not force and time.monotonic()<self.history.pending_retry_at:return False
+        with self._native_live_lock:
+            queued=getattr(self,"_queued_history",None)
+            started=time.monotonic()
+            last_edit=self._history_last_edit
+            first_edit=self._history_first_edit
+            if not force:
+                if started<self.history.pending_retry_at:return False
+                if self._native_buffer and self._native_live is not self._native_base and not self._history_max_due(started):
+                    return False
         message,source=queued or ("External modification / recovered save","external")
         if self._account_replica and self._account_actor:
             # A background writer has no HTTP request context. Attribute
@@ -2283,7 +2318,20 @@ class Document:
         else:
             oid=self.record(doc,message,source,background=True,force=force)
         if self.history.pending_reason:return False
-        self._queued_history=None
+        with self._native_live_lock:
+            self._queued_history=None
+            if self._native_buffer and self._native_live is not self._native_base:
+                # Edits accepted during disk I/O/commit belong to the next
+                # batch. Start a new bounded window without losing them.
+                self._history_first_edit=min(started,self._history_last_edit or started)
+            else:
+                self._history_first_edit=self._history_last_edit=None
+        if queued and oid and last_edit is not None:
+            print("Native history timing:",self.id,json.dumps({
+                "last_edit_to_start_ms":round((started-last_edit)*1000,1),
+                "batch_age_ms":round((started-first_edit)*1000,1),
+                "commit_ms":round((time.monotonic()-started)*1000,1),
+            }),flush=True)
         return bool(oid)
 
     def _commit_change(self,doc,next_doc,*,message,source,defer_history=False):
@@ -2298,7 +2346,11 @@ class Document:
                 self.queue_native_history(message,source)
             else:
                 self.record(next_doc,message,source)
-                if self._tex is not None and not getattr(self.local,"branch",None) and not self.history.pending_reason:self._queued_history=None
+                if self._tex is not None and not getattr(self.local,"branch",None) and not self.history.pending_reason:
+                    with self._native_live_lock:
+                        self._queued_history=None
+                        if not self._native_buffer or self._native_live is self._native_base:
+                            self._history_first_edit=self._history_last_edit=None
             if self._tex is not None:
                 timings={"sourceWriteMs":round((written-started)*1000,1),
                          "historyMs":round((time.perf_counter()-written)*1000,1)}

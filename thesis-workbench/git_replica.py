@@ -144,8 +144,96 @@ class Repository:
                             allowed=(0, 1)).returncode == 0
 
     def fetch(self, source, version):
+        # Both endpoints are independent trusted local repositories. Copy
+        # only new reachable objects; no subprocess/pack negotiation is
+        # needed for the usual small editor commit. Refs remain untouched.
+        timing = _sync_timing.get()
+        started = time.perf_counter()
+        try:
+            copied = self._copy_objects(source, version.commit)
+        except Exception:
+            copied = None
+        if timing is not None:
+            timing.command("dulwich.fetch" if copied else
+                           "fetch.cached" if copied == 0 else "dulwich.fetch_fallback",
+                           time.perf_counter()-started)
+        if copied is not None:
+            return
         self.command("fetch", "--no-tags", "--no-write-fetch-head",
                      str(source.root), version.commit)
+
+    def _copy_objects(self, source, commit):
+        from dulwich.repo import Repo
+        from dulwich.objects import Commit, Tree, Blob
+
+        def ordinary(repo):
+            control = Path(repo.controldir())
+            if (repo.get_shallow() or repo.object_store.alternates
+                    or repo.refs.keys(b"refs/replace")
+                    or (control/"info"/"grafts").exists()
+                    or any(Path(repo.object_store.path).glob("pack/*.promisor"))):
+                return False
+            config = repo.get_config()
+            for section in config.sections():
+                if section == (b"extensions",):
+                    try:
+                        config.get(section, b"partialclone")
+                    except KeyError:
+                        pass
+                    else:
+                        return False
+                if section[0] == b"remote":
+                    try:
+                        if config.get_boolean(section, b"promisor"):
+                            return False
+                    except KeyError:
+                        pass
+            return True
+
+        with Repo(str(source.root)) as src, Repo(str(self.root)) as dst:
+            if not ordinary(src) or not ordinary(dst):
+                return None
+            if src.object_store.object_format != dst.object_store.object_format:
+                return None
+            root = commit.encode("ascii")
+            if not isinstance(src[root], Commit):
+                return None
+            store = dst.object_store
+            count = size = 0
+            visiting = set()
+
+            def copy_missing(oid):
+                nonlocal count, size
+                # A normal non-shallow repository has the closure of every
+                # existing object. Dependencies are always copied first,
+                # including when an earlier attempt fell back to Git.
+                if oid in store:
+                    return
+                if oid in visiting:
+                    raise ValueError("Cyclic Git object graph")
+                visiting.add(oid)
+                obj = src[oid]
+                count += 1
+                size += obj.raw_length()
+                if count > 1024 or size > 64*1024*1024:
+                    raise ValueError("Large Git transfer uses native fetch")
+                if isinstance(obj, Commit):
+                    for parent in obj.parents:
+                        copy_missing(parent)
+                    copy_missing(obj.tree)
+                elif isinstance(obj, Tree):
+                    for entry in obj.iteritems():
+                        if entry.mode != 0o160000:
+                            copy_missing(entry.sha)
+                elif not isinstance(obj, Blob):
+                    raise ValueError("Unsupported Git object")
+                if obj.get_id(store.object_format) != oid:
+                    raise ValueError("Unexpected Git object identity")
+                store.add_object(obj)
+                visiting.remove(oid)
+
+            copy_missing(root)
+            return count
 
     def advance(self, expected, target):
         """Never force a checkout or reset a dirty working tree."""
@@ -342,10 +430,12 @@ class Coordinator:
             if not unchanged():
                 return result("waiting")
             timing.mark("fetch_from_account")
-            master.fetch(replica, Version(b.ref, b.commit))
-            if candidate not in (a.commit, b.commit):
+            if candidate == b.commit:
+                master.fetch(replica, b)
+            elif candidate != a.commit:
                 # Make the merge commit reachable for local upload-pack.
-                # The original account branch remains untouched.
+                # Its ancestors include both sides; fetching the account
+                # head separately would repeat the same transfer.
                 pending = "refs/pe-sync/candidate"
                 replica.command("update-ref", pending, candidate)
                 try:

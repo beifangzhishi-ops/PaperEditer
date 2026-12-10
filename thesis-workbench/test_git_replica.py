@@ -144,7 +144,9 @@ class GitReplicaTests(unittest.TestCase):
         self.assertGreaterEqual(profile["git_commands"]["status"]["count"], 1)
         self.assertGreaterEqual(profile["git_commands"]["dulwich.version"]["count"], 1)
         self.assertNotIn("dulwich.status", profile["git_commands"])
-        self.assertGreaterEqual(profile["git_commands"]["fetch"]["count"], 2)
+        self.assertEqual(profile["git_commands"]["fetch.cached"]["count"], 1)
+        self.assertEqual(profile["git_commands"]["dulwich.fetch"]["count"], 1)
+        self.assertNotIn("fetch", profile["git_commands"])
         self.assertNotIn(str(self.root), output.getvalue())
 
     def test_dulwich_version_reads_live_and_packed_refs(self):
@@ -166,6 +168,34 @@ class GitReplicaTests(unittest.TestCase):
         self.commit(self.master, "Agent edit", "Agent")
         self.write(self.master, "untracked.tex", "new")
         self.assertFalse(self.master.clean())
+
+    def test_incremental_object_transfer_preserves_refs_and_history(self):
+        # A real packed common history must not be expanded or copied again.
+        self.master.command("gc", "--quiet")
+        self.replica.command("gc", "--quiet")
+        self.write(self.replica, "other.tex", "human")
+        first = self.commit(self.replica, "Human", "Human")
+        self.write(self.replica, "new.tex", "new")
+        second = self.commit(self.replica, "More", "Human")
+        version = self.replica.version()
+        with patch.object(self.master, "command", side_effect=AssertionError("native fetch")):
+            self.master.fetch(self.replica, version)
+            self.assertEqual(self.master._copy_objects(self.replica, second), 0)
+        self.assertEqual(self.master.version().commit, self.initial)
+        self.assertEqual(self.master.output("show", second+":new.tex"), "new")
+        self.assertEqual(self.master.output("show", first+":other.tex"), "human")
+        self.assertTrue(self.master.clean())
+        self.master.command("fsck", "--full")
+        self.assertEqual(self.coordinator.sync(self.master, self.replica)["head"], second)
+
+    def test_native_fetch_fallback(self):
+        self.write(self.replica, "other.tex", "human")
+        self.commit(self.replica, "Human", "Human")
+        with patch.object(self.master, "_copy_objects", return_value=None):
+            self.master.fetch(self.replica, self.replica.version())
+        self.assertEqual(self.master.version().commit, self.initial)
+        self.assertEqual(self.master.output("show", self.replica.version().commit+":other.tex"), "human")
+        self.master.command("fsck", "--full")
 
 
 if __name__ == "__main__":

@@ -723,6 +723,65 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(Document(entry,server.validate_document_state).history_list()["total"],3)
 
 
+    def test_native_commit_clock_overlaps_persistence_and_bounds_continuous_edits(self):
+        import time
+        doc=create_document(self.root/"commit-clock"/"main.tex",server.validate_document_state,server.example_content())
+        doc.enable_native_buffer()
+        history=doc.history
+        original=history.head()
+        start=time.monotonic()
+        now=[start]
+        def edit(text):
+            state=doc.state()
+            state["thesis"][0]["body"]+="\n\n"+text+".\n"
+            self.assertEqual(doc.save(state,defer_history=True)[0],200)
+        with patch("document.time",wraps=time) as clock:
+            clock.monotonic.side_effect=lambda:now[0]
+            edit("First")
+            now[0]=start+0.7
+            doc.scan()
+            self.assertFalse(doc.native_status()["sourcePending"])
+            self.assertEqual(history.head(),original)
+            self.assertAlmostEqual(history.pending_retry_at,start+2)
+            now[0]=start+1.2
+            edit("Second")
+            now[0]=start+1.9
+            doc.scan()
+            self.assertAlmostEqual(history.pending_retry_at,start+3.2)
+            self.assertEqual(history.head(),original)
+            self.assertFalse(doc.native_scan_due(start+3.19,start+100))
+            self.assertTrue(doc.native_scan_due(start+3.21,start+100))
+            now[0]=start+3.21
+            doc.scan()
+            committed=history.head()
+            self.assertNotEqual(committed,original)
+            self.assertIsNone(doc._history_first_edit)
+
+            # A continuous session may not indefinitely postpone a commit.
+            batch=start+10
+            now[0]=batch
+            edit("Continuous start")
+            now[0]=batch+0.7
+            doc.scan()
+            for i in range(1,16):
+                now[0]=batch+i*1.9
+                edit("Continuous "+str(i))
+            now[0]=batch+29.6
+            doc.scan()
+            self.assertEqual(history.head(),committed)
+            self.assertAlmostEqual(history.pending_retry_at,batch+30)
+            now[0]=batch+29.9
+            edit("At deadline")
+            self.assertGreater(doc._native_due,batch+30)
+            now[0]=batch+30
+            self.assertTrue(doc.native_scan_due(now[0],batch+100))
+            doc.scan()
+            self.assertFalse(doc.native_status()["sourcePending"])
+            self.assertIsNone(history.pending_reason)
+            self.assertNotEqual(history.head(),committed)
+            self.assertIn("At deadline.",history.item(history.head())["thesis"][0]["body"])
+            self.assertIsNone(doc._history_first_edit)
+
     def test_coalesced_browser_autosave(self):
         entry=self.root/"coalesced"/"main.tex"
         doc=create_document(entry,server.validate_document_state,server.example_content())
