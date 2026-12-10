@@ -157,6 +157,13 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             if(shared.historyFailures>0){shared.historyFailures--;return r.fulfill({status:503,json:{error:'Test history unavailable'}})}
             if(shared.historyGate){const gate=shared.historyGate;shared.historyGate=null;await gate}
             const offset=Number(u.searchParams.get('offset')||0),limit=shared.historyPageSize||Number(u.searchParams.get('limit')||100);
+            if(shared.historyVersion){
+                const head=u.searchParams.get('head'),index=head?shared.history.findIndex(e=>e.id===head):0;
+                if(index<0)return r.fulfill({status:409,json:{error:'History changed'}});
+                assert.equal(u.searchParams.has('refreshHistory'),false,'History reads must not force Git');
+                const entries=shared.history.slice(index);
+                return r.fulfill({json:{items:entries.slice(offset,offset+limit),more:offset+limit<entries.length,total:entries.length,head:entries[0]?.id||null,version:shared.historyVersion,historyStatus:shared.historyStatus}})
+            }
             return r.fulfill({json:{items:shared.history.slice(offset,offset+limit),more:offset+limit<shared.history.length,total:shared.history.length}})
         }
         if(shared?.history&&name==='/api/history/item'){
@@ -1917,6 +1924,27 @@ async function run(){
             }finally{await context.close()}
             console.log('PASS: mobile keyboard viewport resizing without scroll translation, stable touch selection');return;
         }
+        if(process.argv.includes('--native-history-refresh-only')){
+            for(const mobile of [false,true]){
+                const entry={id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',source:'agent',message:'History',tag:{name:'Named'}};
+                const shared={workspace:{...data.state.workspace,history:true,native:true},state:structuredClone(data.state),reading:{},recent:[],history:[entry,{...entry,id:'b'.repeat(40)}],historyPageSize:1,historyVersion:'1',historyStatus:{state:'pending',reason:'queued'}};
+                const {p,context,errors}=await fixture(browser,mobile,shared);
+                await headerControl(p,'historyButton',mobile?'tap':'click');
+                await p.locator('.historyRow').first().waitFor();
+                await p.evaluate(()=>window.firstHistoryRow=document.querySelector('.historyRow'));
+                await p.getByRole('button',{name:'加载更多',exact:true}).click();
+                await p.waitForFunction(()=>document.querySelectorAll('.historyRow').length===2);
+                shared.history.unshift({...entry,id:'c'.repeat(40),message:'New version'});shared.historyVersion='2';shared.historyStatus={state:'complete',reason:null};
+                await p.waitForFunction(()=>document.querySelectorAll('.historyRow').length===3&&document.querySelector('.historyRow').dataset.commit==='c'.repeat(40));
+                assert(await p.evaluate(()=>document.querySelectorAll('.historyRow')[1]===window.firstHistoryRow),'Background refresh must preserve unchanged row DOM');
+                await p.evaluate(()=>dialog.close());
+                await headerControl(p,'historyButton',mobile?'tap':'click');
+                await p.locator('.historyRow').first().waitFor();
+                assert.equal(await p.locator('.historyRow').first().getAttribute('data-commit'),'c'.repeat(40));
+                assert.deepEqual(errors,[]);await context.close();
+            }
+            console.log('PASS: native history cached opening, background refresh, pinned pagination and DOM reuse');return;
+        }
         if(process.argv.includes('--history-loading-only')){
             for(const mobile of [false,true]){
                 const entry={id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',source:'agent',message:'History',tag:{name:'Named'}};
@@ -1928,10 +1956,12 @@ async function run(){
                 assert.match(await list.textContent(),/Test history unavailable/);
                 assert(!((await list.textContent()).includes('加载历史…')));
                 await retry.click();await list.locator('.historyRow').first().waitFor();
+                await p.evaluate(()=>window.firstHistoryRow=document.querySelector('.historyRow'));
                 shared.historyFailures=1;
                 await list.getByRole('button',{name:'加载更多'}).click();await retry.waitFor();
                 assert.equal(await list.locator('.historyRow').count(),1);
                 await retry.click();await p.waitForFunction(()=>document.querySelectorAll('.historyList .historyRow').length===2);
+                assert(await p.evaluate(()=>document.querySelector('.historyRow')===window.firstHistoryRow),'Pagination must preserve the existing row DOM');
                 await p.evaluate(()=>dialog.close());
                 await p.evaluate(()=>{const original=window.setTimeout;window.setTimeout=(fn,ms,...args)=>{if(ms===45000){window.setTimeout=original;return original(fn,100,...args)}return original(fn,ms,...args)}});
                 let finishTimeout;shared.historyGate=new Promise(r=>finishTimeout=r);
@@ -5386,12 +5416,13 @@ async function run(){
             await p.locator('.historyRow.named').first().waitFor();
             assert.equal(await p.locator('.historyGroup').count(),1);
             assert.equal(await p.locator('.historyGroup').evaluate(x=>x.open),false);
+            assert.equal(await p.locator('.historyGroup .historyRow').count(),0,'Collapsed groups must not render rows');
             const group=p.locator('.historyGroup'),summary=group.locator('summary');
             await summary.click({button:'right'});
             assert.deepEqual(await p.locator('#menu button').allTextContents(),['展开版本组','查看差异']);
             await menu(p,'展开版本组').click();
             assert.equal(await group.evaluate(x=>x.open),true);
-            const groupedRow=group.locator('.historyRow').first(),groupedId=await groupedRow.getAttribute('data-commit');
+            const groupedRow=group.locator('.historyRow').first();await groupedRow.waitFor();const groupedId=await groupedRow.getAttribute('data-commit');
             await groupedRow.click({button:'right'});
             assert(await menu(p,'查看差异').isVisible());
             assert(await menu(p,'设置版本名称').isVisible());

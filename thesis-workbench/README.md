@@ -187,3 +187,7 @@ trial installer may trigger Windows SmartScreen.
 ### Annotation recycle bin
 
 Annotations are soft-deleted in place with a PEdeleted marker. Anchors and bindings remain; restoring removes the marker. Permanent deletion only changes the current source; Git history remains intact.
+
+### History performance
+
+The history list reads cached Git metadata while background persistence and history maintenance continue. Recent immutable history projections are cached per resident document; collapsed automatic version groups render their entries on demand.

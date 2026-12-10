@@ -268,18 +268,27 @@ class NativeStorageTests(unittest.TestCase):
         saved=doc._tex.project_doc(doc._tex.text_map())
         self.assertIn("First received.",saved["thesis"][0]["body"])
         self.assertIn("Second received.",saved["thesis"][1]["body"])
-        result=doc.history_list(refresh_history=True)
+        doc.history.pending_retry_at=0
+        doc.scan()
+        doc.history.warm_browser_history()
+        result=doc.browser_history_list()
         self.assertEqual(result["historyStatus"]["state"],"complete")
 
     def test_idle_native_eviction_and_reopen(self):
+        from account_replicas import sync_local
         entry=self.root/"idle"/"main.tex"
-        info=server.new_workspace(str(entry))
-        doc=server.PACKAGE
-        server.PACKAGE=None
-        ident=info["id"]
-        doc.scan()
-        original=doc.state()
+        create_document(entry,server.validate_document_state,server.example_content())
         with patch.object(server,"NATIVE_LOCAL_ONLY",True),patch.object(server,"STOPPING",False):
+            info=server.open_workspace(str(entry))
+            doc=server.PACKAGE
+            server.PACKAGE=None
+            ident=info["id"]
+            def synchronize():
+                doc._native_last_edit=0
+                server._account_status(doc,sync_local(doc))
+                self.assertEqual(doc._account_sync["status"],"synced")
+            doc.scan();synchronize()
+            original=doc.state()
             def age(seconds=server.NATIVE_IDLE_SECONDS):
                 doc._resident_access=100
                 return server.evict_idle_native(100+seconds)
@@ -302,8 +311,10 @@ class NativeStorageTests(unittest.TestCase):
             doc.scan()
             self.assertFalse(doc.native_status()["sourcePending"])
             self.assertEqual(age(),[]) # queued Git metadata
-            doc.history_list(refresh_history=True)
+            doc.history.pending_retry_at=0
+            doc.scan()
             self.assertFalse(doc.native_status()["historyPending"])
+            synchronize()
             with patch.object(doc,"_native_error","source conflict"):
                 self.assertEqual(age(),[])
             revision=doc.state()["revision"]
@@ -715,31 +726,107 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(reopened.save(state,defer_history=True)[0],409)
 
 
+    def test_browser_history_cache_never_flushes_and_validates_reachability(self):
+        entry=self.root/"browser-cache"/"main.tex"
+        create_document(entry,server.validate_document_state,server.example_content())
+        info=server.open_workspace(str(entry))
+        doc=server.PACKAGE;h=doc.history
+        doc.scan()
+        first=h.head()
+        h.warm_browser_history(prewarm=True)
+        with patch.object(h,"run",side_effect=AssertionError("cached list must not run Git")), patch.object(doc,"flush_native_history",side_effect=AssertionError("browser must not commit")):
+            original=doc.browser_history_list()
+            self.assertEqual(original["historyStatus"]["state"],"complete")
+            self.assertEqual(original["items"][0]["id"],first)
+            first_doc=doc.history_item(first)
+            first_doc["thesis"][0]["body"]="Mutation must not leak."
+            self.assertNotEqual(doc.history_item(first)["thesis"][0]["body"],first_doc["thesis"][0]["body"])
+            state=doc.state();state["thesis"][0]["body"]+="\n\nPending browser edit.\n"
+            self.assertEqual(server.save(state)[0],200)
+            pending=doc.browser_history_list()
+            self.assertEqual(pending["version"],original["version"])
+            self.assertEqual(pending["historyStatus"]["state"],"pending")
+            self.assertEqual(pending["items"],original["items"])
+            self.assertTrue(doc.native_status()["sourcePending"])
+        doc.flush_native_source()
+        h.pending_retry_at=0;doc.scan()
+        second=h.head();self.assertNotEqual(second,first)
+        h.warm_browser_history(prewarm=True)
+        new=doc.browser_history_list()
+        self.assertNotEqual(new["version"],original["version"])
+        self.assertEqual(new["items"][0]["id"],second)
+        self.assertEqual(doc.browser_history_list(list_head=first)["items"],original["items"])
+        h.tag(first,"Named")
+        h.warm_browser_history()
+        named=doc.browser_history_list()
+        self.assertNotEqual(named["version"],new["version"])
+        self.assertEqual(named["items"][1]["tag"]["name"],"Named")
+        h.run("update-ref",h.ref,first,second)
+        with self.assertRaisesRegex(ValueError,"Unknown native history commit"):
+            doc.history_item(second)
+
+    def test_browser_history_items_release_global_lock(self):
+        entry=self.root/"parallel-history"/"main.tex"
+        create_document(entry,server.validate_document_state,server.example_content())
+        info=server.open_workspace(str(entry));doc=server.PACKAGE;h=doc.history
+        first=h.head()
+        state=doc.state();state["thesis"][0]["body"]+="\n\nSecond version.\n"
+        self.assertEqual(server.save(state)[0],200)
+        doc.flush_native_source()
+        h.pending_retry_at=0;doc.scan()
+        second=h.head();self.assertNotEqual(second,first)
+        h._snapshot_cache.clear()
+        barrier=threading.Barrier(2);original=h._snapshot
+        def decode(oid):
+            barrier.wait(timeout=10)
+            return original(oid)
+        results=[]
+        with patch.object(h,"_snapshot",side_effect=decode), server.WorkbenchServer(("127.0.0.1",0),server.Handler) as http:
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            def get(oid):
+                conn=HTTPConnection("127.0.0.1",http.server_port,timeout=20)
+                try:
+                    conn.request("GET","/api/history/item?workspace="+info["id"]+"&doc="+info["id"]+"&id="+oid)
+                    response=conn.getresponse();results.append((oid,response.status));response.read()
+                finally:conn.close()
+            workers=[threading.Thread(target=get,args=(oid,)) for oid in (first,second)]
+            try:
+                for worker in workers:worker.start()
+                for worker in workers:worker.join(22)
+                self.assertEqual(dict(results),{first:200,second:200})
+            finally:http.shutdown();thread.join(5)
+
     def test_history_view_reports_completeness(self):
         entry=self.root/"history-view"/"main.tex"
-        doc=create_document(entry,server.validate_document_state,server.example_content())
-        h=doc.history
-        first=h.head()
+        create_document(entry,server.validate_document_state,server.example_content())
+        server.open_workspace(str(entry))
+        doc=server.PACKAGE;h=doc.history
+        doc.scan();first=h.head();h.warm_browser_history()
         state=doc.state()
         state["thesis"][0]["body"]+="\n\nSaved before history view.\n"
         code,saved=doc.save(state,defer_history=True)
         self.assertEqual(code,200)
         self.assertEqual(saved["historyPending"],"queued")
-        self.assertEqual(doc.history_list()["items"][0]["id"],first)
+        self.assertEqual(doc.browser_history_list()["items"][0]["id"],first)
+        doc.flush_native_source()
         lock=h.path/"index.lock"
         lock.write_bytes(b"agent lock")
         try:
-            result=doc.history_list(refresh_history=True)
+            h.pending_retry_at=0;doc.scan()
+            result=doc.browser_history_list()
             self.assertEqual(result["historyStatus"],{"state":"pending","reason":"index-locked"})
             self.assertEqual(result["items"][0]["id"],first)
             self.assertEqual(doc.state()["revision"],saved["revision"])
             self.assertEqual(lock.read_bytes(),b"agent lock")
         finally:lock.unlink()
         with patch.object(h,"append",side_effect=RuntimeError("Git test failure")):
-            result=doc.history_list(refresh_history=True)
+            h.pending_retry_at=0
+            with self.assertRaisesRegex(RuntimeError,"Git test failure"):doc.scan()
+            result=doc.browser_history_list()
             self.assertEqual(result["historyStatus"],{"state":"error","reason":"Git test failure"})
             self.assertEqual(result["items"][0]["id"],first)
-        result=doc.history_list(refresh_history=True)
+        h.pending_retry_at=0;doc.scan();h.warm_browser_history()
+        result=doc.browser_history_list()
         self.assertEqual(result["historyStatus"],{"state":"complete","reason":None})
         self.assertNotEqual(result["items"][0]["id"],first)
         self.assertEqual(doc.state()["revision"],saved["revision"])

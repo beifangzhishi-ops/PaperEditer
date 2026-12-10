@@ -831,18 +831,45 @@ class Handler(BaseHTTPRequestHandler):
                         q=parse_qs(u.query)
                         if q.get('workspace')!=[workspace_info()['id']]:return self.respond(409,{'error':'工作区已切换'})
                     else:return self.respond(200,[f.stem for f in sorted(glob_data(DATA/'history','*.json'),reverse=True)][:150])
-                return self.respond(200,package.history_list(max(0,int(q.get('offset',['0'])[0])),min(200,max(1,int(q.get('limit',['100'])[0]))),q.get('object',[None])[0],partial=q.get('partial')==['1'],list_head=q.get('head',[None])[0],refresh_history=q.get('refreshHistory')==['1']))
+                offset=max(0,int(q.get('offset',['0'])[0]))
+                limit=min(200,max(1,int(q.get('limit',['100'])[0])))
+                object_id=q.get('object',[None])[0]
+                head=q.get('head',[None])[0]
+                started=time.perf_counter()
+                if package._native_buffer and not object_id:
+                    result=package.browser_history_list(offset,limit,head)
+                else:
+                    result=package.history_list(offset,limit,object_id,partial=q.get('partial')==['1'],list_head=head)
+                elapsed=(time.perf_counter()-started)*1000
+                if elapsed>=100:self.log_message("History list: %.1fms",elapsed)
+                return self.respond(200,result)
             if p=='/api/history/item':
                 key=parse_qs(u.query).get('id',[''])[0]
                 if not re.fullmatch(r'[\w.+-]+',key):raise ValueError('Invalid history ID')
                 with LOCK:
-                    if isinstance(current_package(),Document):
-                        if parse_qs(u.query).get('workspace')!=[workspace_info()['id']]:return self.respond(409,{'error':'工作区已切换'})
-                        past=current_package().history_item(key)
-                        if collaboration.ACTOR.get() is not None:past={**content(past),'paragraphs':past.get('paragraphs',{}),'originalLabels':past.get('originalLabels',{}),'annotationAuthors':past.get('annotationAuthors',{}),'assetPaths':past.get('assets',{})}
-                        return self.respond(200,past)
-                    return self.respond(200,load(DATA/'history'/(key+'.json')))
+                    package=current_package()
+                    if not isinstance(package,Document):return self.respond(200,load(DATA/'history'/(key+'.json')))
+                    if parse_qs(u.query).get('workspace')!=[workspace_info()['id']]:return self.respond(409,{'error':'工作区已切换'})
+                # The request already owns its document scope. Native Git
+                # snapshots are immutable and need no global service lock.
+                started=time.perf_counter()
+                past=package.history_item(key)
+                if collaboration.ACTOR.get() is not None:past={**content(past),'paragraphs':past.get('paragraphs',{}),'originalLabels':past.get('originalLabels',{}),'annotationAuthors':past.get('annotationAuthors',{}),'assetPaths':past.get('assets',{})}
+                elapsed=(time.perf_counter()-started)*1000
+                if elapsed>=100:self.log_message("History item: %.1fms",elapsed)
+                return self.respond(200,past)
             if p.startswith('/assets/'):
+                historic=parse_qs(u.query).get('history',[None])[0]
+                if historic:
+                    with LOCK:
+                        package=current_package()
+                    if isinstance(package,Document) and package._native_buffer:
+                        name=p[len('/assets/'):]
+                        if not re.fullmatch(r'[\w.-]+',name):return self.respond(404,{'error':'Not found'})
+                        if collaboration.identity().get('guest'):return self.respond(403,{'error':'Login required for history'})
+                        try:data=package.historical_asset(historic,name)
+                        except (FileNotFoundError,PermissionError,ValueError):return self.respond(404,{'error':'Historical image unavailable'})
+                        return self.image_response(data,name)
                 with LOCK:
                     if current_package() is not None:
                         name=p[len('/assets/'):]
@@ -1798,6 +1825,7 @@ def warm_history_indexes():
                     errors.pop(doc.id,None)
                     continue
                 try:
+                    if doc._native_buffer:doc.history.warm_browser_history(prewarm=True)
                     pending = doc.history.warm_history() or pending
                     errors.pop(doc.id, None)
                 except Exception as exc:

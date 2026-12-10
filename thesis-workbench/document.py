@@ -1805,6 +1805,7 @@ class Document:
             self._native_live=copy.deepcopy(self._tex_doc)
             self._native_base=self._native_live
             self._native_error=None
+            self._native_history_error=None
             self._native_due=0
             self._native_first=None
             self._native_message=("Automatic save","editor")
@@ -2687,39 +2688,30 @@ class Document:
             if expected and hashlib.sha256(data).hexdigest()!=expected:raise FileNotFoundError(name)
             return data
 
-    def history_list(self, offset=0, limit=100, object_id=None, partial=False, list_head=None, refresh_history=False):
-        history_status=None
-        if self._native_buffer:
-            with self.live_read() as doc:
-                node_scope=bool(object_id and any(n["id"]==object_id for space in SPACES for n in doc[space]))
-            if refresh_history:
-                try:
-                    with self.transaction() as doc:
-                        complete=self.flush_native_history(doc,force=True)
-                        history_status={"state":"complete" if complete else "pending",
-                                        "reason":None if complete else self.history.pending_reason}
-                except (OSError,ValueError,RuntimeError) as exc:
-                    history_status={"state":"error","reason":str(exc)}
-            result=self.history.list(offset,limit,object_id,node_scope,partial,list_head)
-            if history_status is not None:result["historyStatus"]=history_status
-            return result
-        with self.transaction() as doc:
-            node_scope = bool(object_id and any(n["id"] == object_id for space in SPACES for n in doc[space]))
+    def browser_history_list(self,offset=0,limit=100,list_head=None):
+        # Browser reads never flush source or force Git commits. Background
+        # scan owns completeness and history maintenance.
+        if not self._native_buffer:
+            return self.history_list(offset,limit,partial=True,list_head=list_head)
+        result=self.history.browser_list(offset,limit,list_head)
+        status=self.native_status()
+        error=status["sourceError"] or self._native_history_error
+        reason=status["historyPending"]
+        if error:history_status={"state":"error","reason":error}
+        elif reason or status["sourcePending"] or not self._known_head or self._known_head!=result["nativeHead"]:
+            history_status={"state":"pending","reason":reason or "checking"}
+        else:history_status={"state":"complete","reason":None}
+        result.pop("nativeHead")
+        result["historyStatus"]=history_status
+        return result
+
+    def history_list(self, offset=0, limit=100, object_id=None, partial=False, list_head=None):
+        with self.live_read() as doc:
+            node_scope=bool(object_id and any(n["id"]==object_id for space in SPACES for n in doc[space]))
             history=self.history
-            if self._tex is not None and refresh_history:
-                # Only an explicit history-view request forces a commit.
-                # A busy or failed Git operation must not hide old versions.
-                try:
-                    complete=self.flush_native_history(doc,force=True)
-                    history_status={"state":"complete" if complete else "pending",
-                                    "reason":None if complete else history.pending_reason}
-                except (OSError, ValueError, RuntimeError) as exc:
-                    history_status={"state":"error","reason":str(exc)}
         # Git snapshots are immutable; the potentially expensive index scan
         # must not retain the document write lock.
-        result=history.list(offset, limit, object_id, node_scope, partial, list_head)
-        if history_status is not None:result["historyStatus"]=history_status
-        return result
+        return history.list(offset,limit,object_id,node_scope,partial,list_head)
 
     def history_item(self, oid):
         if self._native_buffer:return strip_annotation_titles(self.history.item(oid))
@@ -2760,8 +2752,10 @@ class Document:
                     source_checked=True
                     if complete:
                         self.flush_native_history(saved)
+                        self._native_history_error=None
 
             except (OSError,ValueError,RuntimeError) as exc:
+                if source_checked:self._native_history_error=str(exc)
                 if not source_checked:
                     with self._native_live_lock:
                         if self._native_error!=str(exc):self._native_generation+=1

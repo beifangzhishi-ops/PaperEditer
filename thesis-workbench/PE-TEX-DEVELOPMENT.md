@@ -263,8 +263,11 @@ Run `python -m unittest test_petex` for its focused regression suite.
 The focused regression suite covers staging, index locking, merge deferral, ordinary Agent commits, clone portability, history restore, and browser save/reopen.
 
 Browser save indicators distinguish pending transmission, server acceptance, source persistence and source errors, not Git completion. A separate account synchronization indicator reports waiting, synchronized, or a conflict requiring administrator review. A background pass runs every five seconds and waits for at least three seconds without an account edit and for source/history persistence before merging. The public gateway remains a separate validated synchronization stage. Account synchronization does not block source saves.
-The history dialog explicitly checks/flushes current saved changes on its
-first page (or refresh), reports complete, pending, or error, and continues
-to list existing versions if a commit is blocked. Ordinary history pagination
-does not force a commit. Completeness concerns the latest saved source,
-not every intermediate autosave or unsaved browser draft.
+The history dialog reads a background-maintained in-memory commit list,
+reports the last checked completeness, and continues to display recorded
+versions while source persistence or Git commits are pending. Opening,
+refreshing, and paging history never force a commit. The list is refreshed
+in the background, with pagination anchored to its selected head. The
+resident history caches six immutable projections by resolved Git commit,
+prewarming the two newest visible versions. Historical reads retain
+reachability and account checks but do not hold the service-wide lock.

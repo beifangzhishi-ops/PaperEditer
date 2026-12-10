@@ -6,6 +6,10 @@ The existing History read/list/tag API is reused; no JSON snapshot repo.
 """
 from pathlib import Path
 import hashlib
+import copy
+import threading
+from collections import OrderedDict
+from concurrent.futures import Future
 import json
 import os
 import shutil
@@ -40,6 +44,13 @@ class NativeHistory(History):
         self.pending_retry_at=0
         self._log_cache_loaded=False
         self._annotation_order_cache=None
+        self._browser_cache=None
+        self._browser_refresh_lock=threading.Lock()
+        self._snapshot_lock=threading.Lock()
+        self._snapshot_cache=OrderedDict()
+        self._snapshot_pending={}
+        self._reachable_cache=None
+        self._prewarmed_head=None
 
     def _private(self,oid):
         if not OID.fullmatch(oid):raise ValueError("Invalid history commit")
@@ -86,7 +97,14 @@ class NativeHistory(History):
 
     def require_commit(self,oid,reachable=None):
         if not isinstance(oid,str) or not OID.fullmatch(oid):raise ValueError("Invalid history commit")
-        if reachable is None:reachable=set(self.run("rev-list",self.ref).decode().splitlines())
+        if reachable is None:
+            # Validate against a specific immutable head, not a mutable ref.
+            head=self.head()
+            cached=self._reachable_cache
+            if cached is None or cached[0]!=head:
+                reachable=frozenset(self.run("rev-list",head).decode().splitlines()) if head else frozenset()
+                self._reachable_cache=(head,reachable)
+            else:reachable=cached[1]
         if oid not in reachable:raise ValueError("Unknown native history commit")
         return oid
 
@@ -103,8 +121,91 @@ class NativeHistory(History):
             from replica_versions import Mirror
             if not any(e["id"]==oid for e in Mirror(self).manifest()["entries"]):
                 raise ValueError("Unknown history commit")
-            return self.replica_archive().snapshot(imported)
-        return self._snapshot(self.require_commit(oid))
+            commit=imported
+            load=lambda:self.replica_archive().snapshot(commit)
+        else:
+            commit=self.require_commit(oid)
+            load=lambda:self._snapshot(commit)
+        # Authorization above is deliberately repeated even on a cache hit.
+        # Callers can mutate projections (restore, strip titles); never hand
+        # them the shared cached object. Separate commits decode in parallel.
+        with self._snapshot_lock:
+            value=self._snapshot_cache.get(commit)
+            if value is not None:
+                self._snapshot_cache.move_to_end(commit)
+            else:
+                pending=self._snapshot_pending.get(commit)
+                owner=pending is None
+                if owner:
+                    pending=Future()
+                    self._snapshot_pending[commit]=pending
+        if value is None:
+            if owner:
+                try:
+                    value=load()
+                    with self._snapshot_lock:
+                        self._snapshot_cache[commit]=value
+                        self._snapshot_cache.move_to_end(commit)
+                        while len(self._snapshot_cache)>6:self._snapshot_cache.popitem(last=False)
+                    pending.set_result(value)
+                except BaseException as exc:
+                    pending.set_exception(exc)
+                    raise
+                finally:
+                    with self._snapshot_lock:self._snapshot_pending.pop(commit,None)
+            else:value=pending.result()
+        return copy.deepcopy(value)
+
+    def _browser_signature(self):
+        from replica_versions import Mirror
+        def stamp(path):
+            try:
+                stat=path.stat()
+                return (stat.st_mtime_ns,stat.st_ctime_ns,stat.st_size)
+            except FileNotFoundError:return None
+        tags=self.path/"refs"/"tags"
+        refs=tuple((p.name,stamp(p)) for p in sorted(tags.glob("*"))
+                   if p.name.startswith(("version-","export-")))
+        return (self.head(),stamp(Mirror(self).path),stamp(self.path/"packed-refs"),refs)
+
+    def warm_browser_history(self, *, force=False, prewarm=False):
+        """Publish immutable list metadata independently of the node index."""
+        cached=self._browser_cache
+        signature=self._browser_signature()
+        if force or cached is None or cached["signature"]!=signature:
+            with self._browser_refresh_lock:
+                cached=self._browser_cache
+                signature=self._browser_signature()
+                if force or cached is None or cached["signature"]!=signature:
+                    # The node index and list share the incremental Git log.
+                    # A cached browser read never waits on this lock.
+                    with self._list_lock:
+                        result=self._list(0,2**63-1,None,False,True,None)
+                        if self._log_head==signature[0]:
+                            self._reachable_cache=(self._log_head,frozenset(r[0] for r in self._log_rows))
+                    changed=cached is None or cached["items"]!=result["items"]
+                    cached={**result,"nativeHead":signature[0],"signature":signature,
+                            "version":uuid.uuid4().hex if changed else cached["version"]}
+                    self._browser_cache=cached
+        if prewarm and cached and self._prewarmed_head!=cached["head"]:
+            for entry in cached["items"][:2]:self.item(entry["id"])
+            self._prewarmed_head=cached["head"]
+        return cached
+
+    def browser_list(self,offset,limit,list_head=None):
+        cached=self._browser_cache
+        if cached is None:cached=self.warm_browser_history()
+        items=cached["items"]
+        head=cached["head"]
+        if list_head and list_head!=head:
+            boundary=next((i for i,e in enumerate(items) if e["id"]==list_head),None)
+            if boundary is None:raise ValueError("History changed; reopen the history list")
+            items=items[boundary:]
+            head=list_head
+        return {"items":copy.deepcopy(items[offset:offset+limit]),
+                "more":offset+limit<len(items),"total":len(items),
+                "head":head,"indexing":False,"version":cached["version"],
+                "nativeHead":cached["nativeHead"]}
 
     def visible_rows(self):
         from replica_versions import Mirror

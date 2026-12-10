@@ -145,7 +145,7 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             return;
         }
         await page.locator('#historyButton').click();
-        await page.locator('.historyRow').first().waitFor({state:'attached'});
+        await page.locator('.historyGroup,.historyRow').first().waitFor({state:'attached'});
         await page.evaluate(()=>document.querySelectorAll('.historyGroup').forEach(g=>g.open=true));
         await page.locator('.historyRow .historyMore').first().click();
         assert.equal(await page.getByText('\u6e90\u6587\u4ef6\u5dee\u5f02',{exact:true}).count(),0);
