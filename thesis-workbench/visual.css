@@ -46,7 +46,7 @@
 #floatingTools #editModeToggle.active{color:var(--pe-link,#245481);background:var(--pe-active,#dceaf5)}
 #floatingTools [data-tool="新建批注"],#floatingTools [data-tool="撤销"]{border-left:1px solid var(--pe-border,#e1e7ec);border-radius:0}
 .viewMode .richText:not([data-note-editor]){cursor:text;user-select:text;-webkit-user-select:text;caret-color:transparent}
-.viewMode .editableTitle{cursor:text;caret-color:transparent}
+.viewMode .editableTitle:not([data-note-editor] *){cursor:text;caret-color:transparent}
 .viewMode :is(.emptyFigureAdd,.resizeHandle,.visualHandle,.createBlockButton):not([data-note-editor] *){display:none!important}
 .viewMode .visualCard.selectedObject:not(.part-text),.viewMode .selectedImage{outline:1px solid var(--pe-strong-border,#b9cbd8)}
 /* Whole objects in a prose range are atomic, including their captions. */

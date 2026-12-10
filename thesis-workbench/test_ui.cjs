@@ -341,7 +341,7 @@ async function checkTreeMenuDrag(p){
     await menu(p,'新建子目录').click();
     const child=await p.evaluate(()=>panes[active].id);
     assert(await p.evaluate(([id,parent])=>find(id).parent===parent&&find(id).title===''&&find(id).body===''&&!dialog.open,[child,sibling]));
-    await p.locator('.pane .editableTitle').first().fill('Temporary child');
+    await p.locator('.pane .editableTitle').first().focus();await p.locator('.pane .editableTitle').first().fill('Temporary child');
     assert.equal(await p.evaluate(id=>find(id).title,child),'Temporary child');
     const drag=async (pos,hold,leave=false)=>{
         await p.evaluate(([id,pos])=>{
@@ -382,7 +382,7 @@ async function checkCleanBody(p,mobile=false){
     await p.waitForFunction(()=>!document.querySelector('details.child').open);
     assert(await summary.locator('.childCollapsedTitle').isVisible());assert(!(await title.isVisible()));
     if(mobile){await summary.locator('.childCollapsedTitle').tap();await p.locator('#editModeToggle').tap()}else await summary.locator('.childCollapsedTitle').click();
-    await title.fill('Updated method');assert(await child.evaluate(d=>d.open));
+    await title.focus();await title.fill('Updated method');assert(await child.evaluate(d=>d.open));
     await summary.locator('.headingNumber').click();assert.equal(await summary.locator('.childCollapsedTitle').innerText(),'1.1 Updated method');
     await summary.locator('.childCollapsedTitle').click();
     const area=child.locator('.richText').first();
@@ -1314,10 +1314,7 @@ async function checkAnnotationListDelete(p){
     await p.evaluate(()=>toggleEditMode());
     await row('demo-note').click({position:{x:3,y:3}});
     await p.keyboard.press('Delete');
-    assert.equal(await p.evaluate(()=>db.blocks.length===2&&!trashEntries().length),true);
-    await p.evaluate(()=>toggleEditMode());
-    await row('demo-note').click({position:{x:3,y:3}});
-    await p.keyboard.press('Delete');
+    assert.equal(await p.evaluate(()=>editingEnabled),false);
     await p.waitForFunction(()=>deletedAnnotation('demo-note')&&trashEntries().length===1);
     assert.equal(await p.evaluate(()=>find('demo-start').body.includes('[[embed:demo-note]]')),true);
     await p.keyboard.press('Delete');
@@ -1336,11 +1333,8 @@ async function checkAnnotationListDelete(p){
     assert.equal(await navRow('demo-note').evaluate(e=>document.activeElement===e),true);
     await p.evaluate(()=>renderNav());
     assert.equal(await navRow('demo-note').evaluate(e=>document.activeElement===e),true);
-    await p.evaluate(()=>toggleEditMode());
     await p.keyboard.press('Delete');
-    assert.equal(await p.evaluate(()=>db.blocks.length===2&&!trashEntries().length),true);
-    await p.evaluate(()=>toggleEditMode());
-    await p.keyboard.press('Delete');
+    assert.equal(await p.evaluate(()=>editingEnabled),false);
     await p.waitForFunction(()=>deletedAnnotation('demo-note')&&trashEntries().length===1);
     await p.keyboard.press('Delete');
     assert.equal(await p.evaluate(()=>!!find('demo-free')),true);
@@ -1585,6 +1579,69 @@ async function checkCloseSecondPane(browser,mobile){
 async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
+    if(process.argv.includes('--lazy-body-mode-only')){
+        try{
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    await p.evaluate(()=>{
+                        const n=find('demo-start');
+                        n.body=Array.from({length:50},(_,i)=>'Paragraph '+i+' text.\n\n:::equation lazy-eq-'+i+'\nx^2\n:::\n').join('\n');
+                        reindex();select(n.id,0);
+                        if(editingEnabled)toggleEditMode();
+                        if(!floatingToolsEnabled)toggleFloatingTools();
+                        document.activeElement?.blur();getSelection().removeAllRanges();
+                    });
+                    await p.waitForFunction(()=>document.querySelectorAll('.pane.activepane math-field').length>=50&&[...document.querySelectorAll('.pane.activepane math-field')].every(f=>f.shadowRoot?.querySelector('[part="keyboard-sink"]')));
+                    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+                    await p.waitForTimeout(250);
+                    const mode=p.locator('#editModeToggle'),areas=p.locator('.pane.activepane .part-text .richText'),math=p.locator('.pane.activepane math-field');
+                    await p.evaluate(()=>{
+                        window.modeNodes=[...document.querySelectorAll('.pane.activepane .richText,.pane.activepane math-field')];
+                        window.modeBody=find('demo-start').body;window.modeWrites=0;window.modeTrace=[];
+                        const old=setEditorControlMode;window.setEditorControlMode=function(...args){modeWrites++;modeTrace.push({tag:args[0].tagName,stack:new Error().stack.split('\n').slice(1,4)});return old.apply(this,args)};
+                    });
+                    await mode[mobile?'tap':'click']();
+                    const idle=await p.evaluate(()=>({editing:editingEnabled,writes:modeWrites,trace:modeTrace.slice(0,3),focus:document.activeElement?.tagName,selection:getSelection()?.toString()}));console.log('IDLE '+JSON.stringify(idle));assert.equal(idle.editing&&idle.writes===0,true,'idle mode toggle must not write any native editor control');
+                    await areas.first()[mobile?'tap':'click']();
+                    await p.waitForFunction(()=>document.activeElement?.isContentEditable);
+                    assert.equal(await areas.evaluateAll(a=>a.filter(x=>x.isContentEditable).length),1);
+                    await areas.nth(1)[mobile?'tap':'click']();
+                    await p.waitForFunction(()=>document.activeElement===document.querySelectorAll('.pane.activepane .part-text .richText')[1]);
+                    assert.equal(await areas.evaluateAll(a=>a.filter(x=>x.isContentEditable).length),1);
+                    await math.first()[mobile?'tap':'click']();
+                    await p.waitForFunction(()=>document.activeElement===document.querySelector('.pane.activepane math-field')&&!document.activeElement.readOnly);
+                    assert.equal(await areas.evaluateAll(a=>a.filter(x=>x.isContentEditable).length),0);
+                    assert.equal(await math.evaluateAll(a=>a.filter(x=>!x.readOnly).length),1);
+                    await p.evaluate(()=>{modeWrites=0});
+                    await mode[mobile?'tap':'click']();
+                    assert.equal(await p.evaluate(()=>!editingEnabled&&modeWrites<=2),true,'leaving mode must only release the active control');
+                    assert.equal(await p.evaluate(()=>modeBody===find('demo-start').body&&modeNodes.every(n=>n.isConnected)),true);
+                    assert.equal(await math.evaluateAll(a=>a.every(x=>x.readOnly)),true);
+                    assert.equal(await areas.evaluateAll(a=>a.every(x=>!x.isContentEditable)),true);
+                    // An annotation is editable in view mode and its own undo/redo must not unlock prose.
+                    await p.evaluate(()=>newNode('blocks',null,''));
+                    const note=p.locator('#dialog .richText').first();await note.fill('Independent annotation');
+                    await p.evaluate(()=>closeWorkbenchDialog());
+                    await p.waitForFunction(()=>db.blocks.some(n=>n.body.includes('Independent annotation')));
+                    const id=await p.evaluate(()=>db.blocks.find(n=>n.body.includes('Independent annotation')).id);
+                    await p.evaluate(id=>deleteNode(find(id)),id);
+                    assert.equal(await p.evaluate(id=>!!find(id).deletedAt,id),true);
+                    await p.evaluate(()=>undo(false));
+                    assert.equal(await p.evaluate(id=>!find(id).deletedAt,id),true);
+                    await p.evaluate(()=>undo(true));
+                    assert.equal(await p.evaluate(id=>!!find(id).deletedAt,id),true);
+                    await p.evaluate(id=>restoreTrash({id}),id);
+                    assert.equal(await p.evaluate(id=>!find(id).deletedAt,id),true);
+                    assert.equal(await p.evaluate(()=>!editingEnabled&&modeBody===find('demo-start').body),true);
+                    assert.deepEqual(errors,[]);
+                    console.log('PASS: '+(mobile?'mobile':'desktop')+' lazy body inputs, no idle mode scan, independent annotation delete/restore/undo');
+                }finally{await context.close()}
+            }
+            await checkModeSelection(browser);
+            console.log('PASS: lazy body mode and preserved selection');return
+        }finally{await browser.close()}
+    }
     if(process.argv.includes('--mobile-keyboard-response-only')){
         try{
             const {p,context,errors}=await fixture(browser,true);
@@ -1707,16 +1764,16 @@ async function run(){
                         const afterToggle=editingEnabled;
                         const hidden=paneBox.children[1-active],hiddenPending=hidden._modePending===true;
                         switchPane(1-active);
-                        const visible=paneBox.children[active],correct=[...visible.querySelectorAll('.richText')].every(x=>x.isContentEditable===editingEnabled)&&[...visible.querySelectorAll('math-field')].every(x=>typeof mobileFormulaOwner==='undefined'?x.readOnly===!editingEnabled:x.readOnly===(!editingEnabled||x!==mobileFormulaOwner));
+                        const visible=paneBox.children[active],lazy=typeof activeEditorControl!=='undefined',correct=[...visible.querySelectorAll('.richText')].every(x=>x.isContentEditable===(lazy?editingEnabled&&x===activeEditorControl:editingEnabled))&&[...visible.querySelectorAll('math-field')].every(x=>x.readOnly===(!editingEnabled||(lazy?x!==activeEditorControl:typeof mobileFormulaOwner!=='undefined'&&x!==mobileFormulaOwner)));
                         return {samples,counts,afterToggle,hiddenPending,correct,bodyUnchanged:bodyBefore===JSON.stringify(db.thesis),samePanes:originals.every((x,i)=>x===paneBox.children[i]),sameNav:navRows.every((x,i)=>x===nav.querySelectorAll('.treeNavRow')[i]),selected:nav.querySelector('.treeNavRow.selected')?.dataset.nodeId===panes[active].id,math:document.querySelectorAll('.pane math-field').length}
                     });
                     console.log('PERF '+variant+' '+JSON.stringify(result));
                     assert(result.correct&&result.bodyUnchanged&&result.samePanes&&result.selected);
-                    if(variant==='current'){assert(result.hiddenPending);assert(result.sameNav);assert.equal(result.counts.renderPanes,0);assert.equal(result.counts.renderNav,0)}
+                    if(variant==='current'){assert(!result.hiddenPending);assert(result.counts.setEditorControlMode<=8);assert(result.sameNav);assert.equal(result.counts.renderPanes,0);assert.equal(result.counts.renderNav,0)}
                     assert.deepEqual(errors,[])
                 }finally{await context.close()}
             }
-            console.log('PASS: mobile pane identity, navigation selection, deferred edit state and unchanged content');return
+            console.log('PASS: mobile pane identity, navigation selection, on-demand edit state and unchanged content');return
         }finally{await browser.close()}
     }
     if(process.argv.includes('--replica-sync-only')){
@@ -1755,7 +1812,7 @@ async function run(){
                 const title=p.locator('.activepane .documentTitleInput');
                 assert.equal(await title.inputValue(),'example');
                 await p.evaluate(()=>{if(!editingEnabled)toggleEditMode()});
-                await title.fill('A revised title');
+                await title.focus();await title.fill('A revised title');
                 await p.waitForFunction(()=>db.title==='A revised title'&&document.querySelector('#workspaceName').textContent===db.title);
                 await p.evaluate(()=>undo(false));
                 await p.waitForFunction(()=>!db.title&&panes[active].id===DOCUMENT_ROOT);
@@ -1836,7 +1893,7 @@ async function run(){
             await p.keyboard.press('Enter');
             assert(await p.evaluate(()=>{const n=find(panes[active].id);return db.thesis.length===3&&n.parent===find('demo-start').parent&&document.activeElement.matches('.editableTitle')}));
             const created=await p.evaluate(()=>panes[active].id);
-            await p.locator('.activepane .editableTitle').first().fill('New section');
+            await p.locator('.activepane .editableTitle').first().focus();await p.locator('.activepane .editableTitle').first().fill('New section');
             await p.keyboard.press('Enter');assert.equal(await p.evaluate(()=>db.thesis.length),3);
             await p.locator('.treeNavRow[data-node-id="'+created+'"]').click();
             await p.keyboard.press('Backspace');await p.waitForFunction(id=>!find(id),created);
@@ -4507,7 +4564,7 @@ async function run(){
                     const area=p.locator('.pane:not(.historicalPane) .richText').first();
                     // New typing is green immediately, whether inside a green
                     // run or surrounded by unchanged prose.
-                    await area.fill('Alpha freNEWsh omega END.');
+                    await area.focus();await area.fill('Alpha freNEWsh omega END.');
                     await p.waitForFunction(()=>historyDiffTimer!==null&&[...(CSS.highlights.get('paper-history-added')||[])].map(r=>r.toString()).join('').includes('NEW'));
                     assert.match(await marks(),/END/);assert.doesNotMatch(await marks(),/Alpha|omega/);
                     await p.evaluate(()=>{
@@ -4541,22 +4598,22 @@ async function run(){
                         window.initialDiffHost=document.querySelector('.historyPageDiff');window.initialRenderCacheSize=historyRenderCache.size;
                     });
                     const area=p.locator('.pane:not(.historicalPane) .richText').first();
-                    await area.fill('Original paragraph. First edit');
+                    await area.focus();await area.fill('Original paragraph. First edit');
                     await p.waitForTimeout(1200);
-                    await area.fill('Original paragraph. Final edit');
+                    await area.focus();await area.fill('Original paragraph. Final edit');
                     await p.waitForTimeout(1200);
                     assert(await p.evaluate(()=>document.querySelector('.historyPageDiff').firstChild===window.initialDiff));
                     assert(!(await p.locator('.historyPageDiff').textContent()).includes('Final edit'));
                     await p.waitForFunction(()=>document.querySelector('.historyPageDiff').textContent.includes('Final edit')&&historyDiffTimer===null);
                     assert(await p.evaluate(()=>document.querySelector('.historyPageDiff')===window.initialDiffHost&&historyRenderCache.size===window.initialRenderCacheSize));
                     await p.waitForFunction(()=>[...(CSS.highlights.get('paper-history-added')||[])].map(r=>r.toString()).join('').includes('Final edit'));
-                    await area.fill('Original paragraph. Pending edit');
+                    await area.focus();await area.fill('Original paragraph. Pending edit');
                     await p.evaluate(()=>document.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true})));
                     await p.waitForTimeout(2400);
                     assert(!(await p.locator('.historyPageDiff').textContent()).includes('Pending edit'));
                     await p.evaluate(()=>document.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true})));
                     await p.waitForFunction(()=>document.querySelector('.historyPageDiff').textContent.includes('Pending edit'));
-                    await area.fill('Original paragraph. Last edit');
+                    await area.focus();await area.fill('Original paragraph. Last edit');
                     await p.evaluate(()=>closePane(1));
                     assert(await p.evaluate(()=>historyDiffTimer===null));
                     assert.equal(await p.locator('.historyPageDiff').count(),0);
@@ -4889,7 +4946,7 @@ async function run(){
                 const target=p.locator('.pane .part-text .richText').first();
                 const tool=name=>p.locator(`#floatingTools [data-tool="${name}"]`);
                 const original=await p.evaluate(()=>find('demo-start').body);
-                assert.equal(await target.getAttribute('contenteditable'),'false');
+                assert.equal(await target.evaluate(a=>a.isContentEditable),false);
                 await p.locator('.pane .inlineAnnotation').first().click();
                 const noteId=await p.evaluate(()=>dialog._noteId);
                 const note=p.locator('#dialog .part-text .richText').first();
@@ -4923,7 +4980,7 @@ async function run(){
                 assert((await p.evaluate(()=>find('demo-start').body)).includes('[[endembed:'+created.id+']]'));
                 assert((await p.evaluate(()=>find('demo-start').body)).includes('[[embed:'+created.id+']]'));
                 assert.equal(await p.evaluate(()=>editingEnabled),false);
-                assert.equal(await target.getAttribute('contenteditable'),'false');
+                assert.equal(await target.evaluate(a=>a.isContentEditable),false);
                 await p.waitForFunction(()=>!dirty&&!saving);
                 await p.evaluate(id=>{setView('blocks');select(id,0)},created.id);
                 const pageNote=p.locator('.pane.activepane .richText').first();
@@ -6337,7 +6394,7 @@ async function run(){
         const target=q.locator('.part-text .richText').first();
         const mode=q.locator('#editModeToggle');
         assert.equal(await mode.getAttribute('aria-pressed'),'false');
-        assert.equal(await target.getAttribute('contenteditable'),'false');
+        assert.equal(await target.evaluate(a=>a.isContentEditable),false);
         assert(await q.locator('.editableTitle').first().evaluate(a=>a.readOnly));
         console.log('Mobile: verifying read-only formula fields');
         await q.waitForFunction(()=>Array.from(document.querySelectorAll('math-field')).every(f=>f.readOnly&&f.mathVirtualKeyboardPolicy==='manual'));
@@ -6364,7 +6421,7 @@ async function run(){
         assert.equal(await mode.getAttribute('aria-pressed'),'true');
         assert.equal(await target.getAttribute('contenteditable'),'true');
         assert.equal(await q.evaluate(()=>document.activeElement?.isContentEditable),true);
-        await q.waitForFunction(()=>Array.from(document.querySelectorAll('math-field')).every(f=>f.readOnly===(f!==mobileFormulaOwner)&&f.mathVirtualKeyboardPolicy==='manual'));
+        await q.waitForFunction(()=>Array.from(document.querySelectorAll('math-field')).every(f=>f.readOnly===(f!==activeEditorControl)&&f.mathVirtualKeyboardPolicy==='manual'));
         if(process.argv.includes('--view-mode-only')){
             await q.evaluate(()=>{document.activeElement?.blur();getSelection().removeAllRanges();scheduleToolbarUpdate()});
             await q.waitForFunction(()=>document.querySelector('#floatingTools').getBoundingClientRect().bottom>=innerHeight-25);
@@ -6376,7 +6433,7 @@ async function run(){
             assert(await target.evaluate(a=>a===document.activeElement&&a.isContentEditable));
             await mode.tap();
             assert.equal(await mode.getAttribute('aria-pressed'),'false');
-            assert.equal(await target.getAttribute('contenteditable'),'false');
+            assert.equal(await target.evaluate(a=>a.isContentEditable),false);
             assert.equal(await q.evaluate(()=>document.activeElement?.isContentEditable),false);
             await q.waitForFunction(()=>Array.from(document.querySelectorAll('math-field')).every(f=>f.readOnly&&f.mathVirtualKeyboardPolicy==='manual'));
             await q.keyboard.press('Control+Alt+E');await q.waitForFunction(()=>editingEnabled);

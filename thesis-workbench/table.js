@@ -103,8 +103,8 @@ function editAcademicTable(p,content,card,root,internal,bindRich,save){
     const cap=visualRich(p.body.split('\n')[0],commit,true,internal),note=visualRich(m.note,edit=>{const value=richMarkdown(note);m.note=value.replace(/<br>/g,'').trim()?value:'';commit(edit)},false,internal);cap.classList.add('tableCaption');note.classList.add('academicTableNote');
     bindRich(cap,p);bindRich(note,p);content.append(cap);academicTableScroll(wrap,frame,content);content.append(tools,note);
     card.classList.add('academicTableCard');
-    card._tableActivate=()=>card.classList.add('academicTableActive');
-    card._tableDeactivate=()=>{card.classList.remove('academicTableActive');selection=anchor=null;paint()};
+    card._tableActivate=()=>{if(activeAcademicTable&&activeAcademicTable!==card)activeAcademicTable._tableDeactivate?.();activeAcademicTable=card;card.classList.add('academicTableActive')};
+    card._tableDeactivate=()=>{if(activeAcademicTable===card)activeAcademicTable=null;card.classList.remove('academicTableActive');selection=anchor=null;paint()};
     function noteState(){note.classList.toggle('tableNoteEmpty',!m.note.trim())}
     noteState();
     function commit(edit=null){noteState();p.body=tableSource(richMarkdown(cap),m);save(p,edit)}
@@ -166,7 +166,7 @@ function editAcademicTable(p,content,card,root,internal,bindRich,save){
         if(td){const r=td.getBoundingClientRect(),w=wrap.getBoundingClientRect();if(r.left<w.left)wrap.scrollLeft+=r.left-w.left;else if(r.right>w.left+wrap.clientWidth)wrap.scrollLeft+=Math.min(r.right-w.left-wrap.clientWidth,r.left-w.left)}
         return td
     }
-    function startEdit(cell){if(!editable())return;select(cell);const area=revealCell(cell)?.querySelector('.richText');area?.focus({preventScroll:true});if(area){const range=document.createRange();range.selectNodeContents(area);range.collapse(false);getSelection().removeAllRanges();getSelection().addRange(range)}}
+    function startEdit(cell){if(!editable())return;select(cell);const area=revealCell(cell)?.querySelector('.richText');focusEditorControl(area,{preventScroll:true});if(area){const range=document.createRange();range.selectNodeContents(area);range.collapse(false);getSelection().removeAllRanges();getSelection().addRange(range)}}
     function nextCell(cell,step){const cells=m.cells.slice().sort((a,b)=>a.r-b.r||a.c-b.c),i=cells.findIndex(c=>c.id===cell.id);if(i+step>=cells.length){change(()=>addAxis('r',m.rows.length));startEdit(tableGrid(m).at(-1)[0])}else if(i+step>=0)startEdit(cells[i+step])}
     function axisControls(){
         const top=el('div','tableColHandles'),left=el('div','tableRowHandles'),g=tableGrid(m),total=m.cols.reduce((s,c)=>s+c.width,0);
@@ -230,7 +230,7 @@ function editAcademicTable(p,content,card,root,internal,bindRich,save){
         const t=tap;tap=null;
         if(event==='pointerup'&&Math.hypot(e.clientX-t.x,e.clientY-t.y)<=10){
             e.preventDefault();getSelection()?.removeAllRanges();select(t.cell);
-            if(t.field){e.stopPropagation();t.field.focus({preventScroll:true});const offset=t.field.getOffsetFromPoint(e.clientX,e.clientY);if(offset>=0)t.field.position=offset}
+            if(t.field){e.stopPropagation();focusEditorControl(t.field,{preventScroll:true});const offset=t.field.getOffsetFromPoint(e.clientX,e.clientY);if(offset>=0)t.field.position=offset}
             else frame.focus({preventScroll:true})
         }
     },true);

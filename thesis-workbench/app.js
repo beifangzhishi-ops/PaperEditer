@@ -952,12 +952,12 @@ function restoreSyncCaret(info){
     else if(info.paragraphId){const i=db.paragraphs?.[info.owner]?.findIndex(p=>p.id===info.paragraphId);if(i>=0)card=cards.find(c=>c.dataset.paragraphIndex===String(i))}
     else{const matching=cards.filter(c=>c._part?.raw===info.raw);card=matching.length===1?matching[0]:cards[info.index]?._part?.raw===info.raw?cards[info.index]:null}
     if(!card)return;
-    if(info.math){const field=card.querySelector('math-field');if(field){activateMobileFormula(field);field.focus({preventScroll:true});try{field.selection=info.selection}catch{}}return}
+    if(info.math){const field=card.querySelector('math-field');if(field){activateFormulaEditor(field);focusEditorControl(field,{preventScroll:true});try{field.selection=info.selection}catch{}}return}
     const area=card.querySelectorAll('.richText')[info.areaIndex];if(!area||!canEditControl(area))return;
     const walker=document.createTreeWalker(area,NodeFilter.SHOW_TEXT);let n,left=info.offset,r=document.createRange();
     while(n=walker.nextNode()){if(left<=n.length){r.setStart(n,left);r.collapse(true);break}left-=n.length}
     if(!n){r.selectNodeContents(area);r.collapse(false)}
-    area.focus({preventScroll:true});const s=getSelection();s.removeAllRanges();s.addRange(r);
+    focusEditorControl(area,{preventScroll:true});const s=getSelection();s.removeAllRanges();s.addRange(r);
 }
 function syncCanApply(){
     if(dialog.open||dragging||!$('menu').hidden||imageUploads||editorComposing||editorPointer||touchRangeDragging()||mobileRangeGesture(document))return false;
@@ -1037,7 +1037,7 @@ function undoOrigin(owner=null){
     const focus=document.activeElement,doc=focus?.closest('.visualDocument');
     return {owner:owner||doc?._owner||focus?.closest('.annotationRow')?.dataset.noteId||focus?.closest('[data-bind-object]')?.dataset.bindObject||null,pane:active,view,overview:view==='blocks'&&!panes[active]?.id}
 }
-function checkpoint(edit=null,owner=null){if(annotationEditBefore&&annotationEditCheckpointed)return;pushEditHistory(undoStack,()=>({...annotationEditBefore||reviewUndoSnapshot(),undoOrigin:undoOrigin(owner)}),annotationEditBefore?null:edit,30);if(annotationEditBefore)annotationEditCheckpointed=true;redoStack=[]}
+function checkpoint(edit=null,owner=null,kind=null){if(annotationEditBefore&&annotationEditCheckpointed)return;const annotationOnly=kind==='annotation'||!!owner&&db.blocks.some(n=>n.id===owner);pushEditHistory(undoStack,()=>({...annotationEditBefore||reviewUndoSnapshot(),undoOrigin:undoOrigin(owner),annotationOnly}),annotationEditBefore?null:edit,30);if(annotationEditBefore)annotationEditCheckpointed=true;redoStack=[]}
 function annotationEdit(fn){if(annotationEditBefore)return fn();annotationEditBefore=reviewUndoSnapshot();annotationEditCheckpointed=false;try{return fn()}finally{annotationEditBefore=null;annotationEditCheckpointed=false}}
 function refreshObjectLabels(){
     for(const heading of document.querySelectorAll('.editableHeading[data-bind-object]:not(.documentTitleHeading)')){
@@ -2800,7 +2800,7 @@ function editorClipboardMenu(e){
     const input=e.target.closest('input.editableTitle,input:not([readonly]),textarea:not([readonly])');
     if(!input||typeof input.selectionStart!=='number')return [];
     const a=input.selectionStart,b=input.selectionEnd;
-    const put=txt=>{if(!input.isConnected||input.readOnly||!editingEnabled)return;preserveClipboardViewport(input);input.focus({preventScroll:true});input.setRangeText(txt,a,b,'end');input.dispatchEvent(new Event('input',{bubbles:true}))};
+    const put=txt=>{if(!input.isConnected||!canEditControl(input))return;preserveClipboardViewport(input);focusEditorControl(input,{preventScroll:true});input.setRangeText(txt,a,b,'end');input.dispatchEvent(new Event('input',{bubbles:true}))};
     return [['剪切',async()=>{await writeEditorClipboard(input.value.slice(a,b));put('')},a===b],['复制',()=>writeEditorClipboard(input.value.slice(a,b)),a===b],['粘贴',async()=>{const t=await readEditorClipboard();if(t!=null)put(t);else showToast('无法读取剪贴板，请使用系统粘贴')}]];
 }
 const FLOATING_TOOLS_KEY='wb:floating-tools:v2';
@@ -2823,7 +2823,7 @@ function systemKeyboardPolicy(node,editable=true){
 }
 function updateSystemKeyboardTarget(node){
     if(!node?.isConnected||!node.matches(systemKeyboardControls))return;
-    const editable=canEditControl(node)&&(!node.matches('math-field')||node===mobileFormulaOwner);
+    const editable=canEditControl(node)&&(!node.matches('math-field')||node===activeEditorControl);
     systemKeyboardPolicy(node,editable&&(!node.matches('math-field')||mathKeyboardPolicy(editable)==='manual'));
     if(node.matches('math-field'))syncMathKeyboardInput(node,mathKeyboardPolicy(editable),editable)
 }
@@ -2840,15 +2840,15 @@ for(const event of ['pointerdown','focusin'])document.addEventListener(event,e=>
 function systemKeyboardTarget(){
     const scope=dialog.open?dialog:paneBox.children[active];
     if(!scope)return null;
-    const mixed=[...scope.querySelectorAll('.visualDocument')].find(d=>d._mixedRange?.()&&canEditControl(d));
+    const mixed=activeMixedDocument?.isConnected&&scope.contains(activeMixedDocument)&&canEditControl(activeMixedDocument)?activeMixedDocument:null;
     if(mixed){mixed._focusMixedForEdit?.();return document.activeElement}
     const s=getSelection();
     const focus=document.activeElement;
     if(scope.contains(focus)&&focus.matches(systemKeyboardControls)&&canEditControl(focus)&&!focus.readOnly&&(!focus.matches('.richText')||focus.isContentEditable)){prepareSystemKeyboardTarget(focus);return focus}
     const area=s?.rangeCount?localRangeArea(s.getRangeAt(0)):null;
-    if(area?.isContentEditable&&scope.contains(area)){const range=s.getRangeAt(0).cloneRange();prepareSystemKeyboardTarget(area);area.focus({preventScroll:true});s.removeAllRanges();s.addRange(range);return area}
-    const bounds=scope.getBoundingClientRect(),target=[...scope.querySelectorAll('.richText[contenteditable=true],.editableTitle:not([readonly])')].find(n=>{const r=n.getBoundingClientRect();return r.height&&r.bottom>Math.max(0,bounds.top)&&r.top<Math.min(innerHeight,bounds.bottom)});
-    if(target){prepareSystemKeyboardTarget(target);target.focus({preventScroll:true});return target}
+    if(area&&scope.contains(area)&&canEditControl(area)){const range=s.getRangeAt(0).cloneRange();activateEditorControl(area);prepareSystemKeyboardTarget(area);area.focus({preventScroll:true});s.removeAllRanges();s.addRange(range);return area}
+    const bounds=scope.getBoundingClientRect(),target=[...scope.querySelectorAll('.richText,.editableTitle')].find(n=>{if(!canEditControl(n))return false;const r=n.getBoundingClientRect();return r.height&&r.bottom>Math.max(0,bounds.top)&&r.top<Math.min(innerHeight,bounds.bottom)});
+    if(target){activateEditorControl(target);prepareSystemKeyboardTarget(target);target.focus({preventScroll:true});return target}
     return null
 }
 function syncSystemKeyboardControls(){
@@ -2928,9 +2928,9 @@ function syncMathKeyboardInput(node,policy,editable){
 function toggleMobileMathKeyboard(){
     const field=document.activeElement?.closest('math-field');
     mobileMathKeyboardEnabled=!mobileMathKeyboardEnabled;
-    if(mobileFormulaOwner?.isConnected)setEditorControlMode(mobileFormulaOwner);
+    if(activeEditorControl?.isConnected)setEditorControlMode(activeEditorControl);
     if(!mobileMathKeyboardEnabled)window.mathVirtualKeyboard?.hide();
-    else if(field&&canEditControl(field)){field.focus();window.mathVirtualKeyboard?.show()}
+    else if(field&&canEditControl(field)){focusEditorControl(field);window.mathVirtualKeyboard?.show()}
     scheduleToolbarUpdate()
 }
 function toolbarMoreItems(items,context=toolbarContext()){
@@ -2940,44 +2940,76 @@ function toolbarMoreItems(items,context=toolbarContext()){
 }
 const readOnlyActions=new Set(['复制为 MathML','复制章节','复制','复制交叉引用','复制批注','复制正文（含公式源码）','复制对象源码','复制公式','高级：复制源码','当前页定位','另一页打开','定位批注','查看原图','打开批注','展开内容','折叠内容','展开下级','折叠下级','保存','查看差异','复制版本 ID','恢复版本','展开版本组','折叠版本组','设置版本名称','清除版本名称']);
 // Annotation editing is independent of the global thesis editing switch.
-function canEditControl(node){const root=node?.closest?.('.visualDocument');if(guestEditor)return !!(node?._noteEditor||root?._internalObjects)&&guestOwnsNote(root?._owner??dialog?._noteId);return editingEnabled||!!(node?._noteEditor||root?._internalObjects)}
+function annotationControl(node){return !!(node?._noteEditor||node?.closest?.('.visualDocument')?._internalObjects)}
+function canEditAnnotation(id=null,target=null){
+    if(target?.closest?.('.historyPreview,.historicalPane')||!dialog.open&&panes[active]?.history)return false;
+    return guestOwnsNote(id)
+}
+function canEditControl(node){
+    if(node?.closest?.('.historyPreview,.historicalPane'))return false;
+    if(annotationControl(node))return guestOwnsNote(node?.closest?.('.visualDocument')?._owner??dialog?._noteId);
+    return !guestEditor&&editingEnabled
+}
+function annotationActionAllowed(label,target){
+    if(label==='新建批注')return canEditAnnotation(null,target);
+    const id=target?.closest?.('[data-note-id]')?.dataset.noteId||target?.closest?.('.annotationNavRow')?.dataset.nodeId||
+        (annotationControl(target)?target.closest?.('.visualDocument')?._owner??dialog?._noteId:null)||selectedNoteId;
+    if(label==='删除批注')return !!id&&canEditAnnotation(id,target);
+    return !!id&&!!target?.closest?.(noteLabelSelector)&&['剪切','解除绑定','移除此处标记'].includes(label)&&canEditAnnotation(id,target)
+}
 function modeMenuItems(items,target){
-    if(editingEnabled)return items;
-    const note=canEditControl(target);
-    return items.map(([name,fn,disabled,checked])=>[name,fn,!!disabled||!(readOnlyActions.has(name)||name==='新建批注'||note&&name!=='删除批注'&&(!['撤销','重做'].includes(name)||dialog.open)),checked])
+    return items.map(([name,fn,disabled,checked])=>[name,fn,!!disabled||
+        !(readOnlyActions.has(name)||annotationActionAllowed(name,target)||
+          (['撤销','重做'].includes(name)?dialog.open&&canEditControl(target)||canUndoInMode(name==='重做'):canEditControl(target)&&name!=='删除批注'&&name!=='新建批注')),checked])
 }
 function requireEditMode(target=null){
     if(!dialog.open&&panes[active]?.history){showToast('历史版本只读，请切换到当前文档');return false}
     if(canEditControl(target))return true;
     showToast('当前为查看模式，请先切换到编辑模式');return false
 }
-let mobileFormulaOwner=null;
-function activateMobileFormula(field){
-    if(!mobileMathQuery.matches||!field?.matches('math-field')||!canEditControl(field))return;
-    const previous=mobileFormulaOwner;mobileFormulaOwner=field;
-    if(previous!==field&&previous?.isConnected)setEditorControlMode(previous);
-    setEditorControlMode(field)
+// The mode grants permission; only the current native input receives it.
+const modeControls='.richText,.editableTitle,.subfigureCaptionInput,math-field';
+let activeEditorControl=null,activeMixedDocument=null,activeAcademicTable=null;
+function nativeControlEditable(node){
+    return canEditControl(node)&&(node===activeEditorControl||annotationControl(node)&&!node.matches('math-field'))
 }
-function releaseMobileFormula(){
-    const previous=mobileFormulaOwner;mobileFormulaOwner=null;
+function activateEditorControl(node){
+    if(!node?.matches?.(modeControls)||!canEditControl(node))return false;
+    if(activeEditorControl!==node){
+        const previous=activeEditorControl;activeEditorControl=node;
+        if(previous?.isConnected)setEditorControlMode(previous)
+    }
+    setEditorControlMode(node);return true
+}
+function releaseEditorControl(){
+    const previous=activeEditorControl;activeEditorControl=null;
     if(previous?.isConnected)setEditorControlMode(previous)
 }
+function activateFormulaEditor(field){if(field?.matches('math-field'))activateEditorControl(field)}
+function focusEditorControl(node,options){
+    if(!node)return;
+    activateEditorControl(node);node.focus(options)
+}
 for(const type of ['pointerdown','focusin'])document.addEventListener(type,e=>{
-    const field=e.target.closest?.('math-field');
-    if(field&&canEditControl(field))activateMobileFormula(field);
-    else if(!isActionSurface(e.target)&&mobileFormulaOwner)releaseMobileFormula()
+    if(type==='pointerdown'&&e.button!==0)return;
+    const field=e.target.closest?.(modeControls);
+    if(field&&canEditControl(field))activateEditorControl(field);
+    else if(!isActionSurface(e.target)&&activeEditorControl)releaseEditorControl()
 },true);
 function setEditorControlMode(node){
-    const editingEnabled=canEditControl(node);
+    const nativeEditable=nativeControlEditable(node);
     if(node.matches('.richText')){
-        if(node.contentEditable!==String(editingEnabled))node.contentEditable=String(editingEnabled);
-        if(node.getAttribute('aria-readonly')!==String(!editingEnabled))node.setAttribute('aria-readonly',String(!editingEnabled));
-        if(mobileMathQuery.matches)systemKeyboardPolicy(node,editingEnabled);else if(editingEnabled)node.removeAttribute('inputmode');else node.setAttribute('inputmode','none')
+        // Inactive prose is not an editing host. Do not mark its content as
+        // an atomic contenteditable=false island inside selection walkers.
+        if(nativeEditable){if(node.contentEditable!=='true')node.contentEditable='true'}
+        else if(node.hasAttribute('contenteditable'))node.removeAttribute('contenteditable');
+        if(node.tabIndex!==0)node.tabIndex=0;
+        if(node.getAttribute('aria-readonly')!==String(!nativeEditable))node.setAttribute('aria-readonly',String(!nativeEditable));
+        if(mobileMathQuery.matches)systemKeyboardPolicy(node,nativeEditable);else if(nativeEditable)node.removeAttribute('inputmode');else node.setAttribute('inputmode','none')
     }else if(node.matches('.editableTitle,.subfigureCaptionInput')){
-        if(node.readOnly===editingEnabled)node.readOnly=!editingEnabled;
-        if(mobileMathQuery.matches)systemKeyboardPolicy(node,editingEnabled);else if(editingEnabled)node.removeAttribute('inputmode');else node.setAttribute('inputmode','none')
+        if(node.readOnly===nativeEditable)node.readOnly=!nativeEditable;
+        if(mobileMathQuery.matches)systemKeyboardPolicy(node,nativeEditable);else if(nativeEditable)node.removeAttribute('inputmode');else node.setAttribute('inputmode','none')
     }else if(node.matches('math-field')){
-        const nativeEditable=editingEnabled&&(!mobileMathQuery.matches||node===mobileFormulaOwner);
         const policy=mathKeyboardPolicy(nativeEditable);
         systemKeyboardPolicy(node,nativeEditable&&policy==='manual');
         if(node.hasAttribute('read-only')===nativeEditable)node.toggleAttribute('read-only',!nativeEditable);
@@ -2989,26 +3021,9 @@ function setEditorControlMode(node){
         }
         const label=nativeEditable?'可编辑数学公式':'数学公式';
         if(node.getAttribute('aria-label')!==label)node.setAttribute('aria-label',label);
-        const tab=nativeEditable?0:-1;if(node.tabIndex!==tab)node.tabIndex=tab
+        if(node.tabIndex!==0)node.tabIndex=0
     }
 }
-const modeControls='.richText,.editableTitle,.subfigureCaptionInput,math-field';
-function syncModeScope(scope){
-    const selector=mobileMathQuery.matches?'.richText,.editableTitle,.subfigureCaptionInput':modeControls;
-    for(const node of scope.querySelectorAll(selector))setEditorControlMode(node);
-    if(mobileFormulaOwner?.isConnected&&scope.contains(mobileFormulaOwner))setEditorControlMode(mobileFormulaOwner);
-    const selection=getSelection()?.anchorNode;
-    for(const doc of scope.querySelectorAll('.visualDocument')){
-        if(editingEnabled)doc._clearInlineObject?.();
-        if(selection&&doc.contains(selection))doc._syncRange?.();else doc._syncScrollRange?.()
-    }
-}
-function syncPendingPaneModes(){
-    for(const pane of paneBox.children)if(pane._modePending&&(splitDesktop.matches||pane.classList.contains('activepane'))){
-        pane._modePending=false;syncModeScope(pane)
-    }
-}
-splitDesktop.addEventListener('change',syncPendingPaneModes);
 function syncEditMode(){
     const b=$('editModeToggle');
     if(b){
@@ -3017,47 +3032,38 @@ function syncEditMode(){
         b.setAttribute('aria-pressed',String(editingEnabled));b.classList.toggle('active',editingEnabled);
     }
     document.body.classList.toggle('viewMode',!editingEnabled);
-    for(const pane of paneBox.children){
-        if(!splitDesktop.matches&&!pane.classList.contains('activepane')){pane._modePending=true;continue}
-        pane._modePending=false;syncModeScope(pane)
-    }
-    if(dialog.open)syncModeScope(dialog);
-    if(!editingEnabled)for(const card of document.querySelectorAll('.academicTableActive'))if(!canEditControl(card))card._tableDeactivate?.();
     $('newNode').disabled=!editingEnabled||!!panes[active]?.history;
-    for(const b of document.querySelectorAll('.annotationDelete,.createBlockButton'))b.disabled=!editingEnabled;
-    if(db&&[...paneBox.children].some((p,i)=>reviewPaneMode(i)==='review'))updateReviewToolbar();
     scheduleToolbarUpdate()
 }
 function toggleEditMode(){
     if(guestEditor){guestLoginDialog();return}
-    let editFocus=null,mixedFocus=null;
-    if(!editingEnabled&&!dialog.open&&!panes[active]?.history){
-        const mobile=matchMedia('(pointer:coarse), (max-width:760px)').matches;
-        const pane=paneBox.children[active],s=getSelection();
-        const mixedDoc=[...(pane?.querySelectorAll('.visualDocument')||[])].find(d=>d._mixedRange?.());
-        const r=s?.rangeCount?s.getRangeAt(0).cloneRange():null;
-        const area=localRangeArea(r);
-        if(mixedDoc)mixedFocus=mixedDoc;
-        else if(area&&pane?.contains(area)&&area.getClientRects().length&&(!r.collapsed||mobile)){
-            editFocus={area,range:r,backward:s.anchorNode===r.endContainer&&s.anchorOffset===r.endOffset&&!r.collapsed}
+    const pane=paneBox.children[active],s=getSelection(),range=s?.rangeCount?s.getRangeAt(0).cloneRange():null;
+    const area=localRangeArea(range),bodyRange=area&&pane?.contains(area)&&!annotationControl(area);
+    const backward=range&&!range.collapsed&&s.anchorNode===range.endContainer&&s.anchorOffset===range.endOffset;
+    const mixed=activeMixedDocument?.isConnected&&pane?.contains(activeMixedDocument)?activeMixedDocument:null;
+    const leaving=editingEnabled;
+    const previous=activeEditorControl,root=previous?.closest('.visualDocument');
+    if(leaving&&previous&&!annotationControl(previous)&&previous===document.activeElement)previous.blur();
+    editingEnabled=!leaving;
+    if(leaving){
+        if(previous&&!annotationControl(previous)){
+            releaseEditorControl();
+            if(previous.matches('math-field')){hideMathPalette();if(window.mathVirtualKeyboard?.visible)window.mathVirtualKeyboard.hide()}
         }
+        if(activeAcademicTable&&!annotationControl(activeAcademicTable))activeAcademicTable._tableDeactivate?.()
     }
-    if(editingEnabled){
-        const focus=document.activeElement;
-        if(focus?.closest('.richText,.editableTitle,math-field'))focus.blur();
-        if(mobileMathQuery.matches)releaseMobileFormula();
-        if(window.mathVirtualKeyboard?.visible)window.mathVirtualKeyboard.hide()
-    }
-    editingEnabled=!editingEnabled;
     $('menu').hidden=true;hideToolHint();syncEditMode();
-    // Focus synchronously inside the mode button's user gesture so mobile
-    // browsers are allowed to open the system keyboard.
-    if(mixedFocus?.isConnected)mixedFocus._focusMixedForEdit?.();
-    else if(editFocus?.area.isConnected&&editFocus.area.isContentEditable){
-        const {area,range,backward}=editFocus;clearNoteLabel();area.focus({preventScroll:true});const s=getSelection();
-        if(backward)s.setBaseAndExtent(range.endContainer,range.endOffset,range.startContainer,range.startOffset);
-        else s.setBaseAndExtent(range.startContainer,range.startOffset,range.endContainer,range.endOffset);
-        area.closest('.visualDocument')?._syncRange?.()
+    if(!dialog.open&&!panes[active]?.history){
+        if(!leaving&&mixed?._mixedRange?.())mixed._focusMixedForEdit?.();
+        else if(!leaving&&bodyRange&&(!range.collapsed||mobileMathQuery.matches)){
+            focusEditorControl(area,{preventScroll:true});
+            if(backward)s.setBaseAndExtent(range.endContainer,range.endOffset,range.startContainer,range.startOffset);
+            else s.setBaseAndExtent(range.startContainer,range.startOffset,range.endContainer,range.endOffset)
+        }else if(leaving&&bodyRange&&area.isConnected&&range.startContainer.isConnected){
+            if(backward)s.setBaseAndExtent(range.endContainer,range.endOffset,range.startContainer,range.startOffset);
+            else s.setBaseAndExtent(range.startContainer,range.startOffset,range.endContainer,range.endOffset)
+        }
+        (mixed||area?.closest('.visualDocument')||root)?._syncScrollRange?.()
     }
     showToast(editingEnabled?'编辑模式：点击正文或公式输入':'查看模式：已关闭正文编辑')
 }
@@ -3170,7 +3176,7 @@ function toolbarContext(){
     let target=usable(toolbarTarget)?toolbarTarget:null;
     const s=getSelection(),r=s?.rangeCount?s.getRangeAt(0):null;
     const rangeTarget=r&&(r.startContainer.nodeType===Node.ELEMENT_NODE?r.startContainer:r.startContainer.parentElement)?.closest('.richText');
-    const mixedDoc=[...scope.querySelectorAll('.visualDocument')].find(d=>d._mixedRange?.());
+    const mixedDoc=activeMixedDocument?.isConnected&&scope.contains(activeMixedDocument)?activeMixedDocument:null;
     const selected=scope.querySelector('.selectedNoteLabel')||scope.querySelector('.selectedImage,.selectedObject,.selectedInlineObject'),focus=document.activeElement;
     if(focus?.matches('.annotationRow')&&usable(focus))target=focus;
     else if(selected?.classList.contains('selectedNoteLabel')&&usable(selected))target=selected;
@@ -3200,19 +3206,20 @@ function currentToolbarItems(preview=false,c=toolbarContext()){
     if(!c)return [];
     const items=simpleContextMenu(c.event,c.explicit);
     const row=!dialog.open&&document.activeElement?.closest('.annotationRow');
-    if(row&&paneBox.children[active]?.contains(row)&&find(row.dataset.noteId)&&!items.some(i=>i[0]==='删除批注'))items.push(['删除批注',()=>deleteNode(find(row.dataset.noteId)),!editingEnabled]);
+    if(row&&paneBox.children[active]?.contains(row)&&find(row.dataset.noteId)&&!items.some(i=>i[0]==='删除批注'))items.push(['删除批注',()=>deleteNode(find(row.dataset.noteId)),!canEditAnnotation(row.dataset.noteId,row)]);
     return items
 }
 function toolbarAction(label){
-    if(!canEditControl(toolbarContext()?.event.target)&&!readOnlyActions.has(label)&&label!=='新建批注'){requireEditMode();return}
+    if(!canEditControl(toolbarContext()?.event.target)&&!readOnlyActions.has(label)&&!annotationActionAllowed(label,toolbarContext()?.event.target)){requireEditMode();return}
     const item=currentToolbarItems().find(i=>i[0]===label);
     if(item&&!item[2])item[1]();
     else showToast(['剪切','复制'].includes(label)?'请先选中文本或对象':'请先定位正文或对象');
 }
+function canUndoInMode(redo){const entry=(redo?redoStack:undoStack).at(-1);return !!entry&&(editingEnabled||entry.annotationOnly||reviewOnlyUndo(redo))}
 function toolbarUndo(redo){
     if(!dialog.open&&panes[active]?.history)return;
     const root=dialog.open&&dialog.querySelector('.visualDocument');
-    if(!reviewOnlyUndo(redo)&&!requireEditMode(root))return;
+    if(root?!canEditControl(root):!canUndoInMode(redo))return;
     if(root?._draftHistory)root._draftHistory(redo);
     else if(!dialog.open)undo(redo)
 }
@@ -3259,7 +3266,7 @@ function positionFloatingTools(){
     const scope=dialog.open?dialog:paneBox.children[active],s=getSelection(),r=s?.rangeCount?s.getRangeAt(0):null;
     const a=r&&(r.startContainer.nodeType===Node.ELEMENT_NODE?r.startContainer:r.startContainer.parentElement)?.closest('.richText');
     const selected=scope?.querySelector('.selectedNoteLabel')||scope?.querySelector('.selectedImage,.selectedObject,.selectedHistoricalObject,.selectedInlineObject'),focus=document.activeElement;
-    const mixed=[...(scope?.querySelectorAll('.visualDocument')||[])].map(d=>d._mixedRange?.()).find(Boolean);
+    const mixed=activeMixedDocument?.isConnected&&scope?.contains(activeMixedDocument)?activeMixedDocument._mixedRange?.():null;
     const anchor=mixed?.getBoundingClientRect()||selected?.getBoundingClientRect()||(a&&scope?.contains(a)&&(focus===a||!r.collapsed)?r.getBoundingClientRect():null)||(focus?.matches('math-field,.editableTitle')&&scope?.contains(focus)?focus.getBoundingClientRect():null);
     const visible=scope?.getBoundingClientRect();
     if(anchor&&visible&&(anchor.width||anchor.height)&&anchor.bottom>=Math.max(oy,visible.top)&&anchor.top<=Math.min(oy+h,visible.bottom)){
@@ -3268,8 +3275,15 @@ function positionFloatingTools(){
         if(above>=Math.max(oy+8,visible.top))y=above;
         else if(below+bar.offsetHeight<=oy+h-8)y=below;
     }
-    bar.style.left=Math.max(ox+8,Math.min(x,ox+w-bar.offsetWidth-8))+'px';
-    bar.style.top=Math.max(oy+8,Math.min(y,oy+h-bar.offsetHeight-8))+'px';
+    x=Math.max(ox+8,Math.min(x,ox+w-bar.offsetWidth-8));
+    y=Math.max(oy+8,Math.min(y,oy+h-bar.offsetHeight-8));
+    const palette=activeMathPalette?.getBoundingClientRect();
+    if(palette&&x<palette.right&&x+bar.offsetWidth>palette.left&&y<palette.bottom&&y+bar.offsetHeight>palette.top){
+        const below=Math.max(palette.bottom,anchor?.bottom||0)+10,above=palette.top-bar.offsetHeight-10;
+        if(below+bar.offsetHeight<=oy+h-8)y=below;else if(above>=oy+8)y=above;
+        else if(palette.right+bar.offsetWidth+8<=ox+w)x=palette.right+8;else if(palette.left-bar.offsetWidth-8>=ox)x=palette.left-bar.offsetWidth-8
+    }
+    bar.style.left=x+'px';bar.style.top=y+'px';
     positionToolHint();positionToolbarMore()
 }
 let toolbarFrame=0;
@@ -3285,10 +3299,10 @@ function scheduleToolbarUpdate(){
             if((dialog.open?dialog.querySelector('.historyPreview'):panes[active]?.history)&&label!=='复制'){b.setAttribute('aria-disabled','true');continue}
             if(label===MODE_TOOL||b.id==='systemKeyboardToggle'){b.setAttribute('aria-disabled','false');continue}
             if(label===MORE_TOOL){b.setAttribute('aria-disabled',String(!toolbarMoreItems(items,context).some(i=>!i[2])));continue}
-            if(!editable&&!readOnlyActions.has(label)&&label!=='新建批注'&&!(['撤销','重做'].includes(label)&&reviewOnlyUndo(label==='重做'))){b.setAttribute('aria-disabled','true');continue}
+            if(!editable&&!readOnlyActions.has(label)&&!annotationActionAllowed(label,context?.event.target)&&!(['撤销','重做'].includes(label)&&canUndoInMode(label==='重做'))){b.setAttribute('aria-disabled','true');continue}
             if(label==='撤销'||label==='重做'){
                 const draft=dialog.open&&dialog.querySelector('.visualDocument');
-                b.setAttribute('aria-disabled',String(draft?!(draft._canDraftHistory?.(label==='重做')):(!editingEnabled&&!reviewOnlyUndo(label==='重做'))||dialog.open||!(label==='撤销'?undoStack:redoStack).length));
+                b.setAttribute('aria-disabled',String(draft?!(draft._canDraftHistory?.(label==='重做')):(!canUndoInMode(label==='重做'))||dialog.open||!(label==='撤销'?undoStack:redoStack).length));
             }else{const item=items.find(i=>i[0]===label);b.setAttribute('aria-disabled',String(!item||!!item[2]))}
         }
         positionFloatingTools()
@@ -3440,9 +3454,8 @@ function simpleContextMenu(e,explicit){
     const rangeDoc=e.target.closest('.visualDocument');
     if(rangeDoc?._mixedRange?.()&&!localRangeArea(rangeDoc._mixedRange()))return modeMenuItems(rangeDoc._clipboardMenu(e),e.target);
     const pane=e.target.closest('.pane'),pi=pane?[...paneBox.children].indexOf(pane):active;
-    const docs=pane?[...pane.querySelectorAll('.visualDocument')].filter(d=>d.getClientRects().length):[];
     const distance=d=>{const r=d.getBoundingClientRect();return Math.max(r.top-e.clientY,0,e.clientY-r.bottom)};
-    const doc=e.target.closest('.visualDocument')||docs.sort((a,b)=>distance(a)-distance(b))[0];
+    const doc=e.target.closest('.visualDocument')||(pane?[...pane.querySelectorAll('.visualDocument')].filter(d=>d.getClientRects().length).sort((a,b)=>distance(a)-distance(b))[0]:null);
     const object=e.target.closest('[data-object]')?.dataset.object;
     // Only actual reference targets qualify; a nearby section is not a target.
     const source=explicit||resolve(object);
@@ -3631,7 +3644,7 @@ function bindAnnotationDelete(row,id){
     row.addEventListener('keydown',e=>{
         if(e.key!=='Delete'||e.defaultPrevented||e.isComposing||e.keyCode===229||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey||e.target!==row)return;
         e.preventDefault();e.stopPropagation();
-        if(editingEnabled&&!e.repeat)deleteNode(find(id))
+        if(!e.repeat&&canEditAnnotation(id,row))deleteNode(find(id))
     });
 }
 function focusAnnotationNav(id){
@@ -3847,7 +3860,7 @@ function renderNav(){
         row.style.paddingLeft=Math.min(depth,8)*12+'px';row.dataset.nodeId=n.id;row.draggable=true;row.tabIndex=-1;
         const kids=children(view,n.id);
         const toggle=btn(kids.length?(open.has(n.id)?'▾':'▸'):'·',()=>{if(open.has(n.id))open.delete(n.id);else open.add(n.id);renderNav()},'navToggle');
-        const rowMenu=()=>view==='blocks'?[...nodeMenu(n),['删除',()=>deleteNode(n)]]:nodeMenu(n);
+        const rowMenu=()=>nodeMenu(n);
         const t=el('span','navlabel',label(n));row.append(toggle,t,btn('⋯',e=>menuAt(e,rowMenu())));
         if(hit){const excerpt=searchExcerpt(source,query);if(excerpt)t.append(el('span','searchhit',excerpt))}
         row.addEventListener('click',()=>{if(hit)openSearchHit(n.id,query);else navigateSection(n.id);nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true})});context(row,rowMenu,()=>resolve(n.id),true);
@@ -3907,9 +3920,9 @@ function mergePrev(n){
     db[s]=db[s].filter(x=>x!==n);normalizeOrder(s);panes.forEach(x=>{if(!x.history&&x.id===n.id)x.id=p.id});change(true);
 }
 function deleteNode(n){
-    if(!requireEditMode())return;
     if(!n)return;
-    const s=spaceOf(n.id),kids=s==='blocks'?[]:descendants(s,n.id);
+    const s=spaceOf(n.id);if(s==='blocks'?!canEditAnnotation(n.id):!requireEditMode())return;
+    const kids=s==='blocks'?[]:descendants(s,n.id);
     const nodeIds=new Set([n.id,...kids.map(x=>x.id)]);
     if(s==='blocks'&&dialog.open&&nodeIds.has(dialog._noteId))closeWorkbenchDialog();
     const ids=new Set([...nodeIds,...[n,...kids].flatMap(objectIds),...[...targets.values(),...aliases.values()].filter(t=>nodeIds.has(t.owner)).map(t=>t.id)]);
@@ -3927,14 +3940,14 @@ function deleteNode(n){
     db[s]=db[s].filter(x=>!nodeIds.has(x.id));panes.forEach(p=>{if(!p.history&&nodeIds.has(p.id)){p.id=null;p.edit=false}});change(true)
 }
 function restoreTrash(entry){
-    if(!requireEditMode())return;
+    if(!canEditAnnotation(entry.id))return;
     const n=find(entry.id);if(!n?.deletedAt)return;
     checkpoint(null,n.id);delete n.deletedAt;change(true);showTrash()
 }
 function purgeTrash(entry){
-    if(!requireEditMode()||!confirm('永久删除该批注及其关联锚点？'))return;
-    checkpoint();
+    if(!canEditAnnotation(entry.id)||!confirm('永久删除该批注及其关联锚点？'))return;
     const n=find(entry.id);if(!n?.deletedAt)return;
+    checkpoint(null,n.id,'annotation');
     const ids=new Set([n.id,...objectIds(n)]);
     db.blocks=db.blocks.filter(x=>x!==n);
     for(const x of all()){
@@ -3954,8 +3967,8 @@ function showTrash(){
     for(const entry of entries){
         const row=el('div','trashRow'),info=el('div');
         info.append(el('strong','',blockLabel(entry.nodes[0].body)),el('div','small',new Date(entry.deletedAt).toLocaleString()+(entry.nodes.length>1?' · '+entry.nodes.length+' 个批注':'')));
-        const restore=btn('恢复',()=>restoreTrash(entry));restore.disabled=!editingEnabled;
-        const purge=btn('永久删除',()=>purgeTrash(entry));purge.disabled=!editingEnabled;
+        const restore=btn('恢复',()=>restoreTrash(entry));restore.disabled=!canEditAnnotation(entry.id);
+        const purge=btn('永久删除',()=>purgeTrash(entry));purge.disabled=!canEditAnnotation(entry.id);
         row.append(info,restore,purge);d.append(row);
     }
 }
@@ -4094,7 +4107,7 @@ function undoTextCaret(area,offset){
         prefix.setEndBefore(atom);const start=prefixLength();
         prefix.setEndAfter(atom);const end=prefixLength();
         if(offset<start||offset>end)continue;
-        area.focus({preventScroll:true});const selection=getSelection();
+        focusEditorControl(area,{preventScroll:true});const selection=getSelection();
         selection.removeAllRanges();selection.addRange(inlineMathEdge(atom,offset>start));
         return ()=>atom.getBoundingClientRect()
     }
@@ -4107,7 +4120,7 @@ function undoTextCaret(area,offset){
     node=points[lo];
     if(node){let l=0,h=node.length;while(l<h){const m=(l+h)>>1;if(length(node,m)<offset)l=m+1;else h=m}range.setStart(node,l);range.collapse(true)}
     else{range.selectNodeContents(area);range.collapse(false)}
-    area.focus({preventScroll:true});const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
+    focusEditorControl(area,{preventScroll:true});const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
     return ()=>caretBounds(range)
 }
 // The restored caret is authoritative; only reveal it when outside the readable area.
@@ -4141,7 +4154,7 @@ function focusUndoCard(doc,location){
     let measure;
     if(area&&canEditControl(area)){
         if(area.matches('textarea,input')){
-            area.focus({preventScroll:true});area.setSelectionRange(location.offset??0,location.offset??0);measure=()=>area.getBoundingClientRect()
+            focusEditorControl(area,{preventScroll:true});area.setSelectionRange(location.offset??0,location.offset??0);measure=()=>area.getBoundingClientRect()
         }else measure=undoTextCaret(area,location.offset??0)
     }
     else if(card&&card._part.kind!=='text')card._selectWhole?.();
@@ -4155,7 +4168,7 @@ function focusUndoLocation(location,viewports){
         rememberPosition();scheduleToolbarUpdate();return
     }
     const {owner,overview}=location;
-    if(owner===DOCUMENT_ROOT){const pi=livePaneIndex(location.pane);if(pi<0)return;if(panes[pi].id!==DOCUMENT_ROOT)select(DOCUMENT_ROOT,pi);const pane=paneBox.children[pi],title=pane?.querySelector('.documentTitleInput');if(title){restoreUndoViewport(pane,viewports);title.focus({preventScroll:true});revealUndoRect(pane,title.getBoundingClientRect())}return}
+    if(owner===DOCUMENT_ROOT){const pi=livePaneIndex(location.pane);if(pi<0)return;if(panes[pi].id!==DOCUMENT_ROOT)select(DOCUMENT_ROOT,pi);const pane=paneBox.children[pi],title=pane?.querySelector('.documentTitleInput');if(title){restoreUndoViewport(pane,viewports);focusEditorControl(title,{preventScroll:true});revealUndoRect(pane,title.getBoundingClientRect())}return}
     if(overview){
         if(view!=='blocks'||panes[active]?.id)setView('blocks');
         const row=[...paneBox.querySelectorAll('.annotationRow')].find(r=>r.dataset.noteId===owner);
@@ -4175,7 +4188,7 @@ function focusUndoLocation(location,viewports){
     let card,index=0,measure,target;
     if(location.title){
         const input=heading?.querySelector('.editableTitle');
-        if(input&&canEditControl(input))input.focus({preventScroll:true});
+        if(input&&canEditControl(input))focusEditorControl(input,{preventScroll:true});
         target=heading||doc
     }else{
         ({card,index,measure}=focusUndoCard(doc,location));target=card||doc
@@ -4211,9 +4224,9 @@ function restoreLocalUndoBody(current,snapshot,location){
     return true
 }
 function undo(redo){
-    endTypingUndo();if(reviewBusy)return;const only=reviewOnlyUndo(redo);if(!only&&!requireEditMode())return;
+    endTypingUndo();if(reviewBusy||!canUndoInMode(redo)||(!dialog.open&&panes[active]?.history))return;const only=reviewOnlyUndo(redo);
     const a=redo?redoStack:undoStack,b=redo?undoStack:redoStack;if(!a.length){showToast('无可'+(redo?'重做':'撤销')+'的操作');return}
-    const s=a.pop(),current=reviewUndoSnapshot();b.push({...current,undoOrigin:s.undoOrigin});
+    const s=a.pop(),current=reviewUndoSnapshot();b.push({...current,undoOrigin:s.undoOrigin,annotationOnly:s.annotationOnly});
     const location=only?null:undoLocation(current,s,s.undoOrigin);
     const viewports=new Map([...paneBox.children].filter(p=>p.clientHeight).map(p=>[p._readingPane,{id:p._readingId,top:p.scrollTop,left:p.scrollLeft}]));
     reviewRestoreUndo(s.review);if(s.review?.taskId===reviewTask?.taskId)reviewSelected=s.reviewSelected||null;
@@ -4564,7 +4577,7 @@ function renderAnnotationList(host){
         const row=el('article','blockcard annotationRow');row.dataset.noteId=n.id;bindAnnotationDelete(row,n.id);
         row.addEventListener('click',e=>{if(!e.target.closest('button'))row.focus({preventScroll:true})});
         row.append(btn(query?searchExcerpt(searchBodyText(n.body),query):blockLabel(n.body,180),()=>openAnnotationFromList(n.id),'annotationExcerpt'));const attribution=annotationAttribution(n.id);if(attribution)row.append(el('span','annotationAttribution',attribution));
-        const loc=el('div','annotationLocationRow');renderAnnotationLocation(loc,n,index);loc.append(btn('删除',()=>deleteNode(n),'annotationDelete'));loc.lastChild.disabled=!editingEnabled;row.append(loc);
+        const loc=el('div','annotationLocationRow');renderAnnotationLocation(loc,n,index);loc.append(btn('删除',()=>deleteNode(n),'annotationDelete'));loc.lastChild.disabled=!canEditAnnotation(n.id);row.append(loc);
         context(row,()=>nodeMenu(n),null,true);list.append(row)
     }
     host.append(list);if(!list.childNodes.length)host.append(el('div','empty','暂无批注'))
@@ -4690,7 +4703,7 @@ function switchPane(pi){
         for(const row of nav.querySelectorAll('.treeNavRow'))row.classList.toggle('selected',row.dataset.nodeId===next.id);
         if(version){version.textContent=(pi===0?'\u5de6\u9875':'\u53f3\u9875')+' \u00b7 '+versionText(next);version.title=version.textContent}
     }else renderNav();
-    syncPendingPaneModes();updateReviewToolbar();rememberPosition();
+    updateReviewToolbar();rememberPosition();
     if(!splitDesktop.matches&&next.history)restorePane(pane,next);
     scheduleChapterWork(pane);scheduleViewportLines();scheduleToolbarUpdate()
 }
@@ -4731,7 +4744,7 @@ function renderPanes(preserveHome=false,preserveUnchanged=false){
         if(panes.length>1)toolbar.append(btn('关闭本页',()=>closePane(pi),'closePane'));
         if(toolbar.childNodes.length)pane.append(toolbar);pane.append(page);paneBox.insertBefore(pane,paneBox.children[pi]||null);updatePageFoldButton(pi);restorePane(pane,p)
     });
-    syncPendingPaneModes();applySplitWidths();
+    applySplitWidths();
     for(const [pi,p] of panes.entries())if(p.history||retained.has(paneBox.children[pi])&&oldPanes.length!==panes.length)restorePane(paneBox.children[pi],p);
     refreshFreeNotes();
     refreshHistoricalAnnotationRanges();
