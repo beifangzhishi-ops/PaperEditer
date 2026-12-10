@@ -38,6 +38,19 @@ edit. No-op updates leave source bytes untouched.
 ## Incremental conversion
 
 The GUI receives a complete in-memory state, renders the selected section first and defers off-screen content.
+Distinct saved history baselines are fetched concurrently and deduplicated.
+When a live pane's baseline is slow, the browser paints the current section
+at its saved reading position before completing historical restoration.
+That preview stays inert until the exact saved version and draft recovery
+are resolved. An initially hidden mobile peer is mounted on demand;
+formula controls initialize when MathLive registers, without delaying
+ordinary content. Large state and history responses negotiate gzip while
+remaining private and non-cacheable.
+
+Native source reads resolve each managed parent directory once and validate
+ordinary file entries in batches, falling back to individually resolved
+paths for reparse points and unusual file types. The file bytes are freshly
+read on every source check.
 
 ProjectReader provides an optional per-project, exact-source cache.
 Its outline projection parses only the title and section headings.

@@ -1142,7 +1142,7 @@ async function historySnapshot(workspace,id){
     }
     const pending=api(historyURL('/api/history/item',{id})).then(stripAnnotationTitles);
     historySnapshots.set(id,pending);
-    while(historySnapshots.size>6)historySnapshots.delete(historySnapshots.keys().next().value);
+    while(historySnapshots.size>12)historySnapshots.delete(historySnapshots.keys().next().value);
     try{return await pending}catch(e){if(historySnapshots.get(id)===pending)historySnapshots.delete(id);throw e}
 }
 // Keep the annotation identity for DOM diffing, but never display its storage ID.
@@ -2298,9 +2298,10 @@ function revealInitialHeader(){
     const header=document.querySelector('header');
     header.removeAttribute('data-initializing');header.removeAttribute('inert');header.removeAttribute('aria-busy');
 }
-async function load(force=false,renderReady=null){
+async function load(force=false){
     if(syncLoading)return;
     if(dirty&&!force&&!confirm('当前有尚未保存的修改，重新加载将尝试恢复本地草稿。继续？'))return;
+    const initialOpen=!db;
     syncLoading=true;while(saving||syncBusy)await new Promise(r=>setTimeout(r,30));
     await draftQueue;
     await Promise.all([flushReading(),flushReviewWrite()]);
@@ -2326,6 +2327,29 @@ async function load(force=false,renderReady=null){
         syncBase=editableSnapshot();syncConflict=null;syncNeeded=false;workspaceChanged=false;reconnecting=false;
         reindex();
         const r=result.readingPosition||readPosition();
+        // Issue all distinct immutable snapshot requests concurrently. The
+        // existing per-workspace promise cache deduplicates shared baselines.
+        const savedPanes=[...(r?.panes||[]),...(r?.home?.panes||[])];
+        const historyIds=new Set([result.reviewState?.state?.entry?.id,r?.liveDiff?.entry?.id,
+            ...savedPanes.flatMap(p=>[p.history?.entry?.id,p.history?.comparison?.entry?.id,p.liveComparison?.entry?.id])].filter(Boolean));
+        const prefetch=currentWorkspace.history?[...historyIds].map(id=>historySnapshot(currentWorkspace.id,id)):[];
+        const historyReady=Promise.allSettled(prefetch);
+        // While the history baseline is in flight, show the latest document
+        // at the saved live position. Keep the preview inert until the exact
+        // saved version/layout and local recovery state are restored.
+        if(initialOpen&&prefetch.length&&r?.panes?.length&&r.view!=='blocks'&&!r.panes[r.active||0]?.history&&
+            await Promise.race([historyReady.then(()=>false),new Promise(resolve=>setTimeout(()=>resolve(true),40))])){
+            const preview=r.panes.slice(0,2).map(livePane);
+            const pi=Math.max(0,Math.min(preview.length-1,Number(r.active)||0));
+            const saved=preview[pi];
+            if(!saved.id)saved.id=db.thesis[0]?.id||DOCUMENT_ROOT;
+            panes=[saved];active=0;view='thesis';open=new Set(r.open||[]);
+            if(r.pageFolds&&typeof r.pageFolds==='object')pageFoldStates=r.pageFolds;
+            liveDiff=null;paneBox.inert=true;splitSidebar.inert=true;
+            renderNav();renderPanes();
+            // Yield an actual paint, not merely a microtask.
+            await Promise.race([new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0))),new Promise(resolve=>setTimeout(resolve,50))])
+        }
         await restoreReview(result.reviewState,r?.liveDiff);
         const firstReadingLoad=!readingRestored||!!result.readingPosition;
         const hadNavState=Array.isArray(r?.open);
@@ -2349,13 +2373,12 @@ async function load(force=false,renderReady=null){
         detachHistoryRender();historyRenderCache.clear();
         paneBox.replaceChildren();
         for(const id of ['treeTab','blockTab','dual','newNode','search'])$(id).disabled=false;
-        if(renderReady)await renderReady;
-        if(db.collaborationBranch||currentWorkspace?.native)syncStatus();else status('已加载');renderNav();renderPanes();readingReady=true;revealInitialHeader();
+        if(db.collaborationBranch||currentWorkspace?.native)syncStatus();else status('已加载');renderNav();renderPanes(false,false,initialOpen);readingReady=true;
         // Migrate a previously stored local position only if the server has none.
         if(!result.readingPosition&&r){readingInteracted=true;rememberPosition();readingInteracted=false}
         try{const draft=await draftAccess(draftKey(),null,true);if(draft?.base&&draft?.local){stripAnnotationTitles(draft.base);stripAnnotationTitles(draft.local);Object.assign(db,clone(draft.local),{revision:draft.revision,clipboardAssets:draft.clipboardAssets||{}});if(!draft.local.title)delete db.title;updateDocumentIdentity();syncBase=draft.base;dirty=true;reindex();renderNav();renderPanes();await reconcile(result,draft.base,draft.local);if(conflict)showSyncConflict();else showToast('已恢复本地未保存草稿。')}}catch(e){console.warn(e);showToast('无法读取本地草稿。')}
     }catch(e){detachHistoryRender();historyRenderCache.clear();readingReady=false;db=null;currentWorkspace=null;resetNavigationHistory();updateHistoryControls();bootstrapExports(null,null);readingRestored=false;nav.replaceChildren();$('sideTools').replaceChildren();$('workspaceName').textContent='PaperEditer';for(const id of ['treeTab','blockTab','dual','newNode','search'])$(id).disabled=true;status('未打开文件');paneBox.replaceChildren(el('p','empty',e.message));console.error(e)}
-    finally{revealInitialHeader();syncLoading=false;if(dirty&&!conflict&&!workspaceChanged){clearTimeout(timer);timer=setTimeout(save,100)}}
+    finally{paneBox.inert=false;splitSidebar.inert=false;revealInitialHeader();syncLoading=false;if(dirty&&!conflict&&!workspaceChanged){clearTimeout(timer);timer=setTimeout(save,100)}}
 }
 function mobileClose(){$('sidebar').classList.remove('open');$('overlay').classList.remove('show')}
 function switchView(v){
@@ -2918,7 +2941,10 @@ function syncPendingPaneModes(){
         pane._modePending=false;syncModeScope(pane)
     }
 }
-splitDesktop.addEventListener('change',syncPendingPaneModes);
+splitDesktop.addEventListener('change',()=>{
+    if(splitDesktop.matches&&[...paneBox.children].some(p=>p._startupDeferred))renderPanes(false,true);
+    syncPendingPaneModes()
+});
 function syncEditMode(){
     const b=$('editModeToggle');
     if(b){
@@ -4589,7 +4615,7 @@ function renderDocumentTitle(page,pi){
 function switchPane(pi){
     if(!panes[pi]||pi===active)return;
     const old=panes[active],next=panes[pi],pane=paneBox.children[pi];
-    if(!pane||pane._readingPane!==next){captureReading();active=pi;renderNav();renderPanes(false,true);return}
+    if(!pane||pane._readingPane!==next){captureReading();active=pi;readingInteracted=true;renderNav();renderPanes(false,true);return}
     capturePane(paneBox.children[active]);active=pi;readingInteracted=true;
     for(const [i,p] of [...paneBox.children].entries())p.classList.toggle('activepane',i===pi);
     syncLiveComparison();
@@ -4603,7 +4629,7 @@ function switchPane(pi){
     if(!splitDesktop.matches&&next.history)restorePane(pane,next);
     scheduleChapterWork(pane);scheduleViewportLines();scheduleToolbarUpdate()
 }
-function renderPanes(preserveHome=false,preserveUnchanged=false){
+function renderPanes(preserveHome=false,preserveUnchanged=false,deferHidden=false){
     if(!db)return;
     syncLiveComparison();
     const focusedAnnotation=paneBox.contains(document.activeElement)&&document.activeElement.matches('.annotationRow')?document.activeElement.dataset.noteId:null;
@@ -4614,6 +4640,10 @@ function renderPanes(preserveHome=false,preserveUnchanged=false){
     detachHistoryRender(retained);
     for(const old of oldPanes)if(!retained.has(old))old.remove();
     panes.forEach((p,pi)=>{
+        if(deferHidden&&!splitDesktop.matches&&pi!==active&&!retained.has(oldPanes[pi])){
+            const placeholder=el('section','pane');placeholder._startupDeferred=true;
+            paneBox.insertBefore(placeholder,paneBox.children[pi]||null);return
+        }
         if(retained.has(oldPanes[pi])){const pane=oldPanes[pi];pane.classList.toggle('activepane',active===pi);const bar=pane.querySelector(':scope > .toolbar');if(bar){bar.querySelector('.paneSwitch')?.remove();bar.querySelector('.closePane')?.remove();if(panes.length>1){bar.prepend(btn('切换 '+(pi===0?'右页':'左页'),()=>switchPane(1-pi),'mobileOnly paneSwitch'));bar.append(btn('关闭本页',()=>closePane(pi),'closePane'))}}return}
         const pane=el('section','pane'+(pi===active?' activepane':''));pane._readingPane=p;pane._readingId=p.id;pane.addEventListener('scroll',()=>{schedulePaneReading(pane);scheduleChapterWork(pane)},{passive:true});pane.addEventListener('pointerdown',()=>{if(active!==pi){captureReading();active=pi;for(let i=0;i<paneBox.children.length;i++)paneBox.children[i].classList.toggle('activepane',i===pi);renderNav();scheduleChapterWork(pane)}});
         if(p.history){pane.classList.add('historicalPane');pane._historyReadingKey=historyRenderKey(p.history);renderHistoricalPage(pane,p,pi);return}
@@ -6038,16 +6068,15 @@ document.addEventListener('DOMContentLoaded',async()=>{
     }
     // MathLive registers its element asynchronously on some browsers. Do not
     // prevent ordinary text editing while the formula component is loading.
-    const renderReady=Promise.race([customElements.whenDefined('math-field'),new Promise(resolve=>setTimeout(resolve,2500))]).then(()=>{
+    customElements.whenDefined('math-field').then(()=>{
         window.mathVirtualKeyboard?.addEventListener?.('geometrychange',positionFloatingTools);
         window.mathVirtualKeyboard?.addEventListener?.('virtual-keyboard-toggle',()=>requestAnimationFrame(positionFloatingTools));
     });
-    // Fetch document capabilities and shortcut settings concurrently. Only
-    // rendering formulas needs the bounded MathLive readiness wait.
+    // Fetch document capabilities and shortcut settings concurrently.
     syncShortcuts();
     if(publicEditor&&location.protocol==='https:')api('/api/access/observe',{url:location.origin+appBasePath}).catch(()=>{});
     if(documentId){
-        await load(false,renderReady);
+        await load(false);
         const resumed=new URLSearchParams(location.search).get('resume')==='1';
         if(!db&&resumed){location.replace(appBasePath+'/?list=1');return}
         if(db&&resumed)history.replaceState(history.state,'',documentURL(documentId));

@@ -1,6 +1,7 @@
 """Local native storage integration tests using the existing server API."""
 import copy
 import hashlib
+import gzip
 import json
 import os
 from pathlib import Path
@@ -132,7 +133,7 @@ class NativeStorageTests(unittest.TestCase):
             detached["thesis"][0]["body"]="not a live edit"
             self.assertEqual(first,doc.native_state(metadata=True,response=True))
         edited=doc.state()
-        edited["thesis"][0]["body"]+="\n\nNew paragraph.\n"
+        edited["thesis"][0]["body"]+="\n\n"+("New paragraph. "*3000)+"\n"
         code,ack=server.save(edited)
         self.assertEqual(code,200)
         updated=doc.native_state(metadata=True,response=True)
@@ -174,7 +175,44 @@ class NativeStorageTests(unittest.TestCase):
                     self.assertTrue(result["exports"]["jobsDeferred"])
                     self.assertTrue(result["exports"]["enabled"])
                     self.assertTrue(result["sourcePending"])
+                    url="/api/state?bootstrap=1&doc="+info["id"]
+                    code,headers,compressed=get(url,{"Accept-Encoding":"gzip"})
+                    self.assertEqual(code,200)
+                    self.assertEqual(headers["Content-Encoding"],"gzip")
+                    self.assertEqual(headers["Vary"],"Accept-Encoding")
+                    self.assertEqual(headers["Cache-Control"],"no-store")
+                    self.assertEqual(json.loads(gzip.decompress(compressed)),result)
+                    self.assertLess(len(compressed),len(raw)//2)
+                    code,headers,plain=get(url,{"Accept-Encoding":"gzip;q=0"})
+                    self.assertNotIn("Content-Encoding",headers)
+                    self.assertEqual(json.loads(plain),result)
                 finally:http.shutdown();th.join(timeout=5)
+
+    def test_batched_tex_read_matches_checked_paths(self):
+        root=self.root/"batch"
+        root.mkdir()
+        (root/"main.tex").write_text("test",encoding="utf-8")
+        (root/"figure-layout.tex").write_bytes(b"layout")
+        (root/"metadata").mkdir()
+        (root/"annotations").mkdir()
+        for i in range(300):
+            folder="metadata" if i%2 else "annotations"
+            (root/folder/f"test-{i}.tex").write_bytes(str(i).encode())
+        storage=TexStorage(root/"main.tex")
+        with patch.object(tex,"included_paths",return_value=[]):
+            data=storage.text_map()
+            self.assertEqual(len(data),302)
+            self.assertEqual(data,{n:storage.path(n).read_bytes() for n in data})
+            target=root/"annotations"/"test-0.tex"
+            target.write_bytes(b"changed")
+            self.assertEqual(storage.text_map()["annotations/test-0.tex"],b"changed")
+            target.unlink()
+            self.assertNotIn("annotations/test-0.tex",storage.text_map())
+            external=self.root/"external.tex"
+            external.write_bytes(b"external")
+            try:target.symlink_to(external)
+            except OSError:return # Symlink creation may be disabled on Windows.
+            with self.assertRaises(ValueError):storage.text_map()
 
     def test_document_open_timing_logs_cold_resident_and_error(self):
         info=server.new_workspace(str(self.root/"timing"/"main.tex"))

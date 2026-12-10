@@ -87,7 +87,11 @@ function canBreakDisplayMath(field){
 }
 function visualMath(tex,display,onInput,note=false){
     const f=document.createElement('math-field');f.className='visualMath'+(display?' displayMath':'');f.setAttribute('contenteditable','true');
-    f.setAttribute('aria-label','可编辑数学公式');f.value=tex;f._texOriginal=tex;f._texChanged=false;f.dataset.tex=tex;
+    f.setAttribute('aria-label','可编辑数学公式');
+    const pendingDefinition=!customElements.get('math-field');
+    if(pendingDefinition){f.setAttribute('value',tex);f.textContent=tex;f.inert=true}
+    else f.value=tex;
+    f._texOriginal=tex;f._texChanged=false;f.dataset.tex=tex;
     if(note){f._noteEditor=true;f.dataset.noteEditor=""}
     setEditorControlMode(f);
     function emptyObject(){return f.mode!=='latex'&&(!f.value.trim()||f._newFormulaPlaceholder&&f.value==='\\square')&&!!f.closest('.visualDocument')?._removeEmptyFormula}
@@ -119,7 +123,10 @@ function visualMath(tex,display,onInput,note=false){
         f.mathModeSpace='\\,';
         f.inlineShortcuts={...f.inlineShortcuts,'>=':'\\ge','<=':'\\le','!=':'\\ne'};
     }catch(err){/* Wait for MathLive to mount its internal editor. */}}
-    customElements.whenDefined('math-field').then(()=>requestAnimationFrame(configure));
+    customElements.whenDefined('math-field').then(()=>requestAnimationFrame(()=>{
+        if(pendingDefinition){f.value=tex;f.inert=false}
+        configure()
+    }));
     f.addEventListener('focusin',()=>{configure();if(canEditControl(f))showMathPalette(f)});
     f.addEventListener('keydown',e=>{
         // Native MathLive undo/redo can scroll its enclosing document as it

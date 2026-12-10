@@ -6,7 +6,7 @@ from workspace import Package, OBJECT
 from document import Document, content, object_value, create_document, EXAMPLE_IMAGE, REF, validate_annotation_locations, path_status, path_key, registered_history_paths
 from merge import merge_content, strip_annotation_titles
 from local_runtime import user_dir, service_settings, validate_port_settings, bind_server, write_json, runtime_path, ensure_git, check_profile, prepare_profile, FROZEN
-import secrets, hmac, socket
+import secrets, hmac, socket, gzip
 from document import file_lock, COPY_ASSET, IMAGE_TYPES, OPEN_TIMING, open_mark
 import export_jobs
 import bundles
@@ -626,7 +626,24 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(data,bytes):data=json.dumps(data,ensure_ascii=False).encode('utf-8')
         if trace is not None:trace["bytes"]=len(data)
         open_mark("response_encode")
+        compressible=(self.command=="GET" and code==200 and
+                      urlparse(self.path).path in ("/api/state","/api/history/item") and
+                      ct.startswith("application/json"))
+        accepts_gzip=False
+        if compressible and len(data)>=32768:
+            for encoding in self.headers.get("Accept-Encoding","").split(","):
+                name,*params=encoding.lower().split(";")
+                if name.strip()!="gzip":continue
+                try:accepts_gzip=all(float(p.split("=",1)[1])>0 for p in params if p.strip().startswith("q="))
+                except (ValueError,IndexError):accepts_gzip=False
+        compressed=gzip.compress(data,compresslevel=1,mtime=0) if accepts_gzip else None
+        if compressed is not None and len(compressed)<len(data):data=compressed
+        else:compressed=None
+        if trace is not None:trace["wire_bytes"]=len(data)
+        if accepts_gzip:open_mark("response_compress")
         self.send_response(code);self.send_header('Content-Type',ct)
+        if compressible:self.send_header("Vary","Accept-Encoding")
+        if compressed is not None:self.send_header("Content-Encoding","gzip")
         if getattr(self,'session_cookie',None):self.send_header('Set-Cookie',self.session_cookie)
         if code!=304:self.send_header('Content-Length',str(len(data)))
         self.send_header('Cache-Control',cache_control or ('private, no-cache' if etag else 'no-store'));self.send_header('X-Content-Type-Options','nosniff')
