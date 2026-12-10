@@ -38,7 +38,8 @@ class PeTeXCommandTests(unittest.TestCase):
             path.write_bytes(raw)
 
     def files(self):
-        return {p.relative_to(self.root):p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+        return {p.relative_to(self.root):p.read_bytes() for p in self.root.rglob('*')
+                if p.is_file() and not p.is_relative_to(self.root/'profile')}
 
     def test_rules_exact_authoring_file(self):
         out = io.StringIO()
@@ -124,6 +125,48 @@ class PeTeXCommandTests(unittest.TestCase):
     def test_missing_source(self):
         (self.root/tex.section_paths([self.section])['sec:method']).unlink()
         self.assertTrue(petex.check(self.entry))
+
+    def test_check_cache_shared_across_processes_and_invalidated_by_edits(self):
+        self.assertEqual(petex.check(self.entry), [])
+        self.assertTrue(petex._cache_file().is_file())
+        with patch.object(petex, '_check_uncached', side_effect=AssertionError('cache miss')):
+            self.assertEqual(petex.check(self.entry), [])
+        # A distinct process must consume the same successful result.
+        script = ("import petex,sys; "
+                  "petex._check_uncached=lambda *a: (_ for _ in ()).throw(AssertionError('cache miss')); "
+                  "assert petex.check(sys.argv[1]) == []")
+        subprocess.run([sys.executable, '-c', script, str(self.entry)], check=True,
+                       cwd=Path(__file__).parent)
+        section = self.root/tex.section_paths([self.section])['sec:method']
+        raw = section.read_bytes()
+        section.write_bytes(raw.replace(b'\n', b'\r\n'))
+        self.assertTrue(petex.check(self.entry))
+        section.write_bytes(raw)
+        with patch.object(petex, '_check_uncached', side_effect=AssertionError('cache miss')):
+            self.assertEqual(petex.check(self.entry), [])
+        pending = TexStorage(self.entry).pending
+        pending.mkdir(parents=True)
+        self.assertTrue(petex.check(self.entry))
+
+    def test_check_cache_resource_inventory_and_validator_change(self):
+        self.assertEqual(petex.check(self.entry), [])
+        figures = self.root/'figures'
+        figures.mkdir(exist_ok=True)
+        (figures/'new.png').write_bytes(b'image')
+        with patch.object(petex, '_check_uncached', wraps=petex._check_uncached) as actual:
+            self.assertEqual(petex.check(self.entry), [])
+            actual.assert_called_once()
+        with patch.object(petex, '_validator_fingerprint', return_value='changed-validator'), \
+                patch.object(petex, '_check_uncached', wraps=petex._check_uncached) as actual:
+            self.assertEqual(petex.check(self.entry), [])
+            actual.assert_called_once()
+
+    def test_check_cache_failure_is_not_success(self):
+        self.assertEqual(petex.check(self.entry), [])
+        petex._cache_file().write_bytes(b'invalid database')
+        with patch.object(petex, '_check_uncached', wraps=petex._check_uncached) as actual:
+            self.assertEqual(petex.check(self.entry), [])
+            actual.assert_called_once()
 
 
 if __name__ == '__main__':

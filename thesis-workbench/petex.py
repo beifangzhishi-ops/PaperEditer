@@ -1,8 +1,15 @@
 """Read-only PeTeX authoring rules and project validation."""
 import argparse
+from contextlib import closing
+from functools import lru_cache
+import hashlib
+import json
+import os
 from pathlib import Path
 import re
+import sqlite3
 import sys
+import time
 
 
 RULES = Path(__file__).resolve().with_name("PE-TEX.md")
@@ -46,11 +53,136 @@ def save_ai_rules(payload):
     return {"rules": value, "default": DEFAULT_AI_RULES}
 
 
+@lru_cache(maxsize=1)
+def _validator_fingerprint():
+    """Separate successful results whenever the checker implementation changes."""
+    root = Path(__file__).resolve().parent
+    digest = hashlib.sha256(("petex-check-v1:" + sys.version + ":" + sys.platform).encode())
+    try:
+        # Conservative source-build invalidation includes the validator's
+        # transitive local dependencies, rather than a hand-maintained version.
+        if getattr(sys, "frozen", False):
+            with Path(sys.executable).open("rb") as stream:
+                digest.update(hashlib.file_digest(stream, "sha256").digest())
+        else:
+            for path in sorted(root.glob("*.py")):
+                if not path.name.startswith("test_"):
+                    digest.update(path.name.encode())
+                    digest.update(hashlib.sha256(path.read_bytes()).digest())
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def _check_key(data, resources):
+    version = _validator_fingerprint()
+    if version is None:
+        return None
+    digest = hashlib.sha256(version.encode())
+    for name, raw in sorted(data.items()):
+        digest.update(name.encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(raw).digest())
+    digest.update(hashlib.sha256(resources).digest())
+    return digest.hexdigest()
+
+
+def _check_inputs(entry):
+    """Read exactly the inputs the checker consumes; redo path checks on hits."""
+    from tex_storage import TexStorage, ASSET_NAME, resource_records
+    store = TexStorage(entry)
+    if store.pending.exists():
+        return None
+    data = store.text_map()
+    folder = store.root / "figures"
+    if folder.resolve() != folder:
+        return None
+    names = sorted(p.name for p in folder.iterdir()
+                   if ASSET_NAME.fullmatch(p.name) and p.is_file()) if folder.exists() else []
+    for name in names:
+        store.path("figures/" + name)
+    uploads = store.root / ".pe-local" / "uploads"
+    if uploads.resolve() != uploads or store.pending.exists():
+        return None
+    return _check_key(data, resource_records(names))
+
+
+def _cache_file():
+    from local_runtime import user_dir
+    return user_dir() / "petex-check.sqlite3"
+
+
+def _cached_paths(key):
+    if key is None:
+        return None
+    try:
+        path = _cache_file()
+        if not path.is_file():
+            return None
+        with closing(sqlite3.connect(path, timeout=.25)) as db:
+            row = db.execute("SELECT paths FROM successful_checks WHERE key=?", (key,)).fetchone()
+        if row is not None:
+            return json.loads(row[0])
+    except (OSError, ValueError, sqlite3.Error):
+        pass
+    return None
+
+
+def _remember_check(key, paths):
+    if key is None:
+        return
+    try:
+        path = _cache_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(path, timeout=.25)) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS successful_checks (key TEXT PRIMARY KEY, paths TEXT NOT NULL, checked INTEGER NOT NULL)")
+            db.execute("INSERT OR REPLACE INTO successful_checks VALUES (?, ?, ?)",
+                       (key, json.dumps(paths, ensure_ascii=False), time.time_ns()))
+            db.execute("DELETE FROM successful_checks WHERE key IN (SELECT key FROM successful_checks ORDER BY checked DESC LIMIT -1 OFFSET 1024)")
+    except (OSError, ValueError, sqlite3.Error):
+        # An unavailable cache never blocks real validation.
+        pass
+
+
+def _cached_paths_valid(paths):
+    from server import path
+    try:
+        if not isinstance(paths, dict) or set(paths) != {"thesis", "blocks"}:
+            return False
+        for space, names in paths.items():
+            if not isinstance(names, list) or any(not isinstance(n, str) for n in names):
+                return False
+            resolved = [path({"file": name}, space) for name in names]
+            if len(set(resolved)) != len(resolved):
+                return False
+        return True
+    except (OSError, ValueError, RuntimeError, TypeError):
+        return False
+
+
 def check(entry):
+    """Share successful, exact-content checks between PE and Agent processes."""
+    def current_key():
+        try:
+            return _check_inputs(entry)
+        except (OSError, ValueError, RuntimeError, KeyError, IndexError, TypeError):
+            return None
+
+    key = current_key()
+    cached = _cached_paths(key)
+    if cached is not None and _cached_paths_valid(cached) and current_key() == key:
+        return []
+    validated = {}
+    errors = _check_uncached(entry, validated)
+    if not errors and key is not None and validated.get("key") == key and current_key() == key:
+        _remember_check(key, validated["paths"])
+    return errors
+
+
+def _check_uncached(entry, validated):
     """Report independent source errors, then validate the complete GUI projection."""
     import tex_document as tex
     import tex_snapshot as snapshot
-    from tex_storage import TexStorage, LOCAL
+    from tex_storage import TexStorage, LOCAL, RESOURCES
     from document import check_document
     from server import validate_document_state
 
@@ -167,9 +299,13 @@ def check(entry):
             # Same resource discovery and full validation as the GUI, without
             # opening a live Document, recovering transactions or touching Git.
             candidate, _ = store.portable_candidate(data)
-            check_document(store.project_doc(candidate), validate_document_state)
+            doc = check_document(store.project_doc(candidate), validate_document_state)
             if store.pending.exists() or store.text_map() != data:
                 report("main.tex", "Source changed during check; retry")
+            else:
+                validated["key"] = _check_key(data, candidate[RESOURCES])
+                validated["paths"] = {space: [node["file"] for node in doc[space]]
+                                      for space in ("thesis", "blocks")}
         except (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError, RuntimeError, StopIteration) as exc:
             report("main.tex", exc)
     return errors

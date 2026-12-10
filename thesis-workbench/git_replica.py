@@ -102,6 +102,27 @@ class Repository:
         return self.command(*args).stdout.decode("utf-8").strip()
 
     def version(self):
+        # Open a fresh view of refs on each call: an external Agent can
+        # commit, pack refs or change branches between any two checks.
+        timing = _sync_timing.get()
+        started = time.perf_counter()
+        try:
+            from dulwich.repo import Repo
+            with Repo(self.root) as repo:
+                refs, commit = repo.refs.follow(b"HEAD")
+                if len(refs) < 2 or not refs[-1].startswith(b"refs/heads/") or not commit:
+                    raise GitFailure("Expected checked-out branch")
+                return Version(refs[-1].decode("utf-8"), commit.decode("ascii"))
+        except GitFailure:
+            raise
+        except Exception:
+            # Keep native Git for repository formats not supported by Dulwich.
+            return self._native_version()
+        finally:
+            if timing is not None:
+                timing.command("dulwich.version", time.perf_counter() - started)
+
+    def _native_version(self):
         ref = self.output("symbolic-ref", "HEAD")
         if not ref.startswith("refs/heads/"):
             raise GitFailure("Expected checked-out branch")
@@ -117,6 +138,31 @@ class Repository:
             return False
         return not self.command("status", "--porcelain=v1", "-z",
                                 "--untracked-files=all", "--ignore-submodules=none").stdout
+
+    def quick_clean(self):
+        """Read-only preflight; native status still guards every live update."""
+        timing = _sync_timing.get()
+        started = time.perf_counter()
+        try:
+            from dulwich.repo import Repo
+            from dulwich import porcelain
+            with Repo(self.root) as repo:
+                git_dir = Path(repo.controldir())
+                if any((git_dir / name).exists() for name in
+                       ("index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+                        "rebase-merge", "rebase-apply", "sequencer", "BISECT_START")):
+                    return False
+                status = porcelain.status(repo, untracked_files="all")
+                if not (any(status.staged.values()) or status.unstaged or status.untracked):
+                    return True
+        except Exception:
+            pass
+        finally:
+            if timing is not None:
+                timing.command("dulwich.status", time.perf_counter() - started)
+        # A dirty/unsupported Dulwich result may be a difference in Git
+        # semantics (filters, index extensions, file modes). Use native Git.
+        return self.clean()
 
     def ancestor(self, older, newer):
         return self.command("merge-base", "--is-ancestor", older, newer,
@@ -263,15 +309,16 @@ class Coordinator:
             timing.versions = versions
             def result(status, **fields):
                 return dict(status=status, versions=versions, **fields)
-            def unchanged():
+            def unchanged(*, quick=False):
                 return (ready() and master.version() == a and replica.version() == b
-                        and master.clean() and replica.clean())
+                        and (master.quick_clean() if quick else master.clean())
+                        and (replica.quick_clean() if quick else replica.clean()))
             if expected is not None and expected != versions:
                 return result("waiting")
             if choices is not None and expected is None:
                 raise ValueError("Conflict review requires both commit IDs")
             timing.mark("initial_readiness")
-            if not unchanged():
+            if not unchanged(quick=a.commit != b.commit):
                 return result("waiting")
             if a.commit == b.commit:
                 return result("synced", head=a.commit)
@@ -312,7 +359,7 @@ class Coordinator:
             if preview:
                 return result("ready", conflicts=[])
             timing.mark("recheck_before_transfer")
-            if not unchanged():
+            if not unchanged(quick=True):
                 return result("waiting")
             timing.mark("fetch_from_account")
             master.fetch(replica, Version(b.ref, b.commit))

@@ -4,6 +4,7 @@ import io
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from git_replica import Coordinator, Repository, create_replica
 
@@ -141,8 +142,31 @@ class GitReplicaTests(unittest.TestCase):
             self.assertIn(phase, phases)
         self.assertAlmostEqual(sum(phases.values()), profile["total_ms"], delta=1)
         self.assertGreaterEqual(profile["git_commands"]["status"]["count"], 1)
+        self.assertGreaterEqual(profile["git_commands"]["dulwich.version"]["count"], 1)
+        self.assertGreaterEqual(profile["git_commands"]["dulwich.status"]["count"], 1)
         self.assertGreaterEqual(profile["git_commands"]["fetch"]["count"], 2)
         self.assertNotIn(str(self.root), output.getvalue())
+
+    def test_dulwich_version_reads_live_and_packed_refs(self):
+        with patch.object(self.master, "command", side_effect=AssertionError("native Git query")):
+            self.assertEqual(self.master.version().commit, self.initial)
+            self.assertTrue(self.master.quick_clean())
+        self.master.command("pack-refs", "--all")
+        self.write(self.master, "other.tex", "agent edit")
+        second = self.commit(self.master, "Agent change", "Agent")
+        with patch.object(self.master, "command", side_effect=AssertionError("native Git query")):
+            self.assertEqual(self.master.version().commit, second)
+        self.master.command("switch", "-c", "new-branch")
+        self.assertEqual(self.master.version().ref, "refs/heads/new-branch")
+
+    def test_dulwich_preflight_detects_local_changes(self):
+        self.write(self.master, "other.tex", "dirty")
+        self.assertFalse(self.master.quick_clean())
+        self.master.command("add", "-A")
+        self.assertFalse(self.master.quick_clean())
+        self.commit(self.master, "Agent edit", "Agent")
+        self.write(self.master, "untracked.tex", "new")
+        self.assertFalse(self.master.quick_clean())
 
 
 if __name__ == "__main__":
