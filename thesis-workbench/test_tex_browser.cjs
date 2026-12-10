@@ -60,6 +60,32 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             return;
         }
         const page=await openDocument('cold');
+        if(process.argv.includes('--account-conflict')){
+            await page.evaluate(async()=>{
+                const result=await api('/api/account-sync');
+                const item=result.items.find(i=>i.side==='local'&&i.status==='conflict');
+                if(!item)throw new Error('Missing account conflict');
+                await reviewAccountSync(item);
+            });
+            const row=page.locator('.conflictItem').filter({has:page.locator('.renderedConflictGrid')});
+            await row.first().waitFor();
+            assert.equal(await row.count(),1);
+            assert.match(await row.locator('.renderedConflictBody').first().textContent(),/Shared change/);
+            assert.match(await row.locator('.renderedConflictBody').last().textContent(),/Account change/);
+            assert.equal(await row.locator('.renderedConflictBody .historicalMath').count(),2);
+            assert.equal(await row.locator('.renderedConflictBody .conflictOmitted').count(),2);
+            assert.equal(await row.locator('pre').count(),0);
+            await row.getByRole('button',{name:'展开相同段落'}).click();
+            assert.match(await row.locator('.renderedConflictBody').first().textContent(),/Unchanged paragraph 0/);
+            await row.getByRole('button',{name:'仅显示差异'}).click();
+            const choices=page.locator('.conflictItem select');
+            for(let i=0;i<await choices.count();i++)await choices.nth(i).selectOption('remote');
+            await page.getByRole('button',{name:'确认合并',exact:true}).click();
+            await page.waitForFunction(()=>!dialog.open);
+            assert.deepEqual(errors,[]);
+            console.log('PASS: rendered account conflict, collapsed context and real Git resolution');
+            return;
+        }
         if(process.argv.includes('--resume-only')){
             const base=process.argv[2],id=process.argv[3],other=process.argv[process.argv.indexOf('--resume-only')+1];
             await page.locator('#accountSyncIndicator').waitFor({state:'visible'});

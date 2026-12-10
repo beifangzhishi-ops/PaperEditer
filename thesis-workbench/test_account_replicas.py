@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -114,6 +115,37 @@ class AccountReplicaTests(unittest.TestCase):
                 self.assertEqual(sync_local(account)["status"],"synced")
             self.assertIn("verified_content",output.getvalue())
             self.assertIn("Validated editor change.",master.state()["thesis"][0]["body"])
+
+    @unittest.skipUnless(os.environ.get("PE_NATIVE_BROWSER_MODULES"),"Optional browser test needs installed node modules")
+    def test_rendered_git_conflict_browser_review(self):
+        master=self.create()
+        with patch.object(server,"NATIVE_LOCAL_ONLY",True),patch.object(server,"VENDOR_ROOT",Path(os.environ["PE_NATIVE_BROWSER_MODULES"]).resolve()):
+            common="\n\n".join("Unchanged paragraph "+str(i)+"." for i in range(12))+"\n\n"
+            state=master.state()
+            state["thesis"][0]["body"]+=common+"Original text.\n"
+            self.assertEqual(master.save(state)[0],200)
+            server.record_workspace(master.filename,activate=False,rid=master.id)
+            account=server.registered_document(master.id,local=True)
+            self.finish(account)
+            state=master.state()
+            state["thesis"][0]["body"]=state["thesis"][0]["body"].replace("Original text.","Shared change with $x^2$.")
+            self.assertEqual(master.save(state)[0],200)
+            state=account.state()
+            state["thesis"][0]["body"]=state["thesis"][0]["body"].replace("Original text.","Account change with $y^2$.")
+            self.assertEqual(account.save(state,defer_history=True)[0],200)
+            self.finish(account)
+            result=sync_local(account)
+            self.assertEqual(result["status"],"conflict")
+            server._account_status(account,result)
+            with server.WorkbenchServer(("127.0.0.1",0),server.Handler) as http:
+                thread=threading.Thread(target=http.serve_forever,daemon=True)
+                thread.start()
+                try:
+                    subprocess.run(["node",str(Path(__file__).with_name("test_tex_browser.cjs")),f"http://127.0.0.1:{http.server_port}",master.id,"--account-conflict"],check=True,timeout=90)
+                finally:
+                    http.shutdown();thread.join(timeout=5)
+            self.assertIn("Account change with $y^2$.",master.state()["thesis"][0]["body"])
+            self.assertEqual(master.history.head(),account.history.head())
 
     def test_public_account_sync_and_attribution(self):
         with patch.object(document,"ISOLATED_HISTORY",True),patch.object(document,"ensure_git",side_effect=AssertionError("Native Git invoked")):

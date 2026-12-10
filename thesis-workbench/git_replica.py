@@ -151,8 +151,12 @@ class Repository:
         started = time.perf_counter()
         try:
             copied = self._copy_objects(source, version.commit)
-        except Exception:
+        except Exception as exc:
             copied = None
+            # Keep fallback diagnosable without printing private paths or
+            # document content. The exception type suffices for telemetry.
+            if timing is not None:
+                timing.command("fetch.fallback."+type(exc).__name__, 0)
         if timing is not None:
             timing.command("dulwich.fetch" if copied else
                            "fetch.cached" if copied == 0 else "dulwich.fetch_fallback",
@@ -207,7 +211,9 @@ class Repository:
                 # A normal non-shallow repository has the closure of every
                 # existing object. Dependencies are always copied first,
                 # including when an earlier attempt fell back to Git.
-                if oid in store:
+                # Dulwich 0.25's MIDX membership expects raw binary IDs.
+                # Check loose object existence without inflating its bytes.
+                if store.contains_packed(bytes.fromhex(oid.decode("ascii"))) or Path(store.path,oid[:2].decode("ascii"),oid[2:].decode("ascii")).is_file():
                     return
                 if oid in visiting:
                     raise ValueError("Cyclic Git object graph")
@@ -285,9 +291,10 @@ class Coordinator:
     resumed from Git ancestry without copying over subsequent edits.
     A conflict leaves both worktrees and branch heads unchanged.
     """
-    def __init__(self, validate, *, verified=None):
+    def __init__(self, validate, *, verified=None, conflict_cache=None):
         self.validate = validate
         self.verified = verified
+        self.conflict_cache = conflict_cache
         self.lock = threading.RLock()
 
     def _validate(self, repo, commit):
@@ -343,6 +350,44 @@ class Coordinator:
         except UnicodeDecodeError:
             return f"Git blob {oid} ({size} bytes)"
 
+    @staticmethod
+    def _render_conflict(path, values):
+        """Decode each exact Git side for the read-only editor renderer.
+
+        Choices still refer to the original file, not a re-encoded preview.
+        """
+        import tex_document as tex
+        if not (tex.section_file(path) or path.startswith("annotations/") and path.endswith(".tex")):
+            return None
+        rendered={}
+        try:
+            for side,value in values.items():
+                if value is None:
+                    rendered[side]=None
+                elif tex.section_file(path):
+                    node=tex.decode_section(value)
+                    rendered[side]={"title":node.title,"body":node.body,"id":node.id}
+                else:
+                    node=tex.decode_annotation_header(value)
+                    rendered[side]={"title":"批注","body":tex.decode_body(node.body_tex),"id":node.id,
+                                    "deleted":bool(node.metadata.get("deletedAt"))}
+            return rendered
+        except (ValueError,TypeError,KeyError,IndexError,RuntimeError,StopIteration,OverflowError):
+            return None
+
+    def _conflicts(self, repo, paths, a, b, base):
+        result=[]
+        for path in paths:
+            values={side:self._conflict_value(repo,oid,path) for side,oid in
+                    (("local",a),("remote",b),("base",base))}
+            item={"key":path,"label":path,**values}
+            rendered=self._render_conflict(path,values)
+            if rendered is not None:
+                item["rendered"]=rendered
+                item["label"]=next((v["title"] for v in (rendered["local"],rendered["remote"],rendered["base"]) if v is not None),path)
+            result.append(item)
+        return result
+
     def _resolve_tree(self, repo, tree, paths, a, b, choices):
         with tempfile.TemporaryDirectory(prefix="pe-resolve-", dir=repo.root.parent) as tmp:
             env = dict(repo.env, GIT_INDEX_FILE=str(Path(tmp) / "index"))
@@ -390,6 +435,11 @@ class Coordinator:
                 return result("waiting")
             if a.commit == b.commit:
                 return result("synced", head=a.commit)
+            if choices is None and self.conflict_cache is not None:
+                cached=self.conflict_cache.get("result")
+                if cached is not None and cached["versions"]==versions:
+                    timing.mark("cached_conflict")
+                    return cached
             timing.mark("fetch_from_master")
             replica.fetch(master, a)
             timing.mark("prepare_merge")
@@ -412,10 +462,11 @@ class Coordinator:
                         return result("conflict", detail=merged.stdout.decode("utf-8", "replace"), conflicts=[])
                     if choices is None or set(choices)!=set(paths) or any(v not in ("local","remote") for v in choices.values()):
                         base=replica.output("merge-base", a.commit, b.commit)
-                        conflicts=[{"key":p,"label":p,"local":self._conflict_value(replica,a.commit,p),
-                                    "remote":self._conflict_value(replica,b.commit,p),
-                                    "base":self._conflict_value(replica,base,p)} for p in paths]
-                        return result("conflict", conflicts=conflicts)
+                        conflicts=self._conflicts(replica,paths,a.commit,b.commit,base)
+                        response=result("conflict", conflicts=conflicts)
+                        if choices is None and self.conflict_cache is not None:
+                            self.conflict_cache["result"]=response
+                        return response
                     tree=self._resolve_tree(replica,tree,paths,a.commit,b.commit,choices)
                 candidate = replica.output("commit-tree", tree, "-p", a.commit, "-p", b.commit,
                                            "-m", "Synchronize PaperEditer replica", "-m", "PaperEditer-Source: replica-sync")

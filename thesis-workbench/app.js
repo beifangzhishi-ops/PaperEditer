@@ -5306,6 +5306,76 @@ async function recoveryBranchDialog(item){
     }catch(e){msg.textContent=e.message}
 }
 
+function renderedAccountConflict(c){
+    if(!c.rendered)return conflictDiff(c);
+    const a=c.rendered.local,b=c.rendered.remote;
+    const grid=el('div','conflictDiffGrid renderedConflictGrid'),views={};
+    for(const [side,value] of [['local',a],['remote',b]]){
+        const panel=el('div','conflictDiffPanel'),pre=el('div','renderedConflictBody');
+        panel.append(el('h4'),pre);grid.append(panel);views[side]={panel,pre};
+        if(value===null)pre.append(el('p','conflictEmpty','（此版本不存在）'));
+        else if(value.deleted)pre.append(el('p','conflictEmpty','（此版本已删除批注）'));
+    }
+    const pairs=historyPartPairs(visualParts(a?.body||''),visualParts(b?.body||''));
+    const changed=pairs.map(({a,b})=>!a||!b||a.raw!==b.raw);
+    const visible=changed.map((v,i)=>v||changed[i-1]||changed[i+1]);
+    const render=(part,changed)=>{
+        const node=historyRenderedPart(part);
+        // Conflicts may concern a different document or a divergent
+        // commit. Never show an unrelated current-workspace image.
+        for(const img of node.querySelectorAll('img')){
+            const placeholder=el('span','conflictImagePlaceholder','〔图像：'+(img.alt||'见图题')+'〕');
+            img.replaceWith(placeholder);
+        }
+        if(changed)node.classList.add('renderedConflictChanged');
+        return node;
+    };
+    if(a?.title!==b?.title)for(const [side,value] of [['local',a],['remote',b]]){
+        if(value)views[side].pre.append(el('h3','renderedConflictChanged',value.title));
+    }
+    function appendPairs(all){
+        let skipped=0;
+        const flush=()=>{if(!skipped)return;for(const side of ['local','remote'])views[side].pre.append(el('p','conflictOmitted','… '+skipped+' 段相同内容 …'));skipped=0};
+        pairs.forEach((pair,i)=>{
+            if(!all&&!visible[i]){skipped++;return}flush();
+            for(const [side,part] of [['local',pair.a],['remote',pair.b]]){
+                if(part)views[side].pre.append(render(part,changed[i]));
+                else views[side].pre.append(el('p','conflictEmpty','（此处无对应内容）'));
+            }
+        });
+        flush();
+    }
+    appendPairs(false);
+    const controls=el('div','renderedConflictControls');
+    if(visible.some(v=>!v)){
+        let full=false;
+        const toggle=btn('展开相同段落',()=>{
+            full=!full;toggle.textContent=full?'仅显示差异':'展开相同段落';
+            for(const [side,value] of [['local',a],['remote',b]]){
+                views[side].pre.replaceChildren();
+                if(value===null)views[side].pre.append(el('p','conflictEmpty','（此版本不存在）'));
+                else{
+                    if(value.deleted)views[side].pre.append(el('p','conflictEmpty','（此版本已删除批注）'));
+                    if(a?.title!==b?.title)views[side].pre.append(el('h3','renderedConflictChanged',value.title));
+                }
+            }
+            appendPairs(full);
+        });
+        controls.append(toggle);
+    }
+    if(!changed.some(Boolean)&&a?.title===b?.title&&a?.deleted===b?.deleted)
+        controls.append(el('p','small','正文渲染一致；文件可能存在批注属性或源码结构差异。'));
+    const details=el('details','renderedConflictSource'),summary=el('summary','','查看原始文件（高级）');
+    details.append(summary);
+    details.addEventListener('toggle',()=>{if(details.open&&details.children.length===1){
+        const raw=conflictDiff(c);
+        raw.views.local.panel.querySelector('h4').textContent='共享版本';
+        raw.views.remote.panel.querySelector('h4').textContent='账户副本';
+        details.append(raw.grid);
+    }});
+    controls.append(details);
+    return {grid,views,controls};
+}
 async function reviewAccountSync(item){
     const d=showDialog('账户同步冲突'),body=el('div'),msg=el('p','small');d.append(msg,body);
     const request=(extra={})=>api('/api/account-sync',{action:'review',side:item.side,id:item.document,key:item.key,...extra});
@@ -5319,13 +5389,13 @@ async function reviewAccountSync(item){
                 msg.textContent=result.detail||'版本已变化或仍有冲突，请重新检查';body.append(btn('重新检查',()=>reviewAccountSync(item)));
             }catch(e){msg.textContent=e.message}finally{save.disabled=false}
         });
-        msg.textContent=item.name+' · '+item.actor.name+' · 请选择冲突内容';
+        msg.textContent=item.name+' · '+item.actor.name+' · 请选择每个冲突文件要保留的版本（高亮为不同内容，相同段落默认折叠）';
         for(const c of preview.conflicts){
-            const row=el('div','conflictItem'),diff=conflictDiff(c),select=el('select');
+            const row=el('div','conflictItem'),diff=renderedAccountConflict(c),select=el('select');
             diff.views.local.panel.querySelector('h4').textContent='共享版本';diff.views.remote.panel.querySelector('h4').textContent='账户副本';
             select.append(new Option('请选择',''),new Option('保留共享版本','local'),new Option('保留账户副本','remote'));
             select.onchange=()=>{choices[c.key]=select.value;save.disabled=preview.conflicts.some(c=>!choices[c.key])};
-            row.append(el('h4','',c.label||c.key),diff.grid,select);body.append(row);
+            row.append(el('h4','',c.label||c.key),diff.grid);if(diff.controls)row.append(diff.controls);row.append(select);body.append(row);
         }
         save.disabled=true;body.append(save);
     }catch(e){msg.textContent=e.message}

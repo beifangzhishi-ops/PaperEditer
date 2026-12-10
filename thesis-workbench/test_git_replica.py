@@ -173,6 +173,9 @@ class GitReplicaTests(unittest.TestCase):
         # A real packed common history must not be expanded or copied again.
         self.master.command("gc", "--quiet")
         self.replica.command("gc", "--quiet")
+        for repo in (self.master,self.replica):
+            repo.command("multi-pack-index","write")
+            self.assertTrue((repo.root/".git/objects/pack/multi-pack-index").is_file())
         self.write(self.replica, "other.tex", "human")
         first = self.commit(self.replica, "Human", "Human")
         self.write(self.replica, "new.tex", "new")
@@ -196,6 +199,39 @@ class GitReplicaTests(unittest.TestCase):
         self.assertEqual(self.master.version().commit, self.initial)
         self.assertEqual(self.master.output("show", self.replica.version().commit+":other.tex"), "human")
         self.master.command("fsck", "--full")
+
+    def test_rendered_conflict_cached_until_version_changes(self):
+        import tex_document as tex
+        path="sections/sec-example.tex"
+        for repo in (self.master,self.replica):
+            (repo.root/"sections").mkdir()
+        def section(repo,body):
+            self.write(repo,path,tex.encode_section(dict(id="sec:example",title="Method",level=1,body=body)))
+        section(self.master,"Original text.\n")
+        self.commit(self.master,"Base section","Agent")
+        self.assertEqual(self.coordinator.sync(self.master,self.replica)["status"],"synced")
+        section(self.master,"Shared text with $x^2$.\n")
+        self.commit(self.master,"Shared","Agent")
+        section(self.replica,"Account text with $y^2$.\n")
+        self.commit(self.replica,"Account","Human")
+        cache={}
+        coordinator=Coordinator(lambda entry:None,conflict_cache=cache)
+        result=coordinator.sync(self.master,self.replica)
+        self.assertEqual(result["status"],"conflict")
+        conflict=result["conflicts"][0]
+        self.assertEqual(conflict["label"],"Method")
+        self.assertEqual(conflict["rendered"]["local"]["body"],"Shared text with $x^2$.\n")
+        self.assertEqual(conflict["rendered"]["remote"]["body"],"Account text with $y^2$.\n")
+        self.assertEqual(conflict["rendered"]["base"]["body"],"Original text.\n")
+        with patch.object(self.replica,"fetch",side_effect=AssertionError("repeated conflict fetch")):
+            self.assertEqual(coordinator.sync(self.master,self.replica,preview=True),result)
+        section(self.replica,"Revised account.\n")
+        self.commit(self.replica,"Revised","Human")
+        changed=coordinator.sync(self.master,self.replica)
+        self.assertNotEqual(changed["versions"],result["versions"])
+        self.assertEqual(changed["conflicts"][0]["rendered"]["remote"]["body"],"Revised account.\n")
+        self.assertEqual(coordinator.sync(self.master,self.replica,choices={path:"remote"},expected=changed["versions"])["status"],"synced")
+        self.assertEqual(tex.decode_section((self.master.root/path).read_text(encoding="utf-8")).body,"Revised account.\n")
 
 
 if __name__ == "__main__":

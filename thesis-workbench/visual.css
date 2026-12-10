@@ -149,6 +149,14 @@
 .conflictAdded{background:var(--pe-added-bg,#d9f0e1);color:var(--pe-added-text,#175e36);border-bottom:1px solid #409665}
 .conflictRemoved{background:var(--pe-removed-bg,#f9e0e0);color:var(--pe-removed-text,#943131);text-decoration:line-through}
 .conflictEmpty{color:var(--pe-muted,#73818a);font-style:italic}
+.renderedConflictBody{min-height:72px;max-height:52vh;overflow:auto;overflow-wrap:anywhere;user-select:text;background:var(--pe-sidebar,#f6f8fa);border:1px solid var(--pe-border,#e1e5e9);border-radius:6px;padding:10px;font:inherit;line-height:1.65}
+.renderedConflictBody .historyRenderedPart{margin:4px 0;padding:4px}
+.renderedConflictChanged{background:var(--pe-added-bg,#d9f0e1);border-left:3px solid #409665;padding:4px 8px}
+.renderedConflictBody .historicalObject{max-width:100%;overflow:auto}
+.conflictOmitted,.conflictImagePlaceholder{color:var(--pe-muted,#73818a);font-size:12px}
+.renderedConflictControls{display:flex;flex-direction:column;gap:6px;margin:6px 0}
+.renderedConflictControls>button{align-self:flex-start}
+.renderedConflictSource summary{cursor:pointer;color:var(--pe-muted,#73818a);font-size:12px}
 @media(max-width:600px){.conflictDiffGrid{grid-template-columns:minmax(0,1fr)}.conflictDiffText{height:clamp(88px,20vh,200px)}}
 .historicalPane{background:var(--pe-sidebar,#f8fafc)}
 .historyPageToolbar{gap:8px;align-items:center;flex-wrap:wrap}

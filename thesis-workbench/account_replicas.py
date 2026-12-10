@@ -117,10 +117,14 @@ def sync_local(doc, *, choices=None, expected=None, preview=False):
     started = time.perf_counter()
     with document_merge_lock(doc.id):
         acquired = time.perf_counter()
-        result=Coordinator(_validate, verified=verified_git_content).sync(master, replica, ready=doc.account_ready,
+        cache=getattr(doc,"_git_conflict_cache",None)
+        if cache is None:
+            cache=doc._git_conflict_cache={}
+        result=Coordinator(_validate, verified=verified_git_content, conflict_cache=cache).sync(master, replica, ready=doc.account_ready,
                                            guard=lambda: _apply_guard(doc), applied=lambda: _adopt(doc),
                                            choices=choices, expected=expected, preview=preview,
                                            document_id=doc.id)
+        if result["status"]=="synced" and not preview:cache.clear()
         source_done = time.perf_counter()
         if result["status"]=="synced" and not preview:
             _sync_trusted_history(doc,master,replica,result)
