@@ -161,13 +161,66 @@ def remember_saved_projection(data, doc, canonical):
         pass
 
 
-def verified_git_content(root, commit):
-    """Only recognize exact, portable source already checked locally.
+_TREE_KEYS = OrderedDict()
+_TREE_KEYS_LOCK = threading.Lock()
 
-    The untrusted public worker never publishes validation attestations
-    to the private profile. Exotic Git trees fall back to real checkout.
-    """
+
+def _tree_key(repo, entries):
     from tex_storage import ASSET_NAME, TEXT_NAME
+    blobs, names, spellings = {}, [], {}
+    # Require the normal PeTeX checkout contract. If attributes
+    # can transform the blob bytes, use the full on-disk checker.
+    attributes = False
+    for path, oid, mode in entries:
+        name = path.decode("utf-8")
+        if mode not in (0o100644, 0o100755):
+            return None
+        parts = name.split("/")
+        if any(not part or part in (".", "..") or part.endswith((".", " "))
+               or ":" in part or "\\" in part for part in parts):
+            return None
+        if len(parts) > 2 and parts[0] in ("metadata", "annotations") and parts[1].lower().endswith(".tex"):
+            return None
+        for i in range(1, len(parts) + 1):
+            part = "/".join(parts[:i])
+            old = spellings.setdefault(part.casefold(), part)
+            if old != part:
+                return None
+        if parts[0].casefold() == ".pe-local":
+            return None
+        if parts[-1].casefold() == ".gitattributes":
+            if name != ".gitattributes" or repo[oid].data != b"*.tex -text diff merge\n*.bib -text diff merge\n":
+                return None
+            attributes = True
+        if TEXT_NAME.fullmatch(name):
+            blobs[name] = oid.decode("ascii")
+        elif len(parts) == 2 and parts[0] in ("metadata", "annotations") and parts[1].lower().endswith(".tex"):
+            return None
+        elif len(parts) == 2 and parts[0] == "figures" and ASSET_NAME.fullmatch(parts[1]):
+            names.append(parts[1])
+        elif name in ("annotations", "metadata", "sections", "figures"):
+            return None
+    if not attributes:
+        return None
+    return _portable_key(blobs, names)
+
+
+def remember_staged_tree(repo, tree, entries):
+    """Use the exact index entries that constructed this immutable tree."""
+    try:
+        key = _tree_key(repo, entries)
+        if key is None:return
+        slot = (_validator_fingerprint(), tree)
+        with _TREE_KEYS_LOCK:
+            _TREE_KEYS[slot] = key
+            _TREE_KEYS.move_to_end(slot)
+            while len(_TREE_KEYS)>256:_TREE_KEYS.popitem(last=False)
+    except Exception:
+        pass
+
+
+def verified_git_content(root, commit):
+    """Recognize exact portable source already checked locally."""
     try:
         from dulwich.repo import Repo
         from dulwich.objects import Commit, Tree
@@ -175,44 +228,11 @@ def verified_git_content(root, commit):
         with Repo(str(root)) as repo:
             obj = repo[commit.encode("ascii")]
             tree = obj.tree if isinstance(obj, Commit) else obj.id if isinstance(obj, Tree) else None
-            if tree is None or len(tree) != 40:
-                return False
-            blobs, names, spellings = {}, [], {}
-            # Require the normal PeTeX checkout contract. If attributes
-            # can transform the blob bytes, use the full on-disk checker.
-            attributes = False
-            for item in iter_tree_contents(repo.object_store, tree):
-                name = item.path.decode("utf-8")
-                if item.mode not in (0o100644, 0o100755):
-                    return False
-                parts = name.split("/")
-                if any(not part or part in (".", "..") or part.endswith((".", " "))
-                       or ":" in part or "\\" in part for part in parts):
-                    return False
-                if len(parts) > 2 and parts[0] in ("metadata", "annotations") and parts[1].lower().endswith(".tex"):
-                    return False
-                for i in range(1, len(parts) + 1):
-                    part = "/".join(parts[:i])
-                    old = spellings.setdefault(part.casefold(), part)
-                    if old != part:
-                        return False
-                if parts[0].casefold() == ".pe-local":
-                    return False
-                if parts[-1].casefold() == ".gitattributes":
-                    if name != ".gitattributes" or repo[item.sha].data != b"*.tex -text diff merge\n*.bib -text diff merge\n":
-                        return False
-                    attributes = True
-                if TEXT_NAME.fullmatch(name):
-                    blobs[name] = item.sha.decode("ascii")
-                elif len(parts) == 2 and parts[0] in ("metadata", "annotations") and parts[1].lower().endswith(".tex"):
-                    return False
-                elif len(parts) == 2 and parts[0] == "figures" and ASSET_NAME.fullmatch(parts[1]):
-                    names.append(parts[1])
-                elif name in ("annotations", "metadata", "sections", "figures"):
-                    return False
-            if not attributes:
-                return False
-            key = _portable_key(blobs, names)
+            if tree is None or len(tree) != 40:return False
+            with _TREE_KEYS_LOCK:
+                key = _TREE_KEYS.get((_validator_fingerprint(), tree))
+            if key is None:
+                key = _tree_key(repo, ((item.path,item.sha,item.mode) for item in iter_tree_contents(repo.object_store,tree)))
         cached = _cached_paths(key)
         return cached is not None and _cached_paths_valid(cached)
     except Exception:
@@ -328,52 +348,13 @@ def flush_editor_checks():
 
 
 def _cached_paths_valid(paths):
-    from server import DATA, path
-
-    def ordinary_paths(names,space):
-        # These are virtual editor paths, not the TeX project files. Resolve
-        # their common directory once; ordinary single-component filenames
-        # have the same resolution as the individual path() checks.
-        prefix=space+"/"
-        leaves=[]
-        for name in names:
-            if not name.startswith(prefix):
-                return None
-            leaf=name[len(prefix):]
-            if not re.fullmatch(r"[A-Za-z0-9_.-]+\.md",leaf):
-                return None
-            if leaf.split(".",1)[0].upper() in {"CON","PRN","AUX","NUL",
-                    *(f"COM{i}" for i in range(10)),*(f"LPT{i}" for i in range(10))}:
-                return None
-            leaves.append(leaf)
-        key=str.casefold if os.name=="nt" else lambda x:x
-        wanted={key(n) for n in leaves}
-        if len(wanted)!=len(leaves):
-            return None
-        folder=(DATA/space).resolve()
-        try:
-            with os.scandir(folder) as entries:
-                for item in entries:
-                    if key(item.name) not in wanted:
-                        continue
-                    info=item.stat(follow_symlinks=False)
-                    if not stat.S_ISREG(info.st_mode) or getattr(info,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                        return None
-        except FileNotFoundError:
-            pass
-        return True
-
+    from server import validate_virtual_paths
     try:
         if not isinstance(paths, dict) or set(paths) != {"thesis", "blocks"}:
             return False
-        for space, names in paths.items():
-            if not isinstance(names, list) or any(not isinstance(n, str) for n in names):
-                return False
-            if ordinary_paths(names,space):
-                continue
-            resolved = [path({"file": name}, space) for name in names]
-            if len(set(resolved)) != len(resolved):
-                return False
+        for space,names in paths.items():
+            if not isinstance(names,list) or any(not isinstance(n,str) for n in names):return False
+            validate_virtual_paths(names,space)
         return True
     except (OSError, ValueError, RuntimeError, TypeError):
         return False

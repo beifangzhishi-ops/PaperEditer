@@ -139,7 +139,34 @@ class Repository:
         return not self.command("status", "--porcelain=v1", "-z",
                                 "--untracked-files=all", "--ignore-submodules=none").stdout
 
+    def recent_ancestor(self, older, newer):
+        timing=_sync_timing.get()
+        started=time.perf_counter()
+        try:
+            from dulwich.repo import Repo
+            from dulwich.objects import Commit
+            with Repo(str(self.root)) as repo:
+                # Positive-only bounded traversal for ordinary recent
+                # commits. Native Git handles all ambiguous/negative cases.
+                if not (repo.get_shallow() or repo.refs.keys(b"refs/replace") or
+                        (Path(repo.controldir())/"info"/"grafts").exists()):
+                    current=newer.encode("ascii")
+                    wanted=older.encode("ascii")
+                    for _ in range(16):
+                        if current==wanted:
+                            if timing is not None:timing.command("dulwich.ancestor",time.perf_counter()-started)
+                            return True
+                        obj=repo[current]
+                        if not isinstance(obj,Commit) or len(obj.parents)!=1:break
+                        current=obj.parents[0]
+        except Exception:
+            pass
+        return False
+
     def ancestor(self, older, newer):
+        return self.recent_ancestor(older,newer) or self.native_ancestor(older,newer)
+
+    def native_ancestor(self, older, newer):
         return self.command("merge-base", "--is-ancestor", older, newer,
                             allowed=(0, 1)).returncode == 0
 
@@ -432,28 +459,37 @@ class Coordinator:
             def unchanged():
                 return (ready() and master.version() == a and replica.version() == b
                         and master.clean() and replica.clean())
+            def same_versions():
+                return ready() and master.version() == a and replica.version() == b
             if expected is not None and expected != versions:
                 return result("waiting")
             if choices is not None and expected is None:
                 raise ValueError("Conflict review requires both commit IDs")
             timing.mark("initial_readiness")
-            if not unchanged():
+            if not same_versions():
                 return result("waiting")
             if a.commit == b.commit:
+                if not unchanged():return result("waiting")
                 return result("synced", head=a.commit)
             if choices is None and self.conflict_cache is not None:
                 cached=self.conflict_cache.get("result")
                 if cached is not None and cached["versions"]==versions:
+                    if not unchanged():return result("waiting")
                     timing.mark("cached_conflict")
                     return cached
             timing.mark("fetch_from_master")
             replica.fetch(master, a)
             timing.mark("prepare_merge")
-            if replica.ancestor(a.commit, b.commit):
+            if replica.recent_ancestor(a.commit,b.commit):
                 candidate = b.commit
-            elif replica.ancestor(b.commit, a.commit):
+            elif replica.recent_ancestor(b.commit,a.commit):
+                candidate = a.commit
+            elif replica.native_ancestor(a.commit,b.commit):
+                candidate = b.commit
+            elif replica.native_ancestor(b.commit,a.commit):
                 candidate = a.commit
             else:
+                if not unchanged():return result("waiting")
                 merged = replica.command("merge-tree", "--write-tree", "--name-only", "-z",
                                          a.commit, b.commit, allowed=(0, 1))
                 fields = merged.stdout.split(b"\0")
@@ -480,8 +516,10 @@ class Coordinator:
                 timing.mark("candidate_checkout")
                 self._validate(replica, candidate)
             except (ValueError, GitFailure) as exc:
+                if not unchanged():return result("waiting")
                 return result("conflict", detail=str(exc), conflicts=[])
             if preview:
+                if not unchanged():return result("waiting")
                 return result("ready", conflicts=[])
             timing.mark("recheck_before_transfer")
             # Object transfer is append-only; it cannot overwrite either

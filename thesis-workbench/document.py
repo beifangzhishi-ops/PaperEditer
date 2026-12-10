@@ -1915,6 +1915,9 @@ class Document:
                 if self._account_replica:self._account_sync={"status":"waiting"}
                 if self._native_first is None:self._native_first=now
                 self._native_live=target
+                # _prepare_save has checked this exact immutable snapshot.
+                # Later browser edits replace it, never mutate it in place.
+                self._native_validated_target=copy.deepcopy(target)
                 self._native_message=(message,source)
                 self._native_due=min(now+0.6,self._native_first+2.0)
                 self._note_history_edit(now)
@@ -1929,6 +1932,8 @@ class Document:
         """Called under the disk lock; do not hold the live lock during I/O."""
         with self._native_live_lock:
             base,target=self._native_base,self._native_live
+            proof=getattr(self,"_native_validated_target",None)
+            validated=target==proof
             message,source=self._native_message
             now=time.monotonic()
             save_mark("select_live_snapshot")
@@ -1959,7 +1964,7 @@ class Document:
                 if conflicts:raise ValueError("External TeX edit conflicts with received edits; both versions retained")
             save_mark("prepare_candidate")
             if candidate!=disk:
-                self.replace(self.local.raw,candidate)
+                self.replace(self.local.raw,candidate,validated=proof if validated and disk==base else None)
                 save_mark("replace_complete")
                 self.queue_native_history(message,source)
                 save_mark("queue_history")
@@ -2147,10 +2152,19 @@ class Document:
             finally:
                 self.local.doc = self.local.raw = None
 
-    def replace(self, expected, doc, *, asset_updates=None):
+    def replace(self, expected, doc, *, asset_updates=None, validated=None):
         if asset_updates and self._tex is None:
             raise ValueError("Prepared images require a native project")
-        check_document(doc, self.validator)
+        from server import validate_document_state, validate_virtual_paths
+        if validated is not None and doc==validated and self.validator is validate_document_state:
+            # The exact accepted content is already validated. Recheck
+            # only the filesystem-dependent part at the write boundary.
+            for space in SPACES:
+                validate_virtual_paths([n["file"] for n in doc[space]],space)
+            save_fields(reused_accept_validation=True)
+        else:
+            check_document(doc, self.validator)
+            save_fields(reused_accept_validation=False)
         save_mark("validate_before_write")
         target=getattr(self.local,"branch_path",None)
         if target:

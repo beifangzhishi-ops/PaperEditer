@@ -118,11 +118,12 @@ class AccountReplicaTests(unittest.TestCase):
             self.assertFalse(any(line.startswith("?") for line in
                                  repo.output("rev-list","--objects","--missing=print","HEAD").splitlines()))
             self.assertTrue(repo.clean())
-            self.assertTrue(verified_git_content(account._tex.root,account.history.head()))
+            with patch("dulwich.object_store.iter_tree_contents",side_effect=AssertionError("Repeated tree traversal")):
+                self.assertTrue(verified_git_content(account._tex.root,account.history.head()))
             output=io.StringIO()
             original=Repository.command
             def command(repo,*args,**kwargs):
-                if args[0] in ("read-tree","checkout-index"):
+                if args[0] in ("read-tree","checkout-index","merge-base"):
                     raise AssertionError("Verified content must not be materialized")
                 return original(repo,*args,**kwargs)
             with patch("account_replicas._validate",side_effect=AssertionError("Duplicate source check")), \

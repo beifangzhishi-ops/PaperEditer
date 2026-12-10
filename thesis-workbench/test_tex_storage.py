@@ -409,7 +409,9 @@ class NativeStorageTests(unittest.TestCase):
         a=agent.state()
         other=a["thesis"][1]["id"]
         self.assertEqual(agent.edit([dict(op="update",id=other,body="Agent change.\n")],a["revision"])[0],200)
-        doc.flush_native_source()
+        with patch.object(doc,"replace",wraps=doc.replace) as replace:
+            doc.flush_native_source()
+            self.assertIsNone(replace.call_args.kwargs.get("validated"))
         self.assertIn("GUI change.",doc.state()["thesis"][0]["body"])
         self.assertIn("Agent change.",doc.state()["thesis"][1]["body"])
         state=doc.state()
@@ -805,6 +807,7 @@ class NativeStorageTests(unittest.TestCase):
         accept,persist=profiles
         self.assertEqual(accept["result"],"accepted")
         self.assertEqual(persist["result"],"persisted")
+        self.assertTrue(persist["reused_accept_validation"])
         self.assertEqual(accept["generation"],persist["target_generation"])
         self.assertGreaterEqual(persist["deadline_lateness_ms"],50)
         self.assertGreater(persist["managed_files"],0)

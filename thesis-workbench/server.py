@@ -1,7 +1,7 @@
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, unquote, parse_qs
-import json, hashlib, mimetypes, uuid, os, threading, re, datetime, base64, traceback, contextlib
+import json, hashlib, mimetypes, uuid, os, threading, re, datetime, base64, traceback, contextlib, stat
 from workspace import Package, OBJECT
 from document import Document, content, object_value, create_document, EXAMPLE_IMAGE, REF, validate_annotation_locations, path_status, path_key, registered_history_paths
 from merge import merge_content, strip_annotation_titles
@@ -557,6 +557,41 @@ def path(n,space):
     p=(DATA/n['file']).resolve()
     if p.parent!=(DATA/space).resolve() or p.suffix!='.md':raise ValueError('Invalid path')
     return p
+
+def validate_virtual_paths(names,space):
+    """Batch the ordinary virtual names; resolve unusual paths individually."""
+    prefix=space+"/"
+    leaves=[]
+    for name in names:
+        if not isinstance(name,str) or not name.startswith(prefix):
+            break
+        leaf=name[len(prefix):]
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+\.md",leaf):
+            break
+        if leaf.split(".",1)[0].upper() in {"CON","PRN","AUX","NUL",
+                *(f"COM{i}" for i in range(10)),*(f"LPT{i}" for i in range(10))}:
+            break
+        leaves.append(leaf)
+    else:
+        key=str.casefold if os.name=="nt" else lambda x:x
+        wanted={key(n) for n in leaves}
+        if len(wanted)!=len(leaves):raise ValueError("Duplicate path")
+        folder=(DATA/space).resolve()
+        ordinary=True
+        try:
+            with os.scandir(folder) as entries:
+                for item in entries:
+                    if key(item.name) not in wanted:continue
+                    info=item.stat(follow_symlinks=False)
+                    if not stat.S_ISREG(info.st_mode) or getattr(info,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                        ordinary=False
+                        break
+        except FileNotFoundError:
+            pass
+        if ordinary:return
+    resolved=[path({"file":name},space) for name in names]
+    if len(set(resolved))!=len(resolved):raise ValueError("Duplicate path")
+
 def state():
     if isinstance(current_package(),Document):return current_package().state()
     with workspace_tx():
@@ -569,7 +604,7 @@ def state():
         return out
 def check(nodes,space):
     if not isinstance(nodes,list) or len(nodes)>4000:raise ValueError('Invalid nodes')
-    ids=set();files=set()
+    ids=set();files=[]
     for n in nodes:
         if not re.fullmatch(r'[\w:.-]{1,160}',n.get('id','')) or n['id'] in ids:raise ValueError('Duplicate or invalid ID')
         ids.add(n['id'])
@@ -581,9 +616,8 @@ def check(nodes,space):
             if match[1]=='table':
                 try:tables.parse(match[4])
                 except (KeyError,TypeError,ValueError,OverflowError) as exc:raise ValueError('Invalid structured table: '+match[2]) from exc
-        p=path(n,space)
-        if p in files:raise ValueError('Duplicate path')
-        files.add(p)
+        files.append(n['file'])
+    validate_virtual_paths(files,space)
     byid={n['id']:n for n in nodes}
     for n in nodes:
         seen={n['id']};par=n.get('parent')

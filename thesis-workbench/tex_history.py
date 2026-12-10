@@ -423,6 +423,8 @@ class NativeHistory(History):
                 blobs[name] = oid.decode("ascii")
             self._verify_staged(blobs, files, doc)
             tree = index.commit(repo.object_store).decode("ascii")
+            from petex import remember_staged_tree
+            remember_staged_tree(repo,tree.encode("ascii"),entries)
             parent = repo[previous.encode("ascii")] if previous else None
             if parent is not None and not isinstance(parent, Commit):
                 return None
