@@ -111,10 +111,9 @@ function visualMath(tex,display,onInput,note=false){
     }
     function configure(){if(!f.isConnected)return;try{
         setEditorControlMode(f);
-        if(f.shadowRoot&&f.shadowRoot!==keyboardRoot){
-            keyboardRoot=f.shadowRoot;
-            for(const type of ['beforeinput','input'])keyboardRoot.addEventListener(type,nativeMathInput,true)
-        }
+        if(!f.shadowRoot||f.shadowRoot===keyboardRoot)return;
+        keyboardRoot=f.shadowRoot;
+        for(const type of ['beforeinput','input'])keyboardRoot.addEventListener(type,nativeMathInput,true);
         f.menuItems=[];f.popoverPolicy='off';f.smartFence=true;f.smartSuperscript=true;
         f.mathModeSpace='\\,';
         f.inlineShortcuts={...f.inlineShortcuts,'>=':'\\ge','<=':'\\le','!=':'\\ne'};
@@ -227,6 +226,7 @@ function enterAdjacentInlineMath(e,area){
     if(!s?.rangeCount||!s.isCollapsed||!area.contains(s.focusNode))return;
     const forward=e.key==='ArrowRight',atom=adjacentInlineMath(area,s.getRangeAt(0),forward);
     const field=atom?.querySelector('math-field');
+    activateMobileFormula(field);
     if(!field||field.readOnly||typeof field.lastOffset!=='number')return;
     e.preventDefault();e.stopPropagation();
     field.focus({preventScroll:true});field.position=forward?0:field.lastOffset
@@ -599,6 +599,7 @@ function proseEdge(area,down){
 }
 function enterDisplayMath(card,backwards){
     const field=card?.querySelector('math-field.displayMath');
+    activateMobileFormula(field);
     if(!field||field.readOnly||card.classList.contains('folded')||typeof field.lastOffset!=='number')return false;
     field.focus({preventScroll:true});field.position=backwards?field.lastOffset:0;
     field.scrollIntoView({block:'nearest',inline:'nearest'});return true
@@ -623,7 +624,7 @@ function crossParagraphArrow(e){
     // Display equations are editable lines in the same navigation order as prose.
     // Only cross into them from the outermost visual line of the current paragraph.
     const fields=[...scope.querySelectorAll('.part-text .richText,.part-equation math-field.displayMath')].filter(a=>
-        a.getClientRects().length&&!a.closest('[hidden]')&&(a.matches('math-field')?!a.readOnly&&canEditControl(a):a.isContentEditable));
+        a.getClientRects().length&&!a.closest('[hidden]')&&(a.matches('math-field')?canEditControl(a):a.isContentEditable));
     const next=fields[fields.indexOf(area)+(down?1:-1)];
     if(!next)return;
     if(next.matches('math-field')){
@@ -1749,7 +1750,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             focused=area;selectedPart=area.closest('.visualCard')?._part;selection=caret;
             const field=visualMath('\\square',false,()=>area.dispatchEvent(new Event('input',{bubbles:true})),internal);
             field._newFormulaPlaceholder=true;
-            insertInline(inlineMathAtom(field));field.focus();field.executeCommand?.('selectAll');return
+            insertInline(inlineMathAtom(field));activateMobileFormula(field);field.focus();field.executeCommand?.('selectAll');return
         }
         const id='eq-'+uid(),tex='\\square';
         add({kind:'equation',id,flags:'',body:tex,raw:':::equation '+id+'\n'+tex+'\n:::'},anchor);
@@ -1783,7 +1784,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             field._undoTextConversion=true;
             field.addEventListener('input',()=>{field._undoTextConversion=false},{once:true});
             field.addEventListener('focusout',()=>{field._undoTextConversion=false},{once:true});
-            field.focus({preventScroll:true});field.position=field.lastOffset
+            activateMobileFormula(field);field.focus({preventScroll:true});field.position=field.lastOffset
         }
     }
     function formulaOnBlankLine(area,r){
@@ -2011,7 +2012,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                 const field=visualMath(p.body.trim(),true,value=>{p.body=value;objectRaw(p)},internal);content.append(field);
                 field.addEventListener('focusin',()=>{clearMixed();clearObject();selectedPart=p});
                 card._leaveDisplayMath=backwards=>leaveDisplayMath(p,backwards);
-                extra=[['公式输入工具',()=>{field.focus();showMathPalette(field)}],...(!mobileMathQuery.matches?[['数学键盘',()=>{field.focus();window.mathVirtualKeyboard?.show()}]]:[]),['复制公式',()=>copy(p.body)]]
+                extra=[['公式输入工具',()=>{activateMobileFormula(field);field.focus();showMathPalette(field)}],...(!mobileMathQuery.matches?[['数学键盘',()=>{field.focus();window.mathVirtualKeyboard?.show()}]]:[]),['复制公式',()=>copy(p.body)]]
             }else if(p.kind==='figure'){
                 const lines=p.body.split('\n'),caption=lines.shift()||'',rest=lines.join('\n').trim();
                 const cap=visualRich(caption,edit=>{p.body=richMarkdown(cap).replace(/\n+/g,' ')+'\n\n'+imageSource;objectRaw(p,edit)},true,internal);
