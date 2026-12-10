@@ -1,6 +1,7 @@
 """UTF-8 .json project index with direct relative file references."""
 import argparse
 import contextlib
+import contextvars
 import copy
 import hashlib
 import json
@@ -8,6 +9,7 @@ import os
 import re
 import sqlite3
 import threading
+import time
 import uuid
 from pathlib import Path, PurePosixPath
 
@@ -16,6 +18,42 @@ VERSION = 2
 REQUIRED = ("outline.json", "blocks.json", "original_labels.json", "import-report.json")
 OBJECT = re.compile(r"^:::(equation|figure|table)\s+([^\s]+)(?:[ \t]+([^\n]*))?\r?\n([\s\S]*?)^:::[ \t]*$", re.M)
 IMAGE = re.compile(r'!\[([^\]]*)\]\((/assets/[^\s)]+)(?:\s+"([^"]*)")?\)')
+
+
+SAVE_TIMING = contextvars.ContextVar("save_timing", default=None)
+
+
+def save_mark(stage):
+    trace=SAVE_TIMING.get()
+    if trace is not None:
+        now=time.perf_counter()
+        trace["phases"].append([stage,round((now-trace["last"])*1000,2)])
+        trace["last"]=now
+
+
+def save_fields(**fields):
+    trace=SAVE_TIMING.get()
+    if trace is not None:trace["fields"].update(fields)
+
+
+@contextlib.contextmanager
+def save_profile(kind,ident,**fields):
+    started=time.perf_counter()
+    trace={"last":started,"phases":[],"fields":fields}
+    token=SAVE_TIMING.set(trace)
+    try:
+        yield
+    except BaseException as exc:
+        save_fields(error_type=type(exc).__name__)
+        raise
+    finally:
+        save_mark("finish")
+        SAVE_TIMING.reset(token)
+        print("Native save profile:",json.dumps({
+            "document":ident,"kind":kind,
+            **fields,"total_ms":round((trace["last"]-started)*1000,2),
+            "phases_ms":trace["phases"],
+        }),flush=True)
 
 
 def safe_name(name):

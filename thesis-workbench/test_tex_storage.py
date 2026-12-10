@@ -782,6 +782,43 @@ class NativeStorageTests(unittest.TestCase):
             self.assertIn("At deadline.",history.item(history.head())["thesis"][0]["body"])
             self.assertIsNone(doc._history_first_edit)
 
+    def test_native_save_profiles_separate_acceptance_and_persistence(self):
+        import time
+        import io
+        from contextlib import redirect_stdout
+        from workspace import SAVE_TIMING
+        doc=create_document(self.root/"profile-save"/"main.tex",server.validate_document_state,server.example_content())
+        doc.enable_native_buffer()
+        state=doc.state()
+        secret="Private sample paragraph for timing."
+        state["thesis"][0]["body"]+="\n\n"+secret+"\n"
+        output=io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(doc.save(state,defer_history=True)[0],200)
+            self.assertTrue(doc.native_status()["sourcePending"])
+            doc._native_due=time.monotonic()-.05
+            doc.scan()
+            self.assertFalse(doc.native_status()["sourcePending"])
+        profiles=[json.loads(line.split("Native save profile: ",1)[1])
+                  for line in output.getvalue().splitlines() if line.startswith("Native save profile: ")]
+        self.assertEqual([p["kind"] for p in profiles],["accept","persist"])
+        accept,persist=profiles
+        self.assertEqual(accept["result"],"accepted")
+        self.assertEqual(persist["result"],"persisted")
+        self.assertEqual(accept["generation"],persist["target_generation"])
+        self.assertGreaterEqual(persist["deadline_lateness_ms"],50)
+        self.assertGreater(persist["managed_files"],0)
+        self.assertGreater(persist["changed_files"],0)
+        self.assertFalse(persist["source_pending"])
+        for profile,required in ((accept,{"live_lock_wait","validate_received_document","prepare_response"}),
+                                 (persist,{"disk_lock_wait","read_source","reread_source","validate_before_write",
+                                           "encode_prior","encode_candidate","verify_roundtrip","journal_prepare",
+                                           "journal_apply","journal_commit_marker","journal_cleanup","publish_saved_status"})):
+            self.assertTrue(required <= dict(profile["phases_ms"]).keys())
+            self.assertAlmostEqual(sum(ms for _,ms in profile["phases_ms"]),profile["total_ms"],delta=.3)
+        self.assertNotIn(secret,output.getvalue())
+        self.assertIsNone(SAVE_TIMING.get())
+
     def test_coalesced_browser_autosave(self):
         entry=self.root/"coalesced"/"main.tex"
         doc=create_document(entry,server.validate_document_state,server.example_content())

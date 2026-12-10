@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 
 from local_runtime import user_dir, ensure_git, git_executable
-from workspace import Package, json_bytes, replace_bytes, OBJECT, IMAGE
+from workspace import Package, json_bytes, replace_bytes, OBJECT, IMAGE, save_profile, save_mark, save_fields
 from merge import merge_content, block_label, strip_annotation_titles
 from paragraphs import paragraph_index_valid, rebuild, paragraph_value
 import collaboration
@@ -1739,16 +1739,21 @@ class Document:
     def _primary_read(self):
         if self._tex is None:return self.filename.read_bytes()
         self._tex.recover()
+        save_mark("recover")
         open_mark("source_recovery")
         data=self._tex.text_map()
+        save_mark("read_source")
         open_mark("tex_read")
         data=self._tex.ensure_portable(data)
+        save_mark("resource_check")
         open_mark("resource_check")
         if getattr(self,"_tex_data",None)!=data:
             doc=self._tex.project_doc(data)
+            save_mark("decode_source")
             open_mark("tex_decode")
             self._tex_doc,self._tex_data=doc,data
             self._tex_raw=json_bytes(doc)
+            save_mark("encode_projection")
             open_mark("projection_encode")
         return self._tex_raw
 
@@ -1894,13 +1899,19 @@ class Document:
             return result if response else copy.deepcopy(result)
 
     def _accept_native(self,payload,message,source,asset_resolver):
-        with self._native_live_lock:
+        with save_profile("accept",self.id), self._native_live_lock:
+            save_mark("live_lock_wait")
             doc=self._native_live
             if payload.get("revision")!=self._native_projection()[0]["revision"]:
+                save_fields(result="revision_conflict")
                 return 409,{"error":"Native project revision changed; synchronize before saving"}
+            save_mark("revision_check")
             target=self._prepare_save(doc,payload,source,asset_resolver)
+            save_mark("prepare_complete")
+            save_fields(result="unchanged")
             if target!=doc:
                 now=time.monotonic()
+                self._native_last_accept=now
                 if self._account_replica:self._account_sync={"status":"waiting"}
                 if self._native_first is None:self._native_first=now
                 self._native_live=target
@@ -1908,7 +1919,11 @@ class Document:
                 self._native_due=min(now+0.6,self._native_first+2.0)
                 self._note_history_edit(now)
                 self._native_generation+=1
-            return 200,{**self._save_result(target,source=source),**self.native_status()}
+                save_fields(result="accepted",generation=self._native_generation)
+            save_mark("publish_memory")
+            result={**self._save_result(target,source=source),**self.native_status()}
+            save_mark("prepare_response")
+            return 200,result
 
     def _native_work(self,disk,force=False):
         """Called under the disk lock; do not hold the live lock during I/O."""
@@ -1916,9 +1931,16 @@ class Document:
             base,target=self._native_base,self._native_live
             message,source=self._native_message
             now=time.monotonic()
+            save_mark("select_live_snapshot")
             if target is not base and not force and now<self._native_due and not (
                     not self._native_error and self._history_max_due(now)):
+                save_fields(result="debounce")
                 return disk,False
+            if target is not base:
+                accepted=getattr(self,"_native_last_accept",now)
+                save_fields(target_generation=self._native_generation,
+                            accepted_to_work_ms=round((now-accepted)*1000,2),
+                            work_deadline_lateness_ms=round((now-self._native_due)*1000,2))
         if target is base:
             with self._native_live_lock:
                 if self._native_live is target:
@@ -1935,11 +1957,15 @@ class Document:
             else:
                 candidate,conflicts=self._merge_full(base,target,disk)
                 if conflicts:raise ValueError("External TeX edit conflicts with received edits; both versions retained")
+            save_mark("prepare_candidate")
             if candidate!=disk:
                 self.replace(self.local.raw,candidate)
+                save_mark("replace_complete")
                 self.queue_native_history(message,source)
+                save_mark("queue_history")
             saved=candidate
         except Exception as exc:
+            save_fields(result="failed",error_type=type(exc).__name__)
             with self._native_live_lock:
                 error=str(exc)
                 if self._native_error!=error:self._native_generation+=1
@@ -1959,6 +1985,8 @@ class Document:
                 self._native_base=target
             self._native_error=None
             self._native_generation+=1
+            save_fields(result="persisted",source_pending=self._native_live is not self._native_base)
+        save_mark("publish_saved_status")
         return saved,True
 
     def native_scan_due(self,now,idle_due):
@@ -2038,7 +2066,9 @@ class Document:
             yield existing
             return
         with self.lock, file_lock(self.lockpath, timeout=lock_timeout):
+            save_mark("disk_lock_wait")
             assert_history_path(self.id, self.filename)
+            save_mark("assert_history_path")
             key=collab_branches.account_key(collab_branches.actor()) if not self._account_replica and (self._tex is None or ISOLATED_HISTORY) and collab_branches.enabled() else None
             branch=self.branches.active(key) if key else None
             if branch:
@@ -2111,6 +2141,7 @@ class Document:
             self.record(doc, "External modification / recovered save", "external")
             self.local.doc = doc
             self.local.raw = raw
+            save_mark("disk_transaction_ready")
             try:
                 yield doc
             finally:
@@ -2120,6 +2151,7 @@ class Document:
         if asset_updates and self._tex is None:
             raise ValueError("Prepared images require a native project")
         check_document(doc, self.validator)
+        save_mark("validate_before_write")
         target=getattr(self.local,"branch_path",None)
         if target:
             if self._tex is not None:
@@ -2146,6 +2178,7 @@ class Document:
             self._tex_raw=json_bytes(doc)
             self._cached_raw=self._tex_raw
             self._cached_doc=copy.deepcopy(doc)
+            save_mark("update_projection_cache")
             # The editor validator and lossless round-trip have already
             # established legality. Publish a content proof, not another
             # full source check; Git will verify the committed bytes.
@@ -2154,7 +2187,9 @@ class Document:
                 if self.validator is validate_document_state:
                     from petex import remember_saved_projection
                     remember_saved_projection(data, self._tex_doc, self._tex._save_canonical[2])
+            save_mark("remember_validation")
             self.history.remember_projection(data, self._tex_doc)
+            save_mark("remember_history_projection")
             return
         if self.filename.read_bytes() != expected:
             raise RuntimeError("Document changed during save; retry")
@@ -2201,6 +2236,7 @@ class Document:
                 n["order"] = i
         strip_annotation_titles(next_doc)
         next_doc["paragraphs"] = rebuild(doc, next_doc)
+        save_mark("rebuild_paragraphs")
         strip_legacy_annotation_ranges(next_doc)
         register_example_resource(next_doc)
         self.register_staged_images(next_doc)
@@ -2224,9 +2260,12 @@ class Document:
                     if fingerprint:
                         next_doc.setdefault("assetHashes", {})[name] = fingerprint
         collaboration.stamp_annotations(doc,next_doc)
+        save_mark("prepare_metadata_resources")
         check_document(next_doc, self.validator)
+        save_mark("validate_received_document")
         validate_annotation_locations(next_doc)
         reject_encoding_loss(doc, next_doc)
+        save_mark("validate_annotations_encoding")
         return next_doc
 
     def _save_result(self,doc,*,source="editor",branch=False,submitted=None):
@@ -2844,6 +2883,22 @@ class Document:
 
     def scan(self, lock_timeout=15):
         if self._native_buffer:
+            with self._native_live_lock:
+                pending=self._native_live is not self._native_base
+                now=time.monotonic()
+                accepted=getattr(self,"_native_last_accept",now)
+                due=self._native_due
+                generation=self._native_generation
+            if pending:
+                with save_profile("persist",self.id,result="attempt",
+                                  generation=generation,
+                                  accepted_to_scan_ms=round((now-accepted)*1000,2),
+                                  deadline_lateness_ms=round((now-due)*1000,2)):
+                    return self._scan(lock_timeout)
+        return self._scan(lock_timeout)
+
+    def _scan(self, lock_timeout=15):
+        if self._native_buffer:
             source_checked=False
             try:
                 if self._prepared_account_due():
@@ -2852,10 +2907,12 @@ class Document:
                     source_checked=False
                 with self._disk_transaction(True,lock_timeout) as disk:
                     self.refresh_native_asset_versions(disk)
+                    save_mark("image_versions")
                     saved,complete=self._native_work(disk)
                     source_checked=True
                     if complete:
                         self.flush_native_history(saved)
+                        save_mark("history_job")
                         self._native_history_error=None
 
             except (OSError,ValueError,RuntimeError) as exc:

@@ -15,7 +15,7 @@ import shutil
 
 import tex_document as tex
 import tex_snapshot as codec
-from workspace import replace_bytes
+from workspace import replace_bytes, save_mark, save_fields
 
 TEXT_NAME = re.compile(r"(?:main\.tex|figure-layout\.tex|refs\.bib|(?:annotations|metadata)/[a-zA-Z0-9_.-]+\.tex|sections/(?:[\w.-]+/)*[\w.-]+\.tex)")
 ASSET_NAME = re.compile(r"[\w.-]+\.(?:png|jpg|jpeg|gif|webp)",re.I)
@@ -321,6 +321,7 @@ class TexStorage:
 
     def commit(self,changes,expected):
         if not changes:return
+        save_fields(changed_files=len(changes))
         pending=self._journal_path()
         if pending.exists():raise RuntimeError("Unrecovered transaction")
         pending.mkdir(parents=True)
@@ -336,6 +337,7 @@ class TexStorage:
                 rows.append({"name":name,"before":checksum(before) if before is not None else None,
                              "after":checksum(after) if after is not None else None})
             replace_bytes(pending/"manifest.json",json.dumps(rows).encode("utf-8"))
+            save_mark("journal_prepare")
             for i,row in enumerate(rows):
                 target=self.path(row["name"])
                 actual=target.read_bytes() if target.exists() else None
@@ -344,23 +346,33 @@ class TexStorage:
                 after=changes[row["name"]]
                 if after is None:target.unlink(missing_ok=True)
                 else:replace_bytes(target,(pending/f"{i}.new").read_bytes())
+            save_mark("journal_apply")
             replace_bytes(pending/"committed",b"1")
+            save_mark("journal_commit_marker")
         except BaseException:
             self.recover()
             raise
         try:self._discard(pending)
         except PermissionError:pass
+        save_mark("journal_cleanup")
 
     def save(self,doc,old,data,*,asset_updates=None):
         current=self.text_map()
+        save_fields(managed_files=len(current))
+        save_mark("reread_source")
         if current!=data:raise RuntimeError("Project changed during save; reopen and retry")
         asset_updates=asset_updates or {}
         assets=self.prepare_assets(doc,old,prepared=asset_updates)
+        save_mark("prepare_assets")
         from latex_provider import SHARED_MATH
         policy=SHARED_MATH.get()
         cached=getattr(self,"_save_canonical",None)
-        prior=cached[2] if cached and cached[0]==data and cached[1]==old and cached[3]==policy else self.encode(old)
+        hit=bool(cached and cached[0]==data and cached[1]==old and cached[3]==policy)
+        save_fields(prior_encode_cached=hit)
+        prior=cached[2] if hit else self.encode(old)
+        save_mark("encode_prior")
         new=self.encode(doc)
+        save_mark("encode_candidate")
         # Unrelated files retain their original bytes. Refuse destructive
         # normalization of externally edited, noncanonical source.
         changes={}
@@ -386,11 +398,14 @@ class TexStorage:
             if name.startswith("figures/"):continue
             if value is None:candidate.pop(name,None)
             else:candidate[name]=value
+        save_mark("compute_changes")
         if self.project_doc(candidate)!=doc:
             raise ValueError("TeX save would change the editor projection")
+        save_mark("verify_roundtrip")
         self.commit(changes,expected)
         self.prune_section_dirs(changes)
         self._save_canonical=(candidate,copy.deepcopy(doc),new,policy)
+        save_mark("finalize_source_cache")
         return candidate
 
     @classmethod
