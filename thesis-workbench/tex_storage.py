@@ -7,6 +7,8 @@ All mutating calls require the enclosing Document's OS lock.
 import copy
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 import re
 import shutil
@@ -66,11 +68,13 @@ class TexStorage:
         self.pending=self.root/".pe-local"/"transaction"
         self.initial_template=template
 
-    def path(self,name):
+    def validate_name(self,name):
         if not (TEXT_NAME.fullmatch(name) or name==LOCAL or
                 name.startswith("figures/") and ASSET_NAME.fullmatch(name[8:])):
             raise ValueError("Invalid managed path: "+name)
         if name.startswith("sections/") and not tex.section_file(name):raise ValueError("Invalid section path")
+    def path(self,name):
+        self.validate_name(name)
         p=self.root/name
         # Refuse symlinks/junctions rather than following them outside the project.
         resolved=p.resolve()
@@ -82,12 +86,36 @@ class TexStorage:
         names=["main.tex","figure-layout.tex"]
         if self.path(LOCAL).is_file():names.append(LOCAL)
         if self.path("refs.bib").exists():names.append("refs.bib")
-        names.extend(tex.included_paths(self.entry.read_bytes().decode("utf-8")))
+        main=self.path("main.tex").read_bytes()
+        names.extend(tex.included_paths(main.decode("utf-8")))
         for folder in ("annotations","metadata"):
             directory=self.root/folder
             if directory.resolve()!=directory:raise ValueError("Linked source folder")
             if directory.exists():names.extend(folder+"/"+p.name for p in sorted(directory.glob("*.tex")))
-        return {n:self.path(n).read_bytes() for n in names}
+        # Resolve each parent once. Directory entries already carry Windows
+        # file attributes, so ordinary files need no per-file realpath calls.
+        # Reparse points/symlinks and unusual files use the original checked
+        # path rather than trusting enumeration.
+        directories={}
+        for name in names:
+            self.validate_name(name)
+            if name=="main.tex":continue
+            p=self.root/name
+            directories.setdefault(p.parent,[]).append((name,p))
+        result={"main.tex":main}
+        for directory,items in directories.items():
+            if directory.resolve()!=directory:raise ValueError("Linked source folder")
+            with os.scandir(directory) as entries:
+                indexed={entry.name:entry for entry in entries}
+            for name,p in items:
+                entry=indexed.get(p.name)
+                if entry is not None:
+                    info=entry.stat(follow_symlinks=False)
+                    if stat.S_ISREG(info.st_mode) and not getattr(info,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                        result[name]=p.read_bytes()
+                        continue
+                result[name]=self.path(name).read_bytes()
+        return {name:result[name] for name in names}
 
     def project_doc(self, data):
         # Legacy private data is optional. The portable resource registry

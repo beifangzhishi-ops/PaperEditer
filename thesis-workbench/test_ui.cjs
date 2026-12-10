@@ -14,6 +14,16 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
     await context.addInitScript(()=>{window.openTestHistory=(entry,past,comparison=null,pi=1)=>openHistoricalVersion(entry,past,comparison,pi)});
     let ownState=structuredClone(data.state),rev=0;
     const shortcutStore=shared||{};
+    if(shared?.delayMathDefinition)await context.addInitScript(()=>{
+        const define=customElements.define.bind(customElements);
+        customElements.define=(name,ctor,options)=>{
+            if(name==='math-field'){
+                window.releaseMathDefinition=()=>define(name,ctor,options);
+                return
+            }
+            return define(name,ctor,options)
+        }
+    });
     if(shared?.headerTest)await context.addInitScript(()=>{
         window.headerFrames=[];
         function frame(){
@@ -168,6 +178,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
         }
         if(shared?.history&&name==='/api/history/item'){
             const id=u.searchParams.get('id');(shared.historyItemRequests??=[]).push(id);
+            if(shared.historyItemGate)await shared.historyItemGate;
             return r.fulfill({json:shared.versions[id]})
         }
         if(shared?.history&&name==='/api/history/tag'){
@@ -192,7 +203,9 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
         const ext=path.extname(resolved),type={'.js':'text/javascript','.css':'text/css','.html':'text/html','.woff2':'font/woff2','.woff':'font/woff'}[ext];
         return r.fulfill({path:resolved,...(type?{contentType:type}:{})});
     });
-    await p.goto(origin+'/?doc='+encodeURIComponent(shared?.workspace.id||ownState.workspace.id));await p.waitForFunction(()=>typeof db!=='undefined'&&db?.thesis?.length===2&&!document.querySelector('header').hasAttribute('data-initializing')).catch(async e=>{console.error('fixture startup',errors,await p.locator('#status').textContent());throw e});
+    await p.goto(origin+'/?doc='+encodeURIComponent(shared?.workspace.id||ownState.workspace.id));
+    if(shared?.startBeforeReady)return {p,context,errors};
+    await p.waitForFunction(()=>typeof db!=='undefined'&&db?.thesis?.length===2&&!document.querySelector('header').hasAttribute('data-initializing')).catch(async e=>{console.error('fixture startup',errors,await p.locator('#status').textContent());throw e});
     return {p,context,errors};
 }
 async function headerControl(p,id,method='click'){
@@ -3354,6 +3367,45 @@ async function run(){
                 }finally{await context.close()}
             }
             console.log('PASS: bundle export, modeless merge cancellation and modal replacement (desktop/mobile)');return
+        }
+        if(process.argv.includes('--document-open-perf-only')){
+            for(const mobile of [false,true]){
+                const workspace={...data.state.workspace,history:true};
+                const entry={id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',source:'agent',message:'Baseline'};
+                const state=structuredClone(data.state),past=structuredClone(state);
+                state.thesis[0].body='Opening preview with $x^2$ and current content.\n\n'+state.thesis[0].body;
+                const reading={view:'thesis',active:0,open:[],panes:[
+                    {id:state.thesis[0].id,reviewMode:'additions',liveComparison:{entry}},
+                    {id:state.thesis[1].id,reviewMode:'normal'}],
+                    liveDiff:{entry,mode:'additions'}};
+                let releaseHistory;
+                const shared={workspace,state,reading:{[workspace.id]:reading},recent:[workspace],history:[entry],
+                    versions:{[entry.id]:past},startBeforeReady:true,delayMathDefinition:true,
+                    historyItemGate:new Promise(r=>releaseHistory=r)};
+                let context;
+                try{
+                    const f=await fixture(browser,mobile,shared);context=f.context;const {p,errors}=f;
+                    await p.waitForFunction(()=>document.querySelector('.pane .visualDocument')&&document.querySelector('.pane').textContent.includes('Opening preview'));
+                    assert(await p.evaluate(()=>paneBox.inert&&!readingReady&&!customElements.get('math-field')));
+                    assert.equal(shared.historyItemRequests.length,1);
+                    releaseHistory();
+                    await p.waitForFunction(()=>readingReady&&!syncLoading&&!document.querySelector('header').hasAttribute('data-initializing'));
+                    assert(await p.evaluate(()=>!paneBox.inert&&reviewPaneMode(0)==='additions'&&!customElements.get('math-field')));
+                    assert.equal(shared.historyItemRequests.length,1);
+                    assert.equal(await p.evaluate(()=>!!paneBox.children[1]._startupDeferred),mobile);
+                    await p.waitForFunction(()=>typeof window.releaseMathDefinition==='function');
+                    await p.evaluate(()=>window.releaseMathDefinition());
+                    await p.waitForFunction(()=>[...paneBox.querySelectorAll('math-field')].some(f=>f.dataset.tex==='x^2'&&f.value==='x^2'&&!f.inert));
+                    if(mobile){
+                        await p.evaluate(()=>switchPane(1));
+                        await p.waitForFunction(()=>paneBox.children[1]._readingPane===panes[1]&&!!paneBox.children[1].querySelector('.visualDocument'));
+                        await p.evaluate(()=>switchPane(0));
+                        assert(await p.evaluate(()=>reviewPaneMode(0)==='additions'));
+                    }
+                    assert.deepEqual(errors,[]);
+                }finally{releaseHistory();if(context)await context.close()}
+            }
+            console.log('PASS: live preview while baseline is delayed; MathLive definition never blocks startup; one snapshot request; mobile deferred peer activation');return
         }
         if(process.argv.includes('--header-bootstrap-only')){
             for(const mobile of [false,true]){
