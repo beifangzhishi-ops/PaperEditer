@@ -1,6 +1,6 @@
 # PaperEditer
 
-**正式发行版 v1.0.0** · [正式发行版 / Releases](https://github.com/beifangzhishi-ops/PaperEditer/releases) · [开发分支 / dev](https://github.com/beifangzhishi-ops/PaperEditer/tree/dev)
+**正式发行版 v1.0.0** · [正式发行版 / Releases](https://github.com/beifangzhishi-ops/PaperEditer/releases) · [开发主分支 / main](https://github.com/beifangzhishi-ops/PaperEditer/tree/main)
 
 面向论文写作和知识整理的本地可视化工作台。Local-first visual thesis and knowledge editor.
 
@@ -71,7 +71,7 @@ python local_runtime.py
 
 桌面和手机均可通过顶部「打开文件」输入服务器上的项目目录或 `main.tex` 的绝对路径，打开已有 PeTeX 项目或创建新的 Article / Book 项目。支持按名称或路径搜索、收藏置顶与排序，删除记录不删除文件或历史。
 
-详见 [工作台文档](thesis-workbench/README.md)、[PeTeX 规范](thesis-workbench/PE-TEX.md) 和 [安全说明](SECURITY.md)。PeTeX 当前为本地编辑服务；旧 JSON 后端提供独立的公网协作。管理服务只供受信任的本机及私有网络使用。
+详见 [工作台文档](thesis-workbench/README.md)、[PeTeX 规范](thesis-workbench/PE-TEX.md) 和 [安全说明](SECURITY.md)。PeTeX 支持本地编辑及隔离的公网协作。管理服务只供受信任的本机及私有网络使用。
 
 ## 开发与测试
 
@@ -98,7 +98,7 @@ Windows user data defaults to `%LOCALAPPDATA%/PaperEditer`, outside the checkout
 
 ### 旧 JSON 后端
 
-原 JSON 开发线及旧写作工具、文档包、公网隔离协作等说明保存在 [legacy-json](https://github.com/beifangzhishi-ops/PaperEditer/tree/legacy-json) 分支；正式发行版见 `main` 与 Releases。
+原 JSON 开发线及旧写作工具、文档包、公网隔离协作等说明保存在 [legacy-json-final](https://github.com/beifangzhishi-ops/PaperEditer/tree/legacy-json-final) 标签；正式发行版见 Releases 及版本标签。日常开发使用唯一长期主分支 `main`，内网和公网按提交部署。
 
 - 批注采用软删除：原位保留锚点和绑定，恢复无需重新定位。原 Git 历史保留。
 

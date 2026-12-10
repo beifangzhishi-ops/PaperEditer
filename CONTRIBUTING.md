@@ -6,11 +6,11 @@ PaperEditer 的 Git 仓库仅维护编辑器本身及虚构示例，不管理实
 
 ## 开发流程
 
-1. 参考 [安装说明](README.md) 安装依赖。日常开发以 `dev` 为基线。主工作区有未完成的开发时，在新 Git worktree 中开发；主工作区无未完成开发时可直接在 `dev` 开发。外部贡献请向 `dev` 提交 PR。每次提交保持范围单一。完整规则见 [AGENTS.md](AGENTS.md)。
+1. 参考 [安装说明](README.md) 安装依赖。日常开发以 `main` 为基线。主工作区有未完成的开发时，在新 Git worktree 中开发；主工作区无未完成开发时可直接在 `main` 开发。外部贡献请向 `main` 提交 PR。每次提交保持范围单一。完整规则见 [AGENTS.md](AGENTS.md)。
 2. 使用 `thesis-workbench/example.json` 的副本及对应 `example-data/` 复现问题，不使用真实论文作为测试夹具。
 3. 按 [AGENTS.md 的测试策略](AGENTS.md#测试策略) 验证改动。测试命令见 [工作台文档](thesis-workbench/README.md#测试)。
 4. 提交前检查 `git diff --cached`、`git status --short`，确认修改与测试数据可以公开。新增源码或测试夹具时，按需更新 `.gitignore` 中的精确白名单，不要强制添加被忽略的文件。
-5. 开发完成时，确保当前分支工作区干净；所有开发分支均完成时，按全局分支维护规则合并至 `dev` 并清理对应临时分支和 worktree。测试通过并完整提交后记录测试结果；独立分支完成提交的消息正文添加 `Ready-for-merge: yes`。合并、验证、上线和推送按 [AGENTS.md](AGENTS.md) 执行。
+5. 开发完成时，确保当前分支工作区干净；所有开发分支均完成时，按全局分支维护规则合并至 `main` 并清理对应临时分支和 worktree。测试通过并完整提交后记录测试结果；独立分支完成提交的消息正文添加 `Ready-for-merge: yes`。合并、验证、上线和推送按 [AGENTS.md](AGENTS.md) 执行。
 
 ## 问题反馈
 

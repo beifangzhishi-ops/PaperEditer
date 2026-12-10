@@ -109,7 +109,7 @@ python -m unittest test_tex_document test_tex_snapshot test_tex_storage test_pet
 
 ## 旧 JSON 服务
 
-旧文档包、JSON 持久化、导入器和公网协作在 [legacy-json 分支](https://github.com/beifangzhishi-ops/PaperEditer/tree/legacy-json) 维护；PeTeX 本地配置不打开 JSON 文档，不启动或配置公网副本。
+旧文档包、JSON 持久化、导入器和公网协作的旧架构实现归档于 [legacy-json-final 标签](https://github.com/beifangzhishi-ops/PaperEditer/tree/legacy-json-final)；PeTeX 本地配置不打开 JSON 文档，不启动或配置公网副本。
 
 ## Local-first source application
 
