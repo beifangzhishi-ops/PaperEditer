@@ -1551,6 +1551,65 @@ async function checkCloseSecondPane(browser,mobile){
 async function run(){
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
+    if(process.argv.includes('--mobile-interaction-latency-only')){
+        try{
+            const baseline=process.env.PE_PERF_BASELINE;
+            for(const variant of baseline?['baseline','current']:['current']){
+                const state=structuredClone(data.state),shared={workspace:state.workspace,state,reading:{}};
+                if(variant==='baseline')shared.perfSources=Object.fromEntries(['app.js','visual.js','table.js','review.js'].map(n=>[n,execFileSync('git',['show',baseline+':thesis-workbench/'+n],{cwd:__dirname,encoding:'utf8'})]));
+                const {p,context,errors}=await fixture(browser,true,shared);
+                try{
+                    await p.evaluate(()=>{
+                        const n=find('demo-method'),past=structuredClone(db);
+                        n.body=Array.from({length:70},(_,i)=>'Paragraph '+i+' '+('Text with a long line of words. '.repeat(8))+' $a+b=c$ and $x^2+y^2=z^2$.').join('\n\n');
+                        past.thesis.find(x=>x.id===n.id).body=n.body.replaceAll('Text with','Old text with');
+                        reindex();select(n.id,0);
+                        openLiveDiff({id:'a'.repeat(40),time:'2026-12-01T00:00:00Z'},past);
+                        setReviewMode('additions')
+                    });
+                    await p.waitForFunction(()=>document.querySelectorAll('.pane.activepane math-field').length>=140);
+                    await p.waitForTimeout(500);
+                    const cdp=await context.newCDPSession(p);
+                    await cdp.send('Emulation.setCPUThrottlingRate',{rate:4});
+                    await p.evaluate(()=>{
+                        window.latency={fields:0,lines:0,lineMs:0,frames:[]};
+                        const set=setEditorControlMode,lines=updateViewportLines;
+                        window.setEditorControlMode=function(...args){latency.fields++;return set.apply(this,args)};
+                        window.updateViewportLines=function(...args){latency.lines++;const t=performance.now();try{return lines.apply(this,args)}finally{latency.lineMs+=performance.now()-t}};
+                        document.addEventListener('pointerdown',e=>{
+                            if(e.target.closest('#editModeToggle,#systemKeyboardToggle')){
+                                latency.start=performance.now();latency.frames=[];
+                                requestAnimationFrame(()=>requestAnimationFrame(()=>{latency.frames.push(performance.now()-latency.start)}))
+                            }
+                        },true);
+                        window.testKeyboardHeight=visualViewport.height;
+                        Object.defineProperty(visualViewport,'height',{configurable:true,get:()=>window.testKeyboardHeight});
+                    });
+                    const sample=async(id,label,height)=>{
+                        await p.evaluate(()=>{latency.fields=latency.lines=latency.lineMs=0;latency.frames=[]});
+                        await p.locator('#'+id).tap();
+                        if(height!=null)await p.evaluate(h=>{testKeyboardHeight=h;visualViewport.dispatchEvent(new Event('resize'))},height);
+                        await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))));
+                        await p.waitForTimeout(120);
+                        const stats=await p.evaluate(()=>({fields:latency.fields,lines:latency.lines,lineMs:Math.round(latency.lineMs),frameMs:Math.round(latency.frames[0]||0),editing:editingEnabled,requested:mobileKeyboardRequested}));
+                        console.log('LATENCY '+variant+' '+label+' '+JSON.stringify(stats));
+                        return stats
+                    };
+                    await sample('editModeToggle','edit');
+                    await p.locator('.pane.activepane .part-text .richText').first().tap();
+                    const initial=await p.evaluate(()=>visualViewport.height);
+                    const opened=await sample('systemKeyboardToggle','open',380);
+                    const closed=await sample('systemKeyboardToggle','close',initial);
+                    const read=await sample('editModeToggle','read');
+                    assert(opened.requested&&!closed.requested&&!read.editing);
+                    if(variant==='current'){assert(opened.fields<=2&&closed.fields<=2,'keyboard toggles must not update the entire chapter')}
+                    assert.deepEqual(errors,[]);
+                    await cdp.send('Emulation.setCPUThrottlingRate',{rate:1})
+                }finally{await context.close()}
+            }
+            console.log('PASS: mobile toolbar interactions with 140 formulas in additions mode');return
+        }finally{await browser.close()}
+    }
     if(process.argv.includes('--interaction-perf-only')){
         try{
             const baseline=process.env.PE_PERF_BASELINE;
@@ -1796,6 +1855,10 @@ async function run(){
                 const resize=async height=>{
                     await p.evaluate(h=>{window.testKeyboardHeight=h;visualViewport.dispatchEvent(new Event('resize'))},height);
                     await p.waitForFunction(h=>document.querySelector('.pane.activepane').clientHeight===h,initial.height-Math.round(initial.viewport-height));
+                    await p.waitForFunction(()=>{
+                        const b=document.querySelector('#floatingTools'),v=visualViewport,r=b.getBoundingClientRect();
+                        return Math.abs(r.bottom-(v.offsetTop+v.height-2/v.scale))<=2&&new Set([...b.querySelectorAll('button')].map(n=>n.offsetTop)).size===1
+                    });
                     return area.evaluate(a=>({scroll:a.closest('.pane').scrollTop,offset:getSelection().anchorOffset,active:document.activeElement===a}));
                 };
                 for(const height of [640,500,380]){
@@ -4647,7 +4710,7 @@ async function run(){
                     await p.evaluate(()=>renderPanes());await p.waitForFunction(()=>!document.getElementById('paneSplitHandle').hidden);assert.deepEqual(await widths(),split);
                     assert(await nav.isVisible());
                 }else{assert(!await p.locator('#navSplitHandle').isVisible());assert(!await p.locator('#paneSplitHandle').isVisible())}
-                if(mobile)await p.getByRole('button',{name:'切换 首页',exact:true}).tap();
+                if(mobile)await p.locator('.pane.activepane .paneSwitch').tap();
                 const pane=p.locator('#panes > .pane').first();await pane.evaluate(e=>{e.scrollTop=e.scrollHeight});
                 assert.deepEqual((await read())[0],left);
                 await p.evaluate(()=>{select('demo-start',0);select('demo-method',0)});
@@ -4893,6 +4956,8 @@ async function run(){
                 });
                 const initial=await measure();
                 if(mobile){
+                    assert.equal(initial.rows,1,JSON.stringify({screenWidth,initial}));
+                    assert(initial.bottom>=0&&initial.bottom<=3,JSON.stringify({screenWidth,initial}));
                     for(const scale of [2,3,5,1]){
                         await cdp.send('Emulation.setPageScaleFactor',{pageScaleFactor:scale});
                         await p.waitForFunction(s=>Math.abs(visualViewport.scale-s)<.01&&Math.abs(document.querySelector('#floatingTools').getBoundingClientRect().height*visualViewport.scale-document.querySelector('#floatingTools').offsetHeight)<1,scale);

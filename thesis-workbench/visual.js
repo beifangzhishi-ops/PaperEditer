@@ -874,7 +874,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     function focusRangeInput(){
         if(!canEditControl(root)||!activeMixed()||!root.isConnected)return;
         if(document.activeElement===rangeInput&&rangeInput.value==='\u200b'&&rangeInput.selectionStart===0&&rangeInput.selectionEnd===1)return;
-        rangeInput.hidden=false;systemKeyboardPolicy(rangeInput);rangeInput.value='\u200b';rangeInput.focus({preventScroll:true});rangeInput.select()
+        rangeInput.hidden=false;prepareSystemKeyboardTarget(rangeInput);rangeInput.value='\u200b';rangeInput.focus({preventScroll:true});rangeInput.select()
     }
     root._focusMixedForEdit=()=>{
         const r=activeMixed();if(!r||!canEditControl(root))return;
