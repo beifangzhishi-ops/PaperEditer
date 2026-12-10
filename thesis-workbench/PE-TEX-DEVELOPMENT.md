@@ -285,7 +285,10 @@ codec and GUI document validation for a complete source projection.
 GUI open without persisting it. The command does not construct a live
 Document, recover transactions, register projects or modify Git. A pending
 transaction or changed source snapshot prevents a successful check.
-`petex` without arguments prints the command help. `petex sync` discovers
+`petex` without arguments prints the command help and ensures the verified
+local PeTeX service is running in the background, using the configured
+`PAPEREDITER_USER_DIR`. It prints the running URL without opening a browser.
+`petex --help` only prints help. `petex sync` discovers
 and verifies the local management service using the configured profile,
 then calls its existing account synchronization API. With no arguments
 it lists account replicas. `petex sync DOCUMENT KEY --side local|public`

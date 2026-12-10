@@ -589,7 +589,8 @@ def sync_command(args, parser):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="petex", description=__doc__)
+    parser = argparse.ArgumentParser(prog="petex", description=__doc__,
+                                     epilog="With no arguments, show help and ensure PaperEditer is running in the background.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("rules", help="Print the PeTeX authoring specification")
     validate = commands.add_parser("check", help="Check a project's source without changing it")
@@ -607,6 +608,20 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
         parser.print_help()
+        sys.stdout.flush()
+        from local_runtime import discover, launch, user_dir
+        try:
+            if not os.environ.get("PAPEREDITER_USER_DIR"):
+                raise RuntimeError("Set PAPEREDITER_USER_DIR to the PeTeX GUI profile")
+            runtime = discover()
+            if runtime is not None:
+                print(f"PaperEditer is running: {runtime['url']}")
+            else:
+                os.environ["PAPEREDITER_NATIVE_LOCAL_ONLY"] = "1"
+                print(f"PaperEditer is running: {launch(background=True)}")
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"PaperEditer startup failed: {exc}\nLogs: {user_dir() / 'logs'}", file=sys.stderr)
+            return 1
         return 0
     args = parser.parse_args(argv)
     if args.command == "rules":

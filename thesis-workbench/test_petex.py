@@ -50,11 +50,43 @@ class PeTeXCommandTests(unittest.TestCase):
         self.assertNotIn('PAPEREDITER_NATIVE_LOCAL_ONLY', out.getvalue())
         self.assertFalse(petex.ai_rules_path().exists())
 
-    def test_empty_arguments_print_help(self):
+    def test_empty_arguments_start_service(self):
+        import local_runtime
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
+        with patch.object(local_runtime, 'discover', return_value=None), \
+                patch.object(local_runtime, 'launch', return_value='http://127.0.0.1:12345') as launch, \
+                patch.dict(os.environ), contextlib.redirect_stdout(out):
             self.assertEqual(petex.main([]), 0)
+            self.assertEqual(os.environ['PAPEREDITER_NATIVE_LOCAL_ONLY'], '1')
+            launch.assert_called_once_with(background=True)
         self.assertIn("sync", out.getvalue())
+        self.assertIn('http://127.0.0.1:12345', out.getvalue())
+
+    def test_empty_arguments_reuse_service(self):
+        import local_runtime
+        with patch.object(local_runtime, 'discover', return_value={'url':'http://127.0.0.1:12345'}), \
+                patch.object(local_runtime, 'launch') as launch, contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(petex.main([]), 0)
+            launch.assert_not_called()
+        self.assertIn('http://127.0.0.1:12345', out.getvalue())
+
+    def test_explicit_help_does_not_start_service(self):
+        import local_runtime
+        with patch.object(local_runtime, 'discover') as discover, patch.object(local_runtime, 'launch') as launch:
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                petex.main(['--help'])
+            self.assertEqual(exc.exception.code, 0)
+            discover.assert_not_called()
+            launch.assert_not_called()
+
+    def test_empty_arguments_startup_failure(self):
+        import local_runtime
+        with patch.object(local_runtime, 'discover', return_value=None), \
+                patch.object(local_runtime, 'launch', side_effect=RuntimeError('startup error')), \
+                patch.dict(os.environ), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(petex.main([]), 1)
+        self.assertIn('startup error', err.getvalue())
+        self.assertIn('Logs:', err.getvalue())
 
     def test_sync_uses_management_api(self):
         import server

@@ -6,7 +6,7 @@
 
 ## PeTeX
 
-PeTeX 以项目目录中的 LaTeX 源文件与图片为权威数据，Agent 直接编辑原项目，各 GUI 账户使用独立、持久化的 TeX 与 Git 副本。保存、历史提交与后台同步分别处理；无冲突时自动合并，有冲突时由管理员处理。编写前运行 `petex rules`，在文档根目录编辑后运行 `petex check`，通过后使用 Git 提交；使用 `petex sync` 查询及处理同步冲突。空参 `petex` 显示帮助。设置中的「AI 规则」可编辑全局编写行为，保存后 `petex rules` 同时输出固定源码规范和这些行为规则。源码环境可通过 `thesis-workbench/petex.py` 执行相同命令，使用与 GUI 相同的用户配置目录。详见 [编写规范](thesis-workbench/PE-TEX.md)；软件开发和运行配置见 [开发文档](thesis-workbench/PE-TEX-DEVELOPMENT.md)。
+PeTeX 以项目目录中的 LaTeX 源文件与图片为权威数据，Agent 直接编辑原项目，各 GUI 账户使用独立、持久化的 TeX 与 Git 副本。保存、历史提交与后台同步分别处理；无冲突时自动合并，有冲突时由管理员处理。编写前运行 `petex rules`，在文档根目录编辑后运行 `petex check`，通过后使用 Git 提交；使用 `petex sync` 查询及处理同步冲突。空参 `petex` 显示帮助并确保 PE 后台运行，输出访问地址；`petex --help` 仅显示帮助。设置中的「AI 规则」可编辑全局编写行为，保存后 `petex rules` 同时输出固定源码规范和这些行为规则。源码环境可通过 `thesis-workbench/petex.py` 执行相同命令，使用与 GUI 相同的用户配置目录。详见 [编写规范](thesis-workbench/PE-TEX.md)；软件开发和运行配置见 [开发文档](thesis-workbench/PE-TEX-DEVELOPMENT.md)。
 
 ## 功能
 
