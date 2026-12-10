@@ -50,6 +50,59 @@ class PeTeXCommandTests(unittest.TestCase):
         self.assertNotIn('PAPEREDITER_NATIVE_LOCAL_ONLY', out.getvalue())
         self.assertFalse(petex.ai_rules_path().exists())
 
+    def test_empty_arguments_print_help(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(petex.main([]), 0)
+        self.assertIn("sync", out.getvalue())
+
+    def test_sync_uses_management_api(self):
+        import server
+        import local_runtime
+        versions = ["a" * 40, "b" * 40]
+        key = "admin"
+        ident = "a" * 32
+        path = "sections/研究.tex"
+        base = {"action":"review", "id":ident, "key":key, "side":"local"}
+        rows = {"items":[{"document":ident, "key":key, "side":"local", "status":"conflict"}]}
+        preview = {"status":"conflict", "versions":versions, "conflicts":[{"key":path,"base":"a","local":"b","remote":"c"}]}
+        requests = []
+        def manage(payload):
+            requests.append(payload)
+            if payload == {"action":"list"}: return rows
+            if payload == base: return preview
+            self.assertEqual(payload, {**base, "versions":versions, "choices":{path:"local"}})
+            return {"status":"synced", "versions":versions}
+        with server.WorkbenchServer(('127.0.0.1', 0), server.Handler) as http:
+            thread = threading.Thread(target=http.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch.object(local_runtime, 'discover', return_value={'url':f'http://127.0.0.1:{http.server_port}'}), patch.object(server, 'manage_account_sync', side_effect=manage), patch.object(server.Handler, 'log_message'):
+                    for args, expected in [(['sync'], rows), (['sync',ident,key,'--side','local'], preview),
+                                           (['sync',ident,key,'--side','local','--versions',*versions,'--choice',path+'=local'], {'status':'synced','versions':versions})]:
+                        out = io.StringIO()
+                        with contextlib.redirect_stdout(out):
+                            self.assertEqual(petex.main(args), 0)
+                        self.assertEqual(json.loads(out.getvalue()), expected)
+            finally:
+                http.shutdown(); thread.join(timeout=5)
+        self.assertEqual(len(requests), 3)
+
+    def test_sync_requires_exact_versions_and_choices(self):
+        target = ['sync','document','account','--side','local']
+        with patch.object(petex, 'sync_request') as request, contextlib.redirect_stderr(io.StringIO()):
+            for args in (target+['--choice','file=local'], target+['--versions','a','b'],
+                         target+['--versions','a','b','--choice','file=other'],
+                         target+['--versions','a','b','--choice','file=local','--choice','file=remote']):
+                with self.assertRaises(SystemExit) as exc:
+                    petex.main(args)
+                self.assertEqual(exc.exception.code, 2)
+            request.assert_not_called()
+            request.return_value = {'status':'waiting', 'versions':['c','d']}
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(petex.main(target+['--versions','a','b','--choice','file=local']), 1)
+            self.assertEqual(json.loads(out.getvalue())['status'], 'waiting')
+
     def test_virtual_path_checks_batch_normal_paths_and_reject_escape(self):
         import server
         data=self.root/"virtual"

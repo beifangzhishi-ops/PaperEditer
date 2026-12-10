@@ -1,4 +1,4 @@
-"""Read-only PeTeX authoring rules and project validation."""
+"""PeTeX authoring rules, project validation and account synchronization."""
 import argparse
 from collections import OrderedDict
 from contextlib import closing
@@ -537,18 +537,85 @@ def _check_uncached(entry, validated, inputs=None):
     return errors
 
 
+def sync_request(payload=None):
+    from local_runtime import discover
+    from urllib.request import Request, build_opener, ProxyHandler
+    from urllib.error import HTTPError
+    runtime = discover()
+    if runtime is None:
+        raise RuntimeError("PaperEditer local management service is not running or could not be verified")
+    request = Request(runtime["url"] + "/api/account-sync",
+                      data=None if payload is None else json.dumps(payload).encode("utf-8"),
+                      headers={"Content-Type": "application/json"})
+    try:
+        with build_opener(ProxyHandler({})).open(request, timeout=120) as response:
+            return json.load(response)
+    except HTTPError as exc:
+        try:
+            detail = json.load(exc).get("error", str(exc))
+        except (ValueError, AttributeError):
+            detail = str(exc)
+        raise RuntimeError(detail) from exc
+
+
+def sync_command(args, parser):
+    payload = None
+    if args.document is None:
+        if args.key is not None or args.side is not None or args.versions is not None or args.choice:
+            parser.error("specify DOCUMENT KEY --side local|public to review or apply choices")
+    else:
+        if args.key is None or args.side is None:
+            parser.error("review requires DOCUMENT KEY --side local|public from the sync list")
+        payload = {"action": "review", "id": args.document, "key": args.key, "side": args.side}
+        if args.choice or args.versions is not None:
+            if args.versions is None or not args.choice:
+                parser.error("applying choices requires --versions and at least one --choice")
+            choices = {}
+            for choice in args.choice:
+                path, sep, side = choice.rpartition("=")
+                if not sep or not path or side not in ("local", "remote") or path in choices:
+                    parser.error("--choice must be a unique PATH=local or PATH=remote")
+                choices[path] = side
+            payload.update(versions=args.versions, choices=choices)
+    try:
+        result = sync_request(payload)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"Sync failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if payload is not None and "choices" in payload and result.get("status") != "synced":
+        return 1
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="petex", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("rules", help="Print the PeTeX authoring specification")
     validate = commands.add_parser("check", help="Check a project's source without changing it")
     validate.add_argument("entry", nargs="?", default="main.tex", help="Path to main.tex (default: ./main.tex)")
+    sync = commands.add_parser("sync", help="List, inspect or handle account synchronization conflicts",
+        description="Without arguments, list account replicas. Specify DOCUMENT KEY --side to inspect three-way conflicts. "
+                    "To merge, supply the two latest version IDs and a choice for every conflicting path. "
+                    "For combined content, edit the original project, run petex check, commit, and inspect again before applying choices.")
+    sync.add_argument("document", nargs="?", help="Document ID from the sync list")
+    sync.add_argument("key", nargs="?", help="Account key from the sync list")
+    sync.add_argument("--side", choices=("local", "public"), help="Replica side from the sync list")
+    sync.add_argument("--versions", nargs=2, metavar=("MASTER", "REPLICA"), help="Exact version IDs returned by the latest inspection")
+    sync.add_argument("--choice", action="append", default=[], metavar="PATH=local|remote",
+                      help="Keep the original (local) or account replica (remote) file; repeat for every conflict")
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv:
+        parser.print_help()
+        return 0
     args = parser.parse_args(argv)
     if args.command == "rules":
         sys.stdout.write(RULES.read_text(encoding="utf-8").rstrip() + "\n\n")
         sys.stdout.write("# 全局 AI 编写行为规则（用户设置）\n\n遵守上述固定格式规范；以下为用户设置的全局编写行为要求。\n\n")
         sys.stdout.write(ai_rules()["rules"] + "\n")
         return 0
+    if args.command == "sync":
+        return sync_command(args, sync)
     errors = check(args.entry)
     for name, line, message in errors:
         print(f"{name}{':' + str(line) if line is not None else ''}: {message}")

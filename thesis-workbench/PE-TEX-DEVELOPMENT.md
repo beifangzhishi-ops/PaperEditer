@@ -285,6 +285,14 @@ codec and GUI document validation for a complete source projection.
 GUI open without persisting it. The command does not construct a live
 Document, recover transactions, register projects or modify Git. A pending
 transaction or changed source snapshot prevents a successful check.
+`petex` without arguments prints the command help. `petex sync` discovers
+and verifies the local management service using the configured profile,
+then calls its existing account synchronization API. With no arguments
+it lists account replicas. `petex sync DOCUMENT KEY --side local|public`
+previews the conflict and returns the exact versions and three-way source.
+Add `--versions MASTER REPLICA` and one `--choice PATH=local|remote` per
+conflicting file to apply a decision. The service retains responsibility
+for version checks, validation and merge commits.
 Run `python -m unittest test_petex` for its focused regression suite.
 
 The focused regression suite covers staging, index locking, merge deferral, ordinary Agent commits, clone portability, history restore, and browser save/reopen.
