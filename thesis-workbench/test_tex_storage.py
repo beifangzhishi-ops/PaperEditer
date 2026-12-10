@@ -22,7 +22,7 @@ from workspace import replace_bytes
 
 class NativeStorageTests(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory(prefix=".test-native-",dir=Path(__file__).parent)
+        self.tmp=tempfile.TemporaryDirectory(prefix=".test-native-")
         self.addCleanup(self.tmp.cleanup)
         self.root=Path(self.tmp.name)
         env=patch.dict(os.environ,{"PAPEREDITER_HISTORY_DIR":str(self.root/"history"),"PAPEREDITER_USER_DIR":str(self.root)})
@@ -322,7 +322,6 @@ class NativeStorageTests(unittest.TestCase):
             server.PACKAGE=None
             ident=info["id"]
             def synchronize():
-                doc._native_last_edit=0
                 server._account_status(doc,sync_local(doc))
                 self.assertEqual(doc._account_sync["status"],"synced")
             doc.scan();synchronize()

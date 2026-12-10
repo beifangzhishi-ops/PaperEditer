@@ -3,6 +3,7 @@ import copy
 import os
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -14,7 +15,7 @@ from account_replicas import open_local,open_public,sync_local,sync_public
 
 class AccountReplicaTests(unittest.TestCase):
     def setUp(self):
-        tmp=tempfile.TemporaryDirectory(prefix=".test-accounts-",dir=Path(__file__).parent)
+        tmp=tempfile.TemporaryDirectory(prefix=".test-accounts-")
         self.addCleanup(tmp.cleanup)
         self.root=Path(tmp.name)
         env=patch.dict(os.environ,{"PAPEREDITER_USER_DIR":str(self.root/"profile"),
@@ -41,7 +42,6 @@ class AccountReplicaTests(unittest.TestCase):
         doc.flush_native_source()
         with doc.transaction() as saved:
             self.assertTrue(doc.flush_native_history(saved,force=True))
-        doc._native_last_edit=0
         self.assertTrue(doc.account_ready())
 
     def test_local_save_and_sync_keep_original_history(self):
@@ -57,7 +57,9 @@ class AccountReplicaTests(unittest.TestCase):
             result=self.edit(account,0,"Human edit.")
             self.assertTrue(result["sourcePending"])
             self.assertEqual(sync_local(account)["status"],"waiting")
-            self.finish(account)
+            with patch.object(server,"ACCOUNT_SYNC_PENDING",set()):
+                self.finish(account)
+                self.assertEqual(server.ACCOUNT_SYNC_PENDING,{master.id})
             personal=account.history.head()
             self.assertNotEqual(personal,base)
             self.assertEqual(master.history.head(),base)
@@ -99,6 +101,42 @@ class AccountReplicaTests(unittest.TestCase):
                 self.assertIn("Bob edit.",doc.state()["thesis"][1]["body"])
             self.assertEqual(master.history.item(personal)["thesis"][0]["body"],a.history.item(personal)["thesis"][0]["body"])
             self.assertEqual(open_public(master,alice)._tex.root,a._tex.root)
+
+    def test_sync_scheduler_coalesces_same_document_and_runs_others(self):
+        first=threading.Event()
+        release=threading.Event()
+        other=threading.Event()
+        again=threading.Event()
+        calls=[]
+        def sync(ident):
+            calls.append(ident)
+            if ident=="a":
+                if calls.count("a")==1:
+                    first.set()
+                    release.wait(5)
+                else:again.set()
+            elif ident=="b":other.set()
+        stop=threading.Event()
+        with patch.object(server,"SERVICE_EXIT",stop),patch.object(server,"STOPPING",False),patch.object(server,"ACCOUNT_SYNC_PENDING",set()),patch.object(server,"registered_documents",return_value={}),patch.object(server,"sync_account_document",side_effect=sync):
+            worker=threading.Thread(target=server.sync_account_workspaces)
+            worker.start()
+            try:
+                server.request_account_sync("a")
+                self.assertTrue(first.wait(2))
+                server.request_account_sync("a")
+                server.request_account_sync("a")
+                server.request_account_sync("b")
+                self.assertTrue(other.wait(2))
+                self.assertEqual(calls.count("a"),1)
+                release.set()
+                self.assertTrue(again.wait(2))
+                self.assertEqual(calls.count("a"),2)
+            finally:
+                release.set()
+                stop.set()
+                with server.ACCOUNT_SYNC_WAKE:server.ACCOUNT_SYNC_WAKE.notify()
+                worker.join(5)
+            self.assertFalse(worker.is_alive())
 
 
 if __name__=="__main__":unittest.main()

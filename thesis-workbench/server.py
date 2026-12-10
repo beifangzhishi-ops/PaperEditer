@@ -15,6 +15,7 @@ import time
 import collaboration
 import collab_branches
 import contextvars
+from concurrent.futures import ThreadPoolExecutor
 from http.cookies import SimpleCookie
 ROOT=Path(__file__).resolve().parent
 VENDOR_ROOT=Path(os.environ.get('PAPEREDITER_VENDOR_DIR',str(ROOT/'node_modules'))).resolve()
@@ -66,6 +67,13 @@ PUBLIC_HTTP=None
 PUBLIC_MANAGER=None
 PUBLIC_DOCS={}
 ACCOUNT_DOCS={}
+ACCOUNT_SYNC_WAKE=threading.Condition()
+ACCOUNT_SYNC_PENDING=set()
+
+def request_account_sync(ident):
+    with ACCOUNT_SYNC_WAKE:
+        ACCOUNT_SYNC_PENDING.add(ident)
+        ACCOUNT_SYNC_WAKE.notify()
 
 def resident_documents():
     return list({id(d):d for d in [*PUBLIC_DOCS.values(),*ACCOUNT_DOCS.values(),PACKAGE] if isinstance(d,Document)}.values())
@@ -402,6 +410,7 @@ def register_workspace(filename,attach_from=None,new_copy=False):
         candidate.enable_native_buffer()
         PUBLIC_DOCS[candidate.id]=candidate
         touch_resident(candidate)
+    if candidate._account_replica:request_account_sync(candidate.id)
     return {'id':candidate.id,'path':str(candidate.filename),'name':workspace_name(candidate.filename),**workspace_kind(candidate.filename),'history':True}
 def open_workspace(filename,remember=True,attach_from=None,new_copy=False):
     global PACKAGE,WORKSPACE_ERROR
@@ -422,6 +431,7 @@ def open_workspace(filename,remember=True,attach_from=None,new_copy=False):
     except BaseException:
         PACKAGE,WORKSPACE_ERROR=previous,previous_error
         raise
+    if candidate._account_replica:request_account_sync(candidate.id)
     return workspace_info()
 def example_content():
     # Read the tracked fixture without modifying it. Each new document has
@@ -1248,7 +1258,9 @@ def registered_documents():
 def open_registered_source(entry,attach_from=None,new_copy=False):
     if NATIVE_LOCAL_ONLY and Path(entry).name=="main.tex":
         from account_replicas import open_local
-        return open_local(entry,validate_document_state,attach_from=attach_from,new_copy=new_copy)
+        doc=open_local(entry,validate_document_state,attach_from=attach_from,new_copy=new_copy)
+        doc._account_commit_callback=request_account_sync
+        return doc
     return Document(entry,validate_document_state,attach_from,new_copy,background_history=Path(entry).suffix.lower()==".tex")
 
 
@@ -1269,6 +1281,7 @@ def registered_document(ident,local=False):
         doc=open_registered_source(entry) if local else Document(entry,validate_document_state)
         if doc.id!=ident:raise ValueError('Document registration changed')
         PUBLIC_DOCS[ident]=doc
+        if doc._account_replica:request_account_sync(ident)
     if local and doc._tex is not None:
         doc.enable_native_buffer()
         touch_resident(doc)
@@ -1303,6 +1316,8 @@ def public_account_document(shared,actor):
         if doc is None:
             doc=open_public(shared,actor)
             ACCOUNT_DOCS[key]=doc
+            doc._account_commit_callback=request_account_sync
+            request_account_sync(shared.id)
         else:
             doc._account_actor={k:actor[k] for k in ("id","name","guest") if k in actor}
         touch_resident(doc)
@@ -1687,6 +1702,8 @@ def _account_status(doc, result):
            "conflicts":len(result.get("conflicts",[]) or [])}
     if result.get("history") is not None:value["history"]=result["history"]
     with doc._native_live_lock:
+        if value["status"]=="synced" and not doc.account_ready():
+            value={"status":"waiting"}
         changed=doc._account_sync!=value
         doc._account_sync=value
     if changed:notify_change()
@@ -1754,42 +1771,83 @@ def manage_account_sync(payload):
     return manager.supervisor.control.call("account-sync-review",**fields)
 
 
-def sync_account_workspaces():
-    """Synchronize independently from source persistence and history indexing."""
+def sync_account_document(ident):
+    """One task per document; individual public accounts share its merge lock."""
     import document
     from account_replicas import account_folder,public_accounts,sync_local,sync_public
     from replica_sync import StaleReplica
-    while not SERVICE_EXIT.is_set():
-        try:
-            with LOCK:catalog=registered_documents()
-            for ident,filename in catalog.items():
-                if SERVICE_EXIT.is_set() or STOPPING:break
-                if Path(filename).name!="main.tex":continue
-                if document.ISOLATED_HISTORY:
-                    with LOCK:shared=registered_document(ident)
-                    actors={a["id"]:a for a in public_accounts(ident)}
-                    # Old independent saved work is carried forward, not published
-                    # by a separate confirmation workflow.
-                    for row in shared.branches.listing():
-                        actor=row["actor"]
-                        actors.setdefault(actor["id"],actor)
-                    for actor in actors.values():
-                        with LOCK:doc=public_account_document(shared,actor)
-                        try:_account_status(doc,sync_public(shared,doc))
-                        except StaleReplica:_account_status(doc,{"status":"waiting"})
-                        except Exception as exc:
-                            _account_status(doc,{"status":"error"})
-                            print("Account sync:",type(exc).__name__,str(exc),flush=True)
-                elif NATIVE_LOCAL_ONLY:
-                    if not (account_folder(ident,collaboration.administrator())/"project"/"main.tex").is_file():continue
-                    with LOCK:doc=registered_document(ident,local=True)
-                    try:_account_status(doc,sync_local(doc))
-                    except Exception as exc:
-                        _account_status(doc,{"status":"error"})
-                        print("Account sync:",type(exc).__name__,str(exc),flush=True)
+    if SERVICE_EXIT.is_set() or STOPPING:return
+    with LOCK:filename=registered_documents().get(ident)
+    if not filename or Path(filename).name!="main.tex":return
+
+    def attempt(doc, operation):
+        with background_resident(doc) as valid:
+            if not valid or STOPPING:return
+            started=time.perf_counter()
+            before=doc._account_sync.get("status")
+            try:
+                result=operation()
+                _account_status(doc,result)
+            except StaleReplica:_account_status(doc,{"status":"waiting"})
+            except Exception as exc:
+                _account_status(doc,{"status":"error"})
+                print("Account sync:",type(exc).__name__,str(exc),flush=True)
+            elapsed=time.perf_counter()-started
+            after=doc._account_sync.get("status")
+            if before!=after:
+                print("Account sync timing:",ident,before,"->",after,
+                      round(elapsed*1000),"ms",flush=True)
+
+    if document.ISOLATED_HISTORY:
+        with LOCK:shared=registered_document(ident)
+        actors={a["id"]:a for a in public_accounts(ident)}
+        for row in shared.branches.listing():
+            actor=row["actor"]
+            actors.setdefault(actor["id"],actor)
+        for actor in actors.values():
+            if STOPPING or SERVICE_EXIT.is_set():break
+            with LOCK:doc=public_account_document(shared,actor)
+            attempt(doc,lambda:sync_public(shared,doc))
+    elif NATIVE_LOCAL_ONLY:
+        if not (account_folder(ident,collaboration.administrator())/"project"/"main.tex").is_file():return
+        with LOCK:doc=registered_document(ident,local=True)
+        attempt(doc,lambda:sync_local(doc))
+
+
+def sync_account_workspaces():
+    """Coalesce commit events per document; periodically discover external changes."""
+    active=set()
+    next_scan=0.0
+
+    def finished(ident,future):
+        try:future.result()
         except Exception as exc:
-            print("Account sync catalog:",type(exc).__name__,str(exc),flush=True)
-        SERVICE_EXIT.wait(5)
+            print("Account sync document:",type(exc).__name__,str(exc),flush=True)
+        finally:
+            with ACCOUNT_SYNC_WAKE:
+                active.discard(ident)
+                ACCOUNT_SYNC_WAKE.notify()
+
+    with ThreadPoolExecutor(max_workers=3,thread_name_prefix="account-sync") as pool:
+        while not SERVICE_EXIT.is_set():
+            now=time.monotonic()
+            if now>=next_scan and not STOPPING:
+                try:
+                    with LOCK:catalog=registered_documents()
+                    with ACCOUNT_SYNC_WAKE:
+                        ACCOUNT_SYNC_PENDING.update(ident for ident,path in catalog.items()
+                                                    if Path(path).name=="main.tex" and ident not in active)
+                except Exception as exc:
+                    print("Account sync catalog:",type(exc).__name__,str(exc),flush=True)
+                next_scan=now+5
+            with ACCOUNT_SYNC_WAKE:
+                if not STOPPING:
+                    for ident in list(ACCOUNT_SYNC_PENDING-active)[:max(0,3-len(active))]:
+                        ACCOUNT_SYNC_PENDING.remove(ident)
+                        active.add(ident)
+                        future=pool.submit(sync_account_document,ident)
+                        future.add_done_callback(lambda f,i=ident:finished(i,f))
+                ACCOUNT_SYNC_WAKE.wait(timeout=min(0.5,max(0,next_scan-time.monotonic())) if not STOPPING else 0.5)
 
 
 def scan_workspaces():

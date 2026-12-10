@@ -1569,7 +1569,7 @@ class Document:
         self._account_replica = replica_entry is not None
         self._account_actor = account_actor
         self._account_sync = {"status":"waiting"} if self._account_replica else None
-        self._native_last_edit = 0.0
+        self._account_commit_callback = None
         self._tex = None
         if self.filename.suffix.lower()==".tex":
             if collaboration.ACTOR.get() is not None and not ISOLATED_HISTORY:
@@ -1796,6 +1796,8 @@ class Document:
         if oid != head:
             self._writes_since_gc += 1
         self._known, self._known_head = copy.deepcopy(doc), oid
+        if self._account_replica and self._account_commit_callback and (oid != head or pending):
+            self._account_commit_callback(self.id)
         return oid
 
     def enable_native_buffer(self):
@@ -1825,8 +1827,7 @@ class Document:
         if not self._account_replica:return True
         with self._native_live_lock:
             return (self._native_live is self._native_base and not self._native_error
-                    and not self.history.pending_reason
-                    and time.monotonic()-self._native_last_edit>=3)
+                    and not self.history.pending_reason)
 
     def save_native_memory_snapshot(self):
         """Explicit local recovery copy; never flush, merge or encode TeX."""
@@ -1890,7 +1891,6 @@ class Document:
             target=self._prepare_save(doc,payload,source,asset_resolver)
             if target!=doc:
                 now=time.monotonic()
-                self._native_last_edit=now
                 if self._account_replica:self._account_sync={"status":"waiting"}
                 if self._native_first is None:self._native_first=now
                 self._native_live=target

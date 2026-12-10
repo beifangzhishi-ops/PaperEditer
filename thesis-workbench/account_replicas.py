@@ -215,9 +215,9 @@ def sync_public(shared, account, *, choices=None, expected=None, preview=False):
     folder = account_folder(shared.id, account._account_actor)
     a = document_endpoint(shared, folder / "shared-resources")
     b = document_endpoint(account, folder / "resources")
-    if not account.account_ready():
-        return {"status":"waiting"}
-    with _lock(("public", shared.id, key)), collab_branches.editor_scope(False), collaboration.as_actor(None):
+    with _lock(("public", shared.id)), collab_branches.editor_scope(False), collaboration.as_actor(None):
+        if not account.account_ready():
+            return {"status":"waiting"}
         if preview:
             return coordinator.preview(key, a, b)
         return coordinator.sync(key, a, b, choices=choices, expected=expected)
