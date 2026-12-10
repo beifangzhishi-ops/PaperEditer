@@ -245,6 +245,9 @@ header .navHistoryButton{flex:none;min-width:30px;padding-inline:5px;font-size:1
 @media(max-width:760px){header .navHistoryButton{min-width:26px;width:26px;padding:0;font-size:17px}}
 /* Compact phone header: the overflow panel overlays rather than displaces the document. */
 #headerIdentity[hidden],#headerMore[hidden],#headerMorePanel[hidden]{display:none!important}
+#accountSyncIndicator[hidden]{display:none!important}
+#accountSyncIndicator{flex:none;min-width:24px;padding:2px 5px;color:var(--pe-muted,#667780)}
+#accountSyncIndicator.statusError{color:var(--pe-danger,#a83232)}
 header>#status[role="button"]{flex-shrink:0}
 #exportButton[hidden],#exportPanel[hidden]{display:none!important}
 #exportButton{flex:none;font-variant-numeric:tabular-nums}
@@ -275,7 +278,9 @@ header>#status[role="button"]{flex-shrink:0}
     header{position:relative;display:flex;flex-wrap:nowrap;align-items:center;gap:4px;padding:5px 6px;overflow:visible;z-index:21}
     body.fullscreenHeaderHidden header{display:none}
     header .spacer{display:none}
-    #headerIdentity{display:flex;flex-direction:column;justify-content:center;flex:1 1 0;min-width:0;gap:2px;line-height:1.25}
+    #headerIdentity{display:grid;grid-template-columns:minmax(0,1fr) auto;align-content:center;align-items:center;flex:1 1 0;min-width:0;gap:2px 4px;line-height:1.25}
+    #headerIdentity #workspaceName{grid-column:1/-1}
+    #headerIdentity #accountSyncIndicator{grid-column:2;grid-row:2;min-height:16px;height:16px;padding:0 4px;font-size:11px}
     header #workspaceName,header #headerIdentity #status{display:block;min-width:0;max-width:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     header #workspaceName{font-size:13px}
     header #headerIdentity #status{font-size:11px;color:var(--pe-muted,#667780)}

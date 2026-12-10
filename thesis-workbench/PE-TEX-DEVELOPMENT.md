@@ -138,9 +138,11 @@ bytes still requires explicit validation.
 
 The PeTeX source service uses `PAPEREDITER_NATIVE_LOCAL_ONLY=1` to select the native document profile, with independent `PAPEREDITER_USER_DIR` and `PAPEREDITER_HISTORY_DIR`. `PAPEREDITER_VENDOR_DIR` may point to installed frontend dependencies. Without a trusted `native-public.json` binding, this profile remains local-only. A bound profile owns the public supervisor and explicitly selected sharing registrations; all other native documents remain private. Old JSON document opens and bundle import remain disabled in the native profile.
 
-### Native public replicas and offline cutover
+### Account replicas and offline cutover
 
-The public AppContainer owns its canonical TeX worktrees and uses in-process Dulwich Git. The private host never reads its filesystem, accounts database, credentials file or Git objects. The existing bounded control protocol carries portable editor projections and verified image bytes; private paths, preamble and bibliography are not transferred. Each public account edits its own native worktree and Git history; shared changes require version-checked administrator review. Recovery-case journals are immutable evidence, not a second current document. Imported shared histories retain stable logical version IDs and exact historical figure bytes. Pre-cutover JSON-era versions are preserved as immutable Git archive projections; all new native histories use TeX trees. A portable historical restore does not replace the private master's preamble or bibliography.
+The local administrator and each public account edit a persistent, independent TeX repository. The registered project path and document ID remain unchanged. The original project is the Agent's worktree; the service does not stage or commit it. A local account clone starts from committed source. Native Git merges are prepared in an independent temporary index, validated with the PeTeX source checker, and fast-forwarded only while both worktrees and revisions remain ready. Original human and Agent commits remain in the ancestry. Noncooperating filesystem writers are still subject to ordinary Git concurrency constraints. File-level Git conflict choices require the administrator to review both exact commit IDs; they never force-reset either worktree.
+
+The public AppContainer owns its canonical TeX worktrees and uses in-process Dulwich Git. The private host never reads its filesystem, accounts database, credentials file or Git objects. The existing bounded control protocol carries portable editor projections and verified image bytes; private paths, preamble and bibliography are not transferred. The public account replicas synchronize with the public shared replica, which exchanges portable versions with the local administrator replica. Nonconflicting changes synchronize automatically; only conflicts require version-checked administrator review. Previous independent saved branches are copied into the account replica with their original baseline; the original records remain untouched. Recovery-case journals are immutable evidence, not a second current document. Imported shared histories retain stable logical version IDs and exact historical figure bytes. Pre-cutover JSON-era versions are preserved as immutable Git archive projections; all new native histories use TeX trees. A portable historical restore does not replace the private master's preamble or bibliography.
 
 For an existing frozen JSON deployment, stop both management services after reviewing pending public drafts and verifying expected legacy revisions. Run `native_public_migrate.py` in the native profile with the explicit legacy profile, old-to-native document ID mappings (and optional legacy examples), and expected legacy revisions. It reuses the existing isolation identity without a public listener, creates hidden native candidates, validates the source/history projection, then swaps only document registrations. The private native profile retains its local IDs and maps legacy public IDs to them. The script persists a cutover journal, restores configuration and registrations on failure, and never deletes original documents or Git repositories. `--rollback` is permitted only before new public edits or history changes; otherwise preserve the new work and review it explicitly. Keep the old JSON migration freeze in place. Do not open isolated runtime files from the host to perform the conversion.
 
@@ -200,8 +202,7 @@ PE defers automatic commits during a Git operation, index lock, or staged change
 
 ## GUI and Agent Git coordination
 
-Agents edit PeTeX files directly and use ordinary Git commands. PE uses
-the same Git configuration as the Agent. During an automatic commit, PE
+Agents edit the registered original PeTeX files directly and use ordinary Git commands. PE writes the account replica instead. During an automatic account commit, PE
 acquires Git's index lock, copies the existing index, stages only changed
 non-ignored project paths and checks the managed source blob hashes.
 The branch ref is updated with compare-and-swap before index publication.
@@ -261,7 +262,7 @@ Run `python -m unittest test_petex` for its focused regression suite.
 
 The focused regression suite covers staging, index locking, merge deferral, ordinary Agent commits, clone portability, history restore, and browser save/reopen.
 
-Browser save indicators distinguish pending transmission, server acceptance, source persistence and source errors, not Git completion.
+Browser save indicators distinguish pending transmission, server acceptance, source persistence and source errors, not Git completion. A separate account synchronization indicator reports waiting, synchronized, or a conflict requiring administrator review. A background pass runs every five seconds and waits for at least three seconds without an account edit and for source/history persistence before merging. The public gateway remains a separate validated synchronization stage. Account synchronization does not block source saves.
 The history dialog explicitly checks/flushes current saved changes on its
 first page (or refresh), reports complete, pending, or error, and continues
 to list existing versions if a commit is blocked. Ordinary history pagination

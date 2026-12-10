@@ -292,6 +292,23 @@ class ControlHandler(BaseHTTPRequestHandler):
 
     def dispatch(self, payload):
         action = payload["action"]
+        if action == "account-sync-list":
+            return {"items":server.account_sync_rows()}
+        if action == "account-sync-review":
+            return server.account_sync_review(payload,public=True)
+        if action == "flush-account-sources":
+            with server.POST_DRAIN:
+                server.STOPPING=True
+                server.POST_DRAIN.wait_for(lambda:server.ACTIVE_POSTS==0)
+            try:
+                with server.LOCK:docs=server.resident_documents()
+                for doc in docs:doc.flush_native_source()
+            except BaseException:
+                with server.POST_DRAIN:
+                    server.STOPPING=False
+                    server.POST_DRAIN.notify_all()
+                raise
+            return {"ok":True}
         if action in ("branch-list","branch-cases","branch-case","branch-review","branch-retry","branch-image"):
             result=server.recovery_request(payload,replica=True)
             return MISSING if result is None else result
@@ -442,6 +459,8 @@ def run():
         server.PUBLIC_HTTP = public
         threading.Thread(target=public.serve_forever, daemon=True).start()
     threading.Thread(target=server.warm_history_indexes, daemon=True).start()
+    threading.Thread(target=server.scan_workspaces, daemon=True).start()
+    threading.Thread(target=server.sync_account_workspaces, daemon=True).start()
     control.serve_forever()
 
 

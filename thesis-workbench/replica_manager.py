@@ -36,7 +36,7 @@ PUBLIC_STATIC = ("index.html", "app.js", "visual.js", "table.js", "review.js",
                  "app-icon-192.png", "app-icon-512.png")
 VENDORS = ("diff", "dompurify", "katex", "marked", "mathlive")
 NATIVE_PUBLIC_FILES = ("tex_document.py", "tex_snapshot.py", "pe_tex_parser.py", "tex_storage.py",
-                       "tex_history.py", "isolated_tex_history.py", "native_replica_archive.py", "native_collab.py", "latex_templates/figure-layout.tex")
+                       "tex_history.py", "isolated_tex_history.py", "native_replica_archive.py", "native_collab.py", "account_replicas.py", "latex_templates/figure-layout.tex")
 INTERVAL = 10
 
 
@@ -261,7 +261,7 @@ class Supervisor:
                 self.port, self.public_enabled = config["port"], config["enabled"]
             return self.control
         except BaseException:
-            self.stop()
+            self.stop(drain=False)
             raise
         finally:
             sandbox.advapi.FreeSid(sid)
@@ -275,7 +275,9 @@ class Supervisor:
             return
         self.start(config)
 
-    def stop(self):
+    def stop(self, *, drain=True):
+        if drain and self.running():
+            self.control.call("flush-account-sources")
         if self.process:
             self.process.close()
         self.process = self.control = None
@@ -362,13 +364,13 @@ class Manager:
                 return
             try:
                 endpoints=self.endpoints(ident)
-                # Synchronize only the published shared heads. Personal
-                # branches are never automatically reviewed or published.
                 before=self.coordinator.status(ident)
                 record = self.coordinator.sync(ident, *endpoints)
                 self.statuses[ident] = {"status": record["status"], "conflicts": len(record.get("conflicts", [])), "updated": time.time(), **({'history':record['history']} if 'history' in record else {})}
                 if record["status"] == "synced" and record != before:
                     self.notify()
+            except StaleReplica:
+                self.statuses[ident] = {"status":"waiting"}
             except Exception as exc:
                 self.statuses[ident] = {"status": "error", "error": type(exc).__name__}
         self.statuses = {i:v for i,v in self.statuses.items() if i in catalog}

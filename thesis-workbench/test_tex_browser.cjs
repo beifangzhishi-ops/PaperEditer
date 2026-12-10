@@ -62,6 +62,15 @@ const {chromium}=require(path.join(modules,'playwright-core'));
         const page=await openDocument('cold');
         if(process.argv.includes('--resume-only')){
             const base=process.argv[2],id=process.argv[3],other=process.argv[process.argv.indexOf('--resume-only')+1];
+            await page.locator('#accountSyncIndicator').waitFor({state:'visible'});
+            assert.equal(await page.locator('#status').textContent(),'已保存');
+            await page.locator('#accountSyncIndicator').click();
+            await page.getByText('各账户独立保存，无冲突自动同步；冲突由管理员处理。',{exact:true}).waitFor();
+            await page.locator('#closeDialog').click();
+            await page.locator('#status').click();
+            await page.locator('#nativeSaveDetails').waitFor();
+            assert.equal(await page.locator('#nativeSaveDetails p').count(),4);
+            await page.locator('#closeDialog').click();
             await page.waitForFunction(async id=>(await (await fetch('/api/workspaces')).json()).lastDocument===id,id);
             const another=await browser.newPage();another.on('pageerror',e=>errors.push(e.message));
             await another.goto(base+'/');

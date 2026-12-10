@@ -74,6 +74,16 @@ class GitReplicaTests(unittest.TestCase):
         self.assertEqual(self.replica.version().commit, b)
         self.assertTrue(self.master.clean() and self.replica.clean())
         self.assertEqual((self.replica.root / "main.tex").read_text(), "human")
+        self.assertEqual([c["key"] for c in result["conflicts"]], ["main.tex"])
+        self.assertEqual(result["conflicts"][0]["local"], "AI")
+        self.assertEqual(result["conflicts"][0]["remote"], "human")
+        self.assertEqual(self.coordinator.sync(self.master,self.replica,
+                         choices={"main.tex":"remote"},expected=["old","old"])["status"],"waiting")
+        resolved=self.coordinator.sync(self.master,self.replica,choices={"main.tex":"remote"},
+                                       expected=result["versions"])
+        self.assertEqual(resolved["status"],"synced")
+        self.assertEqual((self.master.root/"main.tex").read_text(),"human")
+        self.assertEqual(self.master.output("show","-s","--format=%P","HEAD"),a+" "+b)
 
     def test_new_edit_during_candidate_validation(self):
         self.write(self.replica, "other.tex", "human")

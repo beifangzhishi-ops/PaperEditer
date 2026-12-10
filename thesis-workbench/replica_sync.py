@@ -349,7 +349,7 @@ class DocumentEndpoint:
         self.document = document
         self.resources = Path(resource_dir).resolve()
         self.incoming_public = incoming_public
-        self.resource_roots = (document.filename.parent.resolve(), self.resources)
+        self.resource_roots = ((document._tex.root if document._tex is not None else document.filename.parent).resolve(), self.resources)
 
     def resource_path(self, value):
         path = Path(value)
@@ -644,17 +644,23 @@ class NativeDocumentEndpoint(DocumentEndpoint):
         # An image-only external edit has no semantic revision change. Commit
         # it before exposing a synchronization version that might overwrite
         # its bytes. If an Agent owns the index, leave the worktree untouched.
+        if self.document._account_replica and not self.document.account_ready():
+            raise StaleReplica("Account is editing or saving")
         if not self.document.flush_native_history(doc, force=True):
             raise StaleReplica("Native Git history is pending")
         return snapshot_document(doc, self.document.validator, self.resource_path)
 
     def read(self):
+        if self.document._account_replica and not self.document.account_ready():
+            raise StaleReplica("Account is editing or saving")
         with self.document.transaction() as doc:
             return self._committed_snapshot(doc)
 
     def compare_and_swap(self, expected, snapshot, image):
         document = self.document
         validate(snapshot, document.validator)
+        if document._account_replica and not document.account_ready():
+            raise StaleReplica("Account is editing or saving")
         with document.transaction(True) as old:
             current = self._committed_snapshot(old)
             if token(current) != expected:
