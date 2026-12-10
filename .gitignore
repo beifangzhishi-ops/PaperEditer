@@ -43,11 +43,9 @@
 !/thesis-workbench/latex_templates/README.md
 !/thesis-workbench/latex_templates/figure-layout.tex
 !/thesis-workbench/start.pyw
-!/thesis-workbench/import_thesis.py
 !/thesis-workbench/package.json
 !/thesis-workbench/package-lock.json
 !/thesis-workbench/requirements.txt
-!/thesis-workbench/requirements-import.txt
 !/thesis-workbench/test_server.py
 !/thesis-workbench/test_exports.py
 !/thesis-workbench/test_ui.cjs
@@ -91,8 +89,6 @@
 !/thesis-workbench/PaperEditer.spec
 !/thesis-workbench/PaperEditer.iss
 !/thesis-workbench/test_process_runtime.py
-!/thesis-workbench/bundles.py
-!/thesis-workbench/test_bundles.py
 !/thesis-workbench/collaboration.py
 !/thesis-workbench/collab_branches.py
 !/thesis-workbench/test_collab_branches.py
@@ -140,7 +136,6 @@
 
 !/thesis-workbench/native_public.py
 
-!/thesis-workbench/native_public_migrate.py
 
 !/thesis-workbench/git_replica.py
 !/thesis-workbench/test_git_replica.py

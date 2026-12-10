@@ -144,7 +144,7 @@ class StarWorkerTests(unittest.TestCase):
         from collab_branches import account_key
         key=account_key(self.actor)
         ident=self.ident
-        self.assertEqual(self.call("star-activate",id=ident,name="Paper",title="Example",expected=None,keys=[]),
+        self.assertEqual(self.call("star-register",id=ident,name="Paper",title="Example"),
                          {"state":"star","keys":[]})
         logical=Path(server.registered_documents()[ident])
         self.assertFalse(logical.exists())
@@ -166,36 +166,15 @@ class StarWorkerTests(unittest.TestCase):
         self.assertIn(ident,events["documents"])
         self.assertGreater(events["cursor"],0)
 
-    def test_cutover_preserves_legacy_account_with_new_edit(self):
-        from account_replicas import open_public, sync_public, _public_coordinator, _public_sync_id
-        from collab_branches import account_key
-        import collaboration
+    def test_registration_does_not_overwrite_existing_replica(self):
         ident=self.ident
         endpoint=self.worker.create_replica(ident,"Paper",self.base,native=True)
-        shared=endpoint.document
-        account=server.public_account_document(shared,self.actor)
-        account.flush_native_source()
-        with account.transaction() as saved:account.flush_native_history(saved,force=True)
-        self.assertEqual(sync_public(shared,account)["status"],"synced")
-        baseline=endpoint.read()
-        prior=account.history.head()
-        with collaboration.as_actor(self.actor):
-            state=account.state()
-            state["thesis"][0]["body"]+="\n\nUnmerged account edit.\n"
-            self.assertEqual(account.save(state,defer_history=True)[0],200)
-        # Cutover need not erase or force commit a racing edit. Its recorded
-        # common baseline is still the verified shared checkpoint.
-        key=account_key(self.actor)
-        self.call("star-activate",id=ident,name="Paper",title="Example",expected=token(baseline),keys=[key])
-        self.assertEqual(self.call("star-info",id=ident)["state"],"star")
-        self.assertEqual(account.history.head(),prior)
-        self.assertIn("Unmerged account edit.",account.state()["thesis"][0]["body"])
-        self.assertEqual(sync_public(shared,account)["status"],"waiting")
-        self.assertTrue(shared.filename.is_file()) # archived, not deleted
-        with self.assertRaises(ValueError):self.call("read",id=ident)
-        account.flush_native_source()
-        with account.transaction() as saved:account.flush_native_history(saved,force=True)
-        self.assertIn("Unmerged account edit.",self.call("read",id=ident,account=key)["state"]["thesis"][0]["body"])
+        path=endpoint.document.filename
+        before=path.read_bytes()
+        with self.assertRaises(ValueError):
+            self.call("star-register",id=ident,name="Paper",title="Example")
+        self.assertEqual(path.read_bytes(),before)
+        self.assertEqual(self.call("star-info",id=ident)["state"],"legacy")
 
 
 if __name__ == "__main__":

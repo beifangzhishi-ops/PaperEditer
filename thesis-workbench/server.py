@@ -9,7 +9,6 @@ from local_runtime import user_dir, service_settings, validate_port_settings, bi
 import secrets, hmac, socket, gzip
 from document import file_lock, COPY_ASSET, IMAGE_TYPES, OPEN_TIMING, open_mark
 import export_jobs
-import bundles
 import tables
 import time
 import collaboration
@@ -903,7 +902,7 @@ class Handler(BaseHTTPRequestHandler):
                         doc=str(current_package().filename) if isinstance(current_package(),Document) else None
                         try:s['exports']=export_jobs.listing(s['workspace']['id'],doc,include_jobs=not native)
                         except (OSError,ValueError,KeyError,TypeError) as e:
-                            s['exports']={'enabled':False,'bundleEnabled':bool(doc),'jobs':[],'error':str(e)}
+                            s['exports']={'enabled':False,'jobs':[],'error':str(e)}
                         open_mark("bootstrap_exports")
                 return self.respond(200,s)
             if p=='/api/annotation-order':
@@ -1066,40 +1065,11 @@ class Handler(BaseHTTPRequestHandler):
                 if origin.netloc.lower()!=self.headers.get('Host','').lower():return self.respond(403,{'error':'Origin mismatch'})
             n=int(self.headers.get('Content-Length',0))
             ct=self.headers.get('Content-Type','').split(';')[0]
-            if (not collaboration_available() and self.path in ('/api/share','/api/collaboration')) or (NATIVE_LOCAL_ONLY and self.path in ('/api/bundle/upload','/api/bundle/import')):
+            if (not collaboration_available() and self.path in ('/api/share','/api/collaboration')):
                 return self.respond(404,{'error':'Not found'})
             if self.path=='/api/upload' and ct=='application/octet-stream':
                 if not 0<n<=20*1024*1024:return self.respond(413,{'error':'Invalid request size'})
                 return self.upload_image(self.rfile.read(n),staged=True)
-            if self.path=='/api/bundle/upload' and ct=='application/octet-stream':
-                if not 0<n<=bundles.MAX_BYTES:return self.respond(413,{'error':'Invalid bundle size'})
-                with LOCK:
-                    info=workspace_info()
-                    if not isinstance(current_package(),Document) or self.headers.get('X-PaperEditer-Workspace')!=info['id']:
-                        return self.respond(409,{'error':'Workspace changed'})
-                token=uuid.uuid4().hex
-                folder=user_dir()/'bundle-imports'/info['id']
-                folder.mkdir(parents=True,exist_ok=True)
-                # Unfinished uploads are temporary, including a browser closed
-                # before its cancellation request could arrive.
-                cutoff=time.time()-7*86400
-                for stale in folder.glob('*.zip'):
-                    try:
-                        if stale.stat().st_mtime<cutoff:stale.unlink()
-                    except OSError:pass
-                target=folder/(token+'.zip')
-                try:
-                    with target.open('xb') as f:
-                        remaining=n
-                        while remaining:
-                            data=self.rfile.read(min(remaining,1024*1024))
-                            if not data:raise ValueError('Incomplete bundle upload')
-                            f.write(data);remaining-=len(data)
-                    manifest=bundles.read_bundle(target)
-                    return self.respond(200,{'token':token,'exportedAt':manifest.get('exportedAt'),'commit':manifest.get('commit')})
-                except Exception:
-                    target.unlink(missing_ok=True)
-                    raise
             if ct!='application/json':return self.respond(415,{'error':'JSON required'})
             if not 0<n<=32*1024*1024:return self.respond(413,{'error':'Invalid request size'})
             payload=json.loads(self.rfile.read(n))
@@ -1122,29 +1092,6 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/api/share':
                 if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
                 return self.respond(200,document_sharing(payload))
-            if self.path=='/api/bundle/import':
-                with LOCK:
-                    info=workspace_info()
-                    if not isinstance(current_package(),Document) or self.headers.get('X-PaperEditer-Workspace')!=info['id']:
-                        return self.respond(409,{'error':'Workspace changed'})
-                    token=payload.get('token','')
-                    if not re.fullmatch(r'[0-9a-f]{32}',token):raise ValueError('Invalid import token')
-                    target=user_dir()/'bundle-imports'/info['id']/(token+'.zip')
-                    if payload.get('cancel'):
-                        target.unlink(missing_ok=True)
-                        return self.respond(200,{'cancelled':True})
-                    if payload.get('mode')=='new':
-                        if collaboration.ACTOR.get() is not None:return self.respond(403,{'error':'Create documents from the local editor'})
-                        doc=bundles.open_bundle(target,workspace_path(payload['path']),validate_document_state)
-                        result=register_workspace(str(doc.filename)) if REQUEST_DOC.get() is not None else open_workspace(str(doc.filename))
-                        target.unlink(missing_ok=True)
-                        notify_change()
-                        return self.respond(200,result)
-                    code,result=bundles.plan_import(current_package(),target,payload.get('mode'),payload.get('base'),payload.get('choices'),payload.get('revision'),payload.get('commit',False))
-                    if code==200 and payload.get('commit') and not result['conflicts']:
-                        target.unlink(missing_ok=True)
-                        if result.get('changed'):notify_change()
-                    return self.respond(code,result)
             if self.path=='/api/exports/cancel':
                 with LOCK:
                     info=workspace_info()
@@ -1162,8 +1109,6 @@ class Handler(BaseHTTPRequestHandler):
                         snapshot={k:doc[k] for k in ('thesis','assets','sources')}
                         snapshot['assetHashes']=doc.get('assetHashes',{})
                         snapshot['revision']=current['revision']
-                        if payload.get('format')=='bundle':
-                            snapshot={'revision':current['revision'],'document':doc,'commit':current_package().history.head()}
                         job=export_jobs.start(info['id'],str(current_package().filename),snapshot,payload.get('format'),current_package(),
                                               template=payload.get('template'),mapping=payload.get('mapping'))
                 return self.respond(202,job)

@@ -18,7 +18,7 @@ from document import (ASSET, COPY_ASSET, IMAGE_TYPES, content, revision, validat
 from merge import merge_content
 from local_runtime import write_json
 from paragraphs import paragraph_index_valid, rebuild
-from bundles import referenced_assets, file_hash
+from workspace import IMAGE
 import collaboration
 
 MAX_STATE = 32 * 1024 * 1024
@@ -28,6 +28,18 @@ HASH = re.compile(r"[0-9a-f]{64}")
 FIELDS = {"id", "title", "parent", "level", "order", "number", "numbered",
           "file", "source", "body", "annotation", "textBindings",
           "objectBindings", "freePlacements", "deletedAt"}
+
+
+def referenced_assets(state):
+    return {m[2][len("/assets/"):] for n in state["thesis"] + state["blocks"]
+            for m in IMAGE.finditer(n["body"])}
+
+def file_hash(path):
+    h = hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for data in iter(lambda:f.read(1024*1024), b""):
+            h.update(data)
+    return h.hexdigest()
 
 
 def node_projection(node, space):

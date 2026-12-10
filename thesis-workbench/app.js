@@ -813,7 +813,7 @@ async function reconcile(remote,base=syncBase,local=editableSnapshot(),respectFo
 }
 function downloadSyncDraft(name,data){const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'})),a=el('a');a.href=url;a.download=name+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 function conflictVersionText(value){return typeof value==='string'?value:JSON.stringify(value,null,2)??'（不存在）'}
-function conflictDiff(c,bundle=false,source=false){
+function conflictDiff(c,source=false){
     const local=conflictVersionText(c.local),remote=conflictVersionText(c.remote);
     const textOnly=typeof c.local==='string'&&typeof c.remote==='string';
     // Compare server -> local. Character-level changes are useful for Chinese
@@ -824,22 +824,12 @@ function conflictDiff(c,bundle=false,source=false){
         changes=compare?.(remote,local,{timeout:200})
     }}catch{}
     const grid=el('div','conflictDiffGrid'),views={};
-    for(const [side,title] of source?[['local','服务端内存版本'],['remote','磁盘 TeX 版本']]:bundle?[['local','当前版本'],['remote','导入版本']]:[['local','本地版本'],['remote','服务器版本']]){
+    for(const [side,title] of source?[['local','服务端内存版本'],['remote','磁盘 TeX 版本']]:[['local','本地版本'],['remote','服务器版本']]){
         const panel=el('div','conflictDiffPanel'),pre=el('pre','conflictDiffText');
         pre.setAttribute('aria-label',title+'内容');pre.tabIndex=0;
         panel.append(el('h4','',title),pre);views[side]={panel,pre};grid.append(panel);
     }
-    if(bundle){
-        // Both independently edited versions are NEW relative to the same
-        // historical base. Never imply the imported side is older.
-        const original=conflictVersionText(c.base);
-        for(const [side,value] of [['local',local],['remote',remote]]){
-            const compare=typeof c.base==='string'&&typeof c[side]==='string'&&Math.max(original.length,value.length)<=12000?window.Diff?.diffChars:window.Diff?.diffLines;
-            const parts=Math.max(original.length,value.length)<=200000?compare?.(original,value,{timeout:200}):null;
-            if(parts)for(const p of parts)views[side].pre.append(el('span',p.added?'conflictAdded':p.removed?'conflictRemoved':'',p.value));
-            else views[side].pre.textContent=value
-        }
-    }else if(changes){
+    if(changes){
         for(const part of changes){
             if(!part.removed)views.local.pre.append(el('span',part.added?'conflictAdded':'',part.value));
             if(!part.added)views.remote.pre.append(el('span',part.removed?'conflictRemoved':'',part.value))
@@ -898,7 +888,7 @@ async function showNativeSourceReview(){
         token=plan.token;fields.replaceChildren();
         for(const c of plan.conflicts){
             const row=el('section','conflictItem');row.append(el('h3','',c.label));
-            const {grid,views}=conflictDiff(c,false,true);
+            const {grid,views}=conflictDiff(c,true);
             for(const [side,title] of [['local','内存版本'],['remote','磁盘版本']])views[side].panel.append(btn('采用'+title,()=>{choices[c.key]=side;draw()}));
             row.append(grid);fields.append(row);
         }
@@ -1029,7 +1019,6 @@ function pushEditHistory(stack,snapshot,edit,limit){
 for(const type of ['pointerdown','focusin','compositionstart','compositionend'])document.addEventListener(type,endTypingUndo,true);
 for(const type of ['paste','cut','drop'])document.addEventListener(type,()=>{endTypingUndo();clipboardEdit=true;queueMicrotask(()=>{clipboardEdit=false;endTypingUndo()})},true);
 document.addEventListener('keydown',e=>{
-    if(e.target.closest?.('#bundleImportDialog')||document.querySelector('#bundleImportDialog[open]:not(.bundleModeless)'))return;
     if(e.isComposing||e.keyCode===229)return;
     if(e.ctrlKey||e.metaKey||e.altKey||['Enter','Tab','Escape','Home','End','PageUp','PageDown'].includes(e.key)||e.key.startsWith('Arrow'))endTypingUndo()
 },true);
@@ -2594,7 +2583,7 @@ for(const [id,delta] of [['navBack',-1],['navForward',1]]){
 document.addEventListener('keydown',e=>{
     if(e.target.closest?.('.richText,.editableTitle,math-field')&&!(e.altKey&&['ArrowLeft','ArrowRight'].includes(e.key)))navigationPointerCaret=null;
     if(!db||e.defaultPrevented||e.isComposing||e.keyCode===229||!e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||!['ArrowLeft','ArrowRight'].includes(e.key))return;
-    if(dialog.open&&!dialog._commitNote||document.querySelector('#bundleImportDialog[open]'))return;
+    if(dialog.open&&!dialog._commitNote)return;
     e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)stepNavigation(e.key==='ArrowLeft'?-1:1)
 },true);
 function jump(id,other=false){const t=resolve(id);if(!t){showToast('未找到引用：'+id);return}recordNavigation();if(dialog.open&&dialog._commitNote)closeWorkbenchDialog();select(t.owner,other?(active===0?1:0):active,t.kind==='node'?null:(t.actualId||t.id),false,true)}
@@ -2812,7 +2801,6 @@ document.addEventListener('contextmenu',e=>{
     e.preventDefault();menuAt(e,items)
 });
 document.addEventListener('keydown',e=>{
-    if(e.target.closest?.('#bundleImportDialog')||document.querySelector('#bundleImportDialog[open]:not(.bundleModeless)'))return;
     if(!selectedHistoricalObject?.isConnected||!editorEventContext(e))return;
     if(e.key==='Escape'){clearHistoricalObject();scheduleToolbarUpdate()}
     else if(e.key==='Delete'||e.key==='Backspace'){e.preventDefault();e.stopPropagation()}
@@ -3530,7 +3518,7 @@ function createEmptyThesis(parent=null,after=null){
 }
 function bindDirectoryKeys(row,id){
     row.addEventListener('keydown',e=>{
-        if(!['Enter','Backspace','Delete'].includes(e.key)||e.defaultPrevented||e.isComposing||e.keyCode===229||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey||e.target!==row||!row.classList.contains('selected')||dialog.open||document.querySelector('#bundleImportDialog[open]')||!$('menu').hidden)return;
+        if(!['Enter','Backspace','Delete'].includes(e.key)||e.defaultPrevented||e.isComposing||e.keyCode===229||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey||e.target!==row||!row.classList.contains('selected')||dialog.open||!$('menu').hidden)return;
         if(view!=='thesis'||!editingEnabled||panes[active]?.history)return;
         e.preventDefault();e.stopPropagation();
         if(e.repeat)return;
@@ -5569,7 +5557,6 @@ function shortcutSettings(){
 }
 updateShortcutHints();
 document.addEventListener('keydown',e=>{
-    if(e.target.closest?.('#bundleImportDialog')||document.querySelector('#bundleImportDialog[open]:not(.bundleModeless)'))return;
     const previewCopy=dialog.open&&dialog.querySelector('.imagePreviewCopy');
     if(previewCopy&&!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&(e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==='c'){
         e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)previewCopy.click();return
@@ -5580,7 +5567,7 @@ document.addEventListener('keydown',e=>{
     if(!label&&shortcutLabel(toolShortcuts['重做'])==='Ctrl+Y'&&(e.ctrlKey||e.metaKey)&&e.shiftKey&&!e.altKey&&key==='z')label='重做';
     if(!label)return;
     if(reviewShortcutTools.has(label)){
-        if(dialog.open||document.querySelector('#bundleImportDialog[open]')||e.target.closest?.('input:not(.editableTitle),textarea,select,#menu,#exportPanel,.ML__keyboard'))return;
+        if(dialog.open||e.target.closest?.('input:not(.editableTitle),textarea,select,#menu,#exportPanel,.ML__keyboard'))return;
         const pane=e.target.closest?.('#panes > .pane'),pi=pane?[...paneBox.children].indexOf(pane):active;
         if(!editorEventContext(e)&&!e.target.closest?.('.reviewControls,.reviewGhost'))return;
         if(!panes[pi]?.history&&(!liveDiff||view!=='thesis'||reviewPaneMode(pi)==='normal'))return;
@@ -5623,7 +5610,6 @@ document.addEventListener('keydown',e=>{
     else toolbarAction(label);
 },true);
 document.addEventListener('keydown',e=>{
-    if(e.target.closest?.('#bundleImportDialog')||document.querySelector('#bundleImportDialog[open]:not(.bundleModeless)'))return;
     if(dialog.open&&!e.defaultPrevented&&editorEnterAction(e)==='save'&&!e.composedPath().some(x=>x.tagName==='MATH-FIELD')){
         if(!e.target.closest('button:not(.figureImageGap,.figureRowBreak)')&&dialog.contains(e.target)){e.preventDefault();closeWorkbenchDialog();return}
     }
@@ -5739,7 +5725,6 @@ fullscreenButton.addEventListener('click',async()=>{
 });
 for(const event of ['fullscreenchange','webkitfullscreenchange'])document.addEventListener(event,syncFullscreen);
 document.addEventListener('keydown',e=>{
-    if(e.target.closest?.('#bundleImportDialog')||document.querySelector('#bundleImportDialog[open]:not(.bundleModeless)'))return;
     if(e.key==='Escape'&&immersiveMode()&&!dialog.open&&$('menu').hidden){
         document.body.classList.remove('immersiveMode');syncFullscreen();
     }
@@ -5811,160 +5796,6 @@ window.addEventListener('storage',e=>{
 // disabled/hidden state, handlers and native fullscreen activation are shared.
 // Export is independent of the editing surface. Only the initial save is
 // awaited; the server owns the background job and immutable revision.
-let bundleImportSession=null;
-const bundleDialog=el('dialog');bundleDialog.id='bundleImportDialog';document.body.append(bundleDialog);
-bundleDialog.addEventListener('cancel',e=>{e.preventDefault();bundleImportSession?.cancel?.()});
-function bundleImportPanel(title,modeless){
-    if(bundleDialog.open)bundleDialog.close();
-    bundleDialog.classList.toggle('bundleModeless',modeless);bundleDialog.classList.remove('bundleCollapsed');
-    bundleDialog.replaceChildren(el('h2','',title));
-    if(modeless)bundleDialog.show();else bundleDialog.showModal();
-    return bundleDialog
-}
-async function showBundleImport(){
-    if(publicEditor)return;
-    if(bundleImportSession){bundleDialog.focus();showToast('请先完成或取消当前导入');return}
-    if(reviewBusy||!reviewConfirmLoss())return;
-    if(!await flushDocument())return;
-    const workspace=currentWorkspace?.id;
-    if(!workspace)return;
-    const d=showDialog('导入 PaperEditer 文档包');
-    const file=el('input');file.type='file';file.accept='.zip,application/zip';
-    const mode=el('select');
-    for(const [value,label] of [['merge','选择历史基准并合并'],['replace','覆盖当前版本'],...(!publicEditor?[['new','作为独立文档打开']]:[])]){
-        const option=el('option','',label);option.value=value;mode.append(option)
-    }
-    d.append(file,mode,el('p','small','当前修改会自动保存。覆盖期间禁止编辑；合并期间可继续编辑。'));
-    const next=btn('继续',async()=>{
-        if(!file.files[0]){showToast('请选择文档包');return}
-        next.disabled=true;
-        const selected=file.files[0],kind=mode.value;
-        if(!await flushDocument()||workspace!==currentWorkspace?.id||!dialog.open||!d.contains(file)){next.disabled=false;return}
-        const session={workspace,kind,token:null,closed:false};
-        bundleImportSession=session;
-        dialog.close();
-        const panel=bundleImportPanel(kind==='merge'?'合并导入':'导入文档包',kind==='merge');
-        const message=el('p','small','上传并校验资源…'),controls=el('div'),result=el('div');
-        panel.append(message,controls,result);
-        const controller=new AbortController();
-        const cancel=async()=>{
-            if(session.closed||session.applying)return;
-            session.closed=true;controller.abort();
-            if(bundleImportSession===session)bundleImportSession=null;
-            if(session.token&&workspace===currentWorkspace?.id)try{await api('/api/bundle/import',{token:session.token,cancel:true})}catch(e){console.warn(e)}
-            if(panel.contains(message)&&bundleDialog.open)bundleDialog.close();
-        };
-        session.cancel=cancel;
-        controls.append(btn('取消导入',cancel));
-        if(kind==='merge')controls.append(btn('收起 / 展开合并面板',()=>bundleDialog.classList.toggle('bundleCollapsed')));
-        const valid=()=>!session.closed&&bundleImportSession===session&&bundleDialog.open&&workspace===currentWorkspace?.id;
-        const call=(params)=>api('/api/bundle/import',{token:session.token,mode:kind,...params});
-        try{
-            const response=await fetch(mountedURL('/api/bundle/upload'),{method:'POST',headers:{'Content-Type':'application/octet-stream',...documentHeaders(workspace)},body:selected,signal:controller.signal});
-            const uploaded=await response.json();
-            if(!response.ok)throw new Error(uploaded.error||'上传失败');
-            session.token=uploaded.token;
-            if(!valid()){if(workspace===currentWorkspace?.id)await call({cancel:true});return}
-            message.textContent=selected.name+' · 导出时间 '+(uploaded.exportedAt||'未知');
-            if(kind==='new'){
-                const path=el('input');path.placeholder='新文档的绝对 .json 路径';path.style.width='100%';
-                const dir=currentWorkspace.path?.replace(/[^/\\]+$/,'')||'';
-                path.value=dir+selected.name.replace(/\.zip$/i,'')+'.json';
-                result.append(path,btn('创建独立文档',async()=>{
-                    try{
-                        session.applying=true;await captureReading();await flushReading();
-                        const r=await call({path:path.value.trim()});session.closed=true;bundleImportSession=null;bundleDialog.close();
-                        window.location.assign(documentURL(r.id));showToast('已创建 '+r.path)
-                    }catch(e){session.applying=false;showToast(e.message)}
-                }));return
-            }
-            let base=null,choices={},plan=null,generation=0;
-            const fields=el('div'),summary=el('p','small'),apply=btn(kind==='merge'?'确认合并':'确认覆盖',async()=>{
-                if(!plan||plan.conflicts.length||!valid())return;
-                apply.disabled=true;
-                try{
-                    if(!await flushDocument()||!valid())return;
-                    if(db.revision!==plan.revision){choices={};showToast('当前版本已变化，请重新预览');await preview();return}
-                    session.applying=true;
-                    // The short final transaction is modal, while the entire
-                    // merge preview and conflict selection remain modeless.
-                    if(kind==='merge'){bundleDialog.close();bundleDialog.classList.remove('bundleModeless');bundleDialog.showModal()}
-                    const previous=await historySnapshot(workspace,plan.before);
-                    const r=await call({base,choices,revision:plan.revision,commit:true});
-                    if(r.conflicts.length){session.applying=false;await preview();return}
-                    session.closed=true;bundleImportSession=null;bundleDialog.close();
-                    await syncNow(true);
-                    if(r.changed)openLiveDiff({id:plan.before,time:new Date().toISOString(),message:'导入前版本'},previous,true);
-                    showToast(r.changed?'导入已完成':'内容无变化');
-                }catch(e){session.applying=false;if(e.status===409){choices={};await syncNow(true);await preview()}else showToast(e.message)}
-                finally{if(valid()){session.applying=false;if(kind==='merge'&&!bundleDialog.classList.contains('bundleModeless')){bundleDialog.close();bundleDialog.classList.add('bundleModeless');bundleDialog.show()}apply.disabled=!plan||!!plan.conflicts.length}}
-            });
-            apply.disabled=true;
-            const localAll=btn('全部保留当前',()=>bulk('local')),remoteAll=btn('全部采用导入',()=>bulk('remote'));
-            localAll.hidden=remoteAll.hidden=true;
-            function bulk(side){for(const c of plan?.conflicts||[])choices[c.key]=side;preview()}
-            async function preview(){
-                if(!valid()||kind==='merge'&&!base)return;
-                const sequence=++generation;apply.disabled=true;fields.replaceChildren(el('p','small','计算合并结果…'));
-                try{
-                    if(!await flushDocument()||!valid())return;
-                    if(plan&&plan.revision!==db.revision){choices={};showToast('当前版本已变化，已重新计算合并')}
-                    const p=await call({base,choices,revision:db.revision});
-                    if(sequence!==generation||!valid())return;
-                    plan=p;fields.replaceChildren();
-                    const current=editableSnapshot();
-                    const changes=['thesis','blocks'].reduce((count,space)=>{
-                        const before=new Map(current[space].map(n=>[n.id,n]));
-                        const after=new Map(p.state[space].map(n=>[n.id,n]));
-                        return count+[...new Set([...before.keys(),...after.keys()])].filter(id=>!syncEqual(before.get(id),after.get(id))).length
-                    },0);
-                    summary.textContent='预计变化 '+changes+' 个章节或批注；'+p.conflicts.length+' 项冲突。';
-                    for(const c of p.conflicts){
-                        const row=el('section','conflictItem');row.append(el('h3','',c.label));
-                        const {grid,views}=conflictDiff(c,true);
-                        for(const [side,label] of [['local','当前版本'],['remote','导入版本']])views[side].panel.append(btn('采用'+label,()=>{choices[c.key]=side;preview()}));
-                        row.append(grid);fields.append(row)
-                    }
-                    localAll.hidden=remoteAll.hidden=!p.conflicts.length;apply.disabled=!!p.conflicts.length;
-                }catch(e){if(valid()){plan=null;summary.textContent=e.message;fields.replaceChildren(btn('重新预览',preview))}}
-            }
-            if(kind==='merge'){
-                const select=el('select'),filter=el('select'),more=btn('加载更多历史',fetchMore),rows=[];
-                select.setAttribute('aria-label','共同基准版本');select.style.width='100%';
-                for(const [value,label] of [['all','全部版本'],['named','命名版本'],['exports','导出版本']]){
-                    const option=el('option','',label);option.value=value;filter.append(option)
-                }
-                filter.value='exports';
-                function draw(){
-                    const placeholder=el('option','','请选择发给对方的历史版本');placeholder.value='';select.replaceChildren(placeholder);
-                    for(const e of rows){
-                        if(filter.value==='exports'&&!e.exportTags?.length||filter.value==='named'&&!e.tag&&!e.exportTags?.length)continue;
-                        const names=e.exportTags?.length?e.exportTags.map(t=>t.name):[e.tag?.name||e.message||'自动保存'];
-                        for(const label of names){const o=el('option','',label+' · '+new Date(e.time).toLocaleString()+' · '+e.id.slice(0,8));o.value=e.id;select.append(o)}
-                    }
-                    select.value=base||'';
-                }
-                async function fetchMore(){
-                    more.disabled=true;
-                    try{const r=await api(historyURL('/api/history',{offset:rows.length,limit:100}));if(!valid())return;rows.push(...r.items);more.hidden=!r.more;draw()}catch(e){showToast(e.message)}finally{more.disabled=false}
-                }
-                filter.onchange=draw;select.onchange=()=>{base=select.value||null;choices={};plan=null;apply.disabled=true;preview()};
-                result.append(el('h3','','选择共同基准版本'),filter,select,more,btn('查看基准版本 Diff',async()=>{
-                    if(!base)return;
-                    try{
-                        const entry=rows.find(x=>x.id===base),past=await historySnapshot(workspace,base);
-                        if(valid()&&entry)openLiveDiff(entry,past);
-                    }catch(e){showToast(e.message)}
-                }));
-                await fetchMore();
-            }
-            result.append(summary,localAll,remoteAll,fields,apply);
-            if(kind==='replace')await preview();
-        }catch(e){if(valid())message.textContent=e.message}
-    });d.append(next);
-}
-bundleDialog.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();bundleImportSession?.cancel?.()}e.stopPropagation()});
-bundleDialog.addEventListener('close',()=>{if(bundleImportSession&&!bundleImportSession.applying&&!bundleDialog.open)bundleImportSession.cancel?.()});
 const shareButton=btn('分享',shareDocumentDialog);shareButton.id='shareButton';shareButton.hidden=true;$('shortcutSettings').before(shareButton);
 const exportButton=btn('导出',()=>{exportPanel.hidden=!exportPanel.hidden;exportButton.setAttribute('aria-expanded',String(!exportPanel.hidden));if(!exportPanel.hidden){positionExportPanel();pollExports()}});
 exportButton.id='exportButton';exportButton.hidden=true;
@@ -5987,15 +5818,13 @@ exportMappingDetails.append(exportMappingSummary,exportMappingHelp,exportMapping
 exportTemplateBox.append(exportTemplateLabel,exportTemplateSelect,exportMappingDetails);
 const exportPdf=btn('导出为 PDF',()=>startExport('pdf'));
 const exportLatex=btn('导出为 LaTeX 包',()=>startExport('latex'));
-const exportBundle=btn('导出为 PaperEditer 文档包',()=>startExport('bundle'));
-const exportOptions=el('div','exportOptions');exportOptions.append(exportPdf,exportLatex,exportBundle);
+const exportOptions=el('div','exportOptions');exportOptions.append(exportPdf,exportLatex);
 const nativeExport=btn('\u5bfc\u51fa\u4e3a\u901a\u7528 LaTeX',()=>showToast('\u901a\u7528 LaTeX \u5bfc\u51fa\u6682\u672a\u5b9e\u73b0'));nativeExport.id='nativeExportButton';nativeExport.hidden=true;exportButton.before(nativeExport);
-const importButton=btn('导入',()=>currentWorkspace?.native?showToast('\u901a\u7528 LaTeX \u5bfc\u5165\u6682\u672a\u5b9e\u73b0'):showBundleImport());importButton.id='importButton';importButton.hidden=true;exportButton.before(importButton);
+const importButton=btn('导入',()=>showToast('\u901a\u7528 LaTeX \u5bfc\u5165\u6682\u672a\u5b9e\u73b0'));importButton.id='importButton';importButton.hidden=true;exportButton.before(importButton);
 const exportJobs=el('div','exportJobs');
 const exportNotice=el('div','small');
 exportPanel.append(exportTemplateBox,exportOptions,exportNotice,exportJobs);
 document.body.append(exportPanel);
-let bundleEnabled=false;
 let exportWorkspace=null,exportEnabled=false,exportStarting=false,exportPolling=false,exportTimer=null,exportRows=[];
 let exportGeneration=0;
 let exportTemplates=[],exportTemplateSignature='',exportSavedMappings={},exportDraftMappings={};
@@ -6039,9 +5868,9 @@ function exportRender(){
     const native=!!currentWorkspace?.native;
     shareButton.hidden=!currentWorkspace||!db||!collaborationAvailable;
     if(publicEditor){exportButton.hidden=importButton.hidden=nativeExport.hidden=true;return}
-    exportButton.hidden=!exportEnabled&&!bundleEnabled;importButton.hidden=!bundleEnabled&&!native;
+    exportButton.hidden=!exportEnabled;importButton.hidden=!native;
     if(exportButton.hidden)hideExportPanel();
-    exportPdf.hidden=!exportEnabled;exportLatex.hidden=!exportEnabled||native;exportBundle.hidden=!bundleEnabled||native;
+    exportPdf.hidden=!exportEnabled;exportLatex.hidden=!exportEnabled||native;
     nativeExport.hidden=!native;exportPdf.textContent=native?'\u5f00\u59cb\u7f16\u8bd1':'\u5bfc\u51fa\u4e3a PDF';
     importButton.textContent=native?'\u5bfc\u5165 LaTeX':'\u5bfc\u5165';
     exportTemplateBox.hidden=native||!exportEnabled||!exportTemplates.length;
@@ -6049,7 +5878,7 @@ function exportRender(){
     const verb=native?'\u7f16\u8bd1':'\u5bfc\u51fa';
     const buttonText=running?(running.state==='cancelling'?'\u6b63\u5728\u53d6\u6d88':verb+' '+running.progress+'%'):(native?verb+' PDF':verb);
     if(exportButton.textContent!==buttonText)exportButton.textContent=buttonText;
-    exportPdf.disabled=exportLatex.disabled=exportBundle.disabled=!!running||exportStarting;
+    exportPdf.disabled=exportLatex.disabled=!!running||exportStarting;
     exportTemplateSelect.disabled=exportMappingText.disabled=!!running||exportStarting;
     const notice=exportStarting?'正在保存当前版本…':'导出开始后可继续编辑，文件对应开始导出时的已保存版本。';
     if(exportNotice.textContent!==notice&&!nativeUiSelection()?.containsNode(exportNotice,true))exportNotice.textContent=notice;
@@ -6066,7 +5895,7 @@ function exportRender(){
         if(existing&&nativeUiSelection()?.containsNode(existing.item,true))continue;
         const item=el('div','exportJob');
         item.dataset.jobId=j.id;
-        const label=el('div','exportJobTitle',j.format==='pdf'?'PDF':j.format==='bundle'?'PaperEditer 文档包':'LaTeX 包');
+        const label=el('div','exportJobTitle',j.format==='pdf'?'PDF':'LaTeX 包');
         const info=el('span','small',exportStages[j.stage]||j.stage);
         label.append(info);item.append(label);
         if(exportActive(j)){
@@ -6076,7 +5905,7 @@ function exportRender(){
             const cancel=btn(j.state==='cancelling'||exportCancelling.has(j.id)?'正在取消…':'取消导出',()=>cancelExport(j),'exportCancel');
             cancel.disabled=j.state==='cancelling'||exportCancelling.has(j.id);item.append(cancel);
         }else if(j.state==='complete'){
-            const a=el('a','exportDownload','下载 '+(j.format==='pdf'?'PDF':j.format==='bundle'?'文档包':'LaTeX 压缩包'));
+            const a=el('a','exportDownload','下载 '+(j.format==='pdf'?'PDF':'LaTeX 压缩包'));
             a.href=appURL('/api/exports/download/'+encodeURIComponent(j.id)+'?workspace='+encodeURIComponent(j.workspace),j.workspace);
             a.download=j.filename;a.addEventListener('click',()=>showToast('已发起下载，请查看浏览器下载进度'));item.append(a);
             if(j.warnings?.length)item.append(el('div','small danger','审阅版 · '+j.warnings.length+' 处悬空引用：'+j.warnings.join('、')));
@@ -6098,7 +5927,7 @@ function bootstrapExports(workspace,result){
     if(exportWorkspace!==workspace?.id)hideExportPanel();
     exportWorkspace=workspace?.id||null;
     updateExportTemplates(result);
-    exportEnabled=!!result?.enabled;bundleEnabled=!!result?.bundleEnabled;exportRows=result?.jobs||[];
+    exportEnabled=!!result?.enabled;exportRows=result?.jobs||[];
     exportRender();if(result?.jobsDeferred)pollExports();else scheduleExportPoll();
 }
 async function pollExports(){
@@ -6109,7 +5938,7 @@ async function pollExports(){
     const workspace=currentWorkspace?.id||null;
     const generation=exportGeneration;
     if(workspace!==exportWorkspace){
-        exportWorkspace=workspace;exportRows=[];exportEnabled=bundleEnabled=false;exportRender();
+        exportWorkspace=workspace;exportRows=[];exportEnabled=false;exportRender();
         updateExportTemplates(null);
     }
     try{
@@ -6118,13 +5947,13 @@ async function pollExports(){
             if(currentWorkspace?.id!==workspace||generation!==exportGeneration)return;
             const previous=new Map(exportRows.map(j=>[j.id,j.state]));
             const rows=result.jobs||[],enabled=!!result.enabled;
-            exportEnabled=enabled;bundleEnabled=!!result.bundleEnabled;exportRows=rows;
+            exportEnabled=enabled;exportRows=rows;
             updateExportTemplates(result);
             for(const j of exportRows)if(['running','cancelling'].includes(previous.get(j.id))&&!exportActive(j))showToast(j.state==='complete'?'导出已完成，点击导出下载':j.state==='cancelled'?'导出已取消':'导出失败，点击导出查看原因');
             exportRender();
         }
     }catch(e){
-        if(currentWorkspace?.id===workspace&&generation===exportGeneration&&e.status===409){exportEnabled=bundleEnabled=false;exportRender()}
+        if(currentWorkspace?.id===workspace&&generation===exportGeneration&&e.status===409){exportEnabled=false;exportRender()}
     }finally{
         exportPolling=false;
         scheduleExportPoll();
@@ -6132,13 +5961,13 @@ async function pollExports(){
 }
 async function startExport(format){
     if(publicEditor)return;
-    if(exportStarting||!(format==='bundle'?bundleEnabled:exportEnabled)||!db)return;
+    if(exportStarting||!exportEnabled||!db)return;
     const workspace=currentWorkspace?.id;
     exportStarting=true;exportRender();
     try{
         if(!await flushDocument()||workspace!==currentWorkspace?.id)throw new Error('请先保存当前修改后再导出');
         const payload={format,revision:db.revision};
-        if(!currentWorkspace?.native&&format!=='bundle'&&exportTemplates.length){
+        if(!currentWorkspace?.native&&exportTemplates.length){
             payload.template=exportTemplateSelect.value;
             try{payload.mapping=JSON.parse(exportMappingText.value)}catch{exportMappingDetails.open=true;throw new Error('文档映射必须是有效的 JSON')}
         }
@@ -6160,7 +5989,7 @@ async function cancelExport(j){
 }
 document.addEventListener('pointerdown',e=>{if(!exportPanel.hidden&&!e.target.closest('#exportButton,#exportPanel'))hideExportPanel()},true);
 document.addEventListener('keydown',e=>{
-    if(e.target.closest?.('#bundleImportDialog')||document.querySelector('#bundleImportDialog[open]:not(.bundleModeless)'))return;if(e.key==='Escape'&&!exportPanel.hidden){hideExportPanel();exportPanelAnchor().focus()}});
+    if(e.key==='Escape'&&!exportPanel.hidden){hideExportPanel();exportPanelAnchor().focus()}});
 window.addEventListener('resize',()=>{if(!exportPanel.hidden)positionExportPanel()});
 
 const compactHeaderQuery=matchMedia('(max-width: 760px)');
@@ -6241,7 +6070,6 @@ compactHeaderQuery.addEventListener('change',syncCompactHeader);
 headerMorePanel.addEventListener('click',e=>{if(e.target.closest('button'))setHeaderMore(false)},true);
 document.addEventListener('pointerdown',e=>{if(!headerMorePanel.hidden&&!e.target.closest('#headerMore,#headerMorePanel'))setHeaderMore(false)},true);
 document.addEventListener('keydown',e=>{
-    if(e.target.closest?.('#bundleImportDialog')||document.querySelector('#bundleImportDialog[open]:not(.bundleModeless)'))return;
     if(e.key==='Escape'&&!headerMorePanel.hidden){e.stopImmediatePropagation();setHeaderMore(false);headerMore.focus()}
 },true);
 new MutationObserver(()=>{if(headerHidden())setHeaderMore(false)}).observe(document.body,{attributes:true,attributeFilter:['class']});

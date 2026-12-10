@@ -191,14 +191,6 @@ class StarCoordinator:
                 raise StaleReplica("Account and canonical baseline do not agree")
             return coord._save(peer, {"status":"synced","base":baseline})
 
-    def adopt_cutover(self, ident, key, baseline):
-        """Use a host-verified legacy checkpoint; do not inspect racing edits."""
-        validate(baseline, self.validator)
-        coord, peer = self._peer(ident, key)
-        with document_merge_lock(ident):
-            if coord.status(peer)["status"]=="new":
-                coord._save(peer, {"status":"synced","base":baseline})
-
     def sync(self, ident, key, master, remote, *, choices=None, expected=None, preview=False, include_history=True):
         coord, peer = self._peer(ident, key)
         with document_merge_lock(ident):

@@ -253,6 +253,8 @@ def _ensure_git_locked():
 
 def check_profile():
     directory = user_dir()
+    if (directory / "native-migration-freeze.json").exists():
+        raise RuntimeError("Archived JSON profile; select the PeTeX user profile")
     if (directory / ".migration-in-progress").exists():
         raise RuntimeError("User data migration is incomplete; original data is retained")
     if not os.environ.get("PAPEREDITER_USER_DIR") and not (directory / "settings.json").exists() and not (directory / "history/index.json").exists() and ((ROOT / "workspace.local.json").exists() or (ROOT / "history/index.json").exists()):

@@ -81,33 +81,15 @@ def star_info(ident):
             "keys":sorted(collab_branches.account_key(a) for a in public_accounts(ident,pending=True))}
 
 
-def activate_star(ident, name, title, expected, keys):
-    """Freeze the old shared project only after its account bases agree."""
-    from account_replicas import star_registration, register_star, public_accounts, _public_coordinator, _public_sync_id, _lock
+def register_star_document(ident, name, title):
+    """Register a new metadata-only public document without rewriting old data."""
+    from account_replicas import register_star, _lock
     if not document.ISOLATED_HISTORY:raise ValueError("Native runtime required")
-    if not isinstance(keys,list) or len(keys)>100000 or keys!=sorted(set(keys)) or any(
-            not isinstance(k,str) or not collab_branches.KEY.fullmatch(k) for k in keys):
-        raise ValueError("Invalid cutover accounts")
     with server.LOCK, _lock(("public",ident)):
         info=star_info(ident)
         if info["state"]=="star":return info
-        if info["keys"]!=keys:raise StaleReplica("Accounts changed during cutover")
-        if info["state"]=="legacy":
-            endpoint=get_endpoint(ident)
-            if endpoint.document._tex is None:raise ValueError("Explicit legacy migration required")
-            if token(endpoint.read())!=expected:raise StaleReplica("Shared baseline changed")
-            accounts=public_accounts(ident)
-            if sorted(collab_branches.account_key(a) for a in accounts)!=keys:
-                raise StaleReplica("Account provisioning is incomplete")
-            if any(collab_branches.account_key(row["actor"]) not in keys for row in endpoint.document.branches.listing()):
-                raise StaleReplica("Legacy account branch is not yet preserved")
-            coordinator=_public_coordinator(server.validate_document_state)
-            for actor in accounts:
-                record=coordinator.status(_public_sync_id(ident,actor))
-                if record.get("pending") or record.get("status") not in ("synced","retrying") or token(record.get("base"))!=expected:
-                    raise StaleReplica("Account common baseline is not ready")
-        elif expected is not None or keys:
-            raise StaleReplica("New registration changed")
+        if info["state"]!="new" or info["keys"]:
+            raise ValueError("Existing replica registration cannot be replaced")
         register_star(ident,name,title)
         server.PUBLIC_DOCS.pop(ident,None)
         server.notify_change()
@@ -187,124 +169,6 @@ def create_replica(ident, name, snapshot, *, native=False):
         server.record_workspace(doc.filename, activate=False, rid=ident)
         server.PUBLIC_DOCS[ident] = doc
     return document_endpoint(doc, resource_dir)
-
-
-def migration_status(ident):
-    endpoint=get_endpoint(ident)
-    if endpoint is None:raise ValueError("Unknown migration document")
-    doc=endpoint.document
-    with doc.transaction() as current:
-        rev=document.revision(current)
-    return {"native":doc._tex is not None,"revision":rev,"token":token(endpoint.read()),
-            "active":len(doc.branches.listing()),"history":endpoint.history_catalog()["stamp"]}
-
-
-def migration_hidden(*ids):
-    visible=server.PUBLIC_ACCESS_IDS
-    if visible is None or set(ids)&set(visible):
-        raise ValueError("Hide both migration documents before changing registration")
-
-
-def migration_settings(settings, old_path, candidate_path, old_id, candidate_id):
-    value=copy.deepcopy(settings)
-    for field in ("recent","favorites"):
-        value[field]=list(dict.fromkeys(candidate_path if server.path_key(p)==server.path_key(old_path) else p for p in value.get(field,[])))
-    if server.path_key(value.get("workspace",""))==server.path_key(old_path):value["workspace"]=candidate_path
-    records=value.setdefault("recordIds",{})
-    records[server.path_key(old_path)]=old_id
-    records[server.path_key(candidate_path)]=old_id
-    return value
-
-
-def activate_native(ident, candidate, expected, candidate_token):
-    """Swap only registrations, never overwrite or delete a legacy project."""
-    from document import history_index
-    candidate=document_id(candidate)
-    if candidate==ident:raise ValueError("Migration requires a distinct candidate")
-    migration_hidden(ident,candidate)
-    with server.LOCK:
-        old=get_endpoint(ident);new=get_endpoint(candidate)
-        if old is None or new is None or old.document._tex is not None or new.document._tex is None:
-            raise ValueError("Invalid native cutover endpoints")
-        a,b=migration_status(ident),migration_status(candidate)
-        if a["revision"]!=expected or b["token"]!=candidate_token or a["active"] or b["active"]:
-            raise StaleReplica("Migration baseline or active branches changed")
-        journal=ROOT/ident/"native-cutover.json"
-        if journal.exists():
-            previous=json.loads(journal.read_bytes())
-            if previous.get("phase")!="rolled-back":raise ValueError("Existing unresolved cutover")
-            journal=ROOT/ident/"native-cutover.json"
-            journal.rename(journal.with_name("native-cutover-"+__import__("uuid").uuid4().hex+".json"))
-        settings=server.settings_load()
-        with history_index() as index:
-            before=copy.deepcopy(index[ident]);after=copy.deepcopy(index[candidate])
-            if before["path"]!=str(old.document.filename) or after["path"]!=str(new.document.filename):
-                raise StaleReplica("Migration registry changed")
-            record={"phase":"prepared","candidateId":candidate,"old":before,"candidate":after,
-                    "settings":settings,"token":candidate_token,"history":b["history"]}
-            write_json(journal,record)
-            index[ident]=after
-            del index[candidate]
-        server.settings_save(migration_settings(settings,before["path"],after["path"],ident,candidate))
-        server.PUBLIC_DOCS.pop(ident,None);server.PUBLIC_DOCS.pop(candidate,None)
-        if migration_status(ident)["token"]!=candidate_token or candidate in server.registered_documents():
-            raise RuntimeError("Native registration was not installed")
-        write_json(journal,{**record,"phase":"active"})
-        server.notify_change()
-        return {"ok":True}
-
-
-def rollback_native(ident, candidate):
-    from document import history_index
-    candidate=document_id(candidate)
-    migration_hidden(ident,candidate)
-    with server.LOCK:
-        journal=ROOT/ident/"native-cutover.json"
-        if not journal.is_file():return {"ok":False}
-        record=json.loads(journal.read_bytes())
-        if record["candidateId"]!=candidate or record["phase"] not in ("prepared","active","rolled-back"):
-            raise ValueError("Invalid cutover rollback")
-        if record["phase"]=="rolled-back":return {"ok":True}
-        # Do not roll back any newly accepted public edit or history change.
-        catalog=document.registered_history_paths()
-        if catalog.get(ident)==record["candidate"]["path"]:
-            current=migration_status(ident)
-            if current["token"]!=record["token"] or current["history"]!=record["history"] or current["active"]:
-                raise StaleReplica("Native replica changed after cutover")
-        elif catalog.get(ident)!=record["old"]["path"]:
-            raise StaleReplica("Unknown cutover registration")
-        with history_index() as index:
-            index[ident]=record["old"]
-            index[candidate]=record["candidate"]
-        server.settings_save(record["settings"])
-        server.PUBLIC_DOCS.pop(ident,None);server.PUBLIC_DOCS.pop(candidate,None)
-        write_json(journal,{**record,"phase":"rolled-back"})
-        server.notify_change()
-        return {"ok":True}
-
-
-def abandon_native_candidate(ident, expected):
-    from document import history_index
-    migration_hidden(ident)
-    with server.LOCK:
-        ep=get_endpoint(ident)
-        if ep is None:return {"ok":True}
-        if ep.document.filename!=ROOT/ident/"native"/"main.tex" or ep.document._tex is None:
-            raise ValueError("Not a disposable migration candidate registration")
-        info=migration_status(ident)
-        if info["token"]!=expected or info["active"]:raise StaleReplica("Candidate changed")
-        with history_index() as index:
-            row=index[ident]
-            write_json(ROOT/ident/"abandoned-registration.json",row)
-            del index[ident]
-        settings=server.settings_load()
-        path=str(ep.document.filename)
-        for field in ("recent","favorites"):
-            settings[field]=[p for p in settings.get(field,[]) if server.path_key(p)!=server.path_key(path)]
-        settings.get("recordIds",{}).pop(server.path_key(path),None)
-        server.settings_save(settings)
-        server.PUBLIC_DOCS.pop(ident,None)
-        return {"ok":True}
 
 
 class ReplicaPublicHandler(server.PublicHandler):
@@ -387,8 +251,8 @@ class ControlHandler(BaseHTTPRequestHandler):
             return server.account_sync_events(payload.get("cursor"))
         if action == "star-info":
             return star_info(document_id(payload["id"]))
-        if action == "star-activate":
-            return activate_star(document_id(payload["id"]),payload["name"],payload["title"],payload["expected"],payload["keys"])
+        if action == "star-register":
+            return register_star_document(document_id(payload["id"]),payload["name"],payload["title"])
         if action == "star-status":
             ident=document_id(payload["id"])
             key=payload["account"]
@@ -483,10 +347,6 @@ class ControlHandler(BaseHTTPRequestHandler):
             raise ValueError("Invalid account endpoint action")
         if account is not None and (not isinstance(account,str) or not collab_branches.KEY.fullmatch(account)):
             raise ValueError("Invalid account identity")
-        if action == "native-migration-status":return migration_status(ident)
-        if action == "native-activate":return activate_native(ident,payload["candidate"],payload["expected"],payload["candidateToken"])
-        if action == "native-rollback":return rollback_native(ident,payload["candidate"])
-        if action == "native-abandon":return abandon_native_candidate(ident,payload["expected"])
         if action == "read":
             endpoint = get_endpoint(ident, account)
             return endpoint.read() if endpoint else None

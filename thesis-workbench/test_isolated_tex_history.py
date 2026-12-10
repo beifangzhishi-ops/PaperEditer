@@ -217,37 +217,5 @@ class IsolatedNativeHistoryTests(unittest.TestCase):
                 self.assertTrue(doc.history.imported_commit(archive_id))
                 subprocess.run([git_executable(), "-C", str(doc.filename.parent), "fsck", "--full"], check=True, capture_output=True)
 
-    def test_native_cutover_preserves_identity_and_legacy_rollback(self):
-        import replica_worker as worker
-        with tempfile.TemporaryDirectory(prefix=".test-native-cutover-", dir=Path(__file__).parent) as tmp:
-            root = Path(tmp)
-            with patch.dict(os.environ,{"PAPEREDITER_USER_DIR":str(root),"PAPEREDITER_HISTORY_DIR":str(root/"history")}), patch.object(worker,"ROOT",root/"replicas"), patch.object(server,"CONFIG",root/"settings.json"), patch.object(server,"PACKAGE",None), patch.object(server,"PUBLIC_DOCS",{}), patch.object(server,"PUBLIC_ACCESS_IDS",frozenset()), patch.object(document,"ISOLATED_HISTORY",True):
-                master=create_document(root/"master"/"main.tex",server.validate_document_state,server.example_content())
-                local=rs.document_endpoint(master,root/"incoming",incoming_public=True)
-                initial=local.read()
-                old_id,new_id="a"*32,"b"*32
-                with patch.object(worker,"cached_image",side_effect=lambda ident,digest:local.image(digest)):
-                    old=worker.create_replica(old_id,"legacy.json",initial)
-                    new=worker.create_replica(new_id,"Native",initial,native=True)
-                old_path=old.document.filename
-                old_history=old.document.history.path
-                old_revision=worker.migration_status(old_id)["revision"]
-                with self.assertRaises(rs.StaleReplica):worker.activate_native(old_id,new_id,"f"*64,rs.token(initial))
-                with patch.object(server,"PUBLIC_ACCESS_IDS",frozenset({old_id})):
-                    with self.assertRaises(ValueError):worker.activate_native(old_id,new_id,old_revision,rs.token(initial))
-                self.assertTrue(worker.activate_native(old_id,new_id,old_revision,rs.token(initial))["ok"])
-                self.assertTrue(worker.migration_status(old_id)["native"])
-                self.assertEqual(worker.get_endpoint(old_id).read(),initial)
-                self.assertNotIn(new_id,server.registered_documents())
-                self.assertTrue(old_path.is_file())
-                self.assertTrue(old_history.is_dir())
-                self.assertTrue(worker.rollback_native(old_id,new_id)["ok"])
-                self.assertFalse(worker.migration_status(old_id)["native"])
-                self.assertEqual(worker.get_endpoint(old_id).document.filename,old_path)
-                self.assertTrue(worker.abandon_native_candidate(new_id,rs.token(initial))["ok"])
-                self.assertNotIn(new_id,server.registered_documents())
-                self.assertTrue(new.document.filename.is_file())
-
-
 if __name__ == "__main__":
     unittest.main()

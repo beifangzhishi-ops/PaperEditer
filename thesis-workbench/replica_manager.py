@@ -30,7 +30,7 @@ import replica_sandbox as sandbox
 ROOT = Path(__file__).resolve().parent
 PUBLIC_PY = ("server.py", "workspace.py", "document.py", "merge.py", "paragraphs.py",
              "local_runtime.py", "export_jobs.py", "export_process.py", "latex_provider.py",
-             "bundles.py", "tables.py", "collaboration.py", "collab_branches.py",
+             "tables.py", "collaboration.py", "collab_branches.py",
              "replica_sync.py", "replica_transport.py", "replica_worker.py", "replica_entry.py", "replica_history.py", "replica_versions.py")
 PUBLIC_STATIC = ("index.html", "app.js", "visual.js", "table.js", "review.js",
                  "style.css", "visual.css", "manifest.webmanifest",
@@ -39,30 +39,6 @@ VENDORS = ("diff", "dompurify", "katex", "marked", "mathlive")
 NATIVE_PUBLIC_FILES = ("tex_document.py", "tex_snapshot.py", "pe_tex_parser.py", "tex_storage.py",
                        "tex_history.py", "isolated_tex_history.py", "native_replica_archive.py", "native_collab.py", "account_replicas.py", "latex_templates/figure-layout.tex")
 INTERVAL = 10
-
-
-def migration_freeze():
-    path=user_dir()/"native-migration-freeze.json"
-    if not path.exists():return None
-    value=json.loads(path.read_bytes())
-    if value.get("version")!=1 or not isinstance(value.get("publicSource"),str):
-        raise ValueError("Invalid native migration freeze; refusing synchronization")
-    return value
-
-
-def public_source():
-    frozen=migration_freeze()
-    root=Path(frozen["publicSource"]).resolve() if frozen else ROOT
-    if not root.is_dir():raise RuntimeError("Pinned stable public source is unavailable")
-    if frozen:
-        names=(*PUBLIC_PY,*PUBLIC_STATIC,*(f"node_modules/{n}/package.json" for n in VENDORS))
-        fingerprints=frozen.get("publicFiles")
-        if not isinstance(fingerprints,dict) or set(fingerprints)!=set(names):
-            raise RuntimeError("Invalid pinned public file inventory")
-        if any(hashlib.sha256((root/name).read_bytes()).hexdigest()!=fingerprints[name] for name in names):
-            raise RuntimeError("Stable public source changed during native migration")
-    return root
-
 
 
 def _copy_tree(source, target, **kwargs):
@@ -124,11 +100,10 @@ def _trusted_stage(root, sid_string):
                         _copy_tree(site/lib, dst/lib, dirs_exist_ok=True)
             (python_home/".ready").write_text("ready")
         sandbox.grant(python_home, sid_string, False)
-        source=public_source()
-        frozen = migration_freeze() is not None
-        files = PUBLIC_PY + PUBLIC_STATIC + (() if frozen else NATIVE_PUBLIC_FILES)
+        source=ROOT
+        files = PUBLIC_PY + PUBLIC_STATIC + NATIVE_PUBLIC_FILES
         # A development worktree can use separately installed trusted assets.
-        vendor = source/"node_modules" if frozen else Path(os.environ.get("PAPEREDITER_VENDOR_DIR", str(source/"node_modules"))).resolve()
+        vendor = Path(os.environ.get("PAPEREDITER_VENDOR_DIR", str(source/"node_modules"))).resolve()
         version = fingerprint([source/name for name in files]+[vendor/n/"package.json" for n in VENDORS])
         code = root / ("app-" + version)
         if not (code/".ready").is_file():
@@ -307,12 +282,10 @@ class Manager:
 
     @property
     def paused(self):
-        return self._paused or migration_freeze() is not None
+        return self._paused
 
     @paused.setter
     def paused(self,value):
-        if not value and migration_freeze() is not None:
-            raise RuntimeError("Native migration freeze is active; content merge is required before resuming")
         self._paused=bool(value)
 
     def configure(self, config):
@@ -390,57 +363,14 @@ class Manager:
         if filename is None:raise ValueError("Unknown registered document")
         return CanonicalEndpoint(self.local_identity(ident),filename,user_dir()/"private-replica-resources"/ident,self.validator)
 
-    def _cutover_path(self, ident):
-        return user_dir()/"star-cutover"/(ident+".json")
-
-    def _cutover(self, control, ident, master, info):
-        """Finish old links at a verified checkpoint before retiring them.
-
-        The host stores the baseline before the worker's atomic activation.
-        A process interruption cannot cause an existing account to be treated
-        as a new replica; pending edits remain in the account's own project.
-        """
-        from replica_sync import token
-        from account_replicas import sync_local
-        from replica_versions import synchronize
-        path=self._cutover_path(ident)
-        local_id=self.local_identity(ident)
-        name=Path(master.document.filename).parent.name[:240]
-        if info["state"]=="new":
-            baseline=master.read()
-            master.history_mark_start()
-            return control.call("star-activate",id=ident,name=name,title=baseline["state"]["title"],expected=None,keys=[])
-        if info["state"]=="legacy":
-            # Legacy transport uses the administrator's existing common base.
-            # Only this one-time migration uses the former chain.
-            admin=self.get_document(ident)
-            old_local=document_endpoint(admin,user_dir()/"private-replica-resources"/ident,incoming_public=True)
-            old_remote=RemoteEndpoint(control,ident,Path(admin.filename).name,self.validator,native=True)
-            legacy=Coordinator(self.coordinator.directory,self.validator)
-            if admin._account_replica and not admin.account_ready():raise StaleReplica("Administrator is saving")
-            record=legacy.sync(ident,old_local,old_remote)
-            if record["status"]!="synced":
-                self.statuses[ident]={"status":record["status"],"conflicts":len(record.get("conflicts",[]))}
-                return info
-            merged=sync_local(admin)
-            if merged["status"]!="synced" or not merged.get("history",{"done":True})["done"]:raise StaleReplica("Legacy administrator merge or history is pending")
-            baseline=master.read()
-            expected=token(baseline)
-            if token(old_remote.read())!=expected or token(old_local.read())!=expected:
-                raise StaleReplica("Legacy links have not converged")
-            # Preserve public logical versions on the actual canonical Git
-            # repository before the old shared project is archived.
-            if not synchronize(master,old_remote,baseline)["done"]:
-                raise StaleReplica("Legacy history is still transferring")
-            info=self._star_info(control,ident)
-            if info["state"]!="legacy":raise StaleReplica("Legacy registration changed")
-            write_json(path,{"baseline":baseline,"keys":info["keys"]})
-            info=control.call("star-activate",id=ident,name=name,title=baseline["state"]["title"],expected=expected,keys=info["keys"])
-        if info["state"]=="star" and path.is_file():
-            checkpoint=json.loads(path.read_bytes())
-            for key in checkpoint["keys"]:
-                self.star.adopt_cutover(local_id,key,checkpoint["baseline"])
-        return info
+    def _register_document(self, control, ident, master, info):
+        if info["state"]=="star":return info
+        if info["state"]!="new" or info["keys"]:
+            raise ValueError("Existing public replica requires administrator review")
+        baseline=master.read()
+        master.history_mark_start()
+        return control.call("star-register",id=ident,name=Path(master.document.filename).parent.name[:240],
+                            title=baseline["state"]["title"])
 
     @staticmethod
     def _summary(record):
@@ -463,7 +393,7 @@ class Manager:
         try:
             with document_merge_lock(self.local_identity(ident)):
                 master=self._canonical(ident)
-                info=self._cutover(control,ident,master,self._star_info(control,ident))
+                info=self._register_document(control,ident,master,self._star_info(control,ident))
                 if info["state"]!="star":return
                 statuses=[]
                 histories=[]
@@ -518,7 +448,7 @@ class Manager:
         with document_merge_lock(self.local_identity(ident)):
             info=self._star_info(control,ident)
             if info["state"]!="star":
-                return control.call("account-sync-review",id=ident,key=key,**({"choices":choices,"versions":versions} if choices is not None else {}))
+                raise ValueError("No account replica registration")
             if key not in info["keys"]:raise ValueError("Unknown account replica")
             master=self._canonical(ident)
             result=self._native_peer(control,ident,key,master,choices=choices,expected=versions,preview=choices is None)
@@ -609,18 +539,7 @@ class Manager:
 
     def review(self, ident, choices=None, versions=None):
         if self.native:
-            from star_sync import document_merge_lock
-            with document_merge_lock(self.local_identity(ident)):
-                if self._star_info(self.supervisor.control,ident)["state"]=="star":
-                    raise ValueError("Review the individual account conflict")
-                if self.paused and choices is not None:raise RuntimeError("Synchronization paused")
-                endpoints=self.endpoints(ident)
-                legacy=Coordinator(self.coordinator.directory,self.validator)
-                if choices is None:return legacy.preview(ident,*endpoints)
-                record=legacy.sync(ident,*endpoints,choices=choices,expected=versions)
-                self.statuses[ident]=self._summary(record)
-                self.request_sync(self.local_identity(ident))
-                return self.statuses[ident]
+            raise ValueError("Review the individual account conflict")
         with self.lock:
             if self.paused and choices is not None:raise RuntimeError("Synchronization paused")
             endpoints = self.endpoints(ident)
@@ -633,7 +552,6 @@ class Manager:
 
     def rebuild(self):
         with self.lock:
-            if migration_freeze() is not None:raise RuntimeError("Cannot rebuild the public replica during native migration")
             # Rotate the isolation identity and use fresh account storage.
             # Never reuse untrusted executable files, history, or credentials.
             self.paused = True
@@ -643,7 +561,7 @@ class Manager:
             if old.exists():
                 old.rename(old.with_name(old.name + "-old-" + secrets.token_hex(8)))
             if self.native:
-                for name in ("star-sync","star-cutover"):
+                for name in ("star-sync",):
                     root=user_dir()/name
                     if root.exists():root.rename(root.with_name(name+"-old-"+secrets.token_hex(8)))
             self.statuses.clear()

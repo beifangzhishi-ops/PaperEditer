@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import re
-import sqlite3
 import threading
 import time
 import uuid
@@ -111,7 +110,7 @@ class Package:
         try:
             index = json.loads(raw.decode("utf-8"))
         except UnicodeError as e:
-            raise ValueError("Legacy SQLite workspace: run workspace.py migrate first") from e
+            raise ValueError("Not a UTF-8 workspace index") from e
         if not isinstance(index, dict) or index.get("format") != FORMAT or index.get("version") != VERSION or not isinstance(index.get("files"), dict):
             raise ValueError("Not a supported PaperEditer workspace")
         self.resolve(index["dataDirectory"])
@@ -320,50 +319,6 @@ def unpack(p, dest):
             target.write_bytes(p.read(name))
 
 
-def migrate(source, destination, data_directory=None):
-    """Create a text index; reuse original image/bib files only when byte-identical."""
-    source = Path(source).resolve()
-    destination = Path(destination).resolve()
-    if source == destination:
-        raise ValueError("Use a separate staging index before replacing legacy file")
-    with contextlib.closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db:
-        if db.execute("PRAGMA application_id").fetchone()[0] != 1346458693:
-            raise ValueError("Not a legacy PaperEditer SQLite workspace")
-        rows = dict(db.execute("SELECT name,data FROM entries ORDER BY name"))
-    if not all(n in rows for n in REQUIRED):
-        raise ValueError("Incomplete legacy workspace")
-    if any(n.startswith("figure-sources/") for n in rows):
-        raise ValueError("Extract drawing sources separately before migration")
-    report = json.loads(rows["import-report.json"])
-    asset_map = json.loads(rows.get("assets.json", b"{}"))
-    src = Path(report.get("source", "")).resolve()
-    p = Package(destination, create=True, data_directory=data_directory)
-    with p.transaction(True) as tx:
-        drawings = p.root / "figure-sources"
-        if drawings.is_dir():
-            tx["index"]["sourceFiles"] = [
-                f.resolve().relative_to(p.root).as_posix()
-                for f in sorted(drawings.rglob("*"))
-                if f.is_file() and f.resolve().is_relative_to(p.root)
-            ]
-        for name, data in rows.items():
-            candidate = None
-            if name.startswith("assets/"):
-                original = asset_map.get(PurePosixPath(name).name)
-                if original:
-                    candidate = (src / original).resolve()
-            elif name == "references.bib":
-                candidate = src / "refs.bib"
-            if candidate and candidate.is_relative_to(p.root) and candidate.is_file() and candidate.read_bytes() == data and candidate.relative_to(p.root).as_posix() not in p.local.tx["index"]["files"].values():
-                p.reference(name, candidate)
-            else:
-                p.write(name, data)
-    expected = {n: hashlib.sha256(d).hexdigest() for n,d in rows.items()}
-    if p.manifest() != expected:
-        raise RuntimeError("Migration byte verification failed")
-    return p
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -377,10 +332,6 @@ if __name__ == "__main__":
     c.add_argument("file", type=Path)
     c = sub.add_parser("refresh")
     c.add_argument("file", type=Path)
-    c = sub.add_parser("migrate")
-    c.add_argument("source", type=Path)
-    c.add_argument("file", type=Path)
-    c.add_argument("--data-directory")
     args = parser.parse_args()
     if args.command == "pack":
         p = pack(args.data, args.file)
@@ -389,9 +340,6 @@ if __name__ == "__main__":
         unpack(Package(args.file), args.destination)
     elif args.command == "refresh":
         Package(args.file).refresh()
-    elif args.command == "migrate":
-        p = migrate(args.source, args.file, args.data_directory)
-        print("Migrated", len(p.names()), "entries")
     else:
         print(json.dumps(Package(args.file).names(), ensure_ascii=False, indent=2))
 

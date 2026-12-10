@@ -1,8 +1,6 @@
 import os
 import tempfile
 import json
-import sqlite3
-import contextlib
 import hashlib
 from http.client import HTTPConnection
 import threading
@@ -13,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import server
-from workspace import Package, pack, unpack, migrate
+from workspace import Package, pack, unpack
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -286,9 +284,9 @@ class WorkspaceTests(unittest.TestCase):
                         bootstrap=get('?bootstrap=1')
                         self.assertEqual(bootstrap['exports'],{'enabled':True,'jobs':[{'id':'example'}]})
                         self.assertEqual(bootstrap['workspace'],initial['workspace'])
-                        exports.assert_called_once_with(initial['workspace']['id'],None)
+                        exports.assert_called_once_with(initial['workspace']['id'],None,include_jobs=True)
                         self.assertNotIn('exports',get())
-                    self.assertEqual(get(query),{'unchanged':True,'revision':initial['revision'],'workspace':initial['workspace'],'reviewState':{'version':0,'state':None}})
+                    self.assertEqual(get(query),{'unchanged':True,'revision':initial['revision'],'workspace':initial['workspace'],'reviewState':{'version':0,'state':None},'collaborationBranch':False,'historyPending':None,'sourcePending':False,'sourceError':None,'assetVersion':None,'syncStatus':None})
                     server.path(initial['thesis'][0],'thesis').write_text('External agent update.\n',encoding='utf-8')
                     changed=get(query)
                     self.assertNotEqual(changed['revision'],initial['revision'])
@@ -444,28 +442,6 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(external.read_bytes(),b"Edited directly")
         with self.assertRaises(ValueError):
             p.read("../outside")
-
-    def test_legacy_migration_preserves_bytes_and_reuses_image(self):
-        server.initialize_data()
-        root=Path(self.tmp.name)
-        existing=root/"existing.png"
-        existing.write_bytes(b"image bytes")
-        (self.data/"assets"/"a.png").write_bytes(existing.read_bytes())
-        (self.data/"assets.json").write_text(json.dumps({"a.png":"existing.png"}),encoding="utf-8")
-        (self.data/"import-report.json").write_text(json.dumps({"source":str(root)}),encoding="utf-8")
-        legacy=root/"old.paper"
-        rows={f.relative_to(self.data).as_posix():f.read_bytes() for f in self.data.rglob("*") if f.is_file()}
-        with contextlib.closing(sqlite3.connect(legacy)) as db, db:
-            db.execute("PRAGMA application_id=1346458693")
-            db.execute("CREATE TABLE entries(name TEXT PRIMARY KEY,data BLOB NOT NULL)")
-            db.executemany("INSERT INTO entries VALUES (?,?)",rows.items())
-        p=migrate(legacy,root/"new.json")
-        self.assertEqual(p.manifest(),{k:hashlib.sha256(v).hexdigest() for k,v in rows.items()})
-        index=json.loads(p.filename.read_text(encoding="utf-8"))
-        self.assertEqual(index["files"]["assets/a.png"],"existing.png")
-        self.assertTrue(legacy.read_bytes().startswith(b"SQLite format 3"))
-        with self.assertRaises(ValueError):
-            p.write("assets/a.png",b"replacement")
 
     def test_open_remembers_file_and_rejects_invalid(self):
         server.initialize_data()
