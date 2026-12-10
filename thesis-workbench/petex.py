@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import sys
 import time
 
@@ -86,6 +87,136 @@ def _check_key(data, resources):
     return digest.hexdigest()
 
 
+def _portable_key(blobs, names):
+    """Fingerprint the validation inputs, independent of commit and checkout."""
+    version = _validator_fingerprint()
+    if version is None:
+        return None
+    digest = hashlib.sha256(("portable-v1:" + version).encode())
+    for name, oid in sorted(blobs.items()):
+        digest.update(name.encode("utf-8") + b"\0" + oid.encode("ascii") + b"\0")
+    for name in sorted(names):
+        digest.update(b"figure:" + name.encode("utf-8") + b"\0")
+    return digest.hexdigest()
+
+
+def _portable_source_key(data, names):
+    from tex_storage import LOCAL
+    # The standard Git blob identity lets an Agent check before committing
+    # and lets synchronization recognize the result without a checkout.
+    blobs = {name: hashlib.sha1(b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw).hexdigest()
+             for name, raw in data.items() if name != LOCAL}
+    return _portable_key(blobs, names)
+
+
+def _projection_paths(doc):
+    return {space: [node["file"] for node in doc[space]] for space in ("thesis", "blocks")}
+
+
+@lru_cache(maxsize=512)
+def _valid_metadata(raw):
+    import tex_snapshot
+    for _ in tex_snapshot.records(raw.decode("utf-8")):
+        pass
+    return True
+
+
+def remember_saved_projection(data, doc, canonical):
+    """Certify a validated editor projection after its lossless TeX write.
+
+    The caller has already checked the document and verified that decoding
+    these exact bytes reproduces it. Only raw-source constraints not covered
+    by the projection remain; do not parse the document a second time.
+    """
+    from tex_storage import LOCAL, RESOURCES, resource_records
+    try:
+        names = sorted(doc["assets"])
+        if data.get(RESOURCES) != resource_records(names):
+            return
+        if not {"main.tex", "figure-layout.tex", "metadata/document.tex"} <= data.keys():
+            return
+        for name, raw in data.items():
+            if name == LOCAL:
+                continue
+            if name.endswith(".tex") and b"\r" in raw:
+                return
+            # All canonical metadata is produced by the checked encoder.
+            # Unchanged externally authored/extra metadata may not be
+            # consumed by the projection, so validate its record grammar.
+            if name.startswith("metadata/") and raw != canonical.get(name):
+                _valid_metadata(raw)
+        paths = _projection_paths(doc)
+        portable = _portable_source_key(data, names)
+        # Private metadata is not part of Git synchronization. The local
+        # check can also reuse the result when its raw constraints hold.
+        local = data.get(LOCAL, b"")
+        if b"\r" not in local:
+            _remember_check(_check_key(data, data[RESOURCES]), paths, portable=portable)
+        else:
+            _remember_check(portable, paths)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+        # A failed certification means a normal check is still required.
+        pass
+
+
+def verified_git_content(root, commit):
+    """Only recognize exact, portable source already checked locally.
+
+    The untrusted public worker never publishes validation attestations
+    to the private profile. Exotic Git trees fall back to real checkout.
+    """
+    from tex_storage import ASSET_NAME, TEXT_NAME
+    try:
+        from dulwich.repo import Repo
+        from dulwich.objects import Commit, Tree
+        from dulwich.object_store import iter_tree_contents
+        with Repo(str(root)) as repo:
+            obj = repo[commit.encode("ascii")]
+            tree = obj.tree if isinstance(obj, Commit) else obj.id if isinstance(obj, Tree) else None
+            if tree is None or len(tree) != 40:
+                return False
+            blobs, names, spellings = {}, [], {}
+            # Require the normal PeTeX checkout contract. If attributes
+            # can transform the blob bytes, use the full on-disk checker.
+            attributes = False
+            for item in iter_tree_contents(repo.object_store, tree):
+                name = item.path.decode("utf-8")
+                if item.mode not in (0o100644, 0o100755):
+                    return False
+                parts = name.split("/")
+                if any(not part or part in (".", "..") or part.endswith((".", " "))
+                       or ":" in part or "\\" in part for part in parts):
+                    return False
+                if len(parts) > 2 and parts[0] in ("metadata", "annotations") and parts[1].lower().endswith(".tex"):
+                    return False
+                for i in range(1, len(parts) + 1):
+                    part = "/".join(parts[:i])
+                    old = spellings.setdefault(part.casefold(), part)
+                    if old != part:
+                        return False
+                if parts[0].casefold() == ".pe-local":
+                    return False
+                if parts[-1].casefold() == ".gitattributes":
+                    if name != ".gitattributes" or repo[item.sha].data != b"*.tex -text diff merge\n*.bib -text diff merge\n":
+                        return False
+                    attributes = True
+                if TEXT_NAME.fullmatch(name):
+                    blobs[name] = item.sha.decode("ascii")
+                elif len(parts) == 2 and parts[0] in ("metadata", "annotations") and parts[1].lower().endswith(".tex"):
+                    return False
+                elif len(parts) == 2 and parts[0] == "figures" and ASSET_NAME.fullmatch(parts[1]):
+                    names.append(parts[1])
+                elif name in ("annotations", "metadata", "sections", "figures"):
+                    return False
+            if not attributes:
+                return False
+            key = _portable_key(blobs, names)
+        cached = _cached_paths(key)
+        return cached is not None and _cached_paths_valid(cached)
+    except Exception:
+        return False
+
+
 def _check_inputs(entry):
     """Read exactly the inputs the checker consumes; redo path checks on hits."""
     from tex_storage import TexStorage, ASSET_NAME, resource_records
@@ -96,14 +227,23 @@ def _check_inputs(entry):
     folder = store.root / "figures"
     if folder.resolve() != folder:
         return None
-    names = sorted(p.name for p in folder.iterdir()
-                   if ASSET_NAME.fullmatch(p.name) and p.is_file()) if folder.exists() else []
-    for name in names:
-        store.path("figures/" + name)
+    names = []
+    if folder.exists():
+        with os.scandir(folder) as entries:
+            for item in entries:
+                if not ASSET_NAME.fullmatch(item.name):
+                    continue
+                info = item.stat(follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode) and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    names.append(item.name)
+                elif item.is_file():
+                    store.path("figures/" + item.name)
+                    names.append(item.name)
     uploads = store.root / ".pe-local" / "uploads"
     if uploads.resolve() != uploads or store.pending.exists():
         return None
-    return _check_key(data, resource_records(names))
+    resources = resource_records(names)
+    return store, data, resources, _check_key(data, resources)
 
 
 def _cache_file():
@@ -127,7 +267,7 @@ def _cached_paths(key):
     return None
 
 
-def _remember_check(key, paths):
+def _remember_check(key, paths, *, portable=None):
     if key is None:
         return
     try:
@@ -137,6 +277,9 @@ def _remember_check(key, paths):
             db.execute("CREATE TABLE IF NOT EXISTS successful_checks (key TEXT PRIMARY KEY, paths TEXT NOT NULL, checked INTEGER NOT NULL)")
             db.execute("INSERT OR REPLACE INTO successful_checks VALUES (?, ?, ?)",
                        (key, json.dumps(paths, ensure_ascii=False), time.time_ns()))
+            if portable is not None and portable != key:
+                db.execute("INSERT OR REPLACE INTO successful_checks VALUES (?, ?, ?)",
+                           (portable, json.dumps(paths, ensure_ascii=False), time.time_ns()))
             db.execute("DELETE FROM successful_checks WHERE key IN (SELECT key FROM successful_checks ORDER BY checked DESC LIMIT -1 OFFSET 1024)")
     except (OSError, ValueError, sqlite3.Error):
         # An unavailable cache never blocks real validation.
@@ -161,30 +304,54 @@ def _cached_paths_valid(paths):
 
 def check(entry):
     """Share successful, exact-content checks between PE and Agent processes."""
-    def current_key():
+    def current_inputs():
         try:
             return _check_inputs(entry)
         except (OSError, ValueError, RuntimeError, KeyError, IndexError, TypeError):
             return None
 
-    key = current_key()
+    inputs = current_inputs()
+    key = inputs[3] if inputs is not None else None
     cached = _cached_paths(key)
-    if cached is not None and _cached_paths_valid(cached) and current_key() == key:
-        return []
+    if cached is not None and _cached_paths_valid(cached):
+        after = current_inputs()
+        if after is not None and after[1:3] == inputs[1:3]:
+            return []
+        return [("main.tex", None, "Source changed during check; retry")]
     validated = {}
-    errors = _check_uncached(entry, validated)
-    if not errors and key is not None and validated.get("key") == key and current_key() == key:
-        _remember_check(key, validated["paths"])
+    errors = _check_uncached(entry, validated, inputs)
+    if not errors:
+        after = current_inputs()
+        if after is None or after[1:3] != validated["snapshot"]:
+            return [("main.tex", None, "Source changed during check; retry")]
+        _remember_check(validated["key"], validated["paths"], portable=validated["portable"])
     return errors
 
 
-def _check_uncached(entry, validated):
+def _check_uncached(entry, validated, inputs=None):
     """Report independent source errors, then validate the complete GUI projection."""
     import tex_document as tex
     import tex_snapshot as snapshot
     from tex_storage import TexStorage, LOCAL, RESOURCES
     from document import check_document
     from server import validate_document_state
+
+    if inputs is not None:
+        # The successful path decodes the exact source map only once.
+        # Full per-file diagnostics are needed only for invalid projects.
+        store, data, resources, key = inputs
+        try:
+            for name, raw in data.items():
+                if name.endswith(".tex") and b"\r" in raw:
+                    raise ValueError("Use LF line endings")
+                if name == LOCAL or name.startswith("metadata/"):
+                    _valid_metadata(raw)
+            doc = check_document(store.project_doc({**data, RESOURCES: resources}), validate_document_state)
+            validated.update(key=key, snapshot=(data, resources), paths=_projection_paths(doc),
+                             portable=_portable_source_key(data, doc["assets"]))
+            return []
+        except (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError, RuntimeError, StopIteration):
+            pass
 
     errors = []
     data = {}
@@ -304,8 +471,9 @@ def _check_uncached(entry, validated):
                 report("main.tex", "Source changed during check; retry")
             else:
                 validated["key"] = _check_key(data, candidate[RESOURCES])
-                validated["paths"] = {space: [node["file"] for node in doc[space]]
-                                      for space in ("thesis", "blocks")}
+                validated["snapshot"] = (data, candidate[RESOURCES])
+                validated["paths"] = _projection_paths(doc)
+                validated["portable"] = _portable_source_key(data, doc["assets"])
         except (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError, RuntimeError, StopIteration) as exc:
             report("main.tex", exc)
     return errors

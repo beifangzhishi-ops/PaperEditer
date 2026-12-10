@@ -2127,6 +2127,15 @@ class Document:
             self._tex_raw=json_bytes(doc)
             self._cached_raw=self._tex_raw
             self._cached_doc=copy.deepcopy(doc)
+            # The editor validator and lossless round-trip have already
+            # established legality. Publish a content proof, not another
+            # full source check; Git will verify the committed bytes.
+            if not ISOLATED_HISTORY:
+                from server import validate_document_state
+                if self.validator is validate_document_state:
+                    from petex import remember_saved_projection
+                    remember_saved_projection(data, self._tex_doc, self._tex._save_canonical[2])
+            self.history.remember_projection(data, self._tex_doc)
             return
         if self.filename.read_bytes() != expected:
             raise RuntimeError("Document changed during save; retry")

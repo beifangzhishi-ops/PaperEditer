@@ -168,6 +168,38 @@ class PeTeXCommandTests(unittest.TestCase):
             self.assertEqual(petex.check(self.entry), [])
             actual.assert_called_once()
 
+    def test_agent_check_before_commit_certifies_portable_git_content(self):
+        from git_replica import Repository
+        from tex_storage import LOCAL
+        repo = Repository(self.root)
+        repo.command("init", "--initial-branch=main")
+        (self.root/".gitattributes").write_bytes(b"*.tex -text diff merge\n*.bib -text diff merge\n")
+        local = self.root/LOCAL
+        local.parent.mkdir(exist_ok=True)
+        local.write_bytes(snapshot.rec("PEremoteedited", "1").encode())
+        self.assertEqual(petex.check(self.entry), [])
+        repo.command("add", "--", ".gitattributes", *[n for n in TexStorage(self.entry).text_map() if n != LOCAL])
+        repo.command("commit", "-m", "Checked by Agent")
+        self.assertTrue(petex.verified_git_content(self.root, repo.version().commit))
+        # A changed private record does not alter the portable tree.
+        local.write_bytes(snapshot.rec("PEremoteedited", "0").encode())
+        self.assertTrue(petex.verified_git_content(self.root, repo.version().commit))
+        # Never transfer the proof to different committed content.
+        note = self.root/"metadata/extra.tex"
+        note.write_bytes(b"invalid metadata\n")
+        repo.command("add", "--", "metadata/extra.tex")
+        repo.command("commit", "-m", "Unchecked edit")
+        self.assertFalse(petex.verified_git_content(self.root, repo.version().commit))
+
+    def test_saved_projection_cannot_certify_unparsed_invalid_metadata(self):
+        store = TexStorage(self.entry)
+        data = store.text_map()
+        doc = store.project_doc(data)
+        invalid = {**data, "metadata/extra.tex": b"invalid\n"}
+        petex.remember_saved_projection(invalid, doc, data)
+        key = petex._portable_source_key(invalid, doc["assets"])
+        self.assertIsNone(petex._cached_paths(key))
+
 
 if __name__ == '__main__':
     unittest.main()

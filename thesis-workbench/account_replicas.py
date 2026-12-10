@@ -107,6 +107,7 @@ def _adopt(doc):
 
 def sync_local(doc, *, choices=None, expected=None, preview=False):
     from git_replica import Coordinator, Repository
+    from petex import verified_git_content
     git = ensure_git()
     master = Repository(doc.filename.parent, git)
     replica = Repository(doc._tex.root, git)
@@ -116,7 +117,7 @@ def sync_local(doc, *, choices=None, expected=None, preview=False):
     started = time.perf_counter()
     with document_merge_lock(doc.id):
         acquired = time.perf_counter()
-        result=Coordinator(_validate).sync(master, replica, ready=doc.account_ready,
+        result=Coordinator(_validate, verified=verified_git_content).sync(master, replica, ready=doc.account_ready,
                                            guard=lambda: _apply_guard(doc), applied=lambda: _adopt(doc),
                                            choices=choices, expected=expected, preview=preview,
                                            document_id=doc.id)

@@ -139,31 +139,6 @@ class Repository:
         return not self.command("status", "--porcelain=v1", "-z",
                                 "--untracked-files=all", "--ignore-submodules=none").stdout
 
-    def quick_clean(self):
-        """Read-only preflight; native status still guards every live update."""
-        timing = _sync_timing.get()
-        started = time.perf_counter()
-        try:
-            from dulwich.repo import Repo
-            from dulwich import porcelain
-            with Repo(self.root) as repo:
-                git_dir = Path(repo.controldir())
-                if any((git_dir / name).exists() for name in
-                       ("index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
-                        "rebase-merge", "rebase-apply", "sequencer", "BISECT_START")):
-                    return False
-                status = porcelain.status(repo, untracked_files="all")
-                if not (any(status.staged.values()) or status.unstaged or status.untracked):
-                    return True
-        except Exception:
-            pass
-        finally:
-            if timing is not None:
-                timing.command("dulwich.status", time.perf_counter() - started)
-        # A dirty/unsupported Dulwich result may be a difference in Git
-        # semantics (filters, index extensions, file modes). Use native Git.
-        return self.clean()
-
     def ancestor(self, older, newer):
         return self.command("merge-base", "--is-ancestor", older, newer,
                             allowed=(0, 1)).returncode == 0
@@ -222,11 +197,17 @@ class Coordinator:
     resumed from Git ancestry without copying over subsequent edits.
     A conflict leaves both worktrees and branch heads unchanged.
     """
-    def __init__(self, validate):
+    def __init__(self, validate, *, verified=None):
         self.validate = validate
+        self.verified = verified
         self.lock = threading.RLock()
 
     def _validate(self, repo, commit):
+        timing = _sync_timing.get()
+        if self.verified is not None and self.verified(repo.root, commit):
+            if timing is not None:
+                timing.mark("verified_content")
+            return
         # An independent index materializes the exact candidate without
         # creating another Git directory or changing either live worktree.
         with tempfile.TemporaryDirectory(prefix="pe-merge-", dir=repo.root.parent) as tmp:
@@ -309,16 +290,15 @@ class Coordinator:
             timing.versions = versions
             def result(status, **fields):
                 return dict(status=status, versions=versions, **fields)
-            def unchanged(*, quick=False):
+            def unchanged():
                 return (ready() and master.version() == a and replica.version() == b
-                        and (master.quick_clean() if quick else master.clean())
-                        and (replica.quick_clean() if quick else replica.clean()))
+                        and master.clean() and replica.clean())
             if expected is not None and expected != versions:
                 return result("waiting")
             if choices is not None and expected is None:
                 raise ValueError("Conflict review requires both commit IDs")
             timing.mark("initial_readiness")
-            if not unchanged(quick=a.commit != b.commit):
+            if not unchanged():
                 return result("waiting")
             if a.commit == b.commit:
                 return result("synced", head=a.commit)
@@ -359,7 +339,7 @@ class Coordinator:
             if preview:
                 return result("ready", conflicts=[])
             timing.mark("recheck_before_transfer")
-            if not unchanged(quick=True):
+            if not unchanged():
                 return result("waiting")
             timing.mark("fetch_from_account")
             master.fetch(replica, Version(b.ref, b.commit))

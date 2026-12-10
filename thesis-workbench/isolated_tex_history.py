@@ -186,7 +186,7 @@ class IsolatedNativeHistory(NativeHistory):
         try:
             previous = self.head()
             texts = self.storage.text_map()
-            if self.storage.project_doc(texts) != doc:
+            if not self.matches_projection(texts, doc):
                 raise ValueError("History must match current TeX project")
             files = self._files(doc, texts)
             with Repo(str(self.root)) as repo:

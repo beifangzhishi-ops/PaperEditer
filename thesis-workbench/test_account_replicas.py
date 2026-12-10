@@ -89,6 +89,32 @@ class AccountReplicaTests(unittest.TestCase):
             self.assertEqual(reopened.history.head(),account.history.head())
             self.assertEqual(reopened._tex.root,account._tex.root)
 
+    def test_editor_commit_reuses_validation_without_candidate_checkout(self):
+        from petex import verified_git_content
+        from git_replica import Repository
+        master=self.create()
+        with patch.object(server,"NATIVE_LOCAL_ONLY",True):
+            server.record_workspace(master.filename,activate=False,rid=master.id)
+            account=server.registered_document(master.id,local=True)
+            self.finish(account)
+            self.edit(account,0,"Validated editor change.")
+            account.flush_native_source()
+            # Git history must reuse the already checked source projection.
+            with patch.object(account.history.storage,"project_doc",side_effect=AssertionError("Duplicate source decode")):
+                self.finish(account)
+            self.assertTrue(verified_git_content(account._tex.root,account.history.head()))
+            output=io.StringIO()
+            original=Repository.command
+            def command(repo,*args,**kwargs):
+                if args[0] in ("read-tree","checkout-index"):
+                    raise AssertionError("Verified content must not be materialized")
+                return original(repo,*args,**kwargs)
+            with patch("account_replicas._validate",side_effect=AssertionError("Duplicate source check")), \
+                    patch.object(Repository,"command",command), redirect_stdout(output):
+                self.assertEqual(sync_local(account)["status"],"synced")
+            self.assertIn("verified_content",output.getvalue())
+            self.assertIn("Validated editor change.",master.state()["thesis"][0]["body"])
+
     def test_public_account_sync_and_attribution(self):
         with patch.object(document,"ISOLATED_HISTORY",True),patch.object(document,"ensure_git",side_effect=AssertionError("Native Git invoked")):
             master=self.create()

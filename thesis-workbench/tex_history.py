@@ -382,6 +382,16 @@ class NativeHistory(History):
                    ("MERGE_HEAD","CHERRY_PICK_HEAD","REVERT_HEAD","rebase-merge",
                     "rebase-apply","sequencer","BISECT_START"))
 
+    def remember_projection(self, files, doc):
+        # The source writer has already verified this exact byte map and
+        # projection. Never reuse the proof for a different disk snapshot.
+        self._verified_projection = (dict(files), copy.deepcopy(doc))
+
+    def matches_projection(self, files, doc):
+        verified = getattr(self, "_verified_projection", None)
+        return (verified is not None and verified[0] == files and verified[1] == doc
+                or self.storage.project_doc(files) == doc)
+
     def append(self,doc,message,source="editor",date=None):
         if self.git_operation():return self.defer("git-operation")
         index=self.path/"index"
@@ -404,7 +414,7 @@ class NativeHistory(History):
             else:
                 self.run("read-tree",previous or "--empty",env=env)
             files=self.storage.text_map()
-            if self.storage.project_doc(files)!=doc:raise ValueError("History must match current TeX project")
+            if not self.matches_projection(files,doc):raise ValueError("History must match current TeX project")
             # Git status compares against the copied real index. Only
             # changed files are staged; unchanged binary blobs are reused.
             work=["--work-tree="+str(self.root),"-C",str(self.root)]
