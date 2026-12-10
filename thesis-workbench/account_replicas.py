@@ -113,9 +113,52 @@ def sync_local(doc, *, choices=None, expected=None, preview=False):
     # candidate never blocks the editor or rewrites either live worktree.
     from star_sync import document_merge_lock
     with document_merge_lock(doc.id):
-        return Coordinator(_validate).sync(master, replica, ready=doc.account_ready,
-                                          guard=lambda: _apply_guard(doc), applied=lambda: _adopt(doc),
-                                          choices=choices, expected=expected, preview=preview)
+        result=Coordinator(_validate).sync(master, replica, ready=doc.account_ready,
+                                           guard=lambda: _apply_guard(doc), applied=lambda: _adopt(doc),
+                                           choices=choices, expected=expected, preview=preview)
+        if result["status"]=="synced" and not preview:
+            _sync_trusted_history(doc,master,replica,result)
+        return result
+
+
+def _sync_trusted_history(doc,master,replica,result):
+    """Share logical public history with the administrator without exporting private history."""
+    from star_sync import CanonicalEndpoint
+    from replica_sync import document_endpoint, StaleReplica, token
+    from replica_versions import Mirror, OID, synchronize
+    # Native commits are already exchanged through Git. The private sidecars
+    # and receiver-created logical history refs are separate Git metadata.
+    for source,target in ((master,replica),(replica,master)):
+        directory=source.root/".git"/"pe-private"
+        if directory.is_dir():
+            for file in directory.glob("*.tex"):
+                if not OID.fullmatch(file.stem):continue
+                dest=target.root/".git"/"pe-private"/file.name
+                if not dest.exists():
+                    from workspace import replace_bytes
+                    dest.parent.mkdir(parents=True,exist_ok=True)
+                    replace_bytes(dest,file.read_bytes())
+    if not any((r.root/".git"/"paperediter-mirror.json").is_file() for r in (master,replica)):
+        return
+    resources=account_folder(doc.id,doc._account_actor)/"trusted-history"
+    canonical=CanonicalEndpoint(doc.id,doc.filename,resources/"canonical",doc.validator,trusted=True)
+    admin=document_endpoint(doc,resources/"account")
+    try:
+        base=canonical.read()
+        if token(admin.read())!=token(base):raise StaleReplica("Administrator changed")
+        history=synchronize(canonical,admin,base,trusted=True)
+        result["history"]=history
+        # Existing sharing started on the former administrator bridge.
+        # Adopt its verified boundary on the canonical project, never infer
+        # permission to publish an earlier private prefix.
+        cm=Mirror(canonical.document.history)
+        am=Mirror(doc.history)
+        if history["done"] and not cm.start_path.is_file() and am.start_path.is_file():
+            start=json.loads(am.start_path.read_bytes())["id"]
+            if any(e["id"]==start for e in cm.visible()):
+                write_json(cm.start_path,{"id":start})
+    except StaleReplica:
+        result["history"]={"done":False,"incoming":None,"remaining":None}
 
 
 def _public_sync_id(ident, actor):
@@ -192,7 +235,7 @@ def open_public(shared, actor):
     return doc
 
 
-def public_accounts(ident):
+def public_accounts(ident, *, pending=False):
     """Enumerate persisted accounts even when their browsers are closed."""
     root = user_dir() / "account-replicas" / ident
     if not root.is_dir():
@@ -202,7 +245,7 @@ def public_accounts(ident):
         if len(folder.name)!=32 or any(c not in "0123456789abcdef" for c in folder.name):
             continue
         marker = folder / "account.json"
-        if marker.is_file() and (folder / "project" / "main.tex").is_file():
+        if marker.is_file() and (pending or (folder / "project" / "main.tex").is_file()):
             actor = json.loads(marker.read_bytes())
             if collab_branches.account_key(actor)[:32] == folder.name:
                 result.append(actor)
@@ -217,8 +260,86 @@ def sync_public(shared, account, *, choices=None, expected=None, preview=False):
     a = document_endpoint(shared, folder / "shared-resources")
     b = document_endpoint(account, folder / "resources")
     with _lock(("public", shared.id)), collab_branches.editor_scope(False), collaboration.as_actor(None):
-        if not account.account_ready():
+        if star_registration(shared.id) is not None or not account.account_ready():
             return {"status":"waiting"}
         if preview:
             return coordinator.preview(key, a, b)
         return coordinator.sync(key, a, b, choices=choices, expected=expected)
+
+
+def star_registration(ident):
+    """Metadata-only public registration; legacy source is never its seed."""
+    from replica_sync import ID
+    if not isinstance(ident,str) or not ID.fullmatch(ident):raise ValueError("Invalid document identity")
+    path=user_dir()/"star-catalog"/(ident+".json")
+    if not path.is_file():return None
+    value=json.loads(path.read_bytes())
+    if not isinstance(value,dict) or set(value)!={"name","title"} or any(
+        not isinstance(v,str) or len(v)>1000 for v in value.values()):
+        raise ValueError("Invalid star registration")
+    return value
+
+
+def register_star(ident, name, title):
+    from document import registered_history_paths
+    if not isinstance(name,str) or not 1<=len(name)<=240 or any(ord(c)<32 for c in name):
+        raise ValueError("Invalid document name")
+    if not isinstance(title,str) or len(title)>1000:raise ValueError("Invalid document title")
+    existing=registered_history_paths().get(ident)
+    filename=Path(existing) if existing else user_dir()/"replicas"/ident/"native"/"main.tex"
+    resolve_native_history(filename,record_id=ident)
+    import server
+    server.record_workspace(filename,activate=False,rid=ident)
+    write_json(user_dir()/"star-catalog"/(ident+".json"),{"name":name,"title":title})
+    return filename
+
+
+def request_public_account(ident, actor):
+    """Persist a provisioning request before notifying the trusted host."""
+    actor=_identity(actor)
+    folder=account_folder(ident,actor)
+    folder.mkdir(parents=True,exist_ok=True)
+    with file_lock(folder/"provision.lock"):
+        marker=folder/"account.json"
+        if not marker.is_file() or json.loads(marker.read_bytes())!=actor:write_json(marker,actor)
+    import server
+    server.request_account_sync(ident)
+    return folder/"project"/"main.tex"
+
+
+def open_star_account(ident, filename, validator, actor):
+    folder=account_folder(ident,actor)
+    entry=folder/"project"/"main.tex"
+    if not entry.is_file():return None
+    with collab_branches.editor_scope(False), collaboration.as_actor(None):
+        doc=Document(filename,validator,background_history=True,replica_entry=entry,
+                     account_actor=_identity(actor))
+    doc.enable_native_buffer()
+    return doc
+
+
+def provision_star_account(ident, filename, validator, actor, snapshot, image):
+    """Create an independent native account from the canonical portable state."""
+    from replica_sync import validate, image_bytes
+    from document import VERSION, check_document
+    from tex_storage import TexStorage
+    snapshot=validate(snapshot,validator)
+    folder=account_folder(ident,actor)
+    entry=folder/"project"/"main.tex"
+    with file_lock(folder/"provision.lock"):
+        if entry.exists():raise FileExistsError("Account was already provisioned")
+        with _public_staging(folder) as tmp:
+            initial=copy.deepcopy(snapshot["state"])
+            if not initial["title"]:initial.pop("title")
+            initial.update(format="paperediter",version=VERSION,paragraphs=copy.deepcopy(snapshot["paragraphs"]),
+                           originalLabels={},importReport={},assets={},sources={},
+                           uploadDirectory=str(tmp/"project"/".pe-local"/"uploads"))
+            resources=tmp/"resources";resources.mkdir()
+            for name,digest in snapshot["images"].items():
+                target=resources/name
+                target.write_bytes(image_bytes(image(digest),digest,name))
+                initial["assets"][name]=str(target)
+            check_document(initial,validator)
+            TexStorage.create(tmp/"project",initial)
+            (tmp/"project").rename(entry.parent)
+    return open_star_account(ident,filename,validator,actor)

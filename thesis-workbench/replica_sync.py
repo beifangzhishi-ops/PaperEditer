@@ -4,6 +4,7 @@ Only portable snapshots and image hashes cross the trust boundary. The
 journal must be stored outside the public runtime and never writable by it.
 """
 import copy
+import contextlib
 import hashlib
 import io
 import os
@@ -233,11 +234,11 @@ class Coordinator:
                 self._save(ident, record)
         return self._save(ident, {"status": "synced", "base": desired})
 
-    def sync(self, ident, local, remote, *, choices=None, expected=None):
+    def sync(self, ident, local, remote, *, choices=None, expected=None, include_history=True):
         if self.status(ident)['status']=='new' and hasattr(local,'history_mark_start'):
             local.history_mark_start()
         record = self._sync_content(ident, local, remote, choices=choices, expected=expected)
-        if record['status'] == 'synced' and hasattr(local,'history_catalog') and hasattr(remote,'history_catalog'):
+        if include_history and record['status'] == 'synced' and hasattr(local,'history_catalog') and hasattr(remote,'history_catalog'):
             from replica_versions import synchronize
             try:
                 history = synchronize(local, remote, record['base'])
@@ -351,6 +352,18 @@ class DocumentEndpoint:
         self.incoming_public = incoming_public
         self.resource_roots = ((document._tex.root if document._tex is not None else document.filename.parent).resolve(), self.resources)
 
+    @contextlib.contextmanager
+    def _transaction(self, write=False):
+        document=self.document
+        if getattr(document,"_account_replica",False):
+            # A synchronization or history RPC is not an explicit user save.
+            # Do not let a racing edit force the source/commit debounce early.
+            with document.lock, document._native_live_lock:
+                if not document.account_ready():raise StaleReplica("Account is editing or saving")
+                with document.transaction(write) as current:yield current
+        else:
+            with document.transaction(write) as current:yield current
+
     def resource_path(self, value):
         path = Path(value)
         if not self.incoming_public:
@@ -368,17 +381,17 @@ class DocumentEndpoint:
     def blocked_images(self):
         if not self.incoming_public:
             return set()
-        with self.document.transaction() as doc:
+        with self._transaction() as doc:
             return {name for name, path in doc["assets"].items() if self.resource_path(path) is None}
 
     def read(self):
-        with self.document.transaction() as doc:
+        with self._transaction() as doc:
             return snapshot_document(doc, self.document.validator, self.resource_path)
 
     def image(self, digest):
         if not isinstance(digest, str) or not HASH.fullmatch(digest):
             raise ValueError("Invalid resource hash")
-        with self.document.transaction() as doc:
+        with self._transaction() as doc:
             for key, path in doc["assets"].items():
                 known = doc.get("assetHashes", {}).get(key)
                 if known is not None and known != digest:
@@ -392,27 +405,27 @@ class DocumentEndpoint:
 
     def history_catalog(self):
         from replica_versions import Mirror
-        with self.document.transaction():
+        with self._transaction():
             return Mirror(self.document.history).catalog()
 
     def history_mark_start(self):
         from replica_versions import Mirror
-        with self.document.transaction():
+        with self._transaction():
             Mirror(self.document.history).mark_start()
 
     def history_shared_entries(self, entries, public_entries):
         from replica_versions import Mirror
-        with self.document.transaction():
+        with self._transaction():
             return Mirror(self.document.history).shared_entries(entries, public_entries)
 
     def history_missing(self, ids):
         from replica_versions import Mirror
-        with self.document.transaction():
+        with self._transaction():
             return Mirror(self.document.history).missing(ids)
 
     def history_publish(self, expected, entries):
         from replica_versions import Mirror
-        with self.document.transaction():
+        with self._transaction():
             Mirror(self.document.history).publish(expected, entries)
 
     def _historical_hash(self, doc, name):
@@ -441,7 +454,7 @@ class DocumentEndpoint:
         from replica_versions import OID, BATCH, checked_actor, Mirror
         if not isinstance(ids,list) or not 0<len(ids)<=BATCH or any(not isinstance(i,str) or not OID.fullmatch(i) for i in ids):
             raise ValueError('Invalid history page')
-        with self.document.transaction():
+        with self._transaction():
             h=self.document.history
             if Mirror(h).missing(ids):
                 raise ValueError('Unknown historical version')
@@ -473,7 +486,7 @@ class DocumentEndpoint:
         from replica_versions import OID, Mirror
         if not isinstance(ident,str) or not OID.fullmatch(ident) or not isinstance(digest,str) or not HASH.fullmatch(digest):
             raise ValueError('Invalid history image identity')
-        with self.document.transaction():
+        with self._transaction():
             h=self.document.history
             if Mirror(h).missing([ident]):
                 # A newly synthesized version can share the current resources.
@@ -494,7 +507,7 @@ class DocumentEndpoint:
         from replica_versions import Mirror, OID, BATCH, checked_actor
         if not isinstance(values,list) or not 0<len(values)<=BATCH:
             raise ValueError('Invalid history page')
-        with self.document.transaction() as current:
+        with self._transaction() as current:
             mirror=Mirror(self.document.history)
             if any(not isinstance(v,dict) or set(v)!={'id','snapshot','authors'} or not isinstance(v['id'],str) or not OID.fullmatch(v['id']) for v in values):
                 raise ValueError('Invalid history snapshot identity')
@@ -549,7 +562,7 @@ class DocumentEndpoint:
     def compare_and_swap(self, expected, snapshot, image):
         document = self.document
         validate(snapshot, document.validator)
-        with document.transaction(True) as old:
+        with self._transaction(True) as old:
             current = snapshot_document(old, document.validator, self.resource_path)
             if token(current) != expected:
                 raise StaleReplica("Document changed during synchronization")
@@ -637,7 +650,7 @@ class NativeDocumentEndpoint(DocumentEndpoint):
     native_images = True
 
     def history_legacy_ids(self, ids):
-        with self.document.transaction():
+        with self._transaction():
             return self.document.history.replica_archive().legacy_ids(ids)
 
     def _committed_snapshot(self, doc):
@@ -653,7 +666,7 @@ class NativeDocumentEndpoint(DocumentEndpoint):
     def read(self):
         if self.document._account_replica and not self.document.account_ready():
             raise StaleReplica("Account is editing or saving")
-        with self.document.transaction() as doc:
+        with self._transaction() as doc:
             return self._committed_snapshot(doc)
 
     def compare_and_swap(self, expected, snapshot, image):
@@ -661,7 +674,7 @@ class NativeDocumentEndpoint(DocumentEndpoint):
         validate(snapshot, document.validator)
         if document._account_replica and not document.account_ready():
             raise StaleReplica("Account is editing or saving")
-        with document.transaction(True) as old:
+        with self._transaction(True) as old:
             current = self._committed_snapshot(old)
             if token(current) != expected:
                 raise StaleReplica("Document changed during synchronization")

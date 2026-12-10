@@ -117,7 +117,7 @@ class AccountReplicaTests(unittest.TestCase):
                 else:again.set()
             elif ident=="b":other.set()
         stop=threading.Event()
-        with patch.object(server,"SERVICE_EXIT",stop),patch.object(server,"STOPPING",False),patch.object(server,"ACCOUNT_SYNC_PENDING",set()),patch.object(server,"registered_documents",return_value={}),patch.object(server,"sync_account_document",side_effect=sync):
+        with patch.object(server,"SERVICE_EXIT",stop),patch.object(server,"STOPPING",False),patch.object(server,"ACCOUNT_SYNC_PENDING",set()),patch.object(server,"ACCOUNT_SYNC_ACTIVE",set()),patch.object(server,"registered_documents",return_value={}),patch.object(server,"sync_account_document",side_effect=sync):
             worker=threading.Thread(target=server.sync_account_workspaces)
             worker.start()
             try:

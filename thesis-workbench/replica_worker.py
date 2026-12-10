@@ -30,6 +30,14 @@ from replica_transport import MAX_RPC
 CONTROL_SECRET = os.environ.get("PAPEREDITER_REPLICA_CONTROL", "")
 ROOT = user_dir() / "replicas"
 SYNC_LOCK = threading.RLock()
+RPC_LOCKS = {}
+RPC_LOCK_GUARD = threading.Lock()
+
+def rpc_lock(payload):
+    ident=payload.get('id')
+    if isinstance(ident,str) and ID.fullmatch(ident):
+        with RPC_LOCK_GUARD:return RPC_LOCKS.setdefault(ident,threading.RLock())
+    return SYNC_LOCK
 
 
 def document_id(value):
@@ -39,19 +47,91 @@ def document_id(value):
 
 
 def get_endpoint(ident, account=None):
+    from account_replicas import public_accounts, account_folder, star_registration
     with server.LOCK:
         if ident not in server.registered_documents():
             return None
-        doc = server.registered_document(ident)
+        star=star_registration(ident) if document.ISOLATED_HISTORY else None
         if account is not None:
-            from account_replicas import public_accounts, account_folder
-            if not document.ISOLATED_HISTORY or doc._tex is None or not isinstance(account,str) or not collab_branches.KEY.fullmatch(account):
+            if not document.ISOLATED_HISTORY or not isinstance(account,str) or not collab_branches.KEY.fullmatch(account):
                 raise ValueError("Invalid native account endpoint")
-            actor=next((a for a in public_accounts(ident) if collab_branches.account_key(a)==account),None)
+            actor=next((a for a in public_accounts(ident,pending=True) if collab_branches.account_key(a)==account),None)
             if actor is None:return None
-            doc=server.public_account_document(doc,actor)
+            if star:
+                doc=server.star_account_document(ident,actor,wait=False)
+                if doc is None:return None
+            else:
+                shared=server.registered_document(ident)
+                if shared._tex is None:raise ValueError("Invalid native account endpoint")
+                doc=server.public_account_document(shared,actor)
             return document_endpoint(doc, account_folder(ident,actor)/"resources")
+        if star:raise ValueError("Star document has no shared endpoint")
+        doc=server.registered_document(ident)
     return document_endpoint(doc, ROOT / ident / "resources")
+
+
+def star_info(ident):
+    from account_replicas import star_registration, public_accounts
+    filename=server.registered_documents().get(ident)
+    star=star_registration(ident)
+    # A crash between virtual registration and metadata publication must
+    # not turn a new document into a nonexistent legacy worktree.
+    legacy=filename is not None and Path(filename).is_file()
+    return {"state":"star" if star else "legacy" if legacy else "new",
+            "keys":sorted(collab_branches.account_key(a) for a in public_accounts(ident,pending=True))}
+
+
+def activate_star(ident, name, title, expected, keys):
+    """Freeze the old shared project only after its account bases agree."""
+    from account_replicas import star_registration, register_star, public_accounts, _public_coordinator, _public_sync_id, _lock
+    if not document.ISOLATED_HISTORY:raise ValueError("Native runtime required")
+    if not isinstance(keys,list) or len(keys)>100000 or keys!=sorted(set(keys)) or any(
+            not isinstance(k,str) or not collab_branches.KEY.fullmatch(k) for k in keys):
+        raise ValueError("Invalid cutover accounts")
+    with server.LOCK, _lock(("public",ident)):
+        info=star_info(ident)
+        if info["state"]=="star":return info
+        if info["keys"]!=keys:raise StaleReplica("Accounts changed during cutover")
+        if info["state"]=="legacy":
+            endpoint=get_endpoint(ident)
+            if endpoint.document._tex is None:raise ValueError("Explicit legacy migration required")
+            if token(endpoint.read())!=expected:raise StaleReplica("Shared baseline changed")
+            accounts=public_accounts(ident)
+            if sorted(collab_branches.account_key(a) for a in accounts)!=keys:
+                raise StaleReplica("Account provisioning is incomplete")
+            if any(collab_branches.account_key(row["actor"]) not in keys for row in endpoint.document.branches.listing()):
+                raise StaleReplica("Legacy account branch is not yet preserved")
+            coordinator=_public_coordinator(server.validate_document_state)
+            for actor in accounts:
+                record=coordinator.status(_public_sync_id(ident,actor))
+                if record.get("pending") or record.get("status") not in ("synced","retrying") or token(record.get("base"))!=expected:
+                    raise StaleReplica("Account common baseline is not ready")
+        elif expected is not None or keys:
+            raise StaleReplica("New registration changed")
+        register_star(ident,name,title)
+        server.PUBLIC_DOCS.pop(ident,None)
+        server.notify_change()
+        return star_info(ident)
+
+
+def create_star_peer(ident, account, snapshot):
+    from account_replicas import public_accounts, provision_star_account, account_folder
+    if not server.public_star_metadata(ident):raise ValueError("Star registration required")
+    actor=next((a for a in public_accounts(ident,pending=True) if collab_branches.account_key(a)==account),None)
+    if actor is None:raise StaleReplica("Unknown account provisioning request")
+    with server.LOCK:
+        filename=server.registered_documents()[ident]
+        doc=provision_star_account(ident,filename,server.validate_document_state,actor,snapshot,
+                                   lambda h:cached_image(ident,h,account))
+        if doc is None:raise RuntimeError("Account provisioning incomplete")
+        server.ACCOUNT_DOCS[(ident,account)]=doc
+        doc._account_commit_callback=server.request_account_sync
+        # The first commit is a receiver-created baseline, not a human edit.
+        with collab_branches.editor_scope(False), collaboration.as_actor(None), doc.transaction() as current:
+            if not doc.record(current,"Initial account version","initial",background=True,force=True) or doc.history.pending_reason:
+                raise StaleReplica("Account initial history pending")
+        server.request_account_sync(ident)
+        return document_endpoint(doc,account_folder(ident,actor)/"resources")
 
 
 def cached_image(ident, digest, account=None):
@@ -283,8 +363,10 @@ class ControlHandler(BaseHTTPRequestHandler):
             if not 0 < n <= MAX_RPC:
                 raise ValueError("Invalid size")
             payload = json.loads(self.rfile.read(n))
-            with SYNC_LOCK:
-                result = self.dispatch(payload)
+            if payload.get('action')=='account-events':
+                result=self.dispatch(payload)
+            else:
+                with rpc_lock(payload):result=self.dispatch(payload)
             if isinstance(result, bytes):
                 return self.send(200, result, binary=True)
             if result is MISSING:
@@ -301,11 +383,42 @@ class ControlHandler(BaseHTTPRequestHandler):
 
     def dispatch(self, payload):
         action = payload["action"]
+        if action == "account-events":
+            return server.account_sync_events(payload.get("cursor"))
+        if action == "star-info":
+            return star_info(document_id(payload["id"]))
+        if action == "star-activate":
+            return activate_star(document_id(payload["id"]),payload["name"],payload["title"],payload["expected"],payload["keys"])
+        if action == "star-status":
+            ident=document_id(payload["id"])
+            key=payload["account"]
+            if not isinstance(key,str) or not collab_branches.KEY.fullmatch(key):raise ValueError("Invalid account")
+            from account_replicas import public_accounts
+            actor=next((a for a in public_accounts(ident) if collab_branches.account_key(a)==key),None)
+            if actor is None:raise StaleReplica("Unknown account")
+            doc=server.star_account_document(ident,actor,wait=False)
+            if doc is None:raise StaleReplica("Account is missing")
+            result=payload["result"]
+            if not isinstance(result,dict) or set(result)-{"status","conflicts","history"}:raise ValueError("Invalid sync status")
+            if result.get("status") not in ("synced","waiting","paused","conflict","error","retrying","interrupted","missing","uninitialized","applying"):raise ValueError("Invalid sync status")
+            count=result.get("conflicts",0)
+            if type(count) is not int or not 0<=count<=100000:raise ValueError("Invalid conflict count")
+            with doc.lock,doc._native_live_lock:
+                status=result["status"]
+                if status=="synced":
+                    expected=payload.get("expected")
+                    if not isinstance(expected,str) or not HASH.fullmatch(expected):raise ValueError("Invalid synchronized version")
+                    try:
+                        actual=token(document_endpoint(doc,ROOT/ident/"resources").read())
+                        if actual!=expected:status="waiting"
+                    except StaleReplica:status="waiting"
+                server._account_status(doc,{"status":status,"conflicts":[None]*count,**({"history":result["history"]} if "history" in result else {})})
+            return {"ok":True}
         if action == "account-peers":
             from account_replicas import public_accounts
             ident=document_id(payload["id"])
             if ident not in server.registered_documents():return {"keys":[]}
-            return {"keys":sorted(collab_branches.account_key(a) for a in public_accounts(ident))}
+            return {"keys":sorted(collab_branches.account_key(a) for a in public_accounts(ident,pending=True))}
         if action == "account-sync-list":
             return {"items":server.account_sync_rows()}
         if action == "account-sync-review":
@@ -429,13 +542,17 @@ class ControlHandler(BaseHTTPRequestHandler):
                     os.fsync(f.fileno())
             return {"ok": True}
         if action == "apply":
+            if account is None and server.public_star_metadata(ident):raise ValueError("Star document has no shared endpoint")
             snapshot = validate(payload["snapshot"], server.validate_document_state)
             endpoint = get_endpoint(ident, account)
             if endpoint is None:
-                if account is not None:raise StaleReplica("Account replica missing")
                 if payload["expected"] is not None:
                     raise StaleReplica("Replica missing")
-                endpoint = create_replica(ident, payload["name"], snapshot, native=payload.get("native",False))
+                if account is not None:
+                    if payload.get("native") is not True:raise ValueError("Native account required")
+                    endpoint=create_star_peer(ident,account,snapshot)
+                else:
+                    endpoint = create_replica(ident, payload["name"], snapshot, native=payload.get("native",False))
             else:
                 if payload.get("native",False) != bool(endpoint.document._tex is not None):
                     raise ValueError("Replica storage kind changed; explicit migration required")

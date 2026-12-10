@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import importlib.metadata
 import json
+import re
 import os
 from pathlib import Path
 import secrets
@@ -286,7 +287,7 @@ class Supervisor:
 
 
 class Manager:
-    def __init__(self, catalog, get_document, validator, notify, *, visibility=None, runtime_root=None):
+    def __init__(self, catalog, get_document, validator, notify, *, visibility=None, runtime_root=None, native=False, local_identity=None, request_sync=None):
         self.supervisor = Supervisor(runtime_root)
         self.coordinator = Coordinator(user_dir()/"private-replica-sync", validator)
         self.catalog, self.get_document, self.validator, self.notify = catalog, get_document, validator, notify
@@ -297,6 +298,12 @@ class Manager:
         self._paused = False
         self.error = None
         self.thread = None
+        self.native = native
+        self.local_identity = local_identity or (lambda ident:ident)
+        self.request_sync = request_sync or (lambda ident:None)
+        if native:
+            from star_sync import StarCoordinator
+            self.star = StarCoordinator(user_dir()/"star-sync",validator,changed=lambda ident,key:self.request_sync(ident))
 
     @property
     def paused(self):
@@ -318,6 +325,10 @@ class Manager:
                 self.supervisor.stop()
 
     def start_background(self):
+        if self.native:
+            self.thread=threading.Thread(target=self._native_events,daemon=True,name="PaperEditer account events")
+            self.thread.start()
+            return
         def run():
             while not self.stop_event.is_set():
                 try:
@@ -333,6 +344,186 @@ class Manager:
                 self.stop_event.wait(INTERVAL)
         self.thread = threading.Thread(target=run, daemon=True, name="PaperEditer replica sync")
         self.thread.start()
+
+    def _native_events(self):
+        """Host-owned long poll. Only document IDs cross the event channel."""
+        control=None
+        cursor=0
+        while not self.stop_event.is_set():
+            try:
+                with self.lock:
+                    cfg=collaboration.config()
+                    if not self.supervisor.running() and (cfg["enabled"] or self.supervisor.meta.is_file()):
+                        self.configure(cfg)
+                    current=self.supervisor.control if cfg["enabled"] and not self.paused else None
+                if current is None:
+                    control=None
+                    self.stop_event.wait(1)
+                    continue
+                if control is not current:
+                    control=current
+                    cursor=0
+                    for ident in self.catalog():self.request_sync(self.local_identity(ident))
+                value=control.call("account-events",cursor=cursor,timeout=10)
+                ids=value["documents"]
+                if type(value["cursor"]) is not int or not 0<=value["cursor"]<=2**63-1 or not isinstance(ids,list) or len(ids)>100000 or any(not isinstance(i,str) or not ID.fullmatch(i) for i in ids):
+                    raise ValueError("Invalid account event response")
+                cursor=value["cursor"]
+                allowed=self.catalog()
+                for ident in set(ids)&allowed.keys():self.request_sync(self.local_identity(ident))
+                self.error=None
+            except Exception as exc:
+                self.error=type(exc).__name__+": "+str(exc)
+                control=None
+                self.stop_event.wait(1)
+
+    def _star_info(self, control, ident):
+        value=control.call("star-info",id=ident)
+        keys=value["keys"]
+        if value["state"] not in ("new","legacy","star") or not isinstance(keys,list) or len(keys)>100000 or any(not isinstance(k,str) or not re.fullmatch(r"[0-9a-f]{64}",k) for k in keys) or keys!=sorted(set(keys)):
+            raise ValueError("Invalid star account catalog")
+        return value
+
+    def _canonical(self, ident):
+        from star_sync import CanonicalEndpoint
+        filename=self.catalog().get(ident)
+        if filename is None:raise ValueError("Unknown registered document")
+        return CanonicalEndpoint(self.local_identity(ident),filename,user_dir()/"private-replica-resources"/ident,self.validator)
+
+    def _cutover_path(self, ident):
+        return user_dir()/"star-cutover"/(ident+".json")
+
+    def _cutover(self, control, ident, master, info):
+        """Finish old links at a verified checkpoint before retiring them.
+
+        The host stores the baseline before the worker's atomic activation.
+        A process interruption cannot cause an existing account to be treated
+        as a new replica; pending edits remain in the account's own project.
+        """
+        from replica_sync import token
+        from account_replicas import sync_local
+        from replica_versions import synchronize
+        path=self._cutover_path(ident)
+        local_id=self.local_identity(ident)
+        name=Path(master.document.filename).parent.name[:240]
+        if info["state"]=="new":
+            baseline=master.read()
+            master.history_mark_start()
+            return control.call("star-activate",id=ident,name=name,title=baseline["state"]["title"],expected=None,keys=[])
+        if info["state"]=="legacy":
+            # Legacy transport uses the administrator's existing common base.
+            # Only this one-time migration uses the former chain.
+            admin=self.get_document(ident)
+            old_local=document_endpoint(admin,user_dir()/"private-replica-resources"/ident,incoming_public=True)
+            old_remote=RemoteEndpoint(control,ident,Path(admin.filename).name,self.validator,native=True)
+            legacy=Coordinator(self.coordinator.directory,self.validator)
+            if admin._account_replica and not admin.account_ready():raise StaleReplica("Administrator is saving")
+            record=legacy.sync(ident,old_local,old_remote)
+            if record["status"]!="synced":
+                self.statuses[ident]={"status":record["status"],"conflicts":len(record.get("conflicts",[]))}
+                return info
+            merged=sync_local(admin)
+            if merged["status"]!="synced" or not merged.get("history",{"done":True})["done"]:raise StaleReplica("Legacy administrator merge or history is pending")
+            baseline=master.read()
+            expected=token(baseline)
+            if token(old_remote.read())!=expected or token(old_local.read())!=expected:
+                raise StaleReplica("Legacy links have not converged")
+            # Preserve public logical versions on the actual canonical Git
+            # repository before the old shared project is archived.
+            if not synchronize(master,old_remote,baseline)["done"]:
+                raise StaleReplica("Legacy history is still transferring")
+            info=self._star_info(control,ident)
+            if info["state"]!="legacy":raise StaleReplica("Legacy registration changed")
+            write_json(path,{"baseline":baseline,"keys":info["keys"]})
+            info=control.call("star-activate",id=ident,name=name,title=baseline["state"]["title"],expected=expected,keys=info["keys"])
+        if info["state"]=="star" and path.is_file():
+            checkpoint=json.loads(path.read_bytes())
+            for key in checkpoint["keys"]:
+                self.star.adopt_cutover(local_id,key,checkpoint["baseline"])
+        return info
+
+    @staticmethod
+    def _summary(record):
+        return {"status":record["status"],"conflicts":len(record.get("conflicts",[]) or []),
+                **({"history":record["history"]} if "history" in record else {})}
+
+    def _native_peer(self, control, ident, key, master, **kwargs):
+        remote=RemoteEndpoint(control,ident,master.document.filename.parent.name,self.validator,native=True,account=key)
+        result=self.star.sync(self.local_identity(ident),key,master,remote,**kwargs)
+        if not kwargs.get("preview"):
+            from replica_sync import token
+            control.call("star-status",id=ident,account=key,result=self._summary(result),expected=token(result.get("base")))
+        return result
+
+    def sync_native_document(self, ident):
+        if not self.native or self.paused or self.stop_event.is_set() or not self.supervisor.running() or not self.supervisor.public_enabled:return
+        if ident not in self.catalog():return
+        from star_sync import document_merge_lock
+        control=self.supervisor.control
+        try:
+            with document_merge_lock(self.local_identity(ident)):
+                master=self._canonical(ident)
+                info=self._cutover(control,ident,master,self._star_info(control,ident))
+                if info["state"]!="star":return
+                statuses=[]
+                histories=[]
+                for key in info["keys"]:
+                    if self.stop_event.is_set() or self.paused or control is not self.supervisor.control:break
+                    try:
+                        result=self._native_peer(control,ident,key,master,include_history=False)
+                        summary=self._summary(result)
+                        statuses.append(summary)
+                        if result["status"]=="synced":histories.append((key,result,summary))
+                    except StaleReplica:
+                        statuses.append({"status":"waiting","conflicts":0})
+                    except Exception as exc:
+                        statuses.append({"status":"error","conflicts":0})
+                        print("Public account sync:",type(exc).__name__,str(exc),flush=True)
+                # Finish content for every peer before performing history
+                # backfill. A slow archive must not delay a new account's
+                # first open or another account's current source update.
+                from replica_versions import synchronize
+                from replica_sync import token
+                for key,result,summary in histories:
+                    if self.stop_event.is_set() or self.paused or control is not self.supervisor.control:break
+                    remote=RemoteEndpoint(control,ident,master.document.filename.parent.name,self.validator,native=True,account=key)
+                    try:
+                        base=result["base"]
+                        if token(master.read())!=token(base):continue
+                        history=synchronize(master,remote,base)
+                        summary["history"]=history
+                        control.call("star-status",id=ident,account=key,result=summary,expected=token(base))
+                    except StaleReplica:
+                        summary["history"]={"done":False,"incoming":None,"remaining":None}
+                    except Exception as exc:
+                        summary["history"]={"done":False,"incoming":None,"remaining":None}
+                        print("Public account history:",type(exc).__name__,str(exc),flush=True)
+                priority={"error":0,"paused":1,"conflict":1,"interrupted":1,"missing":2,"uninitialized":2,"applying":3,"retrying":3,"waiting":3,"synced":4}
+                status=min(statuses,key=lambda r:priority.get(r["status"],0)) if statuses else {"status":"synced","conflicts":0}
+                summary={**status,"conflicts":sum(r["conflicts"] for r in statuses)}
+                previous=self.statuses.get(ident,{})
+                if {k:v for k,v in previous.items() if k!="updated"}!=summary:
+                    self.statuses[ident]={**summary,"updated":time.time()}
+                    self.notify()
+        except StaleReplica:
+            self.statuses[ident]={"status":"waiting","conflicts":0}
+        except Exception as exc:
+            self.statuses[ident]={"status":"error","error":type(exc).__name__}
+            print("Native document sync:",type(exc).__name__,str(exc),flush=True)
+
+    def review_native_account(self, ident, key, choices=None, versions=None):
+        from star_sync import document_merge_lock
+        if self.paused and choices is not None:raise RuntimeError("Synchronization paused")
+        control=self.supervisor.control
+        with document_merge_lock(self.local_identity(ident)):
+            info=self._star_info(control,ident)
+            if info["state"]!="star":
+                return control.call("account-sync-review",id=ident,key=key,**({"choices":choices,"versions":versions} if choices is not None else {}))
+            if key not in info["keys"]:raise ValueError("Unknown account replica")
+            master=self._canonical(ident)
+            result=self._native_peer(control,ident,key,master,choices=choices,expected=versions,preview=choices is None)
+        if choices is not None:self.request_sync(self.local_identity(ident))
+        return result
 
     def endpoints(self, ident):
         catalog = self.catalog()
@@ -353,6 +544,9 @@ class Manager:
 
     def sync_once(self):
         if self.paused:return
+        if getattr(self,'native',False):
+            for ident in self.catalog():self.request_sync(self.local_identity(ident))
+            return
         control = self.supervisor.control
         catalog = self.catalog()
         remote_ids = control.call("status")["documents"]
@@ -380,6 +574,10 @@ class Manager:
             cfg=collaboration.config()
             if not cfg["enabled"]:return
             if not self.supervisor.running():self.configure(cfg)
+            if self.native:
+                self.request_sync(self.local_identity(ident))
+                self.update_visibility()
+                return
             # Already provisioned documents are continuously synchronized,
             # whether visible or not. Reopening only changes access policy.
             if ident in self.supervisor.control.call('status')['documents']:
@@ -410,6 +608,19 @@ class Manager:
             return collaboration.validate_url(value)
 
     def review(self, ident, choices=None, versions=None):
+        if self.native:
+            from star_sync import document_merge_lock
+            with document_merge_lock(self.local_identity(ident)):
+                if self._star_info(self.supervisor.control,ident)["state"]=="star":
+                    raise ValueError("Review the individual account conflict")
+                if self.paused and choices is not None:raise RuntimeError("Synchronization paused")
+                endpoints=self.endpoints(ident)
+                legacy=Coordinator(self.coordinator.directory,self.validator)
+                if choices is None:return legacy.preview(ident,*endpoints)
+                record=legacy.sync(ident,*endpoints,choices=choices,expected=versions)
+                self.statuses[ident]=self._summary(record)
+                self.request_sync(self.local_identity(ident))
+                return self.statuses[ident]
         with self.lock:
             if self.paused and choices is not None:raise RuntimeError("Synchronization paused")
             endpoints = self.endpoints(ident)
@@ -431,6 +642,10 @@ class Manager:
             old = self.coordinator.directory
             if old.exists():
                 old.rename(old.with_name(old.name + "-old-" + secrets.token_hex(8)))
+            if self.native:
+                for name in ("star-sync","star-cutover"):
+                    root=user_dir()/name
+                    if root.exists():root.rename(root.with_name(name+"-old-"+secrets.token_hex(8)))
             self.statuses.clear()
             self.paused = False
             self.sync_once()
@@ -439,3 +654,5 @@ class Manager:
         self.stop_event.set()
         with self.lock:
             self.supervisor.stop()
+        if self.thread is not None and self.thread is not threading.current_thread():
+            self.thread.join(timeout=12)

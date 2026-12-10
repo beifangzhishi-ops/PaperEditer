@@ -65,8 +65,6 @@ class CanonicalProject:
                 if changes:
                     raise StaleReplica("Canonical resource metadata requires a committed update")
                 doc = check_document(self._tex.project_doc(portable), self.validator)
-                if self.ready_version() != version:
-                    raise StaleReplica("Canonical project changed during read")
                 self.local.doc, self.local.raw, self.local.data = doc, json_bytes(doc), data
                 try:
                     yield doc
@@ -77,7 +75,7 @@ class CanonicalProject:
 
     def flush_native_history(self, doc, *, force=False):
         # An Agent commit is authoritative. Never create an implicit one.
-        self.ready_version()
+        if getattr(self.local,'doc',None) is None:self.ready_version()
         return True
 
     def replace(self, expected, doc, *, asset_updates=None):
@@ -99,9 +97,12 @@ class CanonicalProject:
 class CanonicalEndpoint(NativeDocumentEndpoint):
     """CAS portable changes through a temporary trusted Git candidate."""
 
-    def __init__(self, ident, entry, resource_dir, validator):
+    def __init__(self, ident, entry, resource_dir, validator, *, trusted=False):
         self.ident = ident
-        super().__init__(CanonicalProject(entry, validator), resource_dir, incoming_public=True)
+        super().__init__(CanonicalProject(entry, validator), resource_dir, incoming_public=not trusted)
+
+    def change_stamp(self):
+        return self.document.ready_version()
 
     def compare_and_swap(self, expected, snapshot, image):
         from account_replicas import _validate
@@ -143,14 +144,15 @@ class CanonicalEndpoint(NativeDocumentEndpoint):
                     if (private.read_bytes() if private.exists() else None) != private_before:
                         raise StaleReplica("Canonical private metadata changed")
                     master.repo.fetch(replica, result)
-                    if not master.repo.advance(version, result.commit):
-                        raise StaleReplica("Canonical version changed during merge")
                     sidecar = candidate.history._private(result.commit)
                     if sidecar.is_file():
                         dest = master.history._private(result.commit)
                         dest.parent.mkdir(parents=True, exist_ok=True)
                         if not dest.exists():
-                            shutil.copy2(sidecar, dest)
+                            from workspace import replace_bytes
+                            replace_bytes(dest,sidecar.read_bytes())
+                    if not master.repo.advance(version, result.commit):
+                        raise StaleReplica("Canonical version changed during merge")
 
 
 class StarCoordinator:
@@ -189,22 +191,31 @@ class StarCoordinator:
                 raise StaleReplica("Account and canonical baseline do not agree")
             return coord._save(peer, {"status":"synced","base":baseline})
 
-    def sync(self, ident, key, master, remote, *, choices=None, expected=None, preview=False):
+    def adopt_cutover(self, ident, key, baseline):
+        """Use a host-verified legacy checkpoint; do not inspect racing edits."""
+        validate(baseline, self.validator)
         coord, peer = self._peer(ident, key)
         with document_merge_lock(ident):
-            before = token(master.read())
+            if coord.status(peer)["status"]=="new":
+                coord._save(peer, {"status":"synced","base":baseline})
+
+    def sync(self, ident, key, master, remote, *, choices=None, expected=None, preview=False, include_history=True):
+        coord, peer = self._peer(ident, key)
+        with document_merge_lock(ident):
+            stamp=getattr(master,'change_stamp',None) or (lambda:token(master.read()))
+            before=stamp()
             if preview:
                 return coord.preview(peer, master, remote)
             if coord.status(peer)["status"] == "new" and remote.read() is not None:
                 raise StaleReplica("Existing account requires a verified common baseline")
             try:
-                return coord.sync(peer, master, remote, choices=choices, expected=expected)
+                return coord.sync(peer, master, remote, choices=choices, expected=expected,include_history=include_history)
             finally:
                 # The first write may have succeeded even if the second
                 # peer write fails. Notify other peers whenever the canonical
                 # state actually changed, without assuming full completion.
                 try:
-                    after = token(master.read())
+                    after = stamp()
                 except StaleReplica:
                     after = None
                 if after is not None and before != after:
