@@ -574,14 +574,23 @@ async function checkMobileRangeKeyboard(browser){
     const at=offset=>area.evaluate((a,i)=>{const r=document.createRange();r.setStart(a.querySelector('p').firstChild,i);r.collapse(true);const b=r.getBoundingClientRect();return {x:b.x,y:b.y+b.height/2}},offset);
     const longPress=async(offset=2)=>{await area.scrollIntoViewIfNeeded();await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[await at(offset)]});await doc.locator('.rangeEnd:visible').waitFor();await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})};
     const focused=()=>doc.evaluate(d=>document.activeElement===d.querySelector('.rangeInput'));
+    const keyboard=p.locator('#systemKeyboardToggle');
+    // Opening the keyboard in reading mode is explicit editing intent,
+    // including when no text selection has been made.
+    await keyboard.tap();
+    assert.equal(await p.evaluate(()=>editingEnabled),true);
+    assert.equal(await keyboard.getAttribute('aria-pressed'),'true');
+    await keyboard.tap();
+    assert.equal(await p.evaluate(()=>editingEnabled),true,'hiding keyboard retains edit mode');
+    await p.locator('#editModeToggle').tap();
+    assert.equal(await p.evaluate(()=>editingEnabled),false);
     await longPress();assert.equal(await focused(),false,'reading selection does not focus a keyboard input');
     const readingRange=await doc.evaluate(d=>d._mixedRange()?.toString());
-    await p.waitForTimeout(550);await p.locator('#editModeToggle').tap();
-    assert.equal(await focused(),false,'switching to edit mode must not enable the keyboard');
-    const keyboard=p.locator('#systemKeyboardToggle');
+    await p.waitForTimeout(550);
     assert.equal(await keyboard.getAttribute('aria-pressed'),'false');
     assert.equal(await area.getAttribute('inputmode'),'none');
     await keyboard.tap();
+    assert.equal(await p.evaluate(()=>editingEnabled),true,'explicit keyboard opening enables editing');
     assert.equal(await keyboard.getAttribute('aria-pressed'),'true');
     assert.equal(await focused(),true,'explicit keyboard toggle focuses the logical selection');
     assert.equal(await doc.evaluate(d=>d._mixedRange()?.toString()),readingRange);

@@ -2813,6 +2813,12 @@ function toggleSystemKeyboard(){
             if(start!=null&&end!=null)focus.setSelectionRange(start,end)
         }
     }else{
+        if(!editingEnabled&&!canEditControl(document.activeElement)){
+            if(guestEditor||(!dialog.open&&panes[active]?.history)){requireEditMode();return}
+            // Explicitly opening the keyboard is an editing intent. Restore
+            // any reading selection before attaching the system IME.
+            toggleEditMode()
+        }
         mobileKeyboardRequested=true;syncSystemKeyboardControls();
         const target=systemKeyboardTarget();
         if(!target){mobileKeyboardRequested=false;syncSystemKeyboardControls();showToast('请先选择可编辑的内容');return}
