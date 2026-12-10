@@ -574,6 +574,15 @@ async function checkContinuousTouchRange(browser){
         }finally{await context.close()}
     }
 }
+async function mockSystemKeyboard(p,visible){
+    await p.evaluate(visible=>{
+        if(visible){
+            Object.defineProperty(visualViewport,'height',{configurable:true,get:()=>innerHeight-300})
+        }else delete visualViewport.height;
+        visualViewport.dispatchEvent(new Event('resize'))
+    },visible);
+    await p.waitForFunction(visible=>observedSystemKeyboard===visible,visible);
+}
 async function checkMobileRangeKeyboard(browser){
     const {p,context,errors}=await fixture(browser,true);
     await p.evaluate(()=>{find('demo-start').body='Alpha beta gamma\n';reindex();select('demo-start')});
@@ -586,25 +595,26 @@ async function checkMobileRangeKeyboard(browser){
     // including when no text selection has been made.
     await keyboard.tap();
     assert.equal(await p.evaluate(()=>editingEnabled),true);
-    assert.equal(await keyboard.getAttribute('aria-pressed'),'true');
-    // A browser may expose VirtualKeyboard but ignore hide() while the
-    // editable target remains focused. Assert actual blur, not just the flag.
+    assert.equal(await keyboard.getAttribute('aria-pressed'),null);
+    await mockSystemKeyboard(p,true);
     await p.evaluate(()=>{window.keyboardHideCalls=0;const vk=navigator.virtualKeyboard;if(vk)Object.defineProperty(vk,'hide',{configurable:true,value:()=>window.keyboardHideCalls++})});
     await keyboard.tap();
-    assert.equal(await p.evaluate(()=>editingEnabled),true,'hiding keyboard retains edit mode');
-    assert.equal(await p.evaluate(()=>document.activeElement.matches(systemKeyboardControls)),false,'close must release actual input focus even with a no-op hide API');
-    assert.equal(await p.evaluate(()=>!navigator.virtualKeyboard||window.keyboardHideCalls===1),true);
+    assert.equal(await p.evaluate(()=>mobileKeyboardRequested&&document.activeElement.matches(systemKeyboardControls)),true);
+    assert.equal(await p.evaluate(()=>window.keyboardHideCalls),0,'repeated taps never hide the keyboard');
+    await mockSystemKeyboard(p,false);
+    assert.equal(await p.evaluate(()=>editingEnabled&&!mobileKeyboardRequested),true,'system dismissal retains edit mode');
     await p.locator('#editModeToggle').tap();
     assert.equal(await p.evaluate(()=>editingEnabled),false);
     await longPress();assert.equal(await focused(),false,'reading selection does not focus a keyboard input');
     const readingRange=await doc.evaluate(d=>d._mixedRange()?.toString());
     await p.waitForTimeout(550);
-    assert.equal(await keyboard.getAttribute('aria-pressed'),'false');
+    assert.equal(await p.evaluate(()=>mobileKeyboardRequested),false);
     assert.equal(await area.getAttribute('inputmode'),'none');
     await keyboard.tap();
     assert.equal(await p.evaluate(()=>editingEnabled),true,'explicit keyboard opening enables editing');
-    assert.equal(await keyboard.getAttribute('aria-pressed'),'true');
-    assert.equal(await focused(),true,'explicit keyboard toggle focuses the logical selection');
+    assert.equal(await p.evaluate(()=>mobileKeyboardRequested),true);
+    assert.equal(await focused(),true,'explicit keyboard opening focuses the logical selection');
+    await mockSystemKeyboard(p,true);
     assert.equal(await doc.evaluate(d=>d._mixedRange()?.toString()),readingRange);
     const handle=await doc.locator('.rangeEnd:visible').boundingBox(),dest=await at(10);
     await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:handle.x+handle.width/2,y:handle.y+10}]});
@@ -613,11 +623,13 @@ async function checkMobileRangeKeyboard(browser){
     assert.equal(await focused(),true,'dragging the handle keeps the keyboard input focused');
     await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
     assert.equal(await focused(),true,'drag release retains keyboard input');
-    assert.equal(await keyboard.getAttribute('aria-pressed'),'true');
+    assert.equal(await p.evaluate(()=>mobileKeyboardRequested),true);
     await keyboard.tap();
-    assert.equal(await keyboard.getAttribute('aria-pressed'),'false');
+    assert.equal(await p.evaluate(()=>mobileKeyboardRequested),true,'repeat tap is open-only');
+    assert.equal(await focused(),true);
+    await mockSystemKeyboard(p,false);
+    assert.equal(await p.evaluate(()=>mobileKeyboardRequested),false);
     assert.equal(await doc.locator('.rangeInput').getAttribute('inputmode'),'none');
-    assert.equal(await focused(),false,'closing the system keyboard blurs the range proxy');
     assert.equal(await doc.evaluate(d=>d._mixedRange()?.toString()),'Alpha beta');
     await keyboard.tap();
     assert.equal(await doc.evaluate(d=>d._mixedRange()?.toString()),'Alpha beta');
@@ -634,7 +646,7 @@ async function checkMobileRangeKeyboard(browser){
     await p.waitForFunction(()=>find('demo-start').body.trim()==='gamma');
     await p.waitForTimeout(550);await longPress();await p.locator('#editModeToggle').tap();
     assert.equal(await focused(),false,'switching to reading mode releases the input');
-    assert.equal(await keyboard.getAttribute('aria-pressed'),'true','mode switch must not change keyboard request');
+    assert.equal(await p.evaluate(()=>mobileKeyboardRequested),true,'mode switch must not change keyboard request');
     assert.deepEqual(errors,[]);await context.close()
 }
 async function checkModeSelection(browser){
@@ -1586,13 +1598,16 @@ async function run(){
                 await p.waitForFunction(()=>document.activeElement===document.querySelector('.pane.activepane math-field')&&!document.activeElement.readOnly);
                 assert.deepEqual(await fields.evaluateAll(a=>a.map(f=>f.readOnly)),[false,true,true]);
                 await keyboard.tap();
-                assert.equal(await keyboard.getAttribute('aria-pressed'),'true');
+                assert.equal(await keyboard.getAttribute('aria-pressed'),null);
+                await mockSystemKeyboard(p,true);
                 await keyboard.tap();
-                assert.equal(await keyboard.getAttribute('aria-pressed'),'false');
-                assert.equal(await p.evaluate(()=>document.activeElement.matches(systemKeyboardControls)),false);
+                assert.equal(await p.evaluate(()=>mobileKeyboardRequested&&document.activeElement===document.querySelector('.pane.activepane math-field')),true);
+                await mockSystemKeyboard(p,false);
+                assert.equal(await p.evaluate(()=>!mobileKeyboardRequested&&editingEnabled),true);
                 await keyboard.tap();
-                assert.equal(await p.evaluate(()=>document.activeElement===document.querySelector('.pane.activepane math-field')),true);
-                await keyboard.tap();
+                assert.equal(await p.evaluate(()=>document.activeElement===document.querySelector('.pane.activepane math-field')&&mobileKeyboardRequested),true);
+                await mockSystemKeyboard(p,true);
+                await mockSystemKeyboard(p,false);
                 await fields.nth(1).tap();
                 await p.waitForFunction(()=>document.activeElement===document.querySelectorAll('.pane.activepane math-field')[1]&&!document.activeElement.readOnly);
                 assert.deepEqual(await fields.evaluateAll(a=>a.map(f=>f.readOnly)),[true,false,true]);
@@ -1603,7 +1618,7 @@ async function run(){
                 assert.deepEqual(errors,[]);
             }finally{await context.close()}
             await checkMobileRangeKeyboard(browser);
-            console.log('PASS: native keyboard focus release, selection restoration, and per-formula activation');return
+            console.log('PASS: open-only keyboard, system dismissal, selection retention, and per-formula activation');return
         }finally{await browser.close()}
     }
     if(process.argv.includes('--mobile-interaction-latency-only')){
@@ -1642,10 +1657,11 @@ async function run(){
                     });
                     const sample=async(id,label,height)=>{
                         await p.evaluate(()=>{latency.fields=latency.lines=latency.lineMs=0;latency.frames=[]});
-                        await p.locator('#'+id).tap();
+                        if(id)await p.locator('#'+id).tap();
+                        else await p.evaluate(()=>{latency.start=performance.now();requestAnimationFrame(()=>requestAnimationFrame(()=>latency.frames.push(performance.now()-latency.start)))});
                         if(height!=null)await p.evaluate(h=>{testKeyboardHeight=h;visualViewport.dispatchEvent(new Event('resize'))},height);
                         await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))));
-                        await p.waitForTimeout(120);
+                        await p.waitForTimeout(180);
                         const stats=await p.evaluate(()=>({fields:latency.fields,lines:latency.lines,lineMs:Math.round(latency.lineMs),frameMs:Math.round(latency.frames[0]||0),editing:editingEnabled,requested:mobileKeyboardRequested}));
                         console.log('LATENCY '+variant+' '+label+' '+JSON.stringify(stats));
                         return stats
@@ -1654,7 +1670,7 @@ async function run(){
                     await p.locator('.pane.activepane .part-text .richText').first().tap();
                     const initial=await p.evaluate(()=>visualViewport.height);
                     const opened=await sample('systemKeyboardToggle','open',380);
-                    const closed=await sample('systemKeyboardToggle','close',initial);
+                    const closed=await sample(variant==='baseline'?'systemKeyboardToggle':null,'close',initial);
                     const read=await sample('editModeToggle','read');
                     assert(opened.requested&&!closed.requested&&!read.editing);
                     if(variant==='current'){assert(opened.fields<=2&&closed.fields<=2,'keyboard toggles must not update the entire chapter')}

@@ -2813,7 +2813,7 @@ const MORE_ACTIONS=new Set(['复制为 MathML','复制章节','粘贴章节','�
 const mobileMathQuery=matchMedia('(pointer:coarse), (max-width:760px)');
 // The system IME is an explicit mobile tool, not a side effect of a caret,
 // logical range, edit-mode switch or MathLive focus.
-let mobileKeyboardRequested=false,systemKeyboardOwner=null,systemKeyboardResume=null;
+let mobileKeyboardRequested=false,systemKeyboardOwner=null;
 const systemKeyboardControls='.richText,.editableTitle,.subfigureCaptionInput,.rangeInput,math-field';
 function systemKeyboardPolicy(node,editable=true){
     if(!mobileMathQuery.matches)return;
@@ -2835,7 +2835,6 @@ function prepareSystemKeyboardTarget(node){
 }
 for(const event of ['pointerdown','focusin'])document.addEventListener(event,e=>{
     const target=e.target.closest?.(systemKeyboardControls);
-    if(event==='pointerdown'&&!isActionSurface(e.target))systemKeyboardResume=null;
     if(target)prepareSystemKeyboardTarget(target)
 },true);
 function systemKeyboardTarget(){
@@ -2844,15 +2843,6 @@ function systemKeyboardTarget(){
     const mixed=[...scope.querySelectorAll('.visualDocument')].find(d=>d._mixedRange?.()&&canEditControl(d));
     if(mixed){mixed._focusMixedForEdit?.();return document.activeElement}
     const s=getSelection();
-    const resume=systemKeyboardResume;systemKeyboardResume=null;
-    if(resume?.node.isConnected&&scope.contains(resume.node)&&canEditControl(resume.node)){
-        const target=resume.node;activateMobileFormula(target);prepareSystemKeyboardTarget(target);target.focus({preventScroll:true});
-        if(target.matches('math-field')&&document.activeElement!==target)target.shadowRoot?.querySelector('[part="keyboard-sink"]')?.focus({preventScroll:true});
-        if(resume.range&&target.contains(resume.range.startContainer)&&target.contains(resume.range.endContainer)){s.removeAllRanges();s.addRange(resume.range)}
-        if(resume.start!=null&&resume.end!=null)target.setSelectionRange(resume.start,resume.end);
-        if(resume.math)try{target.selection=resume.math}catch{}
-        return target
-    }
     const focus=document.activeElement;
     if(scope.contains(focus)&&focus.matches(systemKeyboardControls)&&canEditControl(focus)&&!focus.readOnly&&(!focus.matches('.richText')||focus.isContentEditable)){prepareSystemKeyboardTarget(focus);return focus}
     const area=s?.rangeCount?localRangeArea(s.getRangeAt(0)):null;
@@ -2865,46 +2855,34 @@ function syncSystemKeyboardControls(){
     updateSystemKeyboardTarget(systemKeyboardOwner);
     const b=$('systemKeyboardToggle');if(b){
         b.hidden=!mobileMathQuery.matches;
-        b.classList.toggle('active',mobileKeyboardRequested);
-        b.setAttribute('aria-pressed',String(mobileKeyboardRequested));
-        b.setAttribute('aria-label',mobileKeyboardRequested?'隐藏键盘':'弹出键盘')
+        b.classList.remove('active');
+        b.removeAttribute('aria-pressed');
+        b.setAttribute('aria-label','弹出键盘')
     }
 }
-function toggleSystemKeyboard(){
+function showSystemKeyboard(){
     if(!mobileMathQuery.matches)return;
+    if(!editingEnabled&&!canEditControl(document.activeElement)){
+        if(guestEditor||(!dialog.open&&panes[active]?.history)){requireEditMode();return}
+        toggleEditMode()
+    }
+    clearTimeout(keyboardGeometryTimer);
     const vk=navigator.virtualKeyboard,focus=document.activeElement;
-    if(mobileKeyboardRequested){
-        // The VirtualKeyboard API is advisory: on Android it may ignore
-        // hide() while the input is still focused. Never refocus on close.
-        if(focus?.matches(systemKeyboardControls)&&focus.isConnected){
-            const s=getSelection(),r=s?.rangeCount?s.getRangeAt(0):null;
-            systemKeyboardResume={node:focus,range:r&&focus.contains(r.startContainer)&&focus.contains(r.endContainer)?r.cloneRange():null,
-                start:focus.selectionStart,end:focus.selectionEnd,math:focus.matches('math-field')?focus.selection:null};
-        }
-        try{vk?.hide()}catch{}
-        mobileKeyboardRequested=false;syncSystemKeyboardControls();
-        if(focus?.matches(systemKeyboardControls)&&focus.isConnected){
-            focus.shadowRoot?.activeElement?.blur?.();focus.blur()
-        }
-    }else{
-        if(!editingEnabled&&!canEditControl(document.activeElement)){
-            if(guestEditor||(!dialog.open&&panes[active]?.history)){requireEditMode();return}
-            // Explicitly opening the keyboard is an editing intent. Restore
-            // any reading selection before attaching the system IME.
-            toggleEditMode()
-        }
-        mobileKeyboardRequested=true;syncSystemKeyboardControls();
-        const target=systemKeyboardTarget();
-        if(!target){mobileKeyboardRequested=false;syncSystemKeyboardControls();showToast('请先选择可编辑的内容');return}
-        prepareSystemKeyboardTarget(target);
-        if(vk){try{vk.show()}catch{}}
-        else if(target===focus&&!target.matches('math-field')){
-            const s=getSelection(),r=s?.rangeCount?s.getRangeAt(0).cloneRange():null;
-            const start=target.selectionStart,end=target.selectionEnd;
-            target.blur();target.focus({preventScroll:true});
-            if(r&&target.contains(r.startContainer)&&target.contains(r.endContainer)){s.removeAllRanges();s.addRange(r)}
-            if(start!=null&&end!=null)target.setSelectionRange(start,end)
-        }
+    mobileKeyboardRequested=true;syncSystemKeyboardControls();
+    const target=systemKeyboardTarget();
+    if(!target){mobileKeyboardRequested=false;syncSystemKeyboardControls();showToast('请先选择可编辑的内容');return}
+    prepareSystemKeyboardTarget(target);
+    if(target.matches('math-field')&&document.activeElement!==target){
+        target.shadowRoot?.querySelector('[part="keyboard-sink"]')?.focus({preventScroll:true})
+    }
+    // Only request opening. Android's IME owns the dismissal action.
+    if(vk){try{vk.show()}catch{}}
+    else if(target===focus&&!observedSystemKeyboard&&!target.matches('math-field')){
+        const s=getSelection(),r=s?.rangeCount?s.getRangeAt(0).cloneRange():null;
+        const start=target.selectionStart,end=target.selectionEnd;
+        target.blur();target.focus({preventScroll:true});
+        if(r&&target.contains(r.startContainer)&&target.contains(r.endContainer)){s.removeAllRanges();s.addRange(r)}
+        if(start!=null&&end!=null)target.setSelectionRange(start,end)
     }
     scheduleToolbarUpdate()
 }
@@ -2922,15 +2900,13 @@ function observeSystemKeyboard(){
         observedSystemKeyboard=false;
         if(mobileKeyboardRequested){
             mobileKeyboardRequested=false;syncSystemKeyboardControls();
-            const focus=document.activeElement;
-            if(focus?.matches(systemKeyboardControls)){focus.shadowRoot?.activeElement?.blur?.();focus.blur()}
         }
     },120)
 }
 visualViewport?.addEventListener('resize',observeSystemKeyboard);
 navigator.virtualKeyboard?.addEventListener('geometrychange',observeSystemKeyboard);
 mobileMathQuery.addEventListener('change',()=>{
-    systemKeyboardOwner=null;systemKeyboardResume=null;observedSystemKeyboard=false;
+    systemKeyboardOwner=null;observedSystemKeyboard=false;mobileKeyboardRequested=false;
     for(const n of document.querySelectorAll(systemKeyboardControls)){
         if(n.matches('.rangeInput'))systemKeyboardPolicy(n,canEditControl(n));
         else setEditorControlMode(n)
@@ -3348,7 +3324,7 @@ function showFloatingTools(e,items){
 function initFloatingTools(){
     const bar=$('floatingTools');
     const mode=toolIcon(btn('',toggleEditMode),'eye',MODE_TOOL);mode.id='editModeToggle';bar.append(mode);
-    const keyboard=toolIcon(btn('',toggleSystemKeyboard),'keyboard','弹出键盘');keyboard.id='systemKeyboardToggle';bar.append(keyboard);syncSystemKeyboardControls();
+    const keyboard=toolIcon(btn('',showSystemKeyboard),'keyboard','弹出键盘');keyboard.id='systemKeyboardToggle';bar.append(keyboard);syncSystemKeyboardControls();
     for(const [name,label] of [['cut','剪切'],['copy','复制'],['paste','粘贴'],['note','新建批注'],['noteDelete','删除批注']])bar.append(toolIcon(btn('',()=>toolbarAction(label)),name,label));
     bar.append(toolIcon(btn('',()=>toolbarUndo(false)),'undo','撤销'),toolIcon(btn('',()=>toolbarUndo(true)),'redo','重做'));
     const more=toolIcon(btn('',toolbarMore),'more',MORE_TOOL);more.id='toolbarMore';more.setAttribute('aria-haspopup','menu');bar.append(more);
