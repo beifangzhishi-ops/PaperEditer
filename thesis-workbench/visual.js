@@ -226,10 +226,10 @@ function enterAdjacentInlineMath(e,area){
     if(!s?.rangeCount||!s.isCollapsed||!area.contains(s.focusNode))return;
     const forward=e.key==='ArrowRight',atom=adjacentInlineMath(area,s.getRangeAt(0),forward);
     const field=atom?.querySelector('math-field');
-    activateMobileFormula(field);
+    activateFormulaEditor(field);
     if(!field||field.readOnly||typeof field.lastOffset!=='number')return;
     e.preventDefault();e.stopPropagation();
-    field.focus({preventScroll:true});field.position=forward?0:field.lastOffset
+    focusEditorControl(field,{preventScroll:true});field.position=forward?0:field.lastOffset
 }
 // MathLive itself must remain editable. The wrapper, not its editor, is
 // atomic to the surrounding contenteditable prose.
@@ -252,7 +252,7 @@ function positionMathPalette(){
 function showMathPalette(field){
     if(activeMathField===field&&activeMathPalette?.isConnected)return;
     hideMathPalette();activeMathField=field;activeMathPalette=mathPanel(field);
-    (dialog.open&&dialog.contains(field)?dialog:document.body).append(activeMathPalette);positionMathPalette()
+    (dialog.open&&dialog.contains(field)?dialog:document.body).append(activeMathPalette);positionMathPalette();scheduleToolbarUpdate()
 }
 document.addEventListener('focusin',e=>{if(!e.target.closest('math-field,.mathPalette,.ML__keyboard'))hideMathPalette()},true);
 document.addEventListener('pointerdown',e=>{if(!e.target.closest('math-field,.mathPalette,.ML__keyboard,#floatingTools,#menu'))hideMathPalette()},true);
@@ -265,7 +265,7 @@ function leaveMathField(field,direction,selectWhole){
     const backwards=direction==='backward'||direction==='upward';
     if(area){
         const atom=field.closest('.inlineMathAtom')||field;
-        area.focus({preventScroll:true});const r=inlineMathEdge(atom,!backwards);
+        focusEditorControl(area,{preventScroll:true});const r=inlineMathEdge(atom,!backwards);
         const s=getSelection();s.removeAllRanges();s.addRange(r);hideMathPalette();return true
     }
     if(!card)return false;
@@ -284,21 +284,21 @@ function newlineAfterInlineMath(field){
 function mathPanel(field){
     const bar=el('div','mathPalette');
     const style=btn('正/斜',()=>{
-        if(!canEditControl(field)||!field.isConnected||field.readOnly)return;field.focus();
+        if(!canEditControl(field)||!field.isConnected)return;focusEditorControl(field);
         field.applyStyle({variantStyle:field.queryStyle({variantStyle:'up'})==='all'?'italic':'up'},{operation:'set'});
         if(field.dataset.tex!==field.value)field.dispatchEvent(new Event('input',{bubbles:true}))
     });style.title='切换正体/斜体';style.setAttribute('aria-label',style.title);style.addEventListener('pointerdown',e=>e.preventDefault());bar.append(style);
     const symbols=[['分数',String.raw`\frac{#@}{#?}`],['上标','^{#?}'],['下标','_{#?}'],['根号',String.raw`\sqrt{#@}`],['积分',String.raw`\int_{#?}^{#?}`],['求和',String.raw`\sum_{#?}^{#?}`],['矩阵',String.raw`\begin{pmatrix}#?&#?\\#?&#?\end{pmatrix}`],['偏导',String.raw`\partial`],['矢量',String.raw`\vec{#@}`],['α',String.raw`\alpha`],['β',String.raw`\beta`],['ρ',String.raw`\rho`],['μ',String.raw`\mu`],['σ',String.raw`\sigma`],['ω',String.raw`\omega`],['π',String.raw`\pi`],['±',String.raw`\pm`],['≤',String.raw`\le`]];
     const glyphs=['a/b','xⁿ','xᵢ','√','∫','∑','▦','∂','x⃗'];
     for(const [i,[name,value]] of symbols.entries()){const b=btn(glyphs[i]||name,()=>{
-        if(!canEditControl(field)||!field.isConnected)return;field.focus();
+        if(!canEditControl(field)||!field.isConnected)return;focusEditorControl(field);
         // The initial square is only a visible insertion point, not an operand.
         if(field.value==='\\square'&&!field.selectionIsCollapsed&&field.getValue(field.selection,'latex')==='\\square'){
             field.insert(value.replaceAll('#@','#?'),{insertionMode:'replaceSelection',selectionMode:'placeholder'})
         }else field.insert(value,{insertionMode:'replaceSelection',selectionMode:'placeholder'});
         field.dispatchEvent(new Event('input',{bubbles:true}))
     });b.title=name;b.setAttribute('aria-label',name);b.addEventListener('pointerdown',e=>e.preventDefault());bar.append(b)}
-    if(!mobileMathQuery.matches){const keyboard=btn('数学键盘',()=>{field.focus();window.mathVirtualKeyboard?.show()});keyboard.addEventListener('pointerdown',e=>e.preventDefault());bar.append(keyboard)}return bar
+    if(!mobileMathQuery.matches){const keyboard=btn('数学键盘',()=>{focusEditorControl(field);window.mathVirtualKeyboard?.show()});keyboard.addEventListener('pointerdown',e=>e.preventDefault());bar.append(keyboard)}return bar
 }
 // A note marker is a selectable reference, not an editable text character.
 const noteLabelSelector='.inlineAnnotation,.objectNoteMarker,.freeNoteMarker,.noteWindowHandle';
@@ -346,10 +346,10 @@ function selectNoteLabel(chip){
 }
 function noteLabelMenu(chip){
     const id=chip.dataset.noteId,n=find(id);if(!n)return [];
-    const detach=()=>{if(!chip.isConnected||!requireEditMode())return;clearNoteLabel();if(dialog.open&&dialog._noteId===id&&!chip.matches('.noteWindowHandle'))closeWorkbenchDialog();chip._detachNote?.()};
-    return [['剪切',async()=>{if(chip._detachNote&&requireEditMode()){await writeEditorClipboard(annotationClipboard(n,true));preserveClipboardViewport(chip);detach()}},!chip._detachNote],['复制',()=>writeEditorClipboard(annotationClipboard(n))],
+    const detach=()=>{if(!chip.isConnected||!chip._detachNote||!canEditAnnotation(id,chip))return;clearNoteLabel();if(dialog.open&&dialog._noteId===id&&!chip.matches('.noteWindowHandle'))closeWorkbenchDialog();annotationEdit(()=>{checkpoint(null,id,'annotation');chip._detachNote()})};
+    return [['剪切',async()=>{if(chip._detachNote&&canEditAnnotation(id,chip)){await writeEditorClipboard(annotationClipboard(n,true));preserveClipboardViewport(chip);detach()}},!chip._detachNote],['复制',()=>writeEditorClipboard(annotationClipboard(n))],
         ['打开批注',()=>chip._openNote?.()],
-        ['删除批注',()=>{if(!requireEditMode())return;clearNoteLabel();if(dialog.open)closeWorkbenchDialog();deleteNode(find(id))}],
+        ['删除批注',()=>{if(!canEditAnnotation(id,chip))return;clearNoteLabel();if(dialog.open)closeWorkbenchDialog();deleteNode(find(id))},!canEditAnnotation(id,chip)],
         ...(chip.matches('.objectNoteMarker')?[['解除绑定',detach]]:chip.matches('.freeNoteMarker')?[['移除此处标记',detach]]:[])];
 }
 function setupNoteLabel(chip,id,open,detach,windowHandle=false){
@@ -363,7 +363,7 @@ function setupNoteLabel(chip,id,open,detach,windowHandle=false){
         if(e.defaultPrevented||e.isComposing||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey)return;
         if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();chip._openNote();return}
         if(e.key==='Escape'){clearNoteLabel();scheduleToolbarUpdate();return}
-        if(['Delete','Backspace'].includes(e.key)&&chip.classList.contains('selectedNoteLabel')){e.preventDefault();e.stopPropagation();if(editingEnabled&&!e.repeat)deleteNode(find(id))}
+        if(['Delete','Backspace'].includes(e.key)&&chip.classList.contains('selectedNoteLabel')){e.preventDefault();e.stopPropagation();if(!e.repeat&&canEditAnnotation(id,chip))deleteNode(find(id))}
     });
     context(chip,()=>{selectNoteLabel(chip);return noteLabelMenu(chip)},()=>resolve(id),true);
 }
@@ -411,7 +411,7 @@ function emptyProseLine(block){
     return !!block?.matches('p,div')&&!block.textContent.replace(/[\u200b\u00a0]/g,'').trim()&&!block.querySelector('math-field,[data-token],img,.reviewGhost')&&block.querySelectorAll('br').length<=1
 }
 function placeInProseLine(host,block){
-    host.focus({preventScroll:true});const s=getSelection();s.collapse(block,0)
+    focusEditorControl(host,{preventScroll:true});const s=getSelection();s.collapse(block,0)
 }
 function visualRich(raw,changed,compact=false,note=false){
     const host=el('div','richText'+(compact?' compact':''));host.contentEditable='true';host.spellcheck=false;host.setAttribute('role','textbox');host.setAttribute('aria-multiline','true');
@@ -599,9 +599,9 @@ function proseEdge(area,down){
 }
 function enterDisplayMath(card,backwards){
     const field=card?.querySelector('math-field.displayMath');
-    activateMobileFormula(field);
+    activateFormulaEditor(field);
     if(!field||field.readOnly||card.classList.contains('folded')||typeof field.lastOffset!=='number')return false;
-    field.focus({preventScroll:true});field.position=backwards?field.lastOffset:0;
+    focusEditorControl(field,{preventScroll:true});field.position=backwards?field.lastOffset:0;
     field.scrollIntoView({block:'nearest',inline:'nearest'});return true
 }
 function crossParagraphArrow(e){
@@ -624,7 +624,7 @@ function crossParagraphArrow(e){
     // Display equations are editable lines in the same navigation order as prose.
     // Only cross into them from the outermost visual line of the current paragraph.
     const fields=[...scope.querySelectorAll('.part-text .richText,.part-equation math-field.displayMath')].filter(a=>
-        a.getClientRects().length&&!a.closest('[hidden]')&&(a.matches('math-field')?canEditControl(a):a.isContentEditable));
+        a.getClientRects().length&&!a.closest('[hidden]')&&canEditControl(a));
     const next=fields[fields.indexOf(area)+(down?1:-1)];
     if(!next)return;
     if(next.matches('math-field')){
@@ -650,7 +650,7 @@ function crossParagraphArrow(e){
     else if(!target||!next.contains(target.startContainer)||((target.startContainer.nodeType===Node.ELEMENT_NODE?target.startContainer:target.startContainer.parentElement)?.closest('[contenteditable=false],math-field'))){
         target=document.createRange();target.selectNodeContents(next);target.collapse(down)
     }else target.collapse(true);
-    next.focus({preventScroll:true});sel.removeAllRanges();sel.addRange(target)
+    focusEditorControl(next,{preventScroll:true});sel.removeAllRanges();sel.addRange(target)
 }
 document.addEventListener('keydown',crossParagraphArrow);
 document.addEventListener('pointerdown',()=>{verticalCaretX=null},true);
@@ -947,7 +947,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         for(const atom of next)if(!highlightedMath.has(atom))atom.classList.add('rangeMathSelected');
         highlightedMath=next
     }
-    function clearMixed(keepInput=false){mixed=null;anchorPoint=focusPoint=null;if(!keepInput)releaseRangeInput();clearReadingCaret();caretHandle.hidden=true;for(const c of cards())c.classList.remove('rangeSelected');for(const h of handles)h.hidden=true;clearRangeNotes();syncRangeMath(null);clearHighlight()}
+    function clearMixed(keepInput=false){if(activeMixedDocument===root)activeMixedDocument=null;mixed=null;anchorPoint=focusPoint=null;if(!keepInput)releaseRangeInput();clearReadingCaret();caretHandle.hidden=true;for(const c of cards())c.classList.remove('rangeSelected');for(const h of handles)h.hidden=true;clearRangeNotes();syncRangeMath(null);clearHighlight()}
     root._clearMixed=clearMixed;
     function syncRange(){
         const cross=mixed&&!mixed.collapsed&&body.contains(mixed.startContainer)&&body.contains(mixed.endContainer)?mixed:null,r=cross||nativeRange(),pieces=selectedPieces(r);
@@ -985,7 +985,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     };
     function setRange(a,b){
         if(dragging&&mixed&&anchorPoint?.node===a.node&&anchorPoint.offset===a.offset&&focusPoint?.node===b.node&&focusPoint.offset===b.offset)return;
-        anchorPoint=a;focusPoint=b;const r=rangeOf(a,b);if(selectedObject||selectedInline)clearObject();mixed=r;
+        anchorPoint=a;focusPoint=b;const r=rangeOf(a,b);if(selectedObject||selectedInline)clearObject();mixed=r;activeMixedDocument=root;
         const s=getSelection(),active=document.activeElement;
         // Do not dismiss the mobile IME by moving focus to the non-editable
         // root every time a selection handle changes its endpoint.
@@ -1002,7 +1002,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     function setKeyboardRange(a,b){
         const card=cardOf(b.node),area=card?.querySelector('.part-text .richText');
         if(area&&area.contains(a.node)&&area.contains(b.node)&&!localRangeHasNoteAnchor(rangeOf(a,b))){
-            clearMixed();clearObject();if(canEditControl(root))area.focus({preventScroll:true});
+            clearMixed();clearObject();if(canEditControl(root))focusEditorControl(area,{preventScroll:true});
             getSelection().setBaseAndExtent(a.node,a.offset,b.node,b.offset);
             syncRange();scheduleToolbarUpdate()
         }else setRange(a,b)
@@ -1049,7 +1049,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             crossed=true;dragging=true;
             if(sameCard&&!includesNote){
                 // Returning to the original paragraph restores native editing.
-                clearMixed();if(canEditControl(root))area.focus({preventScroll:true});
+                clearMixed();if(canEditControl(root))focusEditorControl(area,{preventScroll:true});
                 getSelection().setBaseAndExtent(a.node,a.offset,b.node,b.offset);
                 syncRange();scheduleToolbarUpdate();
             }else setRange(a,b)
@@ -1143,7 +1143,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     caretHandle.addEventListener('touchstart',e=>e.preventDefault(),{passive:false});
     caretHandle.addEventListener('touchend',e=>{
         e.preventDefault();const r=nativeRange()?.cloneRange(),area=proseCaretArea(r);
-        if(area?.isContentEditable){area.focus({preventScroll:true});const s=getSelection();s.removeAllRanges();s.addRange(r);remember();syncRange()}
+        if(area&&canEditControl(area)){focusEditorControl(area,{preventScroll:true});const s=getSelection();s.removeAllRanges();s.addRange(r);remember();syncRange()}
     },{passive:false});
     caretHandle.addEventListener('pointerdown',e=>{
         const initial=nativeRange(),area=proseCaretArea(initial),bounds=initial&&caretBounds(initial);
@@ -1159,7 +1159,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             const x=Math.max(0,rect.left,Math.min(innerWidth-1,rect.right-1,latest.x+dx)),y=Math.max(top+1,Math.min(bottom-1,latest.y+dy));
             const r=document.caretRangeFromPoint?.(x,y),target=proseCaretArea(r);
             if(!target)return;
-            if(target.isContentEditable){if(document.activeElement!==target)target.focus({preventScroll:true});focused=target;selectedPart=target.closest('.visualCard')?._part||selectedPart}
+            if(canEditControl(target)){if(document.activeElement!==target)focusEditorControl(target,{preventScroll:true});focused=target;selectedPart=target.closest('.visualCard')?._part||selectedPart}
             else readingCaretActive=true;
             const s=getSelection();s.removeAllRanges();s.addRange(r);remember();syncRange();scheduleToolbarUpdate()
         }
@@ -1371,7 +1371,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         if(r&&!e.shiftKey&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(e.key)){
             e.preventDefault();e.stopImmediatePropagation();const forward=['ArrowRight','ArrowDown','End'].includes(e.key),p=forward?point(r.endContainer,r.endOffset):point(r.startContainer,r.startOffset),card=cardOf(p.node),area=card?.querySelector('.part-text .richText');
             clearMixed();const s=getSelection();
-            if(area?.contains(p.node)){if(canEditControl(root))area.focus({preventScroll:true});s.collapse(p.node,p.offset)}
+            if(area?.contains(p.node)){if(canEditControl(root))focusEditorControl(area,{preventScroll:true});s.collapse(p.node,p.offset)}
             else if(card?._part.kind!=='text'&&card){selectObject(card._part,card);root.focus({preventScroll:true})}
             else if(p.node===body){const c=cards()[forward?p.offset-1:p.offset];if(c?._part.kind==='text')placeIn(c.querySelector('.richText'),forward);else if(c){selectObject(c._part,c);root.focus({preventScroll:true})}}
             return
@@ -1394,7 +1394,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             const frag=rest.cloneContents(),atEdge=!frag.textContent.trim()&&!frag.querySelector('math-field,[data-token],img');
             const caret=caretBounds(collapsed(b)),line=vertical&&proseEdge(area,!forward),atLine=vertical&&caret&&Math.abs((caret.top+caret.bottom)/2-line.y)<(parseFloat(getComputedStyle(area).lineHeight)||26)*.6;
             if(atEdge||atLine)next=list[list.indexOf(card)+(forward?1:-1)];
-            else if(r){try{if(canEditControl(root))area.focus({preventScroll:true});s.collapse(b.node,b.offset);s.modify('move',forward?'forward':'backward',vertical?'line':'character');const p=point(s.focusNode,s.focusOffset);if(body.contains(p.node)) {e.preventDefault();setKeyboardRange(a,p);return}}catch{}}
+            else if(r){try{if(canEditControl(root))focusEditorControl(area,{preventScroll:true});s.collapse(b.node,b.offset);s.modify('move',forward?'forward':'backward',vertical?'line':'character');const p=point(s.focusNode,s.focusOffset);if(body.contains(p.node)) {e.preventDefault();setKeyboardRange(a,p);return}}catch{}}
         }else if(b.node===body)next=list[b.offset+(forward?0:-1)];else if(card)next=list[list.indexOf(card)+(forward?1:-1)];
         if(next){e.preventDefault();e.stopImmediatePropagation();setKeyboardRange(a,edge(next,next._part.kind==='text'?!forward:forward));next.scrollIntoView({block:'nearest'})}
     },true);
@@ -1424,7 +1424,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     }
     function clearObject(){clearInlineObject();selectedObject=null;for(const c of body.children){c.classList.remove('selectedObject');c.querySelectorAll('.selectedImage').forEach(x=>x.classList.remove('selectedImage'))}}
     function activateAcademicTable(card){
-        for(const current of body.querySelectorAll('.academicTableActive'))if(current!==card)current._tableDeactivate?.();
+        if(activeAcademicTable&&activeAcademicTable!==card)activeAcademicTable._tableDeactivate?.();
         if(card?._tableActivate)card._tableActivate();
     }
     root._clearObject=()=>{clearObject();activateAcademicTable(null)};
@@ -1433,7 +1433,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     root.addEventListener('pointerdown',e=>{if(!e.target.closest('.visualCard'))clearObject()},true);
     function placeIn(area,end=false){
         if(!area)return;
-        area.focus({preventScroll:true});const r=document.createRange();r.selectNodeContents(area);r.collapse(!end);
+        focusEditorControl(area,{preventScroll:true});const r=document.createRange();r.selectNodeContents(area);r.collapse(!end);
         if(!end&&area.firstChild?.matches?.('p'))r.setStart(area.firstChild,0);
         if(end){
             let node=area;
@@ -1540,7 +1540,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         endTypingUndo();hideMathPalette();clearMixed();clearObject();
         if(atom&&area){
             const r=document.createRange();r.setStartBefore(atom);r.collapse(true);atom.remove();
-            area.focus({preventScroll:true});const s=getSelection();s.removeAllRanges();s.addRange(r);
+            focusEditorControl(area,{preventScroll:true});const s=getSelection();s.removeAllRanges();s.addRange(r);
             area.dispatchEvent(new Event('input',{bubbles:true}));remember();return true
         }
         const i=parts.indexOf(p),prev=card.previousElementSibling,next=card.nextElementSibling;
@@ -1585,7 +1585,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         if(!(start.childNodes.length===1&&start.firstChild.nodeName==='BR'))tail.append(...start.childNodes);
         start.remove();area.append(...fresh.childNodes);
         parts.splice(parts.indexOf(right),1);rightCard.remove();selectedPart=left;clearObject();
-        area.focus({preventScroll:true});const r=document.createRange();r.setStart(tail,boundary);r.collapse(true);
+        focusEditorControl(area,{preventScroll:true});const r=document.createRange();r.setStart(tail,boundary);r.collapse(true);
         const s=getSelection();s.removeAllRanges();s.addRange(r);remember();
         left.raw=richMarkdown(area);flush();return true
     }
@@ -1658,17 +1658,17 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     function remember(){const s=window.getSelection();if(focused&&s?.rangeCount&&focused.contains(s.getRangeAt(0).commonAncestorContainer))selection=s.getRangeAt(0).cloneRange()}
     function insertInline(node){
         if(!focused||!focused.isConnected){add({kind:'text',raw:node.dataset.token||''});return}
-        focused.focus();const s=window.getSelection();
+        focusEditorControl(focused);const s=window.getSelection();
         if(selection&&focused.contains(selection.commonAncestorContainer)){s.removeAllRanges();s.addRange(selection)}
         if(!s.rangeCount||!focused.contains(s.getRangeAt(0).commonAncestorContainer)){const range=document.createRange();range.selectNodeContents(focused);range.collapse(false);s.removeAllRanges();s.addRange(range)}
-        const r=s.getRangeAt(0);r.deleteContents();r.insertNode(node);r.setStartAfter(node);r.collapse(true);s.removeAllRanges();s.addRange(r);focused.dispatchEvent(new Event('input',{bubbles:true}));if(node.tagName==='MATH-FIELD')node.focus()
+        const r=s.getRangeAt(0);r.deleteContents();r.insertNode(node);r.setStartAfter(node);r.collapse(true);s.removeAllRanges();s.addRange(r);focused.dispatchEvent(new Event('input',{bubbles:true}));if(node.tagName==='MATH-FIELD')focusEditorControl(node)
     }
-    function format(command){if(!focused||!focused.isConnected)return;focused.focus();if(selection&&focused.contains(selection.commonAncestorContainer)){const s=window.getSelection();s.removeAllRanges();s.addRange(selection)}document.execCommand(command,false,null);focused.dispatchEvent(new Event('input',{bubbles:true}))}
+    function format(command){if(!focused||!focused.isConnected)return;focusEditorControl(focused);if(selection&&focused.contains(selection.commonAncestorContainer)){const s=window.getSelection();s.removeAllRanges();s.addRange(selection)}document.execCommand(command,false,null);focused.dispatchEvent(new Event('input',{bubbles:true}))}
     function chooseImages(after=selectedPart){
         const f=$('file');f.value='';f.multiple=true;f.onchange=()=>{const files=[...f.files];f.multiple=false;uploadImages(files,after)};f.click()
     }
     function add(p,after=selectedPart,scroll=true){
-        let i=parts.indexOf(after);parts.splice(i<0?parts.length:i+1,0,p);selectedPart=p;draw();flush();const card=[...body.children].find(e=>e._part===p);if(scroll){card?.scrollIntoView({block:'nearest'});card?.querySelector('[contenteditable=true],math-field,input')?.focus()}else card?.querySelector('[contenteditable=true],math-field,input')?.focus({preventScroll:true})
+        let i=parts.indexOf(after);parts.splice(i<0?parts.length:i+1,0,p);selectedPart=p;draw();flush();const card=[...body.children].find(e=>e._part===p);if(scroll)card?.scrollIntoView({block:'nearest'});focusEditorControl(card?.querySelector('.richText,math-field,input'),scroll?undefined:{preventScroll:true})
     }
     // A pasted standalone formula ends at the start of the following prose.
     // Keep a transient empty paragraph if there is no text host there yet.
@@ -1750,7 +1750,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             focused=area;selectedPart=area.closest('.visualCard')?._part;selection=caret;
             const field=visualMath('\\square',false,()=>area.dispatchEvent(new Event('input',{bubbles:true})),internal);
             field._newFormulaPlaceholder=true;
-            insertInline(inlineMathAtom(field));activateMobileFormula(field);field.focus();field.executeCommand?.('selectAll');return
+            insertInline(inlineMathAtom(field));activateFormulaEditor(field);focusEditorControl(field);field.executeCommand?.('selectAll');return
         }
         const id='eq-'+uid(),tex='\\square';
         add({kind:'equation',id,flags:'',body:tex,raw:':::equation '+id+'\n'+tex+'\n:::'},anchor);
@@ -1776,7 +1776,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             clearMixed();clearObject();
             field=visualMath(tex,false,()=>area.dispatchEvent(new Event('input',{bubbles:true})),internal);
             const atom=inlineMathAtom(field),s=getSelection();
-            area.focus({preventScroll:true});r.deleteContents();r.insertNode(atom);
+            focusEditorControl(area,{preventScroll:true});r.deleteContents();r.insertNode(atom);
             s.removeAllRanges();s.addRange(inlineMathEdge(atom,true));
             area.dispatchEvent(new Event('input',{bubbles:true}));
         }
@@ -1784,7 +1784,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             field._undoTextConversion=true;
             field.addEventListener('input',()=>{field._undoTextConversion=false},{once:true});
             field.addEventListener('focusout',()=>{field._undoTextConversion=false},{once:true});
-            activateMobileFormula(field);field.focus({preventScroll:true});field.position=field.lastOffset
+            activateFormulaEditor(field);focusEditorControl(field,{preventScroll:true});field.position=field.lastOffset
         }
     }
     function formulaOnBlankLine(area,r){
@@ -1858,10 +1858,10 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             if(formulaOnBlankLine(area,r)){replaceMixed(r,formulaClipboardObject(text)?.[0]||formulaObjectSource(tex),false,true);return}
             const field=visualMath(tex.replace(/\r?\n/g,' '),false,()=>area.dispatchEvent(new Event('input',{bubbles:true})),internal);
             const atom=inlineMathAtom(field);
-            area.focus({preventScroll:true});r.deleteContents();r.insertNode(atom);
+            focusEditorControl(area,{preventScroll:true});r.deleteContents();r.insertNode(atom);
             s.removeAllRanges();s.addRange(inlineMathEdge(atom,true));area.dispatchEvent(new Event('input',{bubbles:true}));
             convertMovedEquationReferences(text,tex);
-            if(atom.isConnected){area.focus({preventScroll:true});s.removeAllRanges();s.addRange(inlineMathEdge(atom,true));remember()}
+            if(atom.isConnected){focusEditorControl(area,{preventScroll:true});s.removeAllRanges();s.addRange(inlineMathEdge(atom,true));remember()}
         })
     }
     function chooseTable(after=selectedPart){
@@ -2012,7 +2012,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                 const field=visualMath(p.body.trim(),true,value=>{p.body=value;objectRaw(p)},internal);content.append(field);
                 field.addEventListener('focusin',()=>{clearMixed();clearObject();selectedPart=p});
                 card._leaveDisplayMath=backwards=>leaveDisplayMath(p,backwards);
-                extra=[['公式输入工具',()=>{activateMobileFormula(field);field.focus();showMathPalette(field)}],...(!mobileMathQuery.matches?[['数学键盘',()=>{field.focus();window.mathVirtualKeyboard?.show()}]]:[]),['复制公式',()=>copy(p.body)]]
+                extra=[['公式输入工具',()=>{activateFormulaEditor(field);focusEditorControl(field);showMathPalette(field)}],...(!mobileMathQuery.matches?[['数学键盘',()=>{focusEditorControl(field);window.mathVirtualKeyboard?.show()}]]:[]),['复制公式',()=>copy(p.body)]]
             }else if(p.kind==='figure'){
                 const lines=p.body.split('\n'),caption=lines.shift()||'',rest=lines.join('\n').trim();
                 const cap=visualRich(caption,edit=>{p.body=richMarkdown(cap).replace(/\n+/g,' ')+'\n\n'+imageSource;objectRaw(p,edit)},true,internal);
@@ -2170,8 +2170,8 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                                 let savedValue=value;
                                 field.value=value??'';field.placeholder='输入子图题';field.setAttribute('aria-label','子图题 ('+subfigureLetter(i)+')');field._noteEditor=internal;field.spellcheck=false;
                                 setEditorControlMode(field);
-                                line.addEventListener('pointerdown',e=>{if(e.button===0&&!field.readOnly&&e.target!==field){e.stopPropagation();if(e.pointerType==='mouse'){e.preventDefault();line.setPointerCapture(e.pointerId)}}});
-                                line.addEventListener('click',e=>{if(!field.readOnly&&e.target!==field){e.stopPropagation();field.focus({preventScroll:true})}});
+                                line.addEventListener('pointerdown',e=>{if(e.button===0&&canEditControl(field)&&e.target!==field){e.stopPropagation();if(e.pointerType==='mouse'){e.preventDefault();line.setPointerCapture(e.pointerId)}}});
+                                line.addEventListener('click',e=>{if(canEditControl(field)&&e.target!==field){e.stopPropagation();focusEditorControl(field,{preventScroll:true})}});
                                 field.addEventListener('focusin',()=>{clearMixed();clearObject();selectedPart=p});
                                 field.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();e.stopPropagation();field.blur()}});
                                 bindCommittedTextInput(field,edit=>{
@@ -2271,7 +2271,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         const field=e.target.closest('.subfigureCaptionInput');
         if(field){
             const a=field.selectionStart,b=field.selectionEnd;
-            const put=value=>{if(!canEditControl(field)||field.readOnly||!field.isConnected)return;preserveClipboardViewport(field);field.focus({preventScroll:true});field.setRangeText(value.replace(/\r?\n/g,' '),a,b,'end');field.dispatchEvent(new Event('input',{bubbles:true}))};
+            const put=value=>{if(!canEditControl(field)||!field.isConnected)return;preserveClipboardViewport(field);focusEditorControl(field,{preventScroll:true});field.setRangeText(value.replace(/\r?\n/g,' '),a,b,'end');field.dispatchEvent(new Event('input',{bubbles:true}))};
             return [['剪切',async()=>{if(!canEditControl(field))return;await writeEditorClipboard(field.value.slice(a,b));put('')},a===b],
                 ['复制',()=>writeEditorClipboard(field.value.slice(a,b)),a===b],
                 ['粘贴',async()=>{const value=await readEditorClipboard();if(value!=null)put(value)}]]
@@ -2293,7 +2293,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         let r=prior&&Date.now()-prior.time<2000&&Math.hypot(e.clientX-prior.x,e.clientY-prior.y)<32?prior.range:s?.rangeCount?s.getRangeAt(0).cloneRange():null;
         if(!area||!r||!area.contains(r.commonAncestorContainer))r=null;
         if(area&&!r){r=document.createRange();r.selectNodeContents(area);r.collapse(false)}
-        const restore=()=>{if(!area?.isConnected||!r||!area.contains(r.commonAncestorContainer))return false;area.focus({preventScroll:true});s.removeAllRanges();s.addRange(r);return true};
+        const restore=()=>{if(!area?.isConnected||!r||!area.contains(r.commonAncestorContainer))return false;focusEditorControl(area,{preventScroll:true});s.removeAllRanges();s.addRange(r);return true};
         const selected=!!r&&!r.collapsed;
         const text=()=>{const holder=el('div');holder.append(r.cloneContents());return richMarkdown(holder)};
         const object=!!card&&p.kind!=='text'&&!area&&!math;
@@ -2338,7 +2338,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     root.addEventListener('click',e=>{
         const field=captionTapField;captionTapField=null;
         // Mobile focus can shift the caption before the compatibility click.
-        if(field?.isConnected&&!field.readOnly&&field.closest('.resizeImage')?.contains(e.target)){if(document.activeElement!==field)field.focus({preventScroll:true});return}
+        if(field?.isConnected&&!field.readOnly&&field.closest('.resizeImage')?.contains(e.target)){if(document.activeElement!==field)focusEditorControl(field,{preventScroll:true});return}
         if((e.target===root||e.target===body)&&root.classList.contains('trailingBlock')&&canEditControl(root)){
             const last=cards().find(c=>c._part===parts.at(-1));
             if(last&&e.clientY>=last.getBoundingClientRect().bottom&&focusBoundary(parts.length))return
@@ -2499,14 +2499,14 @@ function openAnnotationNote(n,chip,e,objectBinding=null,freePlacement=null){
     selectNoteLabel(handle);
 }
 function newNode(space,parent=null,body='',onCreated=null,options={}){
-    if(space!=='blocks'&&!requireEditMode())return;
+    if(space==='blocks'?!canEditAnnotation():!requireEditMode())return;
     if(!dialog.open&&panes[active]?.history)return;
     if(space==='blocks'){
         const d=showDialog('',{...options,floating:true});dialog.classList.add('blankNoteDialog');
         const doc=visualDocument(remapCopiedObjects(body),()=>{},null);
         dialog._commitNote=()=>annotationEdit(()=>{
             const value=remapCopiedObjects(doc.getValue());if(!value.trim()){dialog.close();return}
-            checkpoint();const id='block-'+uid(),n={id,parent,level:parent?ancestors(find(parent)).length+2:1,number:'',file:'blocks/'+id+'.md',source:'',order:db.blocks.length,body:value};
+            checkpoint(null,null,'annotation');const id='block-'+uid(),n={id,parent,level:parent?ancestors(find(parent)).length+2:1,number:'',file:'blocks/'+id+'.md',source:'',order:db.blocks.length,body:value};
             if(options.binding?.mode==='object')n.objectBindings=[{targetId:options.binding.targetId,floatOffset:{...(dialog._relativeOffset||{x:14,y:8})}}];
             else if(options.binding)n.annotation={owner:options.binding.owner.id,floatOffset:{...(dialog._relativeOffset||{x:14,y:8})}};
             else if(options.freePlacement)n.freePlacements=[{...options.freePlacement,floatOffset:{...(dialog._relativeOffset||{x:14,y:8})}}];
