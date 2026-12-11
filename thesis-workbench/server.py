@@ -576,9 +576,10 @@ def validate_virtual_paths(names,space):
         if not isinstance(name,str) or not name.startswith(space+"/"):
             raise ValueError("Invalid path")
         leaf=name[len(space)+1:]
-        if (not leaf.endswith(".md") or len(leaf)<=3 or any(c in leaf for c in '/\\:*?"<>|')
-                or any(ord(c)<32 for c in leaf) or leaf in (".","..")
-                or leaf.split(".",1)[0].upper() in {"CON","PRN","AUX","NUL",*(f"COM{i}" for i in range(10)),*(f"LPT{i}" for i in range(10))}):
+        # These are virtual identities, not Windows filenames. In particular,
+        # stable TeX section IDs can contain colons (e.g. sec:methods).
+        if (not leaf.endswith(".md") or len(leaf)<=3 or any(c in leaf for c in '/\\')
+                or any(ord(c)<32 for c in leaf)):
             raise ValueError("Invalid path")
         key=leaf.casefold() if os.name=="nt" else leaf
         if key in seen:raise ValueError("Duplicate path")

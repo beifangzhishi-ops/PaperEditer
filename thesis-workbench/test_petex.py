@@ -203,7 +203,7 @@ class PeTeXCommandTests(unittest.TestCase):
         (data/"thesis").mkdir(parents=True)
         (data/"blocks").mkdir()
         (data/"thesis"/"existing.md").write_text("test",encoding="utf-8")
-        paths={"thesis":["thesis/existing.md","thesis/missing.md"],"blocks":["blocks/note.md"]}
+        paths={"thesis":["thesis/existing.md","thesis/missing.md","thesis/sec:methods.md","thesis/CON.md"],"blocks":["blocks/note.md"]}
         with patch.object(server,"DATA",data):
             with patch.object(server,"path",side_effect=AssertionError("Per-file resolve")):
                 self.assertTrue(petex._cached_paths_valid(paths))

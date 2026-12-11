@@ -31,6 +31,18 @@ class NativeStorageTests(unittest.TestCase):
                         ("WORKSPACE_ERROR",None),("DATA",self.root/"data"),("PUBLIC_DOCS",{})):
             ctx=patch.object(server,key,val);ctx.start();self.addCleanup(ctx.stop)
 
+    def test_native_virtual_colon_identity_reopens(self):
+        from petex import check
+        entry=self.root/"colon-id"/"main.tex"
+        initial=server.example_content()
+        node=dict(id="sec:methods",title="Methods",parent=None,level=1,number="",file="thesis/sec:methods.md",source="",order=len(initial["thesis"]),body="Methods.\n")
+        initial["thesis"].append(node)
+        create_document(entry,server.validate_document_state,initial,template="article")
+        self.assertEqual(check(entry),[])
+        server.open_workspace(str(entry))
+        state=server.state()
+        self.assertEqual(next(n for n in state["thesis"] if n["id"]==node["id"])["file"],node["file"])
+
     def test_save_empty_figure_and_reopen(self):
         from petex import check
         entry=self.root/"empty-figure"/"main.tex"
