@@ -4064,10 +4064,11 @@ function showDialog(title,options={}){
     dialog._noteId=null;
     dialog._noteValue=null;
     hideFloatingTools();
+    dialog._placementController?.abort();dialog._placementController=null;
     const generation=++dialogPlacementVersion;
     dialog._relativeOffset=null;
     dialog._noteSize=null;
-    dialog.style.width='';dialog.style.height='';
+    dialog.style.width='';dialog.style.height='';dialog.style.maxWidth='';dialog.style.maxHeight='';
     dialog.classList.remove('blankNoteDialog');
     releaseReviewNoteRanges();
     const d=$('dialogBody'),h=el('h2','',title);d.replaceChildren(h);
@@ -4080,18 +4081,39 @@ function showDialog(title,options={}){
     if(floating){
         const anchored=typeof options.anchorRect==='function';
         let dragging=false;
-        const initial=options.relativeOffset;
+        const initial=options.relativeOffset;let unanchoredPosition={x:(options.x??innerWidth/2)+14,y:(options.y??innerHeight/3)+12};
         if(anchored)dialog._relativeOffset={x:Number.isFinite(initial?.x)?initial.x:14,y:Number.isFinite(initial?.y)?initial.y:8};
-        const position=(x,y)=>{dialog.style.margin='0';dialog.style.left=Math.max(8,Math.min(x,innerWidth-dialog.offsetWidth-8))+'px';dialog.style.top=Math.max(8,Math.min(y,innerHeight-dialog.offsetHeight-8))+'px'};
+        const position=(x,y)=>{
+            const v=window.visualViewport,left=v?.offsetLeft||0,top=v?.offsetTop||0;
+            const right=left+(v?.width||innerWidth);
+            let bottom=top+(v?.height||innerHeight);
+            const keyboard=navigator.virtualKeyboard?.boundingRect;
+            if(keyboard?.height>0&&keyboard.top>top)bottom=Math.min(bottom,keyboard.top);
+            const tools=$('floatingTools');
+            if(dialog.classList.contains('blankNoteDialog')&&mobileMathQuery.matches&&floatingToolsEnabled&&!tools.hidden)bottom-=tools.offsetHeight+4;
+            dialog.style.maxWidth=Math.max(0,right-left-16)+'px';
+            dialog.style.maxHeight=Math.max(0,bottom-top-16)+'px';
+            dialog.style.margin='0';
+            dialog.style.left=Math.max(left+8,Math.min(x,right-dialog.offsetWidth-8))+'px';
+            dialog.style.top=Math.max(top+8,Math.min(y,bottom-dialog.offsetHeight-8))+'px'
+        };
         const currentAnchor=()=>{try{const r=options.anchorRect?.();return r&&r.height>0&&Number.isFinite(r.left)?r:null}catch{return null}};
-        const place=()=>{if(generation!==dialogPlacementVersion||!dialog.open||!dialog.classList.contains('floatingDialog'))return;if(anchored){const r=currentAnchor();if(r&&!dragging)position(r.left+dialog._relativeOffset.x,r.bottom+dialog._relativeOffset.y)}else if(!dragging)position((options.x??innerWidth/2)+14,(options.y??innerHeight/3)+12)};
+        const place=()=>{if(generation!==dialogPlacementVersion||!dialog.open||!dialog.classList.contains('floatingDialog'))return;if(anchored){const r=currentAnchor();if(r&&!dragging)position(r.left+dialog._relativeOffset.x,r.bottom+dialog._relativeOffset.y)}else if(!dragging)position(unanchoredPosition.x,unanchoredPosition.y)};
         place();requestAnimationFrame(place);
         if(anchored){const follow=()=>{if(generation!==dialogPlacementVersion||!dialog.open)return;place();requestAnimationFrame(follow)};requestAnimationFrame(follow)}
+        else{
+            const controller=new AbortController(),opts={signal:controller.signal};dialog._placementController=controller;
+            dialog.addEventListener('close',()=>controller.abort(),{once:true,...opts});
+            window.addEventListener('resize',place,opts);
+            window.visualViewport?.addEventListener('resize',place,opts);
+            window.visualViewport?.addEventListener('scroll',place,opts);
+            navigator.virtualKeyboard?.addEventListener('geometrychange',place,opts);
+        }
         h.addEventListener('pointerdown',e=>{
             if(e.button!==0)return;e.preventDefault();h.setPointerCapture(e.pointerId);dragging=true;
             const r=dialog.getBoundingClientRect(),x=e.clientX,y=e.clientY;
             const move=ev=>position(r.left+ev.clientX-x,r.top+ev.clientY-y);
-            const end=()=>{h.removeEventListener('pointermove',move);h.removeEventListener('pointerup',end);h.removeEventListener('pointercancel',end);const a=currentAnchor(),box=dialog.getBoundingClientRect();if(anchored&&a){dialog._relativeOffset={x:Math.round(box.left-a.left),y:Math.round(box.top-a.bottom)};options.onPositionChange?.({...dialog._relativeOffset})}dragging=false};
+            const end=()=>{h.removeEventListener('pointermove',move);h.removeEventListener('pointerup',end);h.removeEventListener('pointercancel',end);const a=currentAnchor(),box=dialog.getBoundingClientRect();if(anchored&&a){dialog._relativeOffset={x:Math.round(box.left-a.left),y:Math.round(box.top-a.bottom)};options.onPositionChange?.({...dialog._relativeOffset})}else if(!anchored){unanchoredPosition={x:box.left,y:box.top}}dragging=false};
             h.addEventListener('pointermove',move);h.addEventListener('pointerup',end);h.addEventListener('pointercancel',end)
         })
     }

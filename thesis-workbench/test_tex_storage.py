@@ -86,7 +86,10 @@ class NativeStorageTests(unittest.TestCase):
         doc.flush_native_source()
         from petex import check
         self.assertEqual(check(entry),[])
-        self.assertIn('$A$\u2003Area revised.',Document(entry,server.validate_document_state).state()['thesis'][0]['body'])
+        reopened=Document(entry,server.validate_document_state).state()
+        self.assertIn(' revised.',reopened['thesis'][0]['body'])
+        self.assertTrue(any('\u4e2d\u6587\u6279\u6ce8' in n['body'] for n in reopened['blocks']))
+        self.assertTrue(any('\u6b63\u6587\u6279\u6ce8' in n['body'] for n in reopened['blocks']))
 
     def test_create_gui_save_core_edit_and_reopen(self):
         entry=self.root/"native"/"main.tex"

@@ -138,6 +138,57 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             await page.evaluate(()=>{if(editingEnabled)toggleEditMode()});
             assert.equal(await rows.count(),2);
             assertNoIndent(await checkFormulaIndent());
+            await page.evaluate(()=>{
+                const row=document.querySelector('.pane .richText .symbolRow');
+                row.scrollIntoView({block:'end'});
+                const text=row.querySelector('.symbolLabel').nextSibling,r=document.createRange();
+                r.setStart(text,1);r.setEnd(text,5);
+                const s=getSelection();s.removeAllRanges();s.addRange(r);
+                const b=r.getBoundingClientRect();
+                newAnnotation(annotationBinding({target:row,clientX:b.left,clientY:b.top,useCurrentSelection:true},row.closest('.pane')),{target:row,clientX:b.left,clientY:b.top});
+            });
+            const note=page.locator('#dialog .richText');
+            await note.waitFor();
+            await page.waitForFunction(()=>document.activeElement===document.querySelector('#dialog .richText'));
+            await page.evaluate(()=>showSystemKeyboard());
+            // Emulate the visual viewport shrink without changing the layout
+            // viewport, as Android does when its IME opens.
+            await page.evaluate(()=>{
+                const v=window.visualViewport;
+                Object.defineProperty(v,'height',{configurable:true,get:()=>310});
+                v.dispatchEvent(new Event('resize'));
+            });
+            await page.waitForFunction(()=>{const r=dialog.getBoundingClientRect();return r.top>=7&&r.bottom<=310&&document.querySelector('#dialog .richText').getBoundingClientRect().top<310});
+            assert(await page.evaluate(()=>document.activeElement===document.querySelector('#dialog .richText')));
+
+            const cdp=await context.newCDPSession(page);
+            await cdp.send('Input.imeSetComposition',{text:'zhong',selectionStart:5,selectionEnd:5});
+            assert(await page.evaluate(()=>editorComposing&&document.activeElement===document.querySelector('#dialog .richText')));
+            await cdp.send('Input.insertText',{text:'\u4e2d\u6587\u6279\u6ce8'});
+            assert.match(await note.textContent(),/\u4e2d\u6587\u6279\u6ce8/);
+            await page.evaluate(()=>{delete window.visualViewport.height;window.visualViewport.dispatchEvent(new Event('resize'));closeWorkbenchDialog()});
+            await page.waitForFunction(()=>db.blocks.some(n=>n.body.includes('\u4e2d\u6587\u6279\u6ce8'))&&!dirty&&!saving);
+            // The same note editor is used for ordinary prose and free notes.
+            await page.evaluate(()=>{
+                const row=[...document.querySelectorAll('.pane .richText p')].find(p=>!p.matches('.symbolRow')&&p.textContent.trim());
+                row.scrollIntoView({block:'end'});
+                const b=row.getBoundingClientRect();
+                newAnnotation(null,{target:row,clientX:b.left+10,clientY:b.bottom});
+            });
+            await note.waitFor();
+            await page.waitForFunction(()=>document.activeElement===document.querySelector('#dialog .richText'));
+            await page.evaluate(()=>{
+                showSystemKeyboard();
+                const v=window.visualViewport;
+                Object.defineProperty(v,'height',{configurable:true,get:()=>310});
+                v.dispatchEvent(new Event('resize'));
+            });
+            await page.waitForFunction(()=>dialog.getBoundingClientRect().bottom<=310);
+            await cdp.send('Input.imeSetComposition',{text:'ceshi',selectionStart:5,selectionEnd:5});
+            await cdp.send('Input.insertText',{text:'\u6b63\u6587\u6279\u6ce8'});
+            assert.match(await note.textContent(),/\u6b63\u6587\u6279\u6ce8/);
+            await page.evaluate(()=>{delete window.visualViewport.height;window.visualViewport.dispatchEvent(new Event('resize'));closeWorkbenchDialog()});
+            await page.waitForFunction(()=>db.blocks.some(n=>n.body.includes('\u6b63\u6587\u6279\u6ce8'))&&!dirty&&!saving);
             const historical=await page.evaluate(()=>{
                 const host=document.createElement('div');document.body.append(host);historyMarkdown('$A$\u2003Area revised.\n\n$\\rho$\u2003Density $\\mathrm{kg}/\\mathrm{m}^3$.',host);
                 const labels=[...host.querySelectorAll('.symbolLabel')].map(p=>p.dataset.tex);
@@ -147,9 +198,9 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             assert.deepEqual(historical.labels,['A','\\rho']);
             assert(historical.indents.length>=6&&historical.indents.every(n=>n==='0px'),JSON.stringify(historical));
             await page.reload();
-            await page.waitForFunction(()=>typeof db!=='undefined'&&db?.thesis?.[0]?.body?.includes('$A$\u2003Area revised.')&&readingReady);
+            await page.waitForFunction(()=>typeof db!=='undefined'&&db?.thesis?.[0]?.body?.includes(' revised.')&&db.blocks.some(n=>n.body.includes('\u4e2d\u6587\u6279\u6ce8'))&&readingReady);
             assert.deepEqual(errors,[]);
-            console.log('PASS: ordinary symbol rows align, edit, save, view and render in history');
+            console.log('PASS: symbol alignment, mobile note viewport, Chinese IME in symbol and prose notes, save and history');
             return;
         }
         if(process.argv.includes('--account-conflict')){
