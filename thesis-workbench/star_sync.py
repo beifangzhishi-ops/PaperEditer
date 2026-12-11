@@ -89,7 +89,7 @@ class CanonicalProject:
         from server import validate_document_state
         if self.validator is validate_document_state:
             from petex import remember_saved_projection
-            remember_saved_projection(data,doc,self._tex._save_canonical[2])
+            remember_saved_projection(data,doc,self._tex._saved_generated_files)
 
     def record(self, doc, message, source, **kwargs):
         if not self.candidate:

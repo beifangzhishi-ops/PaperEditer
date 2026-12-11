@@ -70,12 +70,13 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             });
             page.once('dialog',d=>d.accept());
             await page.getByRole('button',{name:'清空回收站',exact:true}).click();
-            await page.waitForFunction(()=>!clearingTrash&&db.blocks.every(n=>!['trash-a','trash-b'].includes(n.id)));
+            await page.waitForFunction(()=>db.blocks.every(n=>!['trash-a','trash-b'].includes(n.id)));
             assert(await page.evaluate(()=>db.thesis[0].body.includes('First second [[embed:keep-note]]word.')&&!db.thesis[0].body.includes('trash-a')&&!db.thesis[0].body.includes('trash-b')&&db.blocks.some(n=>n.id==='keep-note')));
             await page.evaluate(()=>{closeWorkbenchDialog();undo(false)});
             assert(await page.evaluate(()=>db.blocks.some(n=>n.id==='trash-a'&&n.deletedAt)&&db.blocks.some(n=>n.id==='trash-b'&&n.deletedAt)&&db.thesis[0].body.includes('[[endembed:trash-a]]')));
             await page.evaluate(()=>undo(true));
             assert(await page.evaluate(()=>!db.blocks.some(n=>['trash-a','trash-b'].includes(n.id))));
+            assert(await page.evaluate(()=>flushDocument()));
             assert.deepEqual(errors,[]);console.log('PASS: clear trash, preserve active note and text, undo and redo');return;
         }
         if(responsive){

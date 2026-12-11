@@ -76,7 +76,7 @@ def unmark_deleted(source):
     return rest
 
 
-def encode_snapshot(doc, *, template='legacy-book', layout='numbered', entry_source=None):
+def encode_snapshot(doc, *, template='legacy-book', layout='numbered', entry_source=None, reuse=None, derived_files=False):
     """Return portable TeX sources and private local TeX metadata separately."""
     allowed={"format","version","id","title","thesis","blocks","trash","originalLabels",
              "importReport","assets","sources","assetHashes","sourceHashes","uploadDirectory",
@@ -84,7 +84,10 @@ def encode_snapshot(doc, *, template='legacy-book', layout='numbered', entry_sou
     if set(doc)-allowed:raise ValueError("Unknown document fields: "+str(set(doc)-allowed))
     if doc["format"]!="paperediter" or doc["version"]!=3:raise ValueError("Unsupported JSON version")
     authors=doc.get("annotationAuthors",{})
-    files=t.project_sources(doc.get("title","PaperEditer"),doc["thesis"],annotations=doc["blocks"],authors=authors,template=template,layout=layout,entry_source=entry_source)
+    annotations=doc["blocks"]
+    if derived_files:
+        annotations=[{k:v for k,v in n.items() if k!="file" or v!=virtual_file("blocks",n["id"])} for n in annotations]
+    files=t.project_sources(doc.get("title","PaperEditer"),doc["thesis"],annotations=annotations,authors=authors,template=template,layout=layout,entry_source=entry_source,reuse=reuse)
     meta=rec("PEschema",doc["format"],doc["version"])
     if "id" in doc:meta+=rec("PEdocumentid",doc["id"])
     if "title" not in doc:meta+=rec("PEtitleabsent")
@@ -100,7 +103,7 @@ def encode_snapshot(doc, *, template='legacy-book', layout='numbered', entry_sou
         if set(n)-allowed_node:raise ValueError("Unsupported section fields")
         m=""
         for k in ("number","file","source"):
-            if k in n:m+=rec("PEsectionfield",k,n[k])
+            if k in n and not (derived_files and k=="file" and n[k]==virtual_file("thesis",n["id"])):m+=rec("PEsectionfield",k,n[k])
         m+=rec("PEsectionfield","order",n["order"])
         if "numbered" not in n:m+=rec("PEsectionfield","numbered","absent")
         files[section_meta_path(n["id"])]=m
@@ -133,10 +136,16 @@ def encode_snapshot(doc, *, template='legacy-book', layout='numbered', entry_sou
                 private+=rec("PEreportlist",key)
                 for x in value:private+=rec("PEreportitem",key,x)
             else:raise ValueError("Unsupported import report field")
+    if reuse:
+        files.update({name:source for name,source in reuse.items() if name in files})
     return files,{"local.tex":private}
 
 
-def decode_snapshot(files,private):
+def virtual_file(space,ident):
+    return space+"/"+ident+".md"
+
+
+def decode_snapshot(files,private,*,derived_files=False):
     """Full legacy in-memory projection, with no filesystem or network reads."""
     title,paths=t.ProjectReader(Path("."))._entry(files["main.tex"])
     doc=dict(title=title,thesis=[],blocks=[],trash=[])
@@ -200,4 +209,7 @@ def decode_snapshot(files,private):
         elif macro=="PEreportlist":doc["importReport"][v[0]]=[]
         elif macro=="PEreportitem":doc["importReport"][v[0]].append(v[1])
         else:raise ValueError("Invalid private metadata")
+    if derived_files:
+        for space in ("thesis","blocks"):
+            for node in doc[space]:node.setdefault("file",virtual_file(space,node["id"]))
     return doc

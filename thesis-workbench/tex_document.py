@@ -917,7 +917,8 @@ def paths_by_id(files):
     return result
 
 
-def project_sources(title, sections, *, annotations=(), authors=None, template='legacy-book', layout='numbered', entry_source=None):
+def project_sources(title, sections, *, annotations=(), authors=None, template='legacy-book', layout='numbered', entry_source=None, reuse=None):
+    reuse=reuse or {}
     prefix,headings,suffix=entry_parts(entry_source) if entry_source is not None else TEMPLATES[template]
     paths, files, stack = [], {}, []
     mapping=section_paths(sections,layout)
@@ -932,7 +933,7 @@ def project_sources(title, sections, *, annotations=(), authors=None, template='
             raise ValueError("Section order must match its parent")
         stack.append(node["id"])
         paths.append(path)
-        files[path] = encode_section(node,headings)
+        files[path] = reuse[path] if path in reuse else encode_section(node,headings)
     main = prefix + "\\title{" + encode_title(title) + "}\n\\maketitle\n"
     if layout=="numbered":main+=LAYOUT_MARKER
     main += "".join("\\input{" + path + "}\n" for path in paths) + suffix
@@ -941,10 +942,10 @@ def project_sources(title, sections, *, annotations=(), authors=None, template='
     for note in annotations:
         path=annotation_path(note["id"])
         if path in files:raise ValueError("Duplicate annotation path")
-        files[path]=encode_annotation(note,authors.get(note["id"]))
+        files[path]=reuse[path] if path in reuse else encode_annotation(note,authors.get(note["id"]))
         notes.append((note,None))
     annotation_order(notes,{n["id"] for n in sections})
-    return {"main.tex": main, "figure-layout.tex": read_text(ROOT / "figure-layout.tex").replace("\r\n","\n"), **files}
+    return {"main.tex": reuse.get("main.tex",main), "figure-layout.tex": reuse["figure-layout.tex"] if "figure-layout.tex" in reuse else read_text(ROOT / "figure-layout.tex").replace("\r\n","\n"), **files}
 
 
 def read_text(path):

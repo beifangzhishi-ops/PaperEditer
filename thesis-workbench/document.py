@@ -2211,7 +2211,7 @@ class Document:
                 from server import validate_document_state
                 if self.validator is validate_document_state:
                     from petex import remember_saved_projection
-                    remember_saved_projection(data, self._tex_doc, self._tex._save_canonical[2])
+                    remember_saved_projection(data, self._tex_doc, self._tex._saved_generated_files)
             save_mark("remember_validation")
             self.history.remember_projection(data, self._tex_doc)
             save_mark("remember_history_projection")
@@ -2889,16 +2889,6 @@ class Document:
         if self._native_buffer:return strip_annotation_titles(self.history.item(oid))
         with self.transaction():
             return strip_annotation_titles(self.history.item(oid))
-
-    def checkpoint_history(self, expected):
-        with self.transaction() as doc:
-            if expected != revision(doc):
-                raise ValueError("Document revision changed; synchronize before clearing trash")
-            if self._tex is None or self._needs_personal_branch():
-                raise ValueError("Native Git history required")
-            if not self.flush_native_history(doc,force=True) or self.history.pending_reason:
-                raise ValueError("Current version is saved but Git history is pending")
-            return {"id":self.history.head()}
 
     def tag(self, oid=None, name=None, clear=False, expected=None):
         with self.transaction() as doc:

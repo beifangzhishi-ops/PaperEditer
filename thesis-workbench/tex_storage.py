@@ -146,7 +146,7 @@ class TexStorage:
             local=local_records(local).decode("utf-8")
             local+=portable_records(data[RESOURCES].decode("utf-8"))
         files={n:b.decode("utf-8") for n,b in data.items() if n not in (LOCAL,RESOURCES)}
-        doc=codec.decode_snapshot(files,{"local.tex":local})
+        doc=codec.decode_snapshot(files,{"local.tex":local},derived_files=True)
         doc.setdefault("assets",{})
         # Native image contents are versioned by Git, not a second hash registry.
         doc.pop("assetHashes",None)
@@ -196,14 +196,14 @@ class TexStorage:
         data=self.text_map()
         return self.project_doc(data),data
 
-    def encode(self,doc,*,layout=None):
+    def encode(self,doc,*,layout=None,reuse=None):
         portable=copy.deepcopy(doc)
         portable["assets"]={name:"figures/"+name for name in doc["assets"]}
         portable["uploadDirectory"]=".pe-local/uploads"
         source=self.entry.read_bytes().decode("utf-8") if self.entry.exists() else None
         template=tex.project_template(source) if source is not None else (self.initial_template or "book")
         if layout is None:layout=tex.project_layout(source) if source is not None else "numbered"
-        files,private=codec.encode_snapshot(portable,template=template,layout=layout,entry_source=source if template=="custom" else None)
+        files,private=codec.encode_snapshot(portable,template=template,layout=layout,entry_source=source if template=="custom" else None,reuse=reuse,derived_files=True)
         result=self.encoded_files(files,private,doc)
         if template=="custom":
             result["figure-layout.tex"]=self.path("figure-layout.tex").read_bytes()
@@ -227,12 +227,14 @@ class TexStorage:
         previous=tex.project_template(data["main.tex"].decode("utf-8"))
         if previous==template:return False
         if previous=="custom":raise ValueError("Edit custom project templates in source")
-        canonical=self.encode(doc)
-        if canonical!=data:raise ValueError("Noncanonical source; refusing template rewrite")
+        _,reuse=self.source_reuse(doc,doc,data)
+        canonical=self.encode(doc,reuse=reuse)
+        if canonical!=data:raise ValueError("Unmanaged source; refusing template rewrite")
+        reuse={name:value for name,value in reuse.items() if name.startswith(("metadata/","annotations/"))}
         portable=copy.deepcopy(doc)
         portable["assets"]={name:"figures/"+name for name in doc["assets"]}
         portable["uploadDirectory"]=".pe-local/uploads"
-        files,private=codec.encode_snapshot(portable,template=template,layout=tex.project_layout(data["main.tex"].decode("utf-8")))
+        files,private=codec.encode_snapshot(portable,template=template,layout=tex.project_layout(data["main.tex"].decode("utf-8")),derived_files=True,reuse=reuse)
         target=self.encoded_files(files,private,doc)
         from latex_provider import bibliography
         target["refs.bib"]=data["refs.bib"] if "refs.bib" in data else bibliography(doc).encode("utf-8")
@@ -246,8 +248,10 @@ class TexStorage:
         data=self.text_map()
         if self.project_doc(data)!=doc:raise ValueError("Document changed")
         if tex.project_layout(data["main.tex"].decode("utf-8"))=="numbered":return False
-        if self.encode(doc)!=data:raise ValueError("Noncanonical source; refusing directory migration")
-        target=self.encode(doc,layout="numbered")
+        _,reuse=self.source_reuse(doc,doc,data)
+        if self.encode(doc,reuse=reuse)!=data:raise ValueError("Unmanaged source; refusing directory migration")
+        _,reuse=self.source_reuse(doc,doc,data,target_layout="numbered")
+        target=self.encode(doc,layout="numbered",reuse=reuse)
         if self.project_doc(target)!=doc:raise ValueError("Directory migration would change content")
         changes={n:target.get(n) for n in set(data)|set(target) if data.get(n)!=target.get(n)}
         self.commit(changes,{n:data.get(n) for n in changes})
@@ -404,6 +408,52 @@ class TexStorage:
         except PermissionError:pass
         save_mark("journal_cleanup")
 
+    def source_reuse(self,old,doc,data,*,target_layout=None):
+        """Map unchanged semantics to their existing source, including moves.
+
+        Section paths depend on the complete tree, but a moved section does
+        not need its body encoded again. Unknown files are not owned here.
+        """
+        from latex_provider import SHARED_MATH
+        layout=tex.project_layout(data["main.tex"].decode("utf-8"))
+        old_paths=tex.section_paths(old["thesis"],layout)
+        new_paths=tex.section_paths(doc["thesis"],target_layout or layout)
+        owned={"main.tex","figure-layout.tex","metadata/document.tex",RESOURCES,LOCAL,*old_paths.values()}
+        reuse={}
+        def keep(target,source):
+            if source in data:reuse[target]=data[source].decode("utf-8")
+        def fields(node,keys):return {k:node[k] for k in keys if k in node}
+        old_nodes={n["id"]:n for n in old["thesis"]}
+        previous_paragraphs=old.get("paragraphs",{})
+        paragraphs=doc.get("paragraphs",{})
+        for ident in old_nodes:owned.add(codec.section_meta_path(ident))
+        for n in doc["thesis"]:
+            ident=n["id"]; previous=old_nodes.get(ident)
+            if previous is None:continue
+            keys=("id","title","level","numbered","body")
+            if fields(previous,keys)==fields(n,keys) and not SHARED_MATH.get():
+                keep(new_paths[ident],old_paths[ident])
+            keys=("number","file","source","order","numbered")
+            if fields(previous,keys)==fields(n,keys) and previous_paragraphs.get(ident)==paragraphs.get(ident):
+                meta=codec.section_meta_path(ident);keep(meta,meta)
+        previous_notes={n["id"]:n for n in old["blocks"]}
+        old_authors=old.get("annotationAuthors",{}); authors=doc.get("annotationAuthors",{})
+        for ident in previous_notes:
+            owned.add(tex.annotation_path(ident))
+            if ident in previous_paragraphs:owned.add(tex.annotation_path(ident).replace("annotations/","metadata/",1))
+        for n in doc["blocks"]:
+            ident=n["id"];previous=previous_notes.get(ident); name=tex.annotation_path(ident)
+            if previous==n and old_authors.get(ident)==authors.get(ident) and not SHARED_MATH.get():keep(name,name)
+            if ident in previous_paragraphs and previous_paragraphs.get(ident)==paragraphs.get(ident):
+                meta=name.replace("annotations/","metadata/",1);keep(meta,meta)
+        if (target_layout is None or target_layout==layout) and old.get("title")==doc.get("title") and list(old_paths.values())==list(new_paths.values()) and not SHARED_MATH.get():keep("main.tex","main.tex")
+        keys=("format","version","id","title","originalLabels","annotationAuthors")
+        if (fields(old,keys)==fields(doc,keys) and ("paragraphs" in old)==("paragraphs" in doc)
+                and previous_notes.keys()=={n["id"] for n in doc["blocks"]}):
+            keep("metadata/document.tex","metadata/document.tex")
+        keep("figure-layout.tex","figure-layout.tex")
+        return owned,reuse
+
     def save(self,doc,old,data,*,asset_updates=None):
         current=self.text_map()
         save_fields(managed_files=len(current))
@@ -412,22 +462,12 @@ class TexStorage:
         asset_updates=asset_updates or {}
         assets=self.prepare_assets(doc,old,prepared=asset_updates)
         save_mark("prepare_assets")
-        from latex_provider import SHARED_MATH
-        policy=SHARED_MATH.get()
-        cached=getattr(self,"_save_canonical",None)
-        hit=bool(cached and cached[0]==data and cached[1]==old and cached[3]==policy)
-        save_fields(prior_encode_cached=hit)
-        prior=cached[2] if hit else self.encode(old)
-        save_mark("encode_prior")
-        new=self.encode(doc)
+        owned,reuse=self.source_reuse(old,doc,data)
+        save_fields(reused_source_files=len(reuse))
+        save_mark("plan_source_changes")
+        new=self.encode(doc,reuse=reuse)
         save_mark("encode_candidate")
-        # Compare encoded projections only to identify changed managed files.
-        # The decoder owns source acceptance; equivalent source spellings do
-        # not prohibit editing. Unchanged files retain their original bytes.
-        changes={}
-        for name in set(prior)|set(new):
-            if prior.get(name)==new.get(name):continue
-            changes[name]=new.get(name)
+        changes={name:new.get(name) for name in owned|set(new) if data.get(name)!=new.get(name)}
         expected={n:data.get(n) for n in changes}
         for name,value in assets.items():
             changes[name]=value;expected[name]=None
@@ -448,7 +488,7 @@ class TexStorage:
         save_mark("compute_changes")
         self.commit(changes,expected)
         self.prune_section_dirs(changes)
-        self._save_canonical=(candidate,copy.deepcopy(doc),new,policy)
+        self._saved_generated_files=frozenset(new)
         save_mark("finalize_source_cache")
         return candidate
 

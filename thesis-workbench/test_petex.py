@@ -206,9 +206,9 @@ class PeTeXCommandTests(unittest.TestCase):
         paths={"thesis":["thesis/existing.md","thesis/missing.md","thesis/sec:methods.md","thesis/CON.md"],"blocks":["blocks/note.md"]}
         with patch.object(server,"DATA",data):
             with patch.object(server,"path",side_effect=AssertionError("Per-file resolve")):
-                self.assertTrue(petex._cached_paths_valid(paths))
-            self.assertFalse(petex._cached_paths_valid({"thesis":["thesis/../escape.md"],"blocks":[]}))
-            self.assertFalse(petex._cached_paths_valid({"thesis":["thesis/existing.md"]*2,"blocks":[]}))
+                [server.validate_virtual_paths(names,space) for space,names in paths.items()]
+            with self.assertRaises(ValueError):server.validate_virtual_paths(["thesis/../escape.md"],"thesis")
+            with self.assertRaises(ValueError):server.validate_virtual_paths(["thesis/existing.md"]*2,"thesis")
 
     def test_rule_api_and_cli_use_same_profile(self):
         import server
@@ -358,12 +358,12 @@ class PeTeXCommandTests(unittest.TestCase):
         with patch.object(petex,"_write_checks",side_effect=AssertionError("Foreground SQLite write")):
             petex.remember_saved_projection(data,doc,data)
         key=petex._portable_source_key(data,doc["assets"])
-        self.assertIsNotNone(petex._cached_paths(key))
+        self.assertIsNotNone(petex._checked(key))
         self.assertFalse(petex._cache_file().exists())
         petex.flush_editor_checks()
         self.assertTrue(petex._cache_file().exists())
         with patch.object(petex,"_EDITOR_CHECKS",{}):
-            self.assertIsNotNone(petex._cached_paths(key))
+            self.assertIsNotNone(petex._checked(key))
 
     def test_saved_projection_cannot_certify_unparsed_invalid_metadata(self):
         store = TexStorage(self.entry)
@@ -372,7 +372,7 @@ class PeTeXCommandTests(unittest.TestCase):
         invalid = {**data, "metadata/extra.tex": b"invalid\n"}
         petex.remember_saved_projection(invalid, doc, data)
         key = petex._portable_source_key(invalid, doc["assets"])
-        self.assertIsNone(petex._cached_paths(key))
+        self.assertIsNone(petex._checked(key))
 
 
 if __name__ == '__main__':

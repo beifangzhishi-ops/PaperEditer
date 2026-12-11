@@ -39,6 +39,10 @@ class NativeStorageTests(unittest.TestCase):
         initial["thesis"].append(node)
         create_document(entry,server.validate_document_state,initial,template="article")
         self.assertEqual(check(entry),[])
+        from tex_storage import TexStorage
+        from tex_snapshot import section_meta_path
+        data=TexStorage(entry).text_map()
+        self.assertNotIn(b"PEsectionfield{file}",data[section_meta_path(node["id"])])
         server.open_workspace(str(entry))
         state=server.state()
         self.assertEqual(next(n for n in state["thesis"] if n["id"]==node["id"])["file"],node["file"])
@@ -91,14 +95,12 @@ class NativeStorageTests(unittest.TestCase):
                 subprocess.run(['node',str(Path(__file__).with_name('test_tex_browser.cjs')),f'http://127.0.0.1:{http.server_port}',info['id'],'--clear-trash'],check=True,timeout=90)
             finally:
                 http.shutdown();thread.join(timeout=5)
-        log=doc.history.run('log','--format=%H%x09%s').decode('utf-8')
-        matches=[line.split('\t')[0] for line in log.splitlines() if line.endswith('\t清空回收站')]
-        self.assertTrue(matches,log)
-        cleared=matches[0]
-        parent=doc.history.run('rev-parse',cleared+'^').decode('ascii').strip()
-        old=doc.history_item(parent)
-        self.assertTrue(any(n['id']=='trash-a' and n.get('deletedAt') for n in old['blocks']))
-        self.assertFalse(any(n['id']=='trash-a' for n in doc.history_item(cleared)['blocks']))
+        doc.flush_native_source()
+        from tex_storage import TexStorage
+        saved,_=TexStorage(doc._tex.entry).read()
+        self.assertTrue(any(n['id']=='keep-note' for n in saved['blocks']))
+        self.assertFalse(any(n['id'] in ('trash-a','trash-b') for n in saved['blocks']))
+        self.assertNotIn('[[embed:trash-a]]',saved['thesis'][0]['body'])
 
     @unittest.skipUnless(os.environ.get('PE_NATIVE_BROWSER_MODULES'),'Optional browser test needs installed node modules')
     def test_aligned_symbols_browser(self):
@@ -615,8 +617,10 @@ class NativeStorageTests(unittest.TestCase):
         doc,data=store.read()
         changed=copy.deepcopy(doc)
         changed["thesis"][0]["body"]=changed["thesis"][0]["body"].replace("Text.","Edited.")
-        with patch.object(store,"project_doc",side_effect=AssertionError("Reverse projection")):
+        with patch.object(store,"project_doc",side_effect=AssertionError("Reverse projection")), patch.object(tex,"encode_section",wraps=tex.encode_section) as encode_section, patch.object(tex,"encode_annotation",wraps=tex.encode_annotation) as encode_annotation:
             store.save(changed,doc,data)
+        self.assertEqual([c.args[0]["id"] for c in encode_section.call_args_list],[changed["thesis"][0]["id"]])
+        self.assertEqual(encode_annotation.call_count,0)
         actual,_=store.read()
         self.assertEqual(actual,changed)
         self.assertIn(b"\\PEcol{col}{0.1}",source.read_bytes())
@@ -1016,7 +1020,7 @@ class NativeStorageTests(unittest.TestCase):
         self.assertFalse(persist["source_pending"])
         for profile,required in ((accept,{"live_lock_wait","validate_received_document","prepare_response"}),
                                  (persist,{"disk_lock_wait","read_source","reread_source","validate_before_write",
-                                           "encode_prior","encode_candidate","journal_prepare",
+                                           "plan_source_changes","encode_candidate","journal_prepare",
                                            "journal_apply","journal_commit_marker","journal_cleanup","publish_saved_status"})):
             self.assertTrue(required <= dict(profile["phases_ms"]).keys())
             self.assertAlmostEqual(sum(ms for _,ms in profile["phases_ms"]),profile["total_ms"],delta=.3)

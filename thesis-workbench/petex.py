@@ -111,10 +111,6 @@ def _portable_source_key(data, names):
     return _portable_key(blobs, names)
 
 
-def _projection_paths(doc):
-    return {space: [node["file"] for node in doc[space]] for space in ("thesis", "blocks")}
-
-
 @lru_cache(maxsize=512)
 def _valid_metadata(raw):
     import tex_snapshot
@@ -123,7 +119,7 @@ def _valid_metadata(raw):
     return True
 
 
-def remember_saved_projection(data, doc, canonical):
+def remember_saved_projection(data, doc, generated):
     """Certify validated editor input after its successful TeX write.
 
     The caller has already checked the document and encoded the saved source.
@@ -145,17 +141,16 @@ def remember_saved_projection(data, doc, canonical):
             # All canonical metadata is produced by the checked encoder.
             # Unchanged externally authored/extra metadata may not be
             # consumed by the projection, so validate its record grammar.
-            if name.startswith("metadata/") and raw != canonical.get(name):
+            if name.startswith("metadata/") and name not in generated:
                 _valid_metadata(raw)
-        paths = _projection_paths(doc)
         portable = _portable_source_key(data, names)
         # Private metadata is not part of Git synchronization. The local
         # check can also reuse the result when its raw constraints hold.
         local = data.get(LOCAL, b"")
         if b"\r" not in local:
-            _remember_check(_check_key(data, data[RESOURCES]), paths, portable=portable, deferred=True)
+            _remember_check(_check_key(data, data[RESOURCES]), portable=portable, deferred=True)
         else:
-            _remember_check(portable, paths, deferred=True)
+            _remember_check(portable, deferred=True)
     except (OSError, ValueError, RuntimeError, KeyError, TypeError):
         # A failed certification means a normal check is still required.
         pass
@@ -233,7 +228,7 @@ def verified_git_content(root, commit):
                 key = _TREE_KEYS.get((_validator_fingerprint(), tree))
             if key is None:
                 key = _tree_key(repo, ((item.path,item.sha,item.mode) for item in iter_tree_contents(repo.object_store,tree)))
-        return _cached_paths(key) is not None
+        return _checked(key) is not None
     except Exception:
         return False
 
@@ -280,7 +275,7 @@ _EDITOR_CHECKS = OrderedDict()
 _EDITOR_CHECK_PENDING = OrderedDict()
 
 
-def _cached_paths(key):
+def _checked(key):
     if key is None:
         return None
     try:
@@ -289,34 +284,33 @@ def _cached_paths(key):
             value = _EDITOR_CHECKS.get((path,key))
             if value is not None:
                 _EDITOR_CHECKS.move_to_end((path,key))
-                return json.loads(value[0])
+                return True
         if not path.is_file():
             return None
         with closing(sqlite3.connect(path, timeout=.25)) as db:
-            row = db.execute("SELECT paths FROM successful_checks WHERE key=?", (key,)).fetchone()
+            row = db.execute("SELECT 1 FROM checked_content WHERE key=?", (key,)).fetchone()
         if row is not None:
-            return json.loads(row[0])
+            return True
     except (OSError, ValueError, sqlite3.Error):
         pass
     return None
 
 
-def _remember_check(key, paths, *, portable=None, deferred=False):
+def _remember_check(key, *, portable=None, deferred=False):
     if key is None:
         return
     path = _cache_file()
-    encoded = json.dumps(paths, ensure_ascii=False)
     stamp = time.time_ns()
-    entries = [(key, encoded, stamp)]
+    entries = [(key, stamp)]
     if portable is not None and portable != key:
-        entries.append((portable, encoded, stamp))
+        entries.append((portable, stamp))
     if deferred:
         with _EDITOR_CHECK_LOCK:
-            for k, value, checked in entries:
+            for k, checked in entries:
                 slot = (path,k)
-                _EDITOR_CHECKS[slot] = (value,checked)
+                _EDITOR_CHECKS[slot] = checked
                 _EDITOR_CHECKS.move_to_end(slot)
-                _EDITOR_CHECK_PENDING[slot] = (value,checked)
+                _EDITOR_CHECK_PENDING[slot] = checked
                 _EDITOR_CHECK_PENDING.move_to_end(slot)
             for cache in (_EDITOR_CHECKS,_EDITOR_CHECK_PENDING):
                 while len(cache)>1024:cache.popitem(last=False)
@@ -328,9 +322,9 @@ def _write_checks(path, entries):
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(path, timeout=.25)) as db, db:
-            db.execute("CREATE TABLE IF NOT EXISTS successful_checks (key TEXT PRIMARY KEY, paths TEXT NOT NULL, checked INTEGER NOT NULL)")
-            db.executemany("INSERT INTO successful_checks VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET paths=excluded.paths, checked=excluded.checked WHERE excluded.checked>=successful_checks.checked",entries)
-            db.execute("DELETE FROM successful_checks WHERE key IN (SELECT key FROM successful_checks ORDER BY checked DESC LIMIT -1 OFFSET 1024)")
+            db.execute("CREATE TABLE IF NOT EXISTS checked_content (key TEXT PRIMARY KEY, checked INTEGER NOT NULL)")
+            db.executemany("INSERT INTO checked_content VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET checked=excluded.checked WHERE excluded.checked>=checked_content.checked",entries)
+            db.execute("DELETE FROM checked_content WHERE key IN (SELECT key FROM checked_content ORDER BY checked DESC LIMIT -1 OFFSET 1024)")
     except (OSError, ValueError, sqlite3.Error):
         # An unavailable cache never blocks real validation.
         pass
@@ -341,22 +335,9 @@ def flush_editor_checks():
     path = _cache_file()
     with _EDITOR_CHECK_LOCK:
         slots = [slot for slot in _EDITOR_CHECK_PENDING if slot[0]==path][:128]
-        entries = [(slot[1],*_EDITOR_CHECK_PENDING.pop(slot)) for slot in slots]
+        entries = [(slot[1],_EDITOR_CHECK_PENDING.pop(slot)) for slot in slots]
     if entries:
         _write_checks(path,entries)
-
-
-def _cached_paths_valid(paths):
-    from server import validate_virtual_paths
-    try:
-        if not isinstance(paths, dict) or set(paths) != {"thesis", "blocks"}:
-            return False
-        for space,names in paths.items():
-            if not isinstance(names,list) or any(not isinstance(n,str) for n in names):return False
-            validate_virtual_paths(names,space)
-        return True
-    except (OSError, ValueError, RuntimeError, TypeError):
-        return False
 
 
 def check(entry):
@@ -369,7 +350,7 @@ def check(entry):
 
     inputs = current_inputs()
     key = inputs[3] if inputs is not None else None
-    cached = _cached_paths(key)
+    cached = _checked(key)
     if cached is not None:
         after = current_inputs()
         if after is not None and after[1:3] == inputs[1:3]:
@@ -381,7 +362,7 @@ def check(entry):
         after = current_inputs()
         if after is None or after[1:3] != validated["snapshot"]:
             return [("main.tex", None, "Source changed during check; retry")]
-        _remember_check(validated["key"], validated["paths"], portable=validated["portable"])
+        _remember_check(validated["key"], portable=validated["portable"])
     return errors
 
 
@@ -404,7 +385,7 @@ def _check_uncached(entry, validated, inputs=None):
                 if name == LOCAL or name.startswith("metadata/"):
                     _valid_metadata(raw)
             doc = check_document(store.project_doc({**data, RESOURCES: resources}), validate_document_state)
-            validated.update(key=key, snapshot=(data, resources), paths=_projection_paths(doc),
+            validated.update(key=key, snapshot=(data, resources),
                              portable=_portable_source_key(data, doc["assets"]))
             return []
         except (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError, RuntimeError, StopIteration):
@@ -533,7 +514,6 @@ def _check_uncached(entry, validated, inputs=None):
             else:
                 validated["key"] = _check_key(data, candidate[RESOURCES])
                 validated["snapshot"] = (data, candidate[RESOURCES])
-                validated["paths"] = _projection_paths(doc)
                 validated["portable"] = _portable_source_key(data, doc["assets"])
         except (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError, RuntimeError, StopIteration) as exc:
             report("main.tex", exc)

@@ -1121,17 +1121,14 @@ function acceptSaveResult(r,snapshot,v){
     persistDraft();
     if(!currentWorkspace?.native&&!dirty&&!db.collaborationBranch&&!syncNeeded)status('\u5df2\u4fdd\u5b58');else syncStatus();
 }
-let pendingTrashSave=null;
 async function save(){
     clearTimeout(timer);timer=null;
     if(!dirty||saving||conflict||workspaceChanged||syncLoading||syncBusy)return;
     if(syncNeeded){await syncNow();return}
     saving=true;const v=version, snapshot={...editableSnapshot(),revision:db.revision,clipboardAssets:{...db.clipboardAssets}};
-    const action=pendingTrashSave?.workspace===currentWorkspace?.id&&pendingTrashSave.version===v?pendingTrashSave:null;
     status(currentWorkspace?.native?'发送中':'保存中');
     try{
-        const r=await api('/api/save',{...snapshot,title:snapshot.title??null,restoreEpoch:db.restoreEpoch||null,collaborationProtocol:1,...(action?{annotationAction:'clear-trash'}:{})});
-        if(pendingTrashSave===action)pendingTrashSave=null;
+        const r=await api('/api/save',{...snapshot,title:snapshot.title??null,restoreEpoch:db.restoreEpoch||null,collaborationProtocol:1});
         acceptSaveResult(r,snapshot,v);
     }catch(e){if(e.temporary){waitForReconnect()}else if(e.status===409){syncNeeded=true;status('等待同步 · 请结束当前输入');persistDraft()}else{status('保存失败 · 草稿保留');showToast(e.message);console.warn(e)}}
     finally{saving=false;if(!dirty&&reviewWritePending)flushReviewWrite();if(reconnecting)return;if(syncNeeded||syncSignalPending)syncNow();else if(dirty&&!conflict&&v!==version){clearTimeout(timer);timer=setTimeout(save,currentWorkspace?.native?150:850)}}
@@ -2178,7 +2175,7 @@ function renderHistoricalPage(pane,p,pi){
 }
 function applyRestoredState(remote){
     clearTimeout(timer);timer=null;clearTimeout(syncRetryTimer);syncRetryTimer=null;
-    syncSignalPending=false;syncNeeded=false;pendingTrashSave=null;reconnecting=false;
+    syncSignalPending=false;syncNeeded=false;reconnecting=false;
     undoStack=[];redoStack=[];endTypingUndo();db.clipboardAssets={};
     applySynced(remote,snapshotContent(remote));refreshNativeImages(remote.assetVersion);
     persistDraft();
@@ -4077,43 +4074,23 @@ function purgeTrash(entry){
     if(!canEditAnnotation(entry.id)||!confirm('永久删除该批注及其关联锚点？'))return;
     purgeTrashEntries([entry]);
 }
-let clearingTrash=false;
-async function clearTrash(){
+function clearTrash(){
     const entries=trashEntries();
-    if(clearingTrash||guestEditor||!entries.length||entries.some(e=>!canEditAnnotation(e.id)))return;
-    if(!confirm('清空回收站中的 '+entries.length+' 条批注及其关联锚点？Git 历史将保留。'))return;
-    clearingTrash=true;
-    showTrash();
-    const workspace=currentWorkspace?.id, before=version;
-    try{
-        if(!await flushDocument())return;
-        if(workspace!==currentWorkspace?.id||before!==version||dirty||conflict)throw new Error('文档已变化，请重新确认清空');
-        const revision=db.revision;
-        await api('/api/history/checkpoint',{revision});
-        if(workspace!==currentWorkspace?.id||before!==version||revision!==db.revision||dirty||conflict)throw new Error('文档已变化，请重新确认清空');
-        if(!dialog.open||dialog._trashView!==true)return;
-        purgeTrashEntries(entries);
-        const clearedVersion=version;
-        pendingTrashSave={workspace,version:clearedVersion};
-        await save();
-        if(await flushDocument()&&workspace===currentWorkspace?.id&&clearedVersion===version){
-            await api('/api/history/checkpoint',{revision:db.revision});
-            showToast('回收站已清空');
-        }
-    }catch(e){showToast(e.message)}
-    finally{clearingTrash=false;if(dialog.open&&dialog._trashView===true)showTrash()}
+    if(guestEditor||!entries.length||entries.some(e=>!canEditAnnotation(e.id)))return;
+    if(!confirm('清空回收站中的 '+entries.length+' 条批注及其关联锚点？已提交的 Git 历史将保留。'))return;
+    purgeTrashEntries(entries);
 }
 function showTrash(){
     const d=showDialog('回收站');
     dialog._trashView=true;
     const entries=trashEntries();
     if(!entries.length){d.append(el('p','muted','回收站为空'));return}
-    const clear=btn('清空回收站',clearTrash);clear.disabled=clearingTrash||entries.some(e=>!canEditAnnotation(e.id));d.append(clear);
+    const clear=btn('清空回收站',clearTrash);clear.disabled=entries.some(e=>!canEditAnnotation(e.id));d.append(clear);
     for(const entry of entries){
         const row=el('div','trashRow'),info=el('div');
         info.append(el('strong','',blockLabel(entry.nodes[0].body)),el('div','small',new Date(entry.deletedAt).toLocaleString()+(entry.nodes.length>1?' · '+entry.nodes.length+' 个批注':'')));
-        const restore=btn('恢复',()=>restoreTrash(entry));restore.disabled=clearingTrash||!canEditAnnotation(entry.id);
-        const purge=btn('永久删除',()=>purgeTrash(entry));purge.disabled=clearingTrash||!canEditAnnotation(entry.id);
+        const restore=btn('恢复',()=>restoreTrash(entry));restore.disabled=!canEditAnnotation(entry.id);
+        const purge=btn('永久删除',()=>purgeTrash(entry));purge.disabled=!canEditAnnotation(entry.id);
         row.append(info,restore,purge);d.append(row);
     }
 }

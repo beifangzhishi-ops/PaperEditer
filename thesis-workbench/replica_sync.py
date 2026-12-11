@@ -700,6 +700,9 @@ class NativeDocumentEndpoint(DocumentEndpoint):
                         node["file"] = prior[node["id"]]["file"]
                         if "source" in prior[node["id"]]:
                             node["source"] = prior[node["id"]]["source"]
+                    else:
+                        from tex_snapshot import virtual_file
+                        node["file"]=virtual_file(space,node["id"])
                 next_doc[space] = state[space]
             if state["title"]:
                 next_doc["title"] = state["title"]
