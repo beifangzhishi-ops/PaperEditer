@@ -150,13 +150,12 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             const note=page.locator('#dialog .richText');
             await note.waitFor();
             await page.waitForFunction(()=>document.activeElement===document.querySelector('#dialog .richText'));
-            const manualProse=await note.evaluate(a=>!!navigator.virtualKeyboard&&'virtualKeyboardPolicy' in a);
-            assert.equal(manualProse,true,'test needs native VirtualKeyboard support');
-            assert.equal(await note.getAttribute('inputmode'),'text','editable note keeps native text input connection before opening');
-            assert.equal(await note.getAttribute('virtualkeyboardpolicy'),'manual');
+            assert.equal(await note.getAttribute('inputmode'),'none','keyboard is initially suppressed');
+            assert.equal(await note.getAttribute('virtualkeyboardpolicy'),null,'native prose must not use manual VK policy');
             await page.locator('#systemKeyboardToggle').tap();
             assert.equal(await page.evaluate(()=>editingEnabled),false,'opening note keyboard does not enable thesis editing');
             assert.equal(await note.getAttribute('inputmode'),'text');
+            assert.equal(await note.getAttribute('virtualkeyboardpolicy'),null);
             // Emulate the visual viewport shrink without changing the layout
             // viewport, as Android does when its IME opens.
             await page.evaluate(()=>{
@@ -178,11 +177,15 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             assert.match(await note.textContent(),/\u4e2d\u6587\u6279\u6ce8/);
             await page.evaluate(()=>{delete window.visualViewport.height;window.visualViewport.dispatchEvent(new Event('resize'))});
             await page.waitForFunction(()=>!mobileKeyboardRequested);
-            assert.equal(await note.getAttribute('inputmode'),'text','system keyboard dismissal does not tear down the note input connection');
+            assert.equal(await note.getAttribute('inputmode'),'none','system dismissal suppresses subsequent automatic opening');
             await page.locator('#systemKeyboardToggle').tap();
+            assert.equal(await note.getAttribute('inputmode'),'text');
+            assert.equal(await note.getAttribute('virtualkeyboardpolicy'),null);
+            await cdp.send('Input.imeSetComposition',{text:'abc',selectionStart:3,selectionEnd:3});
+            await cdp.send('Input.insertText',{text:'abc'});
             await cdp.send('Input.imeSetComposition',{text:'ceshi',selectionStart:5,selectionEnd:5});
             await cdp.send('Input.insertText',{text:'\u6d4b\u8bd5'});
-            assert.match(await note.textContent(),/\u4e2d\u6587\u6279\u6ce8\u6d4b\u8bd5/);
+            assert.match(await note.textContent(),/\u4e2d\u6587\u6279\u6ce8abc\u6d4b\u8bd5/);
             await page.evaluate(()=>{delete window.visualViewport.height;window.visualViewport.dispatchEvent(new Event('resize'));closeWorkbenchDialog()});
             await page.waitForFunction(()=>db.blocks.some(n=>n.body.includes('\u4e2d\u6587\u6279\u6ce8'))&&!dirty&&!saving);
             // The same note editor is used for ordinary prose and free notes.

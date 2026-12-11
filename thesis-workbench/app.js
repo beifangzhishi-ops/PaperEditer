@@ -2876,13 +2876,14 @@ let mobileKeyboardRequested=false,systemKeyboardOwner=null;
 const systemKeyboardControls='.richText,.editableTitle,.subfigureCaptionInput,.rangeInput,math-field';
 function systemKeyboardPolicy(node,editable=true){
     if(!mobileMathQuery.matches)return;
-    if(node.getAttribute('virtualkeyboardpolicy')!=='manual')node.setAttribute('virtualkeyboardpolicy','manual');
-    // Native contenteditable hosts with VirtualKeyboard support can keep
-    // their text input connection alive while the manual policy controls
-    // visibility. Changing none -> text in manual mode may leave Android
-    // with a stale InputConnection even when the IME is visible.
-    const manualProse=node.matches('.richText')&&!!navigator.virtualKeyboard&&'virtualKeyboardPolicy' in node;
-    const mode=editable&&(manualProse||mobileKeyboardRequested&&node===systemKeyboardOwner)?'text':'none';
+    // Android Chromium's manual policy bypasses restartInput() when the
+    // input type/node changes. A visible keyboard may then send hardware-like
+    // key events but not composition/commitText. Keep native text controls
+    // on the automatic policy, using inputmode=none only while closed.
+    if(node.matches('math-field')){
+        if(node.getAttribute('virtualkeyboardpolicy')!=='manual')node.setAttribute('virtualkeyboardpolicy','manual')
+    }else if(node.hasAttribute('virtualkeyboardpolicy'))node.removeAttribute('virtualkeyboardpolicy');
+    const mode=editable&&mobileKeyboardRequested&&node===systemKeyboardOwner?'text':'none';
     if(node.inputMode!==mode)node.inputMode=mode;
 }
 function updateSystemKeyboardTarget(node){
@@ -2931,7 +2932,7 @@ function showSystemKeyboard(){
         toggleEditMode()
     }
     clearTimeout(keyboardGeometryTimer);
-    const vk=navigator.virtualKeyboard,focus=document.activeElement,previousInputMode=focus?.inputMode;
+    const vk=navigator.virtualKeyboard,focus=document.activeElement,previousInputMode=focus?.inputMode,opening=!mobileKeyboardRequested;
     mobileKeyboardRequested=true;syncSystemKeyboardControls();
     const target=systemKeyboardTarget();
     if(!target){mobileKeyboardRequested=false;syncSystemKeyboardControls();showToast('请先选择可编辑的内容');return}
@@ -2941,7 +2942,7 @@ function showSystemKeyboard(){
     }
     // The explicit opening gesture is the only place we may reattach an
     // input connection. Never blur an active composition or reset its range.
-    if(target===focus&&!observedSystemKeyboard&&!editorComposing&&!target.matches('math-field')&&(!vk||previousInputMode==='none')){
+    if(target===focus&&!editorComposing&&!target.matches('math-field')&&(opening||previousInputMode==='none'||!observedSystemKeyboard)){
         const s=getSelection(),r=s?.rangeCount?s.getRangeAt(0).cloneRange():null;
         const start=target.selectionStart,end=target.selectionEnd;
         target.blur();target.focus({preventScroll:true});
@@ -2957,7 +2958,7 @@ function showSystemKeyboard(){
         }
     }
     // Only request opening. Android's IME owns the dismissal action.
-    if(vk){try{vk.show()}catch{}}
+    if(vk&&target.matches('math-field')){try{vk.show()}catch{}}
     scheduleToolbarUpdate()
 }
 let observedSystemKeyboard=false,keyboardGeometryTimer=0;

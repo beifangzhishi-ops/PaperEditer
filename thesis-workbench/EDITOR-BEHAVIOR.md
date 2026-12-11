@@ -105,4 +105,4 @@
 
 - Mobile floating annotations stay within the visible viewport above the system keyboard and floating toolbar; their requested anchor offset and size are retained when the keyboard opens or closes.
 
-- On mobile browsers supporting VirtualKeyboard, editable prose and annotation hosts retain text input mode; manual keyboard visibility policy does not change the native IME input type. Explicit opening repairs an invalid caret before requesting the keyboard; composition does not run selection reconciliation.
+- Mobile native text controls use the browser automatic virtual keyboard policy, with inputmode=none before an explicit keyboard request and text while requested. Do not apply manual virtualkeyboardpolicy to prose or annotation hosts: Android Chromium may skip reinitializing its input connection. Explicit opening refocuses an already focused native text host, preserving the selection. Composition does not run selection reconciliation. MathLive keeps its separate keyboard policy.
