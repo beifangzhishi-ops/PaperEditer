@@ -122,8 +122,8 @@ def retire_previous_output(job):
             JOBS.pop(ident,None)
 
 def stage_native_compile(owner, snapshot, directory):
-    """Immutable compiler input from the saved native source, not a JSON export."""
-    from tex_storage import LOCAL, checksum
+    """Copy saved native compilation sources byte-for-byte into an isolated tree."""
+    from tex_storage import checksum
     import tex_document as tex
     from workspace import replace_bytes
     store=owner._tex
@@ -152,11 +152,6 @@ def stage_native_compile(owner, snapshot, directory):
         template=tex.project_template(main)
         expected_layout=tex.read_text(tex.ROOT/"figure-layout.tex").replace("\r\n","\n").encode("utf-8")
         if template!="custom" and files["figure-layout.tex"]!=expected_layout:raise ValueError("Unsupported figure layout; import required")
-        # Compatibility for already-created v1 books: add bibliography to
-        # the isolated build tree only. No section source is regenerated.
-        if template=="legacy-book":
-            files["main.tex"]=main.replace(tex.PREAMBLE,tex.BOOK_PREAMBLE,1).replace(tex.END,tex.TEMPLATES["book"][2]).encode("utf-8")
-            files["refs.bib"]=latex_provider.bibliography(saved).encode("utf-8")
         for name,data in files.items():
             if name in ("main.tex","figure-layout.tex","refs.bib") or name.startswith(("sections/","template/")):
                 replace_bytes(directory/name,data)

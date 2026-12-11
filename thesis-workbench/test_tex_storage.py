@@ -678,6 +678,23 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual((staging/"main.tex").read_bytes(),entry.read_bytes())
         self.assertEqual((staging/"template"/"paper.sty").read_bytes(),b"% template style\n")
 
+    def test_legacy_book_compile_copies_source_without_injecting_bibliography(self):
+        import export_jobs
+        entry=self.root/"original-book"/"main.tex"
+        create_document(entry,server.validate_document_state,server.example_content(),template="book")
+        main=entry.read_text(encoding="utf-8").replace(tex.BOOK_PREAMBLE,tex.PREAMBLE,1).replace(tex.TEMPLATES["book"][2],tex.END)
+        entry.write_bytes(main.encode("utf-8"))
+        (entry.parent/"refs.bib").unlink()
+        self.assertEqual(tex.project_template(main),"legacy-book")
+        doc=Document(entry,server.validate_document_state)
+        before=doc._tex.text_map()
+        staging=self.root/"original-book-staged"
+        with patch.object(export_jobs.latex_provider,"bibliography",side_effect=AssertionError("Compilation must not generate bibliography")):
+            export_jobs.stage_native_compile(doc,{"revision":doc.state()["revision"]},staging)
+        self.assertEqual((staging/"main.tex").read_bytes(),before["main.tex"])
+        self.assertFalse((staging/"refs.bib").exists())
+        self.assertEqual(doc._tex.text_map(),before)
+
     def test_article_template_and_native_compile_input(self):
         import export_jobs
         from tex_document import project_template,section_paths
@@ -694,6 +711,8 @@ class NativeStorageTests(unittest.TestCase):
         staging=self.root/"staged"
         export_jobs.stage_native_compile(doc,{"revision":state["revision"]},staging)
         self.assertEqual((staging/"main.tex").read_bytes(),entry.read_bytes())
+        self.assertEqual((staging/"refs.bib").read_bytes(),(entry.parent/"refs.bib").read_bytes())
+        self.assertEqual((staging/"figure-layout.tex").read_bytes(),(entry.parent/"figure-layout.tex").read_bytes())
         for n in state["thesis"]:
             p=section_paths(state["thesis"])[n["id"]]
             self.assertEqual((staging/p).read_bytes(),(entry.parent/p).read_bytes())

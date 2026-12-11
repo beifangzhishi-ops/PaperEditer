@@ -194,9 +194,9 @@ refs.bib (existing source bibliography entries are collected at
 migration). Existing v1 books remain readable. Compile PDF captures an
 immutable source tree, validates shared math and managed structure,
 then runs the existing restricted XeLaTeX process on that tree.
-It does not regenerate section source from JSON. Legacy v1 books receive
-a bibliography-enabled entry in the isolated compile staging directory
-until explicitly upgraded. Ordinary LaTeX import/export is not implemented. Native project name defaults to its folder, with the
+All compilation source files are copied byte-for-byte from the project.
+The compiler input excludes private metadata and annotation files; no entry,
+bibliography or section source is generated or rewritten for compilation. Ordinary LaTeX import/export is not implemented. Native project name defaults to its folder, with the
 editable document title preferred for the editor heading.
 The legacy example.json remains a regression fixture and stable-backend
 compatibility resource, not a new native project template.

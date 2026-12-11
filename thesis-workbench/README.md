@@ -21,7 +21,7 @@ python local_runtime.py
 Export API: GET listing and download links carry the document ID in the query; POST start and cancel use document/workspace request headers.
 
 整页加载时，顶部栏先显示统一加载提示；首次工作区响应提供导出能力，待本地控件和工作区布局准备好后一次显示全部适用按钮。PeTeX 的导出任务列表独立加载。
-PeTeX 直接编译项目 PDF，详见 [开发说明](PE-TEX-DEVELOPMENT.md#native-templates-and-compilation)。编译先完成源码落盘，再生成只读快照交给后台任务；关闭面板、刷新网页不终止编译。
+PeTeX 直接编译项目 PDF，详见 [开发说明](PE-TEX-DEVELOPMENT.md#native-templates-and-compilation)。编译先完成源码落盘，再将项目编译源文件原样复制到独立快照交给后台任务，不生成或改写入口、参考文献及正文；关闭面板、刷新网页不终止编译。
 
 正文、文档导航、批注及批注导航使用编辑器的对象和范围操作；其他界面的文字选区与剪贴板快捷键由浏览器处理。导出面板轮询不会清除已选文字，其他任务继续刷新。面板显示在正文工具栏和选区把手上方。
 
