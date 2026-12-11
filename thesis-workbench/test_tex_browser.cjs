@@ -8,7 +8,8 @@ const {chromium}=require(path.join(modules,'playwright-core'));
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
-        const context=await browser.newContext({viewport:{width:1280,height:900}});
+        const responsive=process.argv.includes('--responsive');
+        const context=await browser.newContext(responsive?{viewport:{width:820,height:1180},hasTouch:true,isMobile:true}:{viewport:{width:1280,height:900}});
         const errors=[];
         await context.addInitScript(()=>{
             new MutationObserver((records,observer)=>{
@@ -60,6 +61,58 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             return;
         }
         const page=await openDocument('cold');
+        if(responsive){
+            const visiblePanes=()=>page.locator('#panes>.pane:visible').count();
+            const drawer=page.locator('#drawer');
+            const fitHeader=()=>page.evaluate(()=>{const header=document.querySelector('header'),r=header.getBoundingClientRect(),overflow=[...header.children].filter(e=>e.getClientRects().length&&e.id!=='headerMorePanel'&&e.getBoundingClientRect().right>r.right+1).map(e=>[e.id,e.getBoundingClientRect().right,r.right]);if(overflow.length)throw new Error('Header overflow '+JSON.stringify(overflow));return true});
+            assert.equal(await visiblePanes(),1);
+            assert.equal(await drawer.getAttribute('aria-expanded'),'false');
+            assert.equal(await page.locator('#sidebar').evaluate(e=>e.inert),true);
+            assert.equal(await fitHeader(),true);
+            await drawer.tap();
+            assert.equal(await drawer.getAttribute('aria-expanded'),'true');
+            await page.locator('#overlay').tap({position:{x:650,y:200}});
+            assert.equal(await drawer.getAttribute('aria-expanded'),'false');
+            await page.locator('#headerMore').tap();
+            await page.locator('#dual').tap();
+            assert.equal(await visiblePanes(),1);
+            await page.locator('.pane.activepane .paneSwitch').tap();
+            await page.evaluate(()=>{window.tabletPanes=[...paneBox.children];window.tabletModels=[...panes];window.tabletActive=active;window.tabletEditing=editingEnabled});
+            await page.setViewportSize({width:1180,height:820});
+            await page.waitForFunction(()=>splitDesktop.matches&&drawer.getAttribute('aria-expanded')==='true'&&document.querySelectorAll('#panes>.pane').length===2&&[...paneBox.children].every(p=>p.clientWidth>0));
+            assert.equal(await visiblePanes(),2);
+            assert.equal(await drawer.getAttribute('aria-expanded'),'true');
+            assert.equal(await fitHeader(),true);
+            const sidebarWidth=await page.locator('#sidebar').evaluate(e=>e.clientWidth);
+            assert(sidebarWidth>0);
+            const before=await page.locator('#panes').evaluate(e=>e.clientWidth);
+            await drawer.tap();
+            assert.equal(await page.locator('#sidebar').evaluate(e=>e.clientWidth),0);
+            assert.equal(await page.locator('#navSplitHandle').isVisible(),false);
+            assert.equal(await page.locator('#paneSplitHandle').isVisible(),true);
+            assert(await page.locator('#panes').evaluate(e=>e.clientWidth)>before);
+            await drawer.tap();
+            assert.equal(await page.locator('#sidebar').evaluate(e=>e.clientWidth),sidebarWidth);
+            await page.evaluate(()=>{const area=paneBox.children[active].querySelector('.richText');const text=document.createTreeWalker(area,NodeFilter.SHOW_TEXT).nextNode();const r=document.createRange();r.setStart(text,0);r.setEnd(text,Math.min(3,text.length));getSelection().removeAllRanges();getSelection().addRange(r);window.tabletSelection=getSelection().toString()});
+            await page.setViewportSize({width:820,height:1180});
+            await page.waitForFunction(()=>!splitDesktop.matches&&drawer.getAttribute('aria-expanded')==='false'&&[...paneBox.children].filter(p=>p.clientWidth>0).length===1);
+            assert.equal(await page.evaluate(()=>getSelection().toString()),await page.evaluate(()=>window.tabletSelection));
+            assert.equal(await drawer.getAttribute('aria-expanded'),'false');
+            await page.setViewportSize({width:1180,height:820});
+            await page.waitForFunction(()=>splitDesktop.matches&&[...paneBox.children].every(p=>p.clientWidth>0));
+            assert(await page.evaluate(()=>tabletPanes.every((p,i)=>p===paneBox.children[i])&&tabletModels.every((p,i)=>p===panes[i])&&tabletActive===active&&tabletEditing===editingEnabled));
+            await page.setViewportSize({width:1280,height:900});
+            await page.waitForFunction(()=>!compactHeaderQuery.matches&&document.querySelector('#headerMore').hidden);
+            assert.equal(await fitHeader(),true);
+            await page.setViewportSize({width:390,height:844});
+            await page.waitForFunction(()=>!splitDesktop.matches&&compactHeaderQuery.matches);
+            assert.equal(await visiblePanes(),1);
+            assert.equal(await fitHeader(),true);
+            assert.equal(await page.locator('#floatingTools').isVisible(),true);
+            assert.deepEqual(errors,[]);
+            console.log('PASS: tablet portrait/landscape, sidebar toggle, dual panes, selection and DOM identity, desktop/phone header and touch dock');
+            return;
+        }
         if(process.argv.includes('--symbols')){
             await page.evaluate(()=>{select(db.thesis[0].id);if(!editingEnabled)toggleEditMode()});
             const rows=page.locator('.pane .richText .symbolRow');

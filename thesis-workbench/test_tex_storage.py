@@ -155,6 +155,18 @@ class NativeStorageTests(unittest.TestCase):
 
 
     @unittest.skipUnless(os.environ.get('PE_NATIVE_BROWSER_MODULES'),'Optional browser test needs installed node modules')
+    def test_responsive_tablet_browser(self):
+        entry=self.root/'responsive-tablet'/'main.tex'
+        info=server.new_workspace(str(entry))
+        with patch.object(server,'VENDOR_ROOT',Path(os.environ['PE_NATIVE_BROWSER_MODULES']).resolve()), server.WorkbenchServer(('127.0.0.1',0),server.Handler) as http:
+            thread=threading.Thread(target=http.serve_forever,daemon=True)
+            thread.start()
+            try:
+                subprocess.run(['node',str(Path(__file__).with_name('test_tex_browser.cjs')),f'http://127.0.0.1:{http.server_port}',info['id'],'--responsive'],check=True,timeout=90)
+            finally:
+                http.shutdown();thread.join(timeout=5)
+
+    @unittest.skipUnless(os.environ.get('PE_NATIVE_BROWSER_MODULES'),'Optional browser test needs installed node modules')
     def test_resume_document_browser(self):
         with patch.object(server,'NATIVE_LOCAL_ONLY',True), patch.object(server,'VENDOR_ROOT',Path(os.environ['PE_NATIVE_BROWSER_MODULES']).resolve()):
             first=server.new_workspace(str(self.root/'first'/'main.tex'))
