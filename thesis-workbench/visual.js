@@ -2379,7 +2379,8 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
 }
 document.addEventListener('pointerdown',e=>{if(isActionSurface(e.target)||e.pointerType==='touch')return;for(const root of document.querySelectorAll('.visualDocument'))if(!root.contains(e.target)){root._clearObject?.();root._clearMixed?.()}},true);
 document.addEventListener('click',e=>{if(e.pointerType!=='touch'||isActionSurface(e.target)||e.target.closest('.rangeHandle')||Date.now()-touchMenuAt<500)return;for(const root of document.querySelectorAll('.visualDocument'))if(!root.contains(e.target)){root._clearObject?.();root._clearMixed?.()}},true);
-document.addEventListener('selectionchange',()=>{for(const root of document.querySelectorAll('.visualDocument'))root._syncNativeRange?.()});
+document.addEventListener('selectionchange',()=>{if(editorComposing)return;for(const root of document.querySelectorAll('.visualDocument'))root._syncNativeRange?.()});
+document.addEventListener('compositionend',e=>e.target.closest?.('.visualDocument')?._syncNativeRange?.());
 let editorScrollRangeFrame=0;
 document.addEventListener('scroll',()=>{if(!editorScrollRangeFrame)editorScrollRangeFrame=requestAnimationFrame(()=>{editorScrollRangeFrame=0;for(const root of document.querySelectorAll('.visualDocument'))root._syncScrollRange?.()})},true);
 function editor(n,host,pi,summary=null,progressivePane=null){

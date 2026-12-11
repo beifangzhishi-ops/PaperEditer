@@ -104,3 +104,5 @@
 - 批注软删除保留原对象、正文锚点、对象及自由位置绑定；恢复仅移除删除标记，回收站仅展示软删除批注。永久删除清理当前版本关联锚点及引用，不重写历史。默认批注视图隐藏已删除对象，编辑序列化保留隐藏锚点。
 
 - Mobile floating annotations stay within the visible viewport above the system keyboard and floating toolbar; their requested anchor offset and size are retained when the keyboard opens or closes.
+
+- On mobile browsers supporting VirtualKeyboard, editable prose and annotation hosts retain text input mode; manual keyboard visibility policy does not change the native IME input type. Explicit opening repairs an invalid caret before requesting the keyboard; composition does not run selection reconciliation.
