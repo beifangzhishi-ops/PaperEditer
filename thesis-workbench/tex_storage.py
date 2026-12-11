@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import zipfile
+from decimal import Decimal
 
 import tex_document as tex
 import tex_snapshot as codec
@@ -28,6 +29,19 @@ IGNORE = b"/.pe-local/\n/main.tex.lock\n/main.aux\n/main.log\n/main.out\n/main.t
 
 def checksum(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def equivalent_table_metadata(source, canonical):
+    """Accept exact decimal spelling differences in generated table metadata only."""
+    if source is None or canonical is None:return False
+    pattern=re.compile(rb"(?m)^(\\PE(?:col|row)\{[^{}\r\n]+\}\{)(-?[0-9]+(?:\.[0-9]+)?)(\})(?=\r?$)")
+    def normalize(data):
+        def number(match):
+            value=format(Decimal(match[2].decode('ascii')), 'f')
+            if '.' in value:value=value.rstrip('0').rstrip('.')
+            return match[1]+value.encode('ascii')+match[3]
+        return pattern.sub(number,data)
+    return normalize(source)==normalize(canonical)
 
 
 def resource_records(assets,hashes=None):
@@ -426,7 +440,7 @@ class TexStorage:
         changes={}
         for name in set(prior)|set(new):
             if prior.get(name)==new.get(name):continue
-            if data.get(name)!=prior.get(name):
+            if data.get(name)!=prior.get(name) and not equivalent_table_metadata(data.get(name),prior.get(name)):
                 raise ValueError("Noncanonical source requires import: "+name)
             changes[name]=new.get(name)
         expected={n:data.get(n) for n in changes}

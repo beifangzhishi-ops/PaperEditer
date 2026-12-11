@@ -544,6 +544,47 @@ class NativeStorageTests(unittest.TestCase):
         self.assertIsNone(doc.state()["sourceError"])
         self.assertIn("Persist on stop.",doc._tex.project_doc(doc._tex.text_map())["thesis"][0]["body"])
 
+    def test_restore_discards_failed_resident_edits_without_saving(self):
+        entry=self.root/'failed-restore'/'main.tex'
+        create_document(entry,server.validate_document_state,server.example_content(),template='article')
+        server.open_workspace(str(entry))
+        doc=server.PACKAGE
+        first=doc.history.head()
+        original=doc.state()
+        edit=copy.deepcopy(original)
+        edit['thesis'][0]['body']+='\n\nCommitted before restore.'
+        self.assertEqual(server.save(edit)[0],200)
+        doc.flush_native_source()
+        with doc.transaction() as saved:
+            self.assertTrue(doc.flush_native_history(saved,force=True))
+        previous=doc.history.head()
+        self.assertNotEqual(first,previous)
+        bad=doc.state();bad['thesis'][0]['body']+='\n\nDo not save this.'
+        self.assertEqual(server.save(bad)[0],200)
+        doc._native_due=0
+        with patch.object(doc._tex,'save',side_effect=OSError('test disk failure')):
+            doc.scan()
+            failed=doc.state()
+            self.assertTrue(failed['sourcePending']);self.assertEqual(failed['sourceError'],'test disk failure')
+            code,result=doc.restore(first,failed['revision'])
+        self.assertEqual(code,200,result)
+        state=doc.state();self.assertFalse(state['sourcePending']);self.assertIsNone(state['sourceError'])
+        self.assertEqual(state['thesis'],original['thesis'])
+        self.assertEqual(result['restoredState']['restoreEpoch'],state['restoreEpoch'])
+        self.assertEqual(doc.history.run('diff',first,doc.history.head(),'--'),b'')
+        self.assertEqual(doc.history.run('rev-parse','HEAD^').decode().strip(),previous)
+        stale=copy.deepcopy(original);stale['thesis'][0]['body']+='\n\nStale tab edit.'
+        self.assertEqual(server.save(stale)[0],409)
+        doc.scan();self.assertEqual(doc.state()['thesis'],original['thesis'])
+        state['thesis'][0]['body']+='\n\nFresh edit.'
+        self.assertEqual(server.save(state)[0],200)
+
+    def test_table_metadata_decimal_spelling(self):
+        from tex_storage import equivalent_table_metadata
+        self.assertTrue(equivalent_table_metadata(b'\\PEcol{col-a}{0.10}\n',b'\\PEcol{col-a}{0.1}\n'))
+        self.assertFalse(equivalent_table_metadata(b'\\PEcol{col-a}{0.11}\n',b'\\PEcol{col-a}{0.1}\n'))
+        self.assertFalse(equivalent_table_metadata(b'0.10\n',b'0.1\n'))
+
     def test_source_review_requires_current_versions_and_preserves_other_edits(self):
         entry=self.root/"source-review"/"main.tex"
         server.new_workspace(str(entry))

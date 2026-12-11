@@ -103,6 +103,7 @@
 
 - 批注软删除保留原对象、正文锚点、对象及自由位置绑定；恢复仅移除删除标记，回收站仅展示软删除批注。永久删除清理当前版本关联锚点及引用，不重写历史。默认批注视图隐藏已删除对象，编辑序列化保留隐藏锚点。
 - 清空回收站须确认并先提交当前 Git 版本；批量删除已删除批注及关联锚点和引用，单次撤销与重做保留阅读位置。清空后保存并提交，历史版本不变。
+- 原生文档整篇历史恢复确认后直接恢复目标 Git 源码，不要求当前内存落盘；放弃未提交修改并清除待保存任务、旧草稿和错误状态。恢复后的版本继续正常提交、同步。
 
 - Mobile floating annotations stay within the visible viewport above the system keyboard and floating toolbar; their requested anchor offset and size are retained when the keyboard opens or closes.
 

@@ -797,7 +797,7 @@ function openDraftDB(){
 async function draftAccess(key,value,read=false){const store=await openDraftDB();return new Promise((resolve,reject)=>{const tx=store.transaction('drafts',read?'readonly':'readwrite'),s=tx.objectStore('drafts');const r=read?s.get(key):value?s.put(value,key):s.delete(key);tx.oncomplete=()=>resolve(r.result);tx.onerror=tx.onabort=()=>reject(tx.error||r.error)})}
 function persistDraft(){
     if(!db||!syncBase)return;
-    const key=draftKey(),value=dirty?{base:syncBase,local:editableSnapshot(),revision:db.revision,clipboardAssets:db.clipboardAssets||{}}:null;
+    const key=draftKey(),value=dirty?{base:syncBase,local:editableSnapshot(),revision:db.revision,restoreEpoch:db.restoreEpoch,clipboardAssets:db.clipboardAssets||{}}:null;
     draftPending.set(key,value);if(draftRunning)return;draftRunning=true;
     draftQueue=(async()=>{while(draftPending.size){const [key,value]=draftPending.entries().next().value;draftPending.delete(key);try{await draftAccess(key,value)}catch(e){console.warn(e);if(!draftWarning){draftWarning=true;showToast('浏览器无法保存本地草稿，请不要关闭页面。')}}}})().finally(()=>{draftRunning=false});
 }
@@ -819,7 +819,7 @@ function applySynced(remote,merged,preserveEditor=false){
     const caret=redraw&&!preserveEditor?captureSyncCaret():null;
     if(redraw&&preserveEditor){for(const space of ['thesis','blocks'])for(let i=0;i<db[space].length;i++){const n=db[space][i],next=local[space][i];if(!syncEqual(n,next)){for(const k of Object.keys(n))if(!Object.hasOwn(next,k))delete n[k];Object.assign(n,next)}}db.trash=local.trash}
     else if(redraw){Object.assign(db,local);if(!local.title)delete db.title;updateDocumentIdentity()}
-    Object.assign(db,{revision:remote.revision,originalLabels:remote.originalLabels,importReport:remote.importReport,paragraphs:remote.paragraphs,annotationAuthors:remote.annotationAuthors||{},collaborationBranch:!!remote.collaborationBranch,historyPending:remote.historyPending||null,sourcePending:!!remote.sourcePending,sourceError:remote.sourceError||null,syncStatus:remote.syncStatus||null});
+    Object.assign(db,{revision:remote.revision,restoreEpoch:remote.restoreEpoch||null,originalLabels:remote.originalLabels,importReport:remote.importReport,paragraphs:remote.paragraphs,annotationAuthors:remote.annotationAuthors||{},collaborationBranch:!!remote.collaborationBranch,historyPending:remote.historyPending||null,sourcePending:!!remote.sourcePending,sourceError:remote.sourceError||null,syncStatus:remote.syncStatus||null});
     acceptAssetPaths(remote.assetPaths);
     dirty=!syncEqual(local,syncBase);conflict=false;syncConflict=null;syncNeeded=false;version++;
     if(redraw){undoStack=[];redoStack=[];panes.forEach(p=>{if(!p.history&&p.id&&p.id!==DOCUMENT_ROOT&&(!find(p.id)||deletedAnnotation(p.id)))p.id=null});reindex();renderNav();if(preserveEditor){refreshObjectLabels();refreshObjectAnnotations();refreshFreeNotes();refreshAnnotationLists()}else{renderPanes();restoreSyncCaret(caret)}}
@@ -1021,11 +1021,12 @@ async function syncNow(force=false){
     if(!db||!syncBase||syncLoading||syncBusy||saving||conflict||workspaceChanged||document.hidden&&!force)return;
     syncBusy=true;syncSignalPending=false;const workspace=currentWorkspace?.id;
     try{
-        const r=await api('/api/state?since='+encodeURIComponent(db.revision)+'&workspace='+encodeURIComponent(workspace||'directory'));
+        const r=await api('/api/state?since='+encodeURIComponent(db.revision)+'&workspace='+encodeURIComponent(workspace||'directory')+'&restoreEpoch='+encodeURIComponent(db.restoreEpoch||''));
         if(syncLoading||workspace!==currentWorkspace?.id)return;
         if(r.workspace?.id!==workspace){workspaceChanged=true;persistDraft();syncStatus();return}
         const wasReconnecting=reconnecting;reconnecting=false;
         refreshNativeImages(r.assetVersion);
+        if(r.restoreEpoch&&r.restoreEpoch!==db.restoreEpoch){applyRestoredState(r);showToast('文档已恢复历史版本，旧草稿已放弃');return}
         if(r.unchanged||r.revision===db.revision){db.collaborationBranch=!!r.collaborationBranch;db.historyPending=r.historyPending||null;db.sourcePending=!!r.sourcePending;db.sourceError=r.sourceError||null;db.syncStatus=r.syncStatus||null;syncNeeded=false;syncStatus();if(!dirty)await adoptReview(r.reviewState);if(reviewWritePending&&!dirty)flushReviewWrite();return}
         await reconcile(r,syncBase,editableSnapshot(),!force);
         if(!dirty&&db.revision===r.revision)await adoptReview(r.reviewState);
@@ -1129,7 +1130,7 @@ async function save(){
     const action=pendingTrashSave?.workspace===currentWorkspace?.id&&pendingTrashSave.version===v?pendingTrashSave:null;
     status(currentWorkspace?.native?'发送中':'保存中');
     try{
-        const r=await api('/api/save',{...snapshot,title:snapshot.title??null,collaborationProtocol:1,...(action?{annotationAction:'clear-trash'}:{})});
+        const r=await api('/api/save',{...snapshot,title:snapshot.title??null,restoreEpoch:db.restoreEpoch||null,collaborationProtocol:1,...(action?{annotationAction:'clear-trash'}:{})});
         if(pendingTrashSave===action)pendingTrashSave=null;
         acceptSaveResult(r,snapshot,v);
     }catch(e){if(e.temporary){waitForReconnect()}else if(e.status===409){syncNeeded=true;status('等待同步 · 请结束当前输入');persistDraft()}else{status('保存失败 · 草稿保留');showToast(e.message);console.warn(e)}}
@@ -2175,13 +2176,27 @@ function renderHistoricalPage(pane,p,pi){
     const host=historyRenderHost(h);page.append(host);renderHistoryDiff(host,h,pane);
     pane.append(toolbar,page);paneBox.insertBefore(pane,paneBox.children[pi]||null);updateHistoryReviewToolbar(pane,h);
 }
+function applyRestoredState(remote){
+    clearTimeout(timer);timer=null;clearTimeout(syncRetryTimer);syncRetryTimer=null;
+    syncSignalPending=false;syncNeeded=false;pendingTrashSave=null;reconnecting=false;
+    undoStack=[];redoStack=[];endTypingUndo();db.clipboardAssets={};
+    applySynced(remote,snapshotContent(remote));refreshNativeImages(remote.assetVersion);
+    persistDraft();
+}
 async function restoreHistory(entry){
-    if(!confirm('恢复整个文档至此版本？当前版本仍会保留在历史中。'))return;
-    if(!await flushDocument())return;
+    if(syncLoading||!confirm('恢复整个文档至此版本？尚未提交的修改将被放弃，已有 Git 历史不受影响。'))return;
+    const native=!!currentWorkspace?.native;
+    if(!native&&!await flushDocument())return;
+    syncLoading=true;clearTimeout(timer);timer=null;
     try{
-        await api('/api/history/restore',{id:entry.id,revision:db.revision});
-        dialog.close();await syncNow(true);showToast('已恢复历史版本');
+        while(saving||syncBusy)await new Promise(r=>setTimeout(r,40));
+        const result=await api('/api/history/restore',{id:entry.id,revision:db.revision});
+        dialog.close();
+        if(result.restoredState)applyRestoredState(result.restoredState);
+        else if(native){const remote=await api('/api/state');applyRestoredState(remote)}
+        showToast('已恢复历史版本');
     }catch(e){showToast(e.message)}
+    finally{syncLoading=false;if(native&&dirty&&!conflict&&!workspaceChanged){clearTimeout(timer);timer=setTimeout(save,150)}else if(!native)await syncNow(true)}
 }
 let lastHistoryList=null;
 async function showHistory(){
@@ -2476,7 +2491,7 @@ async function load(force=false){
         if(db.collaborationBranch||currentWorkspace?.native)syncStatus();else status('已加载');renderNav();renderPanes(false,false,initialOpen);readingReady=true;
         // Migrate a previously stored local position only if the server has none.
         if(!result.readingPosition&&r){readingInteracted=true;rememberPosition();readingInteracted=false}
-        try{const draft=await draftAccess(draftKey(),null,true);if(draft?.base&&draft?.local){stripAnnotationTitles(draft.base);stripAnnotationTitles(draft.local);Object.assign(db,clone(draft.local),{revision:draft.revision,clipboardAssets:draft.clipboardAssets||{}});if(!draft.local.title)delete db.title;updateDocumentIdentity();syncBase=draft.base;dirty=true;reindex();renderNav();renderPanes();await reconcile(result,draft.base,draft.local);if(conflict)showSyncConflict();else showToast('已恢复本地未保存草稿。')}}catch(e){console.warn(e);showToast('无法读取本地草稿。')}
+        try{const draft=await draftAccess(draftKey(),null,true);if(draft?.base&&draft?.local){if(result.restoreEpoch&&result.restoreEpoch!==draft.restoreEpoch){await draftAccess(draftKey(),null);showToast('历史恢复前的旧草稿已放弃')}else{stripAnnotationTitles(draft.base);stripAnnotationTitles(draft.local);Object.assign(db,clone(draft.local),{revision:draft.revision,clipboardAssets:draft.clipboardAssets||{}});if(!draft.local.title)delete db.title;updateDocumentIdentity();syncBase=draft.base;dirty=true;reindex();renderNav();renderPanes();await reconcile(result,draft.base,draft.local);if(conflict)showSyncConflict();else showToast('已恢复本地未保存草稿。')}}}catch(e){console.warn(e);showToast('无法读取本地草稿。')}
     }catch(e){detachHistoryRender();historyRenderCache.clear();readingReady=false;db=null;currentWorkspace=null;resetNavigationHistory();updateHistoryControls();bootstrapExports(null,null);readingRestored=false;nav.replaceChildren();$('sideTools').replaceChildren();$('workspaceName').textContent='PaperEditer';for(const id of ['treeTab','blockTab','dual','newNode','search'])$(id).disabled=true;status('未打开文件');paneBox.replaceChildren(el('p','empty',e.message));console.error(e)}
     finally{paneBox.inert=false;syncSidebarLayout();revealInitialHeader();syncLoading=false;if(dirty&&!conflict&&!workspaceChanged){clearTimeout(timer);timer=setTimeout(save,100)}}
 }

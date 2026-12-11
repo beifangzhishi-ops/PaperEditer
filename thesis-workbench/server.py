@@ -893,7 +893,7 @@ class Handler(BaseHTTPRequestHandler):
                     prefs=personal_settings()
                     review=prefs.get('reviews',{}).get(info['id'],{'version':0,'state':None})
                     open_mark("workspace_preferences")
-                    if q.get('since')==[s['revision']] and q.get('workspace')==[info['id']]:
+                    if q.get('since')==[s['revision']] and q.get('workspace')==[info['id']] and (not s.get('restoreEpoch') or q.get('restoreEpoch')==[s['restoreEpoch']]):
                         return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':info,'reviewState':review,'collaborationBranch':bool(s.get('collaborationBranch')),'historyPending':s.get('historyPending'),'sourcePending':s.get('sourcePending',False),'sourceError':s.get('sourceError'),'assetVersion':s.get('assetVersion'),'syncStatus':s.get('syncStatus')})
                     if native:pass
                     elif isinstance(current_package(),Document):
@@ -1249,7 +1249,7 @@ class Handler(BaseHTTPRequestHandler):
                     if self.path=='/api/history/checkpoint':
                         return self.respond(200,current_package().checkpoint_history(payload.get('revision')))
                     code,result=current_package().restore(payload['id'],payload['revision'],payload.get('object'))
-                    if code==200 and result.get('revision')!=payload.get('revision'):notify_change()
+                    if code==200:notify_change()
                 return self.respond(code,result)
             if self.path=='/api/upload':
                 return self.upload_image(base64.b64decode(payload['data'],validate=True))

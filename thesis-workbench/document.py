@@ -1838,6 +1838,7 @@ class Document:
         with self._native_live_lock:
             result={"sourcePending":self._native_live is not self._native_base,
                     "sourceError":self._native_error,
+                    "restoreEpoch":getattr(self,"_native_restore_epoch",None),
                     "historyPending":"queued" if self._native_live is not self._native_base else self.history.pending_reason}
             if self._account_replica:result["syncStatus"]=dict(self._account_sync)
             return result
@@ -1906,6 +1907,9 @@ class Document:
         with save_profile("accept",self.id), self._native_live_lock:
             save_mark("live_lock_wait")
             doc=self._native_live
+            epoch=getattr(self,"_native_restore_epoch",None)
+            if epoch is not None and payload.get("restoreEpoch")!=epoch:
+                return 409,{"error":"Document was restored; reload before saving"}
             if payload.get("revision")!=self._native_projection()[0]["revision"]:
                 save_fields(result="revision_conflict")
                 return 409,{"error":"Native project revision changed; synchronize before saving"}
@@ -2627,7 +2631,47 @@ class Document:
             reject_encoding_loss(doc, next_doc)
             return self._commit_change(doc,next_doc,message=message or "Agent edit",source="agent")
 
+    def _restore_resident(self,oid,expected):
+        # Restore is deliberately NOT a transaction() barrier: pending edits
+        # are discarded, not encoded or committed. Keep the disk and live
+        # locks until both the exact native tree and its projection agree.
+        with self.lock, self._native_live_lock, file_lock(self.lockpath,timeout=15):
+            if expected!=revision(self._native_live):
+                return 409,{"error":"Document revision changed; synchronize before restoring"}
+            assert_history_path(self.id,self.filename)
+            if self.history.git_operation() or (self.history.path/"index.lock").exists() or self.history.run("diff","--cached","--name-only"):
+                return 409,{"error":"Finish active Git operations before restoring"}
+            past=strip_annotation_titles(self.history.item(oid))
+            check_document(past,self.validator)
+            validate_annotation_locations(past)
+            if not paragraph_index_valid(past):raise ValueError("Invalid historical paragraph index")
+            self._primary_read()
+            restored=self.history.restore_files(oid,self._tex_data)
+            if restored!=past:raise RuntimeError("Historical projection changed")
+            self._primary_read()
+            self._native_live=self._native_base=copy.deepcopy(self._tex_doc)
+            self._native_first=None
+            self._native_due=0
+            self._native_validated_target=None
+            self._native_error=None
+            self._native_history_error=None
+            self._native_generation+=1
+            self._native_restore_epoch=uuid.uuid4().hex
+            self._queued_history=None
+            self._history_first_edit=self._history_last_edit=None
+            self.history.pending_reason=None
+            self.history.pending_retry_at=0
+            self.refresh_native_asset_versions(self._native_live)
+            if self._account_replica:self._account_sync={"status":"waiting"}
+            self.queue_native_history("Restore native project "+oid[:12],"restore")
+            self.flush_native_history(self._native_live,force=True)
+            result=self._save_result(self._native_live,source="restore")
+            result["restoredState"]={**self.native_state(metadata=True),"assetVersion":self._native_asset_versions}
+            return 200,result
+
     def restore(self, oid, expected, object_id=None):
+        if self._native_buffer and not object_id and not self._needs_personal_branch() and not self.history.imported_commit(oid):
+            return self._restore_resident(oid,expected)
         with self.transaction(True) as doc:
             if expected != revision(doc):
                 return 409, {"error": "Document revision changed; synchronize before restoring"}
