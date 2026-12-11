@@ -6190,6 +6190,37 @@ document.addEventListener('compositionend',()=>{editorComposing=false;lastEditor
 document.addEventListener('pointerdown',e=>{if(e.target.closest?.('.visualDocument,.editableTitle'))editorPointer=true},true);
 for(const type of ['pointerup','pointercancel'])window.addEventListener(type,()=>{editorPointer=false;if(syncNeeded)scheduleSyncRetry()},true);
 window.addEventListener('blur',()=>{editorPointer=false;editorComposing=false});
+// Opt-in, local-only diagnostic. Never transmit text, key values, IDs,
+// selection contents, or document paths.
+if(collaborationSession.imeProbe&&nativeProfile&&!publicEditor&&mobileMathQuery.matches){
+    let probeRows=[],probeTimer=0,probeId=0;
+    const probeKind=n=>n?.closest?.('.rangeInput')?'range':n?.closest?.('math-field')?'math':n?.closest?.('.richText')?(annotationControl(n)?'note':'prose'):n?.closest?.('.editableTitle,.subfigureCaptionInput')?'title':n?.closest?.('#systemKeyboardToggle')?'keyboard':'other';
+    const probeData=v=>typeof v!=='string'||!v?'none':/^\d+$/.test(v)?'digits':/^[a-zA-Z]+$/.test(v)?'latin':/[^\x00-\x7f]/.test(v)?'nonascii':'other';
+    function probeState(n){
+        const f=document.activeElement,h=n?.closest?.('.richText,.rangeInput,.editableTitle,.subfigureCaptionInput,math-field'),s=getSelection();
+        return [probeKind(f),h?.isConnected?1:0,h?.isContentEditable?1:0,h?.inputMode==='text'?1:h?.inputMode==='none'?2:0,
+            h?.getAttribute('virtualkeyboardpolicy')==='manual'?1:0,h===f?1:0,h?.contains(s?.anchorNode)?1:0,
+            h?.matches('input,textarea')?h.value.length:h?.textContent?.length||0,
+            editorComposing?1:0,mobileKeyboardRequested?1:0,observedSystemKeyboard?1:0,activeMixedDocument?1:0];
+    }
+    function addProbe(row){
+        if(probeRows.length<128)probeRows.push(row);
+        if(!probeTimer)probeTimer=setTimeout(()=>{
+            probeTimer=0;const rows=probeRows;probeRows=[];
+            fetch(appURL('/api/ime-probe'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rows}),keepalive:true}).catch(()=>{});
+        },600)
+    }
+    const events=['focusin','focusout','keydown','beforeinput','input','compositionstart','compositionupdate','compositionend'];
+    const inputs=['insertText','insertCompositionText','insertReplacementText','insertFromComposition','deleteCompositionText','deleteContentBackward','insertLineBreak','insertParagraph','deleteContentForward'];
+    for(const type of events)document.addEventListener(type,e=>{
+        const kind=probeKind(e.target);if(kind==='other'&&type!=='focusin'&&type!=='focusout')return;
+        const n=++probeId,key=e.key==='Process'||e.keyCode===229?'process':e.key?.length===1?probeData(e.key):e.key==='Unidentified'?'unknown':'none';
+        const info=[n,events.indexOf(type),kind,inputs.includes(e.inputType)?e.inputType:'other',probeData(e.data),key,e.isComposing?1:0,e.cancelable?1:0];
+        addProbe([...info,0,e.defaultPrevented?1:0,...probeState(e.target)]);
+        setTimeout(()=>addProbe([...info,1,e.defaultPrevented?1:0,...probeState(e.target)]),0)
+    },true);
+    addProbe([0,-1,'other','other','none','none',0,0,0,0,...probeState(document.activeElement)]);
+}
 let syncEvents;
 if(typeof EventSource==='function'){syncEvents=new EventSource(appURL('/api/events'));syncEvents.addEventListener('change',signalSync)}
 setInterval(()=>syncNow(),1500); // Fallback for buffered proxies, offline edits and reconnects.

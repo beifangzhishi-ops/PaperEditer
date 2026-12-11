@@ -1006,7 +1006,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.do_GET()
         self.send_response(405);self.send_header('Content-Length','0');self.end_headers()
     def session_script(self,public,actor):
-        data=json.dumps({'public':public,'user':actor,'basePath':self.base_path() if public else '', 'nativeProfile':NATIVE_LOCAL_ONLY,'collaborationAvailable':collaboration_available()},ensure_ascii=True).replace('<','\\u003c')
+        data=json.dumps({'public':public,'user':actor,'basePath':self.base_path() if public else '', 'nativeProfile':NATIVE_LOCAL_ONLY,'collaborationAvailable':collaboration_available(),'imeProbe':bool(not public and NATIVE_LOCAL_ONLY and os.environ.get('PAPEREDITER_IME_PROBE')=='1')},ensure_ascii=True).replace('<','\\u003c')
         bootstrap=";(()=>{const id=new URLSearchParams(location.search).get('doc');if(id){const u=window.papereditSession.basePath+'/api/state?'+new URLSearchParams({bootstrap:'1',doc:id});window.papereditBootstrap={id,promise:fetch(u).then(r=>r.ok?r.json():null).catch(()=>null)}}})();"
         return self.respond(200,('window.papereditSession='+data+bootstrap).encode('utf-8'),'text/javascript; charset=utf-8')
     def upload_image(self,data,staged=False):
@@ -1078,6 +1078,18 @@ class Handler(BaseHTTPRequestHandler):
             if ct!='application/json':return self.respond(415,{'error':'JSON required'})
             if not 0<n<=32*1024*1024:return self.respond(413,{'error':'Invalid request size'})
             payload=json.loads(self.rfile.read(n))
+            if self.path=='/api/ime-probe':
+                if not NATIVE_LOCAL_ONLY or os.environ.get('PAPEREDITER_IME_PROBE')!='1' or not self.is_admin():return self.respond(404,{'error':'Not found'})
+                rows=payload.get('rows') if isinstance(payload,dict) else None
+                kinds={'other','range','math','note','prose','title','keyboard'}
+                inputs={'other','insertText','insertCompositionText','insertReplacementText','insertFromComposition','deleteCompositionText','deleteContentBackward','insertLineBreak','insertParagraph','deleteContentForward'}
+                categories={'none','digits','latin','nonascii','other','process','unknown'}
+                if not isinstance(rows,list) or len(rows)>128:return self.respond(400,{'error':'Invalid probe'})
+                def valid(row):
+                    return (isinstance(row,list) and len(row)==22 and all(type(row[i]) is int and 0<=row[i]<=10000000 for i in (0,6,7,8,9,*range(11,22))) and type(row[1]) is int and -1<=row[1]<=7 and isinstance(row[2],str) and row[2] in kinds and isinstance(row[3],str) and row[3] in inputs and all(isinstance(row[i],str) and row[i] in categories for i in (4,5)) and isinstance(row[10],str) and row[10] in kinds)
+                if not all(valid(row) for row in rows):return self.respond(400,{'error':'Invalid probe'})
+                print(now(),'IME probe:',json.dumps(rows,separators=(',',':')),flush=True)
+                return self.respond(200,{'ok':True})
             if self.path=='/api/settings/ai-rules':
                 if not NATIVE_LOCAL_ONLY or not self.is_admin():return self.respond(404,{'error':'Not found'})
                 from petex import save_ai_rules
