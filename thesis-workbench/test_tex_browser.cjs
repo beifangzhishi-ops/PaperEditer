@@ -61,6 +61,23 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             return;
         }
         const page=await openDocument('cold');
+        if(process.argv.includes('--clear-trash')){
+            await page.evaluate(()=>{
+                const owner=db.thesis[0];
+                for(const id of ['trash-a','trash-b','keep-note'])db.blocks.push({id,parent:null,order:db.blocks.length,level:1,number:'',file:'blocks/'+id+'.md',source:'',body:'Note '+id,...(id==='keep-note'?{}:{deletedAt:'2026-12-11T00:00:00Z'})});
+                owner.body+='\n\n[[embed:trash-a]]First[[endembed:trash-a]] [[embed:trash-b]]second [[embed:keep-note]]word.';
+                change(true);showTrash();
+            });
+            page.once('dialog',d=>d.accept());
+            await page.getByRole('button',{name:'清空回收站',exact:true}).click();
+            await page.waitForFunction(()=>!clearingTrash&&db.blocks.every(n=>!['trash-a','trash-b'].includes(n.id)));
+            assert(await page.evaluate(()=>db.thesis[0].body.includes('First second [[embed:keep-note]]word.')&&!db.thesis[0].body.includes('trash-a')&&!db.thesis[0].body.includes('trash-b')&&db.blocks.some(n=>n.id==='keep-note')));
+            await page.evaluate(()=>{closeWorkbenchDialog();undo(false)});
+            assert(await page.evaluate(()=>db.blocks.some(n=>n.id==='trash-a'&&n.deletedAt)&&db.blocks.some(n=>n.id==='trash-b'&&n.deletedAt)&&db.thesis[0].body.includes('[[endembed:trash-a]]')));
+            await page.evaluate(()=>undo(true));
+            assert(await page.evaluate(()=>!db.blocks.some(n=>['trash-a','trash-b'].includes(n.id))));
+            assert.deepEqual(errors,[]);console.log('PASS: clear trash, preserve active note and text, undo and redo');return;
+        }
         if(responsive){
             const visiblePanes=()=>page.locator('#panes>.pane:visible').count();
             const drawer=page.locator('#drawer');

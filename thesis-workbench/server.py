@@ -663,7 +663,7 @@ def copied_asset_registration(name):
 
 def save(payload):
     with LOCK:
-        if isinstance(current_package(),Document):return current_package().save(payload,message='审阅：拒绝修改' if payload.get('reviewAction')=='reject' else 'Automatic save',source='review' if payload.get('reviewAction')=='reject' else 'editor',asset_resolver=copied_asset_registration,concurrent=payload.get("collaborationProtocol")==1,defer_history=True)
+        if isinstance(current_package(),Document):return current_package().save(payload,message='审阅：拒绝修改' if payload.get('reviewAction')=='reject' else '清空回收站' if payload.get('annotationAction')=='clear-trash' else 'Automatic save',source='review' if payload.get('reviewAction')=='reject' else 'editor',asset_resolver=copied_asset_registration,concurrent=payload.get("collaborationProtocol")==1,defer_history=True)
         return save_legacy(payload)
 
 def save_legacy(payload):
@@ -1238,7 +1238,7 @@ class Handler(BaseHTTPRequestHandler):
                                      (time.perf_counter()-started)*1000,phases.get("sourceWriteMs",0),
                                      phases.get("historyMs",0),result.get("historyPending") or "no")
                 return self.respond(code,result)
-            if self.path in ('/api/history/tag','/api/history/restore','/api/merge'):
+            if self.path in ('/api/history/tag','/api/history/restore','/api/history/checkpoint','/api/merge'):
                 with LOCK:
                     if not isinstance(current_package(),Document) or current_error() or self.headers.get('X-PaperEditer-Workspace')!=workspace_info()['id']:return self.respond(409,{'error':'工作区已切换或不支持历史'})
                     if self.path=='/api/merge':
@@ -1246,6 +1246,8 @@ class Handler(BaseHTTPRequestHandler):
                         return self.respond(200,merge_content(payload['base'],payload['local'],payload['remote'],payload.get('choices')))
                     if self.path=='/api/history/tag':
                         return self.respond(200,{'tag':current_package().tag(payload.get('id'),payload.get('name'),payload.get('clear',False),payload.get('revision'))})
+                    if self.path=='/api/history/checkpoint':
+                        return self.respond(200,current_package().checkpoint_history(payload.get('revision')))
                     code,result=current_package().restore(payload['id'],payload['revision'],payload.get('object'))
                     if code==200 and result.get('revision')!=payload.get('revision'):notify_change()
                 return self.respond(code,result)
@@ -1579,7 +1581,7 @@ LOGIN_JS=b'''document.querySelector('form').onsubmit=async e=>{e.preventDefault(
 class PublicHandler(Handler):
     """Separate listener, explicit positive route list; no local management API."""
     GET_ROUTES={'/api/state','/api/events','/api/history','/api/history/item','/api/annotation-order','/api/shortcuts'}
-    POST_ROUTES={'/api/save','/api/merge','/api/reading','/api/review','/api/shortcuts','/api/history/tag','/api/history/restore',
+    POST_ROUTES={'/api/save','/api/merge','/api/reading','/api/review','/api/shortcuts','/api/history/tag','/api/history/restore','/api/history/checkpoint',
                  '/api/upload'}
     STATIC={'/','/index.html','/workbench.js','/app.js','/visual.js','/style.css','/visual.css','/manifest.webmanifest','/app-icon-192.png','/app-icon-512.png'}
 

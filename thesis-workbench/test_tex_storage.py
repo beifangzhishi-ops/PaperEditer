@@ -66,6 +66,27 @@ class NativeStorageTests(unittest.TestCase):
                 self.assertEqual(state['thesis'][0]['body'],initial['thesis'][0]['body'])
 
     @unittest.skipUnless(os.environ.get('PE_NATIVE_BROWSER_MODULES'),'Optional browser test needs installed node modules')
+    def test_clear_trash_browser(self):
+        entry=self.root/'clear-trash'/'main.tex'
+        create_document(entry,server.validate_document_state,server.example_content(),template='article')
+        info=server.open_workspace(str(entry))
+        doc=server.PACKAGE
+        with patch.object(server,'VENDOR_ROOT',Path(os.environ['PE_NATIVE_BROWSER_MODULES']).resolve()), server.WorkbenchServer(('127.0.0.1',0),server.Handler) as http:
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            try:
+                subprocess.run(['node',str(Path(__file__).with_name('test_tex_browser.cjs')),f'http://127.0.0.1:{http.server_port}',info['id'],'--clear-trash'],check=True,timeout=90)
+            finally:
+                http.shutdown();thread.join(timeout=5)
+        log=doc.history.run('log','--format=%H%x09%s').decode('utf-8')
+        matches=[line.split('\t')[0] for line in log.splitlines() if line.endswith('\t清空回收站')]
+        self.assertTrue(matches,log)
+        cleared=matches[0]
+        parent=doc.history.run('rev-parse',cleared+'^').decode('ascii').strip()
+        old=doc.history_item(parent)
+        self.assertTrue(any(n['id']=='trash-a' and n.get('deletedAt') for n in old['blocks']))
+        self.assertFalse(any(n['id']=='trash-a' for n in doc.history_item(cleared)['blocks']))
+
+    @unittest.skipUnless(os.environ.get('PE_NATIVE_BROWSER_MODULES'),'Optional browser test needs installed node modules')
     def test_aligned_symbols_browser(self):
         entry=self.root/'symbols-browser'/'main.tex'
         info=server.new_workspace(str(entry))

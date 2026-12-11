@@ -1073,7 +1073,7 @@ function undoOrigin(owner=null){
     const focus=document.activeElement,doc=focus?.closest('.visualDocument');
     return {owner:owner||doc?._owner||focus?.closest('.annotationRow')?.dataset.noteId||focus?.closest('[data-bind-object]')?.dataset.bindObject||null,pane:active,view,overview:view==='blocks'&&!panes[active]?.id}
 }
-function checkpoint(edit=null,owner=null,kind=null){if(annotationEditBefore&&annotationEditCheckpointed)return;const annotationOnly=kind==='annotation'||!!owner&&db.blocks.some(n=>n.id===owner);pushEditHistory(undoStack,()=>({...annotationEditBefore||reviewUndoSnapshot(),undoOrigin:undoOrigin(owner),annotationOnly}),annotationEditBefore?null:edit,30);if(annotationEditBefore)annotationEditCheckpointed=true;redoStack=[]}
+function checkpoint(edit=null,owner=null,kind=null){if(annotationEditBefore&&annotationEditCheckpointed)return;const annotationOnly=kind==='annotation'||kind==='annotation-preserve-view'||!!owner&&db.blocks.some(n=>n.id===owner);pushEditHistory(undoStack,()=>({...annotationEditBefore||reviewUndoSnapshot(),undoOrigin:{...undoOrigin(owner),preserveView:kind==='annotation-preserve-view'},annotationOnly}),annotationEditBefore?null:edit,30);if(annotationEditBefore)annotationEditCheckpointed=true;redoStack=[]}
 function annotationEdit(fn){if(annotationEditBefore)return fn();annotationEditBefore=reviewUndoSnapshot();annotationEditCheckpointed=false;try{return fn()}finally{annotationEditBefore=null;annotationEditCheckpointed=false}}
 function refreshObjectLabels(){
     for(const heading of document.querySelectorAll('.editableHeading[data-bind-object]:not(.documentTitleHeading)')){
@@ -1120,14 +1120,17 @@ function acceptSaveResult(r,snapshot,v){
     persistDraft();
     if(!currentWorkspace?.native&&!dirty&&!db.collaborationBranch&&!syncNeeded)status('\u5df2\u4fdd\u5b58');else syncStatus();
 }
+let pendingTrashSave=null;
 async function save(){
     clearTimeout(timer);timer=null;
     if(!dirty||saving||conflict||workspaceChanged||syncLoading||syncBusy)return;
     if(syncNeeded){await syncNow();return}
     saving=true;const v=version, snapshot={...editableSnapshot(),revision:db.revision,clipboardAssets:{...db.clipboardAssets}};
+    const action=pendingTrashSave?.workspace===currentWorkspace?.id&&pendingTrashSave.version===v?pendingTrashSave:null;
     status(currentWorkspace?.native?'发送中':'保存中');
     try{
-        const r=await api('/api/save',{...snapshot,title:snapshot.title??null,collaborationProtocol:1});
+        const r=await api('/api/save',{...snapshot,title:snapshot.title??null,collaborationProtocol:1,...(action?{annotationAction:'clear-trash'}:{})});
+        if(pendingTrashSave===action)pendingTrashSave=null;
         acceptSaveResult(r,snapshot,v);
     }catch(e){if(e.temporary){waitForReconnect()}else if(e.status===409){syncNeeded=true;status('等待同步 · 请结束当前输入');persistDraft()}else{status('保存失败 · 草稿保留');showToast(e.message);console.warn(e)}}
     finally{saving=false;if(!dirty&&reviewWritePending)flushReviewWrite();if(reconnecting)return;if(syncNeeded||syncSignalPending)syncNow();else if(dirty&&!conflict&&v!==version){clearTimeout(timer);timer=setTimeout(save,currentWorkspace?.native?150:850)}}
@@ -4039,31 +4042,63 @@ function restoreTrash(entry){
     const n=find(entry.id);if(!n?.deletedAt)return;
     checkpoint(null,n.id);delete n.deletedAt;changeSoftAnnotationVisibility();showTrash()
 }
-function purgeTrash(entry){
-    if(!canEditAnnotation(entry.id)||!confirm('永久删除该批注及其关联锚点？'))return;
-    const n=find(entry.id);if(!n?.deletedAt)return;
-    checkpoint(null,n.id,'annotation');
-    const ids=new Set([n.id,...objectIds(n)]);
-    db.blocks=db.blocks.filter(x=>x!==n);
+function purgeTrashEntries(entries){
+    const nodes=entries.map(e=>find(e.id)).filter(n=>n?.deletedAt&&canEditAnnotation(n.id));
+    if(!nodes.length)return;
+    const removed=new Set(nodes.map(n=>n.id)),ids=new Set(nodes.flatMap(n=>[n.id,...objectIds(n)]));
+    checkpoint(null,nodes[0].id,'annotation-preserve-view');
+    db.blocks=db.blocks.filter(x=>!removed.has(x.id));
     for(const x of all()){
         x.body=visibleAnnotationBody(x.body,ids);
-        if(x.parent===n.id)x.parent=null;
+        if(removed.has(x.parent))x.parent=null;
         if(x.objectBindings)x.objectBindings=x.objectBindings.filter(b=>!ids.has(b.targetId));
-        if(x.freePlacements)x.freePlacements=x.freePlacements.filter(p=>p.pageId!==n.id);
-        if(x.annotation?.owner===n.id)delete x.annotation
+        if(x.freePlacements)x.freePlacements=x.freePlacements.filter(p=>!removed.has(p.pageId));
+        if(removed.has(x.annotation?.owner))delete x.annotation
     }
     normalizeOrder('blocks')
     change(true);showTrash()
 }
+function purgeTrash(entry){
+    if(!canEditAnnotation(entry.id)||!confirm('永久删除该批注及其关联锚点？'))return;
+    purgeTrashEntries([entry]);
+}
+let clearingTrash=false;
+async function clearTrash(){
+    const entries=trashEntries();
+    if(clearingTrash||guestEditor||!entries.length||entries.some(e=>!canEditAnnotation(e.id)))return;
+    if(!confirm('清空回收站中的 '+entries.length+' 条批注及其关联锚点？Git 历史将保留。'))return;
+    clearingTrash=true;
+    showTrash();
+    const workspace=currentWorkspace?.id, before=version;
+    try{
+        if(!await flushDocument())return;
+        if(workspace!==currentWorkspace?.id||before!==version||dirty||conflict)throw new Error('文档已变化，请重新确认清空');
+        const revision=db.revision;
+        await api('/api/history/checkpoint',{revision});
+        if(workspace!==currentWorkspace?.id||before!==version||revision!==db.revision||dirty||conflict)throw new Error('文档已变化，请重新确认清空');
+        if(!dialog.open||dialog._trashView!==true)return;
+        purgeTrashEntries(entries);
+        const clearedVersion=version;
+        pendingTrashSave={workspace,version:clearedVersion};
+        await save();
+        if(await flushDocument()&&workspace===currentWorkspace?.id&&clearedVersion===version){
+            await api('/api/history/checkpoint',{revision:db.revision});
+            showToast('回收站已清空');
+        }
+    }catch(e){showToast(e.message)}
+    finally{clearingTrash=false;if(dialog.open&&dialog._trashView===true)showTrash()}
+}
 function showTrash(){
     const d=showDialog('回收站');
+    dialog._trashView=true;
     const entries=trashEntries();
     if(!entries.length){d.append(el('p','muted','回收站为空'));return}
+    const clear=btn('清空回收站',clearTrash);clear.disabled=clearingTrash||entries.some(e=>!canEditAnnotation(e.id));d.append(clear);
     for(const entry of entries){
         const row=el('div','trashRow'),info=el('div');
         info.append(el('strong','',blockLabel(entry.nodes[0].body)),el('div','small',new Date(entry.deletedAt).toLocaleString()+(entry.nodes.length>1?' · '+entry.nodes.length+' 个批注':'')));
-        const restore=btn('恢复',()=>restoreTrash(entry));restore.disabled=!canEditAnnotation(entry.id);
-        const purge=btn('永久删除',()=>purgeTrash(entry));purge.disabled=!canEditAnnotation(entry.id);
+        const restore=btn('恢复',()=>restoreTrash(entry));restore.disabled=clearingTrash||!canEditAnnotation(entry.id);
+        const purge=btn('永久删除',()=>purgeTrash(entry));purge.disabled=clearingTrash||!canEditAnnotation(entry.id);
         row.append(info,restore,purge);d.append(row);
     }
 }
@@ -4074,6 +4109,7 @@ function closeWorkbenchDialog(){
     if(commit)commit();else dialog.close()
 }
 function showDialog(title,options={}){
+    dialog._trashView=false;
     if(dialog.open&&dialog._commitNote)closeWorkbenchDialog();
     clearNoteLabel();
     dialog._commitNote=null;
@@ -4160,6 +4196,7 @@ function remapCopiedObjects(s,own=null,force=false,map=new Map()){
 // Locate the actual changed content in the restored snapshot, not the page
 // that happens to be visible when Undo or Redo is invoked.
 function undoLocation(before,after,origin){
+    if(origin?.preserveView)return {preserveView:true};
     const old=[...before.thesis,...before.blocks],now=[...after.thesis,...after.blocks];
     const oldById=new Map(old.map(n=>[n.id,n])),nowById=new Map(now.map(n=>[n.id,n]));
     const changed=now.filter(n=>!syncEqual(n,oldById.get(n.id))),removed=old.filter(n=>!nowById.has(n.id));
@@ -4362,7 +4399,7 @@ function undo(redo){
     if(only){refreshReviewUI();const u=currentReviewUnits().find(u=>u.key===reviewSelected);if(u)jumpReview(u);scheduleToolbarUpdate();return}
     if(restoreSoftAnnotationUndo(current,s))return;
     if(restoreLocalUndoBody(current,s,location)){focusUndoLocation(location,viewports);return}
-    db.thesis=s.thesis;db.blocks=s.blocks;db.trash=s.trash;if(s.title)db.title=s.title;else delete db.title;updateDocumentIdentity();panes.forEach(p=>{if(!p.history&&p.id!==DOCUMENT_ROOT&&(!find(p.id)||deletedAnnotation(p.id)))p.id=null});change(true);for(const pane of paneBox.children)restoreUndoViewport(pane,viewports);focusUndoLocation(location,viewports)
+    db.thesis=s.thesis;db.blocks=s.blocks;db.trash=s.trash;if(s.title)db.title=s.title;else delete db.title;updateDocumentIdentity();panes.forEach(p=>{if(!p.history&&p.id!==DOCUMENT_ROOT&&(!find(p.id)||deletedAnnotation(p.id)))p.id=null});change(true);for(const pane of paneBox.children)restoreUndoViewport(pane,viewports);focusUndoLocation(location,viewports);if(dialog.open&&dialog._trashView===true)showTrash()
 }
 function math(e,tex,display=false){
     try{katex.render(tex,e,{displayMode:display,throwOnError:false,strict:'ignore',trust:false,macros:{'\\textmu':'\\mu'}})}
