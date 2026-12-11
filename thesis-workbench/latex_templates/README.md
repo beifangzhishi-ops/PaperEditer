@@ -109,4 +109,4 @@ LaTeX ZIP 包含完整生成的 TeX、文献与当前图片，以及 BUILD.txt�
 ## 可选映射字段
 
 - `references`：JSON 对象，键为正文引用使用的标识符，值为当前实际生成的对象 ID。导出时将 ref/eqref 转到目标；目标不存在或试图覆盖现存标签时拒绝导出。
-- 交大模板的 `placements.nomenclature` 可以指定符号表所在目录节点；也可使用独立的 `symbols` 对象（`label`、`rows`、可选 `note`）。rows 为两列数组，首行表头，其余行为符号和释义。单元格支持行内数学及正文格式，长表自动分页。
+- 交大模板的 `placements.nomenclature` 指定正文中的符号表章节；符号与释义使用普通正文段落，采用 [PeTeX 对齐释义格式](../PE-TEX.md#符号表与对齐释义)，不在映射配置中存储符号内容。

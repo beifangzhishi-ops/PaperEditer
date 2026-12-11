@@ -69,7 +69,7 @@ SPECS = {
     "PEannotation":"{{{{","PEauthor":"{{{","PElegacyfield":"{{",
     "PEtextplacement":"{{{","PEobjectplacement":"{{{","PEfreeplacement":"{{{{{{",
     "PEdeleted":"{","PEfloatsize":"{{",
-    "makebox":"[[{","setlength":"{{","specialrule":"{{{",
+    "makebox":"[[{","parbox":"[{{","setlength":"{{","specialrule":"{{{",
     "toprule":"[","midrule":"[","bottomrule":"[","cmidrule":"[{",
     "multicolumn":"{{{","multirow":"[{{{","rule":"{{",
     **{name:"" for name in (

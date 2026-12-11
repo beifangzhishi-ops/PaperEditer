@@ -10,6 +10,21 @@ import tex_document as tex
 
 
 class CodecTests(unittest.TestCase):
+    def test_aligned_symbol_rows(self):
+        body=("[[embed:note-a]]$A$[[endembed:note-a]]\u2003Area, $\\mathrm{m^2}$.\n\n"
+              "$\\rho$\u2003**Density**, [[embed:note-b]]mass per volume[[endembed:note-b]].\n\n"
+              "$x$: ordinary prose.\n")
+        encoded=tex.encode_body(body)
+        self.assertIn(r"\noindent\makebox[.25\linewidth][l]{\PEanchor{note-a}$A$\PEendanchor{note-a}}",encoded)
+        self.assertIn(r"\parbox[t]{.75\linewidth}{\textbf{Density}, \PEanchor{note-b}mass per volume\PEendanchor{note-b}.}",encoded)
+        self.assertIn("$x$: ordinary prose.",encoded)
+        self.assertEqual(tex.decode_body(encoded),body)
+        for invalid in (encoded.replace(r".25\linewidth",r".20\linewidth",1),
+                        encoded.replace(r"\parbox[t]",r"\parbox[b]",1),
+                        encoded.replace(r"\noindent",r"\noindent\noindent",1)):
+            with self.subTest(source=invalid),self.assertRaises(ValueError):
+                tex.decode_body(invalid)
+
     def test_prose_and_equations(self):
         body = ("\u5b9e\u9a8c **bold** and *emphasis*, $x^2$; "
                 "[[ref:eq:one]] [[cite:test]]; % & # _ ~ ^ { } \\ .\n\n"
@@ -124,7 +139,9 @@ class CodecTests(unittest.TestCase):
             root = Path(tmp) / "project"
             sections = [dict(id="ch",title="\u5b9e\u9a8c",level=1,parent=None,
                              body="\u5b9e\u9a8c **text** [[embed:note]]$x$[[endembed:note]].\n\n"
-                                  ":::equation eq:x\nx=1\n:::\n")]
+                                  ":::equation eq:x\nx=1\n:::\n"),
+                        dict(id="symbols",title="Symbols",level=1,parent=None,numbered=False,
+                             body="$A$\u2003Area, $\\mathrm{m^2}$.\n\n$\\rho$\u2003Density, mass per unit volume.\n")]
             tex.create_project(root,"Example",sections,git=False)
             result=subprocess.run(["xelatex","-no-shell-escape","-interaction=nonstopmode",
                                    "-halt-on-error","main.tex"],cwd=root,capture_output=True,

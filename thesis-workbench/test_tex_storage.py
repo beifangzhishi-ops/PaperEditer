@@ -45,6 +45,49 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(check(entry),[])
         self.assertEqual(Document(entry,server.validate_document_state).state()["thesis"][0]["body"],body)
 
+    def test_aligned_symbols_native_templates_and_compile_snapshot(self):
+        import export_jobs
+        from petex import check
+        for template in ('article','book'):
+            with self.subTest(template=template):
+                entry=self.root/template/'main.tex'
+                initial=server.example_content()
+                initial['thesis'][0]['body']+='\n\n$A$\u2003Area, $\\mathrm{m^2}$.\n\n$\\rho$\u2003Density.\n'
+                initial['thesis'][0]['numbered']=False
+                doc=create_document(entry,server.validate_document_state,initial,template=template)
+                self.assertEqual(check(entry),[])
+                state=doc.state()
+                section=tex.section_paths(state['thesis'])[state['thesis'][0]['id']]
+                source=(entry.parent/section).read_bytes()
+                self.assertIn(b'\\makebox[.25\\linewidth][l]{$A$}',source)
+                staging=self.root/(template+'-staged')
+                export_jobs.stage_native_compile(doc,{'revision':state['revision']},staging)
+                self.assertEqual((staging/section).read_bytes(),source)
+                self.assertEqual(state['thesis'][0]['body'],initial['thesis'][0]['body'])
+
+    @unittest.skipUnless(os.environ.get('PE_NATIVE_BROWSER_MODULES'),'Optional browser test needs installed node modules')
+    def test_aligned_symbols_browser(self):
+        entry=self.root/'symbols-browser'/'main.tex'
+        info=server.new_workspace(str(entry))
+        state=server.state()
+        state['thesis'][0]['body']+='\n\n$A$\u2003Area.\n\n$\\rho$\u2003Density.\n'
+        code,saved=server.save(state)
+        self.assertEqual(code,200,saved)
+        doc=server.PACKAGE
+        doc.flush_native_source()
+        script=Path(__file__).with_name('test_tex_browser.cjs')
+        with patch.object(server,'VENDOR_ROOT',Path(os.environ['PE_NATIVE_BROWSER_MODULES']).resolve()),server.WorkbenchServer(('127.0.0.1',0),server.Handler) as http:
+            thread=threading.Thread(target=http.serve_forever,daemon=True)
+            thread.start()
+            try:
+                subprocess.run(['node',str(script),f'http://127.0.0.1:{http.server_port}',info['id'],'--symbols'],check=True,timeout=60)
+            finally:
+                http.shutdown();thread.join(timeout=5)
+        doc.flush_native_source()
+        from petex import check
+        self.assertEqual(check(entry),[])
+        self.assertIn('$A$\u2003Area revised.',Document(entry,server.validate_document_state).state()['thesis'][0]['body'])
+
     def test_create_gui_save_core_edit_and_reopen(self):
         entry=self.root/"native"/"main.tex"
         info=server.new_workspace(str(entry))

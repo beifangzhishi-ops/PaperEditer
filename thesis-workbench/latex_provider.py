@@ -87,7 +87,7 @@ def catalog():
 
 def validate_mapping(ident, mapping, nodes):
     template = load_template(ident)
-    require(isinstance(mapping, dict) and not set(mapping)-{'metadata','placements','headings','symbols','references'}, 'Invalid template mapping')
+    require(isinstance(mapping, dict) and not set(mapping)-{'metadata','placements','headings','references'}, 'Invalid template mapping')
     metadata = mapping.get('metadata', {})
     require(isinstance(metadata, dict) and not set(metadata)-set(template['metadata']) and all(isinstance(v,str) and len(v)<=10000 for v in metadata.values()), 'Invalid metadata fields')
     missing = [key for key in template['required'] if not metadata.get(key,'').strip()]
@@ -105,13 +105,6 @@ def validate_mapping(ident, mapping, nodes):
     require('chapter' not in headings or ident!='article','Article does not support chapter')
     references=mapping.get('references',{})
     require(isinstance(references,dict) and all(isinstance(k,str) and isinstance(v,str) and SAFE_ID.fullmatch(k) and SAFE_ID.fullmatch(v) for k,v in references.items()),'Invalid reference mapping')
-    if 'symbols' in mapping:
-        symbols=mapping['symbols']
-        require(ident=='sjtu-doctor' and isinstance(symbols,dict) and {'label','rows'}<=set(symbols)<= {'label','rows','note'},'Invalid symbol table mapping')
-        require(isinstance(symbols['label'],str) and SAFE_ID.fullmatch(symbols['label']),'Invalid symbol table label')
-        rows=symbols['rows']
-        require(isinstance(rows,list) and 2<=len(rows)<=500 and all(isinstance(row,list) and len(row)==2 and all(isinstance(v,str) and len(v)<=10000 for v in row) for row in rows),'Invalid symbol table rows')
-        require(isinstance(symbols.get('note',''),str) and len(symbols.get('note',''))<=10000,'Invalid symbol table note')
     return template,metadata,placements,headings
 
 
@@ -154,6 +147,27 @@ def prose(text):
         start=m.end()
     parts.append(escape(text[start:]))
     return ''.join(parts)
+
+
+SYMBOL_SEPARATOR = "\u2003"
+SYMBOL_ANCHOR = r"\[\[(?:embed|endembed):[A-Za-z0-9_.:-]+\]\]"
+SYMBOL_ROW = re.compile(r"((?:"+SYMBOL_ANCHOR+r")*(?:\$(?!\$)[^$\n]+\$|\\\([^\n]+?\\\))(?:"+SYMBOL_ANCHOR+r")*)"+SYMBOL_SEPARATOR+r"([^\n]+)(\n?)\Z")
+SYMBOL_BOX = r"\noindent\makebox[.25\linewidth][l]"
+SYMBOL_MEANING = r"\parbox[t]{.75\linewidth}"
+
+
+def encode_symbol_row(source, render=prose):
+    """Aligned definition: one ordinary inline formula and prose paragraph."""
+    m = SYMBOL_ROW.fullmatch(source)
+    if m is None or not m[2].strip():
+        return None
+    return SYMBOL_BOX+"{"+render(m[1])+"}"+SYMBOL_MEANING+"{"+render(m[2])+"}"+m[3]
+
+
+def body_prose(source, render=prose):
+    if SYMBOL_SEPARATOR not in source:
+        return render(source)
+    return "".join(encode_symbol_row(p, render) or render(p) for p in re.split(r"(\n\n+)", source))
 
 
 class Converter:
@@ -242,7 +256,7 @@ class Converter:
         source=source.replace('\r\n','\n').replace('\r','\n')
         out=[]; start=0
         for m in OBJECT.finditer(source):
-            out.append(prose(source[start:m.start()]))
+            out.append(body_prose(source[start:m.start()]))
             kind,ident,options,body=m.groups();safe_id(ident)
             if kind=='equation':
                 env='equation*' if 'unnumbered' in (options or '') else 'equation'
@@ -257,7 +271,7 @@ class Converter:
                 cap,_,content=EMBED.sub('',body).strip().partition('\n')
                 out.append(self.figure(ident,cap,content))
             start=m.end()
-        out.append(prose(source[start:]))
+        out.append(body_prose(source[start:]))
         rendered='\n'.join(out)
         require(not re.search(r'^:::',rendered,re.M),'Unparsed object directive')
         require(not IMAGE.search(OBJECT.sub('',source)),'Image outside figure')
@@ -379,13 +393,6 @@ def generate_document(snapshot, ident, mapping, out):
     if group is not None:contents['body'].append(counter_scope(False))
     for slot,parts in contents.items():
         value='\n\n'.join(parts)
-        if slot=='nomenclature' and 'symbols' in mapping:
-            symbols=mapping['symbols']
-            rows=[' & '.join(prose(v) for v in row)+r' \\' for row in symbols['rows']]
-            value+='\n'+ '\n'.join([r'\label{'+symbols['label']+'}',r'\begin{longtable}{@{}p{.25\linewidth}p{.65\linewidth}@{}}',
-                                     r'\toprule',rows[0],r'\midrule',r'\endfirsthead',r'\toprule',rows[0],r'\midrule',r'\endhead',
-                                     *rows[1:],r'\bottomrule',r'\end{longtable}'])
-            if symbols.get('note'):value+='\n'+prose(symbols['note'])
         if ident=='article' and slot=='abstract' and slot in keyword_values:
             label,keywords=keyword_values[slot]
             if keywords:value+='\n'+r'\par\noindent\textbf{'+escape(label)+':} '+escape(keywords)

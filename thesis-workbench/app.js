@@ -77,6 +77,23 @@ function markdownSlots(host,raw,sanitizeOptions={}){
         return token?[[marker,token]]:[]
     })
 }
+// Symbol definitions are ordinary paragraphs, not table or list objects.
+// An em space immediately after the first inline formula is the column break.
+function formatSymbolRows(host){
+    const anchor=n=>n?.nodeType===1&&n.matches('.inlineAnnotation,.annotationEnd,.historicalAnnotation,.historicalAnnotationEnd');
+    const skip=n=>anchor(n)||n?.nodeType===3&&!n.data;
+    for(const p of host.querySelectorAll(host.matches('.richText')?' :scope > p, :scope > div':'p')){
+        if(p.closest('.richText')&&p.parentElement!==host)continue;
+        let first=p.firstChild;
+        while(skip(first))first=first.nextSibling;
+        let next=first?.nextSibling;
+        while(skip(next))next=next.nextSibling;
+        const label=first?.nodeType===1&&first.matches('.inlineMathAtom,span.historicalMath,.previewInlineMath')&&next?.nodeType===3&&next.data.startsWith('\u2003')?first:null;
+        p.classList.toggle('symbolRow',!!label);
+        for(const old of p.querySelectorAll(':scope > .symbolLabel'))if(old!==label)old.classList.remove('symbolLabel');
+        if(label)label.classList.add('symbolLabel');
+    }
+}
 function annotationAttribution(id,doc=db){const a=doc?.annotationAuthors?.[id];return a?'\u521b\u5efa\uff1a'+a.created.name+' \u00b7 \u4fee\u6539\uff1a'+a.modified.name:''}
 const accountStoragePrefix=publicEditor?'user:'+collaborationSession.user.id+':':'';
 const objectPattern=()=>/^:::(equation|figure|table)\s+([^\s]+)(?:[ \t]+([^\n]*))?\r?\n([\s\S]*?)^:::[ \t]*$/gm;
@@ -1157,6 +1174,7 @@ function historyMarkdown(raw,host){
         else if(t.kind==='endembed'){const end=el('span','historicalAnnotationEnd');end.hidden=true;end.dataset.noteId=t.value;marker.replaceWith(end)}
         else marker.replaceWith(el('span','historicalRef'+(t.kind==='cite'?' citationRef':''),t.kind==='cite'?'['+t.value+']':'〔'+t.value+'〕'));
     }
+    if(raw.includes('\u2003'))formatSymbolRows(fragment);
     for(const a of fragment.querySelectorAll('a'))a.removeAttribute('href');
     for(const img of fragment.querySelectorAll('img'))prepareLazyImage(img);
     host.append(fragment)
@@ -4347,7 +4365,7 @@ function markdown(raw,host,trail=[],onImageResize=null){
     if(!raw.trim())return;
     const fragment=el('div');
     for(const [p,t] of markdownSlots(fragment,raw)){
-        if(t.kind==='math'||t.kind==='display'){const a=el(t.kind==='math'?'span':'div',t.kind==='display'?'mathscroll':'');math(a,t.value,t.kind==='display');p.replaceWith(a)}
+        if(t.kind==='math'||t.kind==='display'){const a=el(t.kind==='math'?'span':'div',t.kind==='display'?'mathscroll':'previewInlineMath');math(a,t.value,t.kind==='display');p.replaceWith(a)}
         else if(t.kind==='endembed')p.remove();
         else if(t.kind==='embed'){
             const n=find(t.value);const d=el('details','embed');d.append(el('summary','',n?'批注：'+blockLabel(n.body):'失效嵌入：'+t.value));
@@ -4356,6 +4374,7 @@ function markdown(raw,host,trail=[],onImageResize=null){
             p.replaceWith(d)
         }else p.replaceWith(refSpan(t.kind,t.value))
     }
+    if(raw.includes('\u2003'))formatSymbolRows(fragment);
     for(const t of fragment.querySelectorAll('table')){const wrap=el('div','tablescroll');t.replaceWith(wrap);wrap.append(t)}
     let imageIndex=-1;
     for(const img of fragment.querySelectorAll('img')){

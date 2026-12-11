@@ -95,6 +95,20 @@ E=mc^2
 
 章节、图、表和子图引用用 `\ref{稳定ID}`，公式用 `\eqref{稳定ID}`，文献用 `\cite{bibkey}` 并在 `refs.bib` 中保留对应条目。不手工写死自动编号，不重新分配既有引用 ID。
 
+## 符号表与对齐释义
+
+符号表是正文中的普通无编号章节，主符号、上标、下标等可用普通下级标题分组。每个条目为一个普通段落：左列为一个行内公式，右列为释义、单位及其他普通正文。例如：
+
+```latex
+\chapter*{主要符号表}
+\label{sec-symbols}
+\noindent\makebox[.25\linewidth][l]{$A$}\parbox[t]{.75\linewidth}{面积，$\mathrm{m^2}$。}
+
+\noindent\makebox[.25\linewidth][l]{$\rho$}\parbox[t]{.75\linewidth}{密度，$\mathrm{kg/m^3}$。}
+```
+
+Article 模板使用 `\section*`。条目之间保留空行；符号与释义各自复用行内公式、正文及批注锚点，不需要条目 ID、表格对象、额外宏包或独立符号数据文件。标准 LaTeX `makebox` 与 `parbox` 负责 PDF 两列排版。GUI 将其投影为普通段落，首个公式后的 em space（U+2003）为对齐分隔符；不要用该分隔符表达普通正文中的其他含义。自定义模板与内置 Article/Book 模板使用同一格式。`petex check` 检查条目结构；符号完整性由文档项目编写规则负责。
+
 ## 图件与表格
 
 图和表具有 PeTeX 编辑语义，不能仅用裸 `figure`、`tabular` 或 `longtable` 替换。

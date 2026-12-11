@@ -127,7 +127,7 @@ class LatexProviderTests(unittest.TestCase):
             for mapping in ({}, {**self.mapping('article'),'placements':{'abstract':['missing']}}, {**self.mapping('article'),'placements':{'abstract':['intro'],'body':['intro']}}, {**self.mapping('article'),'headings':['chapter']*5}):
                 with self.assertRaises(ValueError):lp.validate_mapping('article',mapping,s['thesis'])
 
-    def test_explicit_reference_and_symbol_mappings(self):
+    def test_explicit_reference_mapping_and_symbol_section(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
             root=Path(tmp);s=self.fixture(root)
             s['thesis'][1]['body']=s['thesis'][1]['body'].replace('[[ref:fig-demo]]','[[ref:example-alias]]').replace('wb-id:sub-a ','')
@@ -136,12 +136,18 @@ class LatexProviderTests(unittest.TestCase):
             bib=Path(s['sources']['demo.bib'])
             bib.write_text(bib.read_text(encoding='utf-8').replace('{demo,','{'+key+','),encoding='utf-8')
             mapping=self.mapping('sjtu-doctor')
-            mapping.update(references={'example-alias':'subfig-fig-demo-1'},symbols={'label':'symbols-demo','rows':[['Symbol','Meaning'],['$x$','Example variable']],'note':'Example note'})
+            mapping.update(references={'example-alias':'subfig-fig-demo-1'})
+            s['thesis'].append(dict(id='symbols-demo',title='Symbols',parent=None,level=1,order=len(s['thesis']),numbered=False,body='$x$\u2003Example variable.\n\n$y$\u2003Second variable.\n'))
+            mapping.setdefault('placements',{})['nomenclature']=['symbols-demo']
             out=root/'generated';out.mkdir()
             self.assertEqual(lp.generate(s,'sjtu-doctor',mapping,out),[])
             self.assertIn(r'\ref{subfig-fig-demo-1}',(out/'body.tex').read_text(encoding='utf-8'))
             self.assertIn(r'\begin{nomenclature}',(out/'nomenclature.tex').read_text(encoding='utf-8'))
-            self.assertIn('Example note',(out/'nomenclature.tex').read_text(encoding='utf-8'))
+            symbols=(out/'nomenclature.tex').read_text(encoding='utf-8')
+            self.assertIn(r'\makebox[.25\linewidth][l]{$x$}\parbox[t]{.75\linewidth}{Example variable.}',symbols)
+            self.assertNotIn(r'\begin{longtable}',symbols)
+            with self.assertRaises(ValueError):
+                lp.validate_mapping('sjtu-doctor',{**mapping,'symbols':{}},s['thesis'])
 
     def test_multiline_figure_source(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:

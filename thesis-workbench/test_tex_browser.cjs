@@ -60,6 +60,37 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             return;
         }
         const page=await openDocument('cold');
+        if(process.argv.includes('--symbols')){
+            await page.evaluate(()=>{select(db.thesis[0].id);if(!editingEnabled)toggleEditMode()});
+            const rows=page.locator('.pane .richText .symbolRow');
+            await rows.nth(1).waitFor();
+            const alignment=await rows.evaluateAll(rs=>rs.map(p=>{
+                const math=p.querySelector('.symbolLabel'),text=math.nextSibling,range=document.createRange();
+                range.setStart(text,1);range.setEnd(text,2);
+                return {label:math.getBoundingClientRect().left,meaning:range.getBoundingClientRect().left,expected:p.getBoundingClientRect().left+p.clientWidth*.25};
+            }));
+            assert(Math.abs(alignment[0].meaning-alignment[1].meaning)<1,JSON.stringify(alignment));
+            assert(Math.abs(alignment[0].meaning-alignment[0].expected)<3,JSON.stringify(alignment));
+            await page.evaluate(()=>{
+                const row=document.querySelector('.pane .richText .symbolRow');
+                const host=row.closest('.richText');
+                row.querySelector('.symbolLabel').nextSibling.data='\u2003Area revised.';
+                host.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText'}));
+            });
+            await page.waitForFunction(()=>db.thesis[0].body.includes('$A$\u2003Area revised.')&&!dirty&&!saving,{},{timeout:30000});
+            await page.evaluate(()=>{if(editingEnabled)toggleEditMode()});
+            assert.equal(await rows.count(),2);
+            const historical=await page.evaluate(()=>{
+                const host=document.createElement('div');historyMarkdown('$A$\u2003Area revised.\n\n$\\rho$\u2003Density.',host);
+                return [...host.querySelectorAll('.symbolRow')].map(p=>p.querySelector('.symbolLabel')?.dataset.tex);
+            });
+            assert.deepEqual(historical,['A','\\rho']);
+            await page.reload();
+            await page.waitForFunction(()=>typeof db!=='undefined'&&db?.thesis?.[0]?.body?.includes('$A$\u2003Area revised.')&&readingReady);
+            assert.deepEqual(errors,[]);
+            console.log('PASS: ordinary symbol rows align, edit, save, view and render in history');
+            return;
+        }
         if(process.argv.includes('--account-conflict')){
             await page.evaluate(async()=>{
                 const result=await api('/api/account-sync');

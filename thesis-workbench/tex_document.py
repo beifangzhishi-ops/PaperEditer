@@ -20,6 +20,7 @@ from pe_tex_parser import (
 
 from functools import lru_cache
 from latex_provider import SHARED_MATH, HEADINGS, ESC, OBJECT, IMAGE, ROOT, Converter, escape, prose, math_tex, safe_id
+from latex_provider import SYMBOL_SEPARATOR, encode_symbol_row, body_prose
 import tables
 from workspace import replace_bytes
 
@@ -69,7 +70,10 @@ def encode_prose(source):
 
 def decode_nodes(source, items, *, body=False):
     parts = []
-    for node in items:
+    i = 0
+    while i < len(items):
+        node = items[i]
+        i += 1
         value = raw(source, node)
         if isinstance(node, Text):
             parts.append(value)
@@ -77,7 +81,18 @@ def decode_nodes(source, items, *, body=False):
             parts.append(value)
         elif isinstance(node, Macro):
             name = node.macroname
-            if body and name == "PEfigure":
+            if body and name == "noindent":
+                pair = items[i:i+2]
+                if len(pair) != 2 or any(not isinstance(n, Macro) for n in pair) or [n.macroname for n in pair] != ["makebox", "parbox"]:
+                    raise ValueError("Expected aligned symbol paragraph")
+                label, meaning = pair
+                row = decode_arg(source,label,2)+SYMBOL_SEPARATOR+decode_arg(source,meaning,2)
+                end = meaning.pos+meaning.len
+                if (node.pos and source[node.pos-2:node.pos]!="\n\n") or (source[end:] not in ("", "\n") and not source.startswith("\n\n",end)) or encode_symbol_row(row,encode_prose) != source[node.pos:end]:
+                    raise ValueError("Invalid aligned symbol paragraph")
+                parts.append(row)
+                i += 2
+            elif body and name == "PEfigure":
                 parts.append(decode_figure(source, node))
             elif name in ("PEcellbreak", "PEcellhtmlbreak", "PEcellpipe"):
                 parts.append({"PEcellbreak":"\n", "PEcellhtmlbreak":"<br>", "PEcellpipe":r"\|"}[name])
@@ -394,7 +409,7 @@ def encode_body(source):
 def _encode_body_cached(source,shared_math):
     parts, at = [], 0
     for match in OBJECT.finditer(source):
-        parts.append(encode_prose(source[at:match.start()]))
+        parts.append(body_prose(source[at:match.start()],encode_prose))
         kind, ident, options, expression = match.groups()
         if kind in ("figure","table") and not options:
             parts.append(encode_figure(ident,expression) if kind=="figure" else encode_table(ident,expression))
@@ -409,7 +424,7 @@ def _encode_body_cached(source,shared_math):
         parts.append("\\begin{" + env + "}\n\\" + marker + "{" + ident + "}\n"
                      + math_tex(expression) + "\\end{" + env + "}")
         at = match.end()
-    parts.append(encode_prose(source[at:]))
+    parts.append(body_prose(source[at:],encode_prose))
     result = "".join(parts)
     if decode_body(result) != source:
         raise ValueError("Body cannot be represented losslessly by this codec")

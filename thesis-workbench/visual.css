@@ -74,6 +74,9 @@
 .mathPalette{display:flex;position:fixed;z-index:10010;box-sizing:border-box;flex-wrap:nowrap;overflow-x:auto;max-height:68px;margin:0;padding:5px;gap:4px;background:var(--pe-paper,#fff);border:1px solid var(--pe-strong-border,#b9cbd9);border-radius:8px;box-shadow:0 3px 14px #20395024;align-items:center;touch-action:pan-x}
 .mathPalette button{flex:none;min-width:32px;min-height:32px;padding:3px 7px;font-size:17px;line-height:1.2;white-space:nowrap}
 .inlineMathAtom{display:inline-block;vertical-align:baseline;white-space:nowrap;max-width:100%;border-radius:4px}
+/* Aligned definitions use the same inline formula and prose DOM as other paragraphs. */
+.symbolRow{box-sizing:border-box;padding-inline-start:25%;text-indent:-25%;text-align:start}
+.symbolRow>.symbolLabel{display:inline-block;min-width:calc(25% - 1em);max-width:100%;text-indent:0;vertical-align:baseline;white-space:nowrap}
 .inlineMathAtom:focus-within{outline:1px solid var(--pe-strong-border,#b4c9d9);outline-offset:1px}
 .visualMath:not(.displayMath):focus-within{outline:none}
 @media(pointer:coarse){

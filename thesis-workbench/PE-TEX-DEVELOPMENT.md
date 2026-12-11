@@ -63,6 +63,13 @@ commands. Tables reuse the existing longtable renderer. PE macros preserve
 identities and editor-only layout metadata; text is not stored again as
 JSON. Canonical source is required for writes, which reject unrepresented external formatting changes.
 
+Aligned symbol definitions are ordinary paragraph projections, using the em-space
+column separator after the first inline formula. The native writer emits a
+standard LaTeX `makebox` / `parbox` paragraph; the parser checks its exact
+structure. No symbol-specific object, registry, identity or export metadata is
+created. Article, Book and custom templates use the same source convention,
+and both editable and historical renderers reuse inline formula and prose DOM.
+
 ## Independent annotations
 
 Each annotation is a separate `annotations/note-<encoded-id>.tex`

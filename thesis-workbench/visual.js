@@ -450,6 +450,7 @@ function visualRich(raw,changed,compact=false,note=false){
             const f=visualMath(t.value,false,()=>changed(),note);p.replaceWith(inlineMathAtom(f));
         }else p.replaceWith(visualRef(t.kind,t.value))
     }
+    if(!compact&&raw.includes('\u2003'))formatSymbolRows(host);
     // A standalone <br> is a persistent, editable empty paragraph. Ordinary
     // Markdown paragraph separators still do not create extra blank lines.
     for(const br of [...host.children].filter(n=>n.tagName==='BR')){
@@ -489,7 +490,7 @@ function visualRich(raw,changed,compact=false,note=false){
         if(e.inputType==='insertLineBreak'){e.preventDefault();document.execCommand('insertParagraph')}
     });
     host.addEventListener('keydown',e=>enterAdjacentInlineMath(e,host));
-    bindCommittedTextInput(host,changed);
+    bindCommittedTextInput(host,edit=>{if(!compact&&(host.textContent.includes('\u2003')||host.querySelector('.symbolRow')))formatSymbolRows(host);changed(edit)});
     // Avoid pasting untrusted HTML; recognized structured text is handled by the parent.
     host.addEventListener('paste',e=>{if(e.defaultPrevented||e.target.closest('math-field'))return;const items=[...(e.clipboardData?.items||[])];if(items.some(x=>x.type.startsWith('image/')))return;e.preventDefault();const text=e.clipboardData?.getData('text/plain')||'';document.execCommand('insertText',false,text);changed()});
     return host
