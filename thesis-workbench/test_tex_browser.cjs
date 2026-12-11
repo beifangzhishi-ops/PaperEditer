@@ -9,7 +9,7 @@ const {chromium}=require(path.join(modules,'playwright-core'));
     const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
     try{
         const responsive=process.argv.includes('--responsive');
-        const context=await browser.newContext(responsive?{viewport:{width:820,height:1180},hasTouch:true,isMobile:true}:{viewport:{width:1280,height:900}});
+        const context=await browser.newContext(responsive?{viewport:{width:820,height:1180},hasTouch:true,isMobile:true}:process.argv.includes('--symbols')?{viewport:{width:384,height:853},hasTouch:true,isMobile:true}:{viewport:{width:1280,height:900}});
         const errors=[];
         await context.addInitScript(()=>{
             new MutationObserver((records,observer)=>{
@@ -124,6 +124,10 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             }));
             assert(Math.abs(alignment[0].meaning-alignment[1].meaning)<1,JSON.stringify(alignment));
             assert(Math.abs(alignment[0].meaning-alignment[0].expected)<3,JSON.stringify(alignment));
+            await page.waitForFunction(()=>[...document.querySelectorAll('.symbolRow math-field')].every(f=>f.shadowRoot?.querySelector('[part="content"]')));
+            const checkFormulaIndent=()=>page.evaluate(()=>[...document.querySelectorAll('.symbolRow math-field')].map(f=>({tex:f.dataset.tex,indent:getComputedStyle(f).textIndent,contentIndent:getComputedStyle(f.shadowRoot.querySelector('[part="content"]')).textIndent})));
+            const assertNoIndent=items=>{assert.equal(items.length,3);for(const item of items){assert.equal(item.indent,'0px',JSON.stringify(item));assert.equal(item.contentIndent,'0px',JSON.stringify(item))}};
+            assertNoIndent(await checkFormulaIndent());
             await page.evaluate(()=>{
                 const row=document.querySelector('.pane .richText .symbolRow');
                 const host=row.closest('.richText');
@@ -133,11 +137,15 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             await page.waitForFunction(()=>db.thesis[0].body.includes('$A$\u2003Area revised.')&&!dirty&&!saving,{},{timeout:30000});
             await page.evaluate(()=>{if(editingEnabled)toggleEditMode()});
             assert.equal(await rows.count(),2);
+            assertNoIndent(await checkFormulaIndent());
             const historical=await page.evaluate(()=>{
-                const host=document.createElement('div');historyMarkdown('$A$\u2003Area revised.\n\n$\\rho$\u2003Density.',host);
-                return [...host.querySelectorAll('.symbolRow')].map(p=>p.querySelector('.symbolLabel')?.dataset.tex);
+                const host=document.createElement('div');document.body.append(host);historyMarkdown('$A$\u2003Area revised.\n\n$\\rho$\u2003Density $\\mathrm{kg}/\\mathrm{m}^3$.',host);
+                const labels=[...host.querySelectorAll('.symbolLabel')].map(p=>p.dataset.tex);
+                const indents=[...host.querySelectorAll('.historicalMath,.katex')].map(p=>getComputedStyle(p).textIndent);host.remove();
+                return {labels,indents};
             });
-            assert.deepEqual(historical,['A','\\rho']);
+            assert.deepEqual(historical.labels,['A','\\rho']);
+            assert(historical.indents.length>=6&&historical.indents.every(n=>n==='0px'),JSON.stringify(historical));
             await page.reload();
             await page.waitForFunction(()=>typeof db!=='undefined'&&db?.thesis?.[0]?.body?.includes('$A$\u2003Area revised.')&&readingReady);
             assert.deepEqual(errors,[]);

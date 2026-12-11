@@ -70,7 +70,7 @@ class NativeStorageTests(unittest.TestCase):
         entry=self.root/'symbols-browser'/'main.tex'
         info=server.new_workspace(str(entry))
         state=server.state()
-        state['thesis'][0]['body']+='\n\n$A$\u2003Area.\n\n$\\rho$\u2003Density.\n'
+        state['thesis'][0]['body']+='\n\n$A$\u2003Area.\n\n$\\rho$\u2003Density with a long definition that wraps on a narrow screen, $\\mathrm{kg}/\\mathrm{m}^3$.\n'
         code,saved=server.save(state)
         self.assertEqual(code,200,saved)
         doc=server.PACKAGE

@@ -76,7 +76,8 @@
 .inlineMathAtom{display:inline-block;vertical-align:baseline;white-space:nowrap;max-width:100%;border-radius:4px}
 /* Aligned definitions use the same inline formula and prose DOM as other paragraphs. */
 .symbolRow{box-sizing:border-box;padding-inline-start:25%;text-indent:-25%;text-align:start}
-.symbolRow>.symbolLabel{display:inline-block;min-width:calc(25% - 1em);max-width:100%;text-indent:0;vertical-align:baseline;white-space:nowrap}
+.symbolRow :is(.inlineMathAtom,.historicalMath,.previewInlineMath){text-indent:0}
+.symbolRow>.symbolLabel{display:inline-block;min-width:calc(25% - 1em);max-width:100%;vertical-align:baseline;white-space:nowrap}
 .inlineMathAtom:focus-within{outline:1px solid var(--pe-strong-border,#b4c9d9);outline-offset:1px}
 .visualMath:not(.displayMath):focus-within{outline:none}
 @media(pointer:coarse){
