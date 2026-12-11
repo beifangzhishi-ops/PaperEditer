@@ -142,8 +142,9 @@ def stage_native_compile(owner, snapshot, directory):
             headings=tex.native_headings(files["main.tex"].decode("utf-8"))
             mapping=tex.paths_by_id(files)
             for node in saved["thesis"]:
-                if tex.encode_section(node,headings).encode("utf-8")!=files[mapping[node["id"]]]:
-                    raise ValueError("Noncanonical section requires import before compilation")
+                encoded=tex.encode_section(node,headings)
+                if not tex.equivalent_generated_table(files[mapping[node["id"]]].decode("utf-8"),encoded):
+                    raise ValueError("Unsupported section source before compilation")
             tex.encode_title(saved.get("title","PaperEditer"))
         finally:latex_provider.SHARED_MATH.reset(token)
         # Custom preambles and layout are local trusted template source;

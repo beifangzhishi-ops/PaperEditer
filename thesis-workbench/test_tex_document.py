@@ -39,6 +39,19 @@ class CodecTests(unittest.TestCase):
         self.assertIn(r"\label{eq:one}", encoded)
         self.assertEqual(tex.decode_body(encoded), body)
 
+    def test_encoder_does_not_decode_its_output(self):
+        body="A **bold** $x$ [[embed:note-a]]text[[endembed:note-a]].\n"
+        note=dict(id="note-a",parent=None,level=1,order=0,body="Note.")
+        with patch.object(tex,"decode_body",side_effect=AssertionError("Reverse decode")), patch.object(tex,"decode_annotation_header",side_effect=AssertionError("Reverse decode")), patch.object(tex,"decode_prose",side_effect=AssertionError("Reverse decode")):
+            encoded=tex.encode_body(body)
+            encoded_note=tex.encode_annotation(note)
+            self.assertEqual(tex.encode_title("Title"),"Title")
+        self.assertEqual(tex.decode_body(encoded),body)
+        self.assertEqual(tex.decode_annotation_header(encoded_note).metadata,{k:v for k,v in note.items() if k!="body"})
+        for invalid in (r"$\frac{a}{b$", "[[embed:invalid id]]", "[[cite: key]]", ":::figure f\nCaption\nextra ![a](/assets/a.png)\n:::"):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                tex.encode_body(invalid)
+
     def test_unsupported_does_not_silently_drop(self):
         self.assertEqual(tex.decode_body(tex.encode_body("before <!-- hidden --> after")),
                          "before <!-- hidden --> after")

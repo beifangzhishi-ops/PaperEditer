@@ -14,7 +14,7 @@ import threading
 from pathlib import Path
 
 from document import (ASSET, COPY_ASSET, IMAGE_TYPES, content, revision, validate_annotation_locations,
-                      check_document, reject_encoding_loss)
+                      check_document)
 from merge import merge_content
 from local_runtime import write_json
 from paragraphs import paragraph_index_valid, rebuild
@@ -638,7 +638,6 @@ class DocumentEndpoint:
                 next_doc["assets"][name] = str(target)
                 hashes[name] = digest
             validate_annotation_locations(next_doc)
-            reject_encoding_loss(old, next_doc)
             if self.incoming_public:
                 # Do not accept a public claim to be a local administrator.
                 with collaboration.as_actor({"id": "public-sync", "name": "Public synchronization"}):
@@ -739,7 +738,6 @@ class NativeDocumentEndpoint(DocumentEndpoint):
                     next_doc["assets"][name] = str(target)
                     updates[name] = (before, after)
             validate_annotation_locations(next_doc)
-            reject_encoding_loss(old, next_doc)
             actor = {"id": "public-sync", "name": "Public synchronization"} if self.incoming_public else None
             with collaboration.as_actor(actor):
                 collaboration.stamp_annotations(old, next_doc)

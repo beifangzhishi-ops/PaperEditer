@@ -34,7 +34,8 @@ class NativeStorageTests(unittest.TestCase):
     def test_save_empty_figure_and_reopen(self):
         from petex import check
         entry=self.root/"empty-figure"/"main.tex"
-        server.new_workspace(str(entry))
+        create_document(entry,server.validate_document_state,server.example_content())
+        server.open_workspace(str(entry))
         doc=server.PACKAGE
         state=server.state()
         body="Figure [[ref:fig-empty]].\n\n:::figure fig-empty\nPending image\n\n\n:::\n"
@@ -42,8 +43,9 @@ class NativeStorageTests(unittest.TestCase):
         code,saved=server.save(state)
         self.assertEqual(code,200,saved)
         doc.flush_native_source()
-        self.assertEqual(check(entry),[])
-        self.assertEqual(Document(entry,server.validate_document_state).state()["thesis"][0]["body"],body)
+        self.assertEqual(check(doc._tex.entry),[])
+        from tex_storage import TexStorage
+        self.assertEqual(TexStorage(doc._tex.entry).read()[0]["thesis"][0]["body"],body)
 
     def test_aligned_symbols_native_templates_and_compile_snapshot(self):
         import export_jobs
@@ -580,10 +582,36 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(server.save(state)[0],200)
 
     def test_table_metadata_decimal_spelling(self):
-        from tex_storage import equivalent_table_metadata
-        self.assertTrue(equivalent_table_metadata(b'\\PEcol{col-a}{0.10}\n',b'\\PEcol{col-a}{0.1}\n'))
-        self.assertFalse(equivalent_table_metadata(b'\\PEcol{col-a}{0.11}\n',b'\\PEcol{col-a}{0.1}\n'))
-        self.assertFalse(equivalent_table_metadata(b'0.10\n',b'0.1\n'))
+        from tex_document import equivalent_generated_table
+        self.assertTrue(equivalent_generated_table('\\PEcol{col-a}{0.10}\n','\\PEcol{col-a}{0.1}\n'))
+        self.assertFalse(equivalent_generated_table('\\PEcol{col-a}{0.11}\n','\\PEcol{col-a}{0.1}\n'))
+        self.assertFalse(equivalent_generated_table('0.10\n','0.1\n'))
+
+    def test_save_normalizes_changed_source_without_reverse_projection(self):
+        import copy, tables
+        from tex_storage import TexStorage
+        entry=self.root/"normalization"/"main.tex"
+        initial=server.example_content()
+        model=dict(v=1,rows=[dict(id="row",height=0)],cols=[dict(id="col",width=.1)],header=1,width=100,style="three",note="",cells=[dict(id="cell",r=0,c=0,rs=1,cs=1,text="value",align="center",valign="middle")])
+        initial["thesis"][0]["body"]="Text.\n\n:::table table-one\nCaption\n\n"+tables.PREFIX+json.dumps(model,separators=(",",":"))+"\n:::\n"
+        create_document(entry,server.validate_document_state,initial)
+        store=TexStorage(entry)
+        doc,data=store.read()
+        name=next(n for n,v in data.items() if b"\\PEcol{col}{0.1}" in v)
+        source=store.path(name)
+        source.write_bytes(data[name].replace(b"\\PEcol{col}{0.1}",b"\\PEcol{col}{0.10}"))
+        doc,data=store.read()
+        changed=copy.deepcopy(doc)
+        changed["thesis"][0]["body"]=changed["thesis"][0]["body"].replace("Text.","Edited.")
+        with patch.object(store,"project_doc",side_effect=AssertionError("Reverse projection")):
+            store.save(changed,doc,data)
+        actual,_=store.read()
+        self.assertEqual(actual,changed)
+        self.assertIn(b"\\PEcol{col}{0.1}",source.read_bytes())
+        # A genuinely unrepresented layout edit is rejected at the read boundary.
+        source.write_bytes(source.read_bytes().replace(b"\\begin{longtable}",b"\\par\\begin{longtable}"))
+        with self.assertRaisesRegex(ValueError,"Unsupported table layout"):
+            store.read()
 
     def test_source_review_requires_current_versions_and_preserves_other_edits(self):
         entry=self.root/"source-review"/"main.tex"
@@ -976,7 +1004,7 @@ class NativeStorageTests(unittest.TestCase):
         self.assertFalse(persist["source_pending"])
         for profile,required in ((accept,{"live_lock_wait","validate_received_document","prepare_response"}),
                                  (persist,{"disk_lock_wait","read_source","reread_source","validate_before_write",
-                                           "encode_prior","encode_candidate","verify_roundtrip","journal_prepare",
+                                           "encode_prior","encode_candidate","journal_prepare",
                                            "journal_apply","journal_commit_marker","journal_cleanup","publish_saved_status"})):
             self.assertTrue(required <= dict(profile["phases_ms"]).keys())
             self.assertAlmostEqual(sum(ms for _,ms in profile["phases_ms"]),profile["total_ms"],delta=.3)

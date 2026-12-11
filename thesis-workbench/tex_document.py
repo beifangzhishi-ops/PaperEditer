@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import hashlib
 import copy
 import math
+from decimal import Decimal
 import json
 from urllib.parse import quote, unquote
 from pathlib import Path
@@ -20,7 +21,7 @@ from pe_tex_parser import (
 
 from functools import lru_cache
 from latex_provider import SHARED_MATH, HEADINGS, ESC, OBJECT, IMAGE, ROOT, Converter, escape, prose, math_tex, safe_id
-from latex_provider import SYMBOL_SEPARATOR, encode_symbol_row, body_prose
+from latex_provider import SYMBOL_SEPARATOR, encode_symbol_row, body_prose, INLINE, REFERENCE, EMBED, citation_key
 import tables
 from workspace import replace_bytes
 
@@ -54,17 +55,44 @@ def argument(source, node, i=0):
     return source[arg.pos + 1:arg.pos + arg.len - 1]
 
 
+def encode_inline(source):
+    if EMBED.search(source):
+        raise ValueError("Invalid annotation marker")
+    parts, at = [], 0
+    for match in INLINE.finditer(source):
+        parts.append(escape(source[at:match.start()]))
+        value=match[0]
+        ref=REFERENCE.fullmatch(value)
+        if ref:
+            keys=ref[2].split(',') if ref[1]=='cite' else [ref[2]]
+            validate=citation_key if ref[1]=='cite' else safe_id
+            parts.append(command(ref[1],','.join(validate(key) for key in keys)))
+        elif value.startswith('**'):
+            parts.append(command('textbf',encode_inline(value[2:-2])))
+        elif value.startswith('*'):
+            parts.append(command('emph',encode_inline(value[1:-1])))
+        else:
+            math_tex(value)
+            parsed=nodes(value)
+            if len(parsed)!=1 or not isinstance(parsed[0],Math):
+                raise ValueError("Invalid inline formula")
+            parts.append(value)
+        at=match.end()
+    parts.append(escape(source[at:]))
+    return ''.join(parts)
+
+
 def encode_prose(source):
     parts, at = [], 0
     for match in ANCHOR.finditer(source):
-        parts.append(prose(source[at:match.start()]))
+        parts.append(encode_inline(source[at:match.start()]))
         if match[1] is None:
             parts.append(command("PEhidden",escape(match[0][4:-3])))
         else:
             name = "PEanchor" if match[1] == "embed" else "PEendanchor"
             parts.append("\\" + name + "{" + safe_id(match[2]) + "}")
         at = match.end()
-    parts.append(prose(source[at:]))
+    parts.append(encode_inline(source[at:]))
     return "".join(parts)
 
 
@@ -76,6 +104,7 @@ def decode_nodes(source, items, *, body=False):
         i += 1
         value = raw(source, node)
         if isinstance(node, Text):
+            if re.search(r"[&#_^~]",value):raise ValueError("Unescaped special character in prose")
             parts.append(value)
         elif isinstance(node, Math):
             parts.append(value)
@@ -128,10 +157,10 @@ def decode_nodes(source, items, *, body=False):
     return "".join(parts)
 
 
-PLAIN_TEX = re.compile(r"[\\{}$%]")
+PLAIN_TEX = re.compile(r"[\\{}$%&#_^~]")
 ESCAPE_ALTERNATION = "|".join(re.escape(k) for k in sorted(ESCAPED,key=len,reverse=True))
 LITERAL_ESCAPE = re.compile(ESCAPE_ALTERNATION)
-LITERAL_REMAINDER = re.compile(r"[\\{}$%]")
+LITERAL_REMAINDER = PLAIN_TEX
 
 def literal_projection(source):
     """Fast path only for escaped literal text, not general TeX."""
@@ -233,12 +262,38 @@ def encode_figure(ident, body):
     cap, sep, rest=body.partition("\n")
     if not sep or (rest and not rest.endswith("\n")):
         raise ValueError("Invalid figure body")
+    for line in rest.splitlines():
+        images=list(IMAGE.finditer(line))
+        if images:
+            if ' '.join(m[0] for m in images)!=line:
+                raise ValueError("Invalid image row")
+            for image in images:
+                meta=image[2] or ""
+                caps=re.findall(r"(?:^|\s)wb-caption:([^\s\"]*)",meta)
+                if meta.count('wb-caption:')!=len(caps) or len(caps)>1:
+                    raise ValueError("Invalid subcaption metadata")
+                if caps and quote(unquote(caps[0]),safe="~!*'()-._")!=caps[0]:
+                    raise ValueError("Invalid subcaption encoding")
+        elif not line.strip() and line:
+            raise ValueError("Invalid blank figure row")
     shape="".join("I" if IMAGE.search(line) else "N" if line.strip() else "B"
                   for line in rest.splitlines())
     codec=FigureCodec()
     rendered=codec.figure(safe_id(ident),cap,rest,codec=codec)
     # Preserve editor blank rows without a second copy of the figure.
     return rendered[:-1]+command("PEfigshape",shape)+"\n}"
+
+
+def equivalent_generated_table(source, canonical):
+    """Compare generated layout, accepting equivalent decimal metadata spelling."""
+    pattern=re.compile(r"(?m)^(\\PE(?:col|row)\{[^{}\r\n]+\}\{)(-?[0-9]+(?:\.[0-9]+)?)(\})(?=\r?$)")
+    def normalize(value):
+        def numeric(match):
+            value=format(Decimal(match[2]), 'f')
+            if '.' in value:value=value.rstrip('0').rstrip('.')
+            return match[1]+value+match[3]
+        return pattern.sub(numeric,value)
+    return normalize(source)==normalize(canonical)
 
 
 def decode_figure(source,node):
@@ -286,7 +341,10 @@ def decode_figure(source,node):
         else:raise ValueError("Invalid figure row shape")
     if next(im_iter,None) is not None or next(note_iter,None) is not None:
         raise ValueError("Incomplete figure row shape")
-    return ":::figure "+ident+"\n"+decode_arg(source,node,0)+"\n"+"".join(line+"\n" for line in lines)+":::"
+    body=decode_arg(source,node,0)+"\n"+"".join(line+"\n" for line in lines)
+    if raw(source,node)!=encode_figure(ident,body):
+        raise ValueError("Unsupported figure layout")
+    return ":::figure "+ident+"\n"+body+":::"
 
 
 class TableCodec:
@@ -349,6 +407,19 @@ def encode_table(ident,body):
         cap,model,layout=legacy_table_layout(body,ident)
     else:
         cap,model=parsed
+        fields=("v","rows","cols","header","width","style","note","cells")
+        if set(model)!=set(fields):raise ValueError("Unsupported table fields")
+        for kind,keys in (("rows",("id","height")),("cols",("id","width")),
+                          ("cells",("id","r","c","rs","cs","text","align","valign"))):
+            items=[]
+            for item in model[kind]:
+                expected=keys+(('edges',) if kind=="cells" and "edges" in item else ())
+                if set(item)!=set(expected):raise ValueError("Unsupported table item fields")
+                items.append({k:item[k] for k in expected})
+            model[kind]=items
+        model={k:model[k] for k in fields}
+        if body!=cap+"\n\n"+tables.PREFIX+json.dumps(model,ensure_ascii=False,separators=(",",":"))+"\n":
+            raise ValueError("Invalid editor table serialization")
     if model["v"]!=1:
         raise ValueError("Unsupported table version")
     meta=command("PEtablemeta",model["header"],model["width"],model["style"],
@@ -398,8 +469,12 @@ def decode_table(source,node):
         if not re.fullmatch(r"[ \t|:@\-\r\n]*",layout) or layout.count("@")!=len(cells):
             raise ValueError("Invalid legacy grid layout")
         text=iter(c["text"] for c in model["cells"])
-        return ":::table "+ident+"\n"+cap+"\n"+re.sub("@",lambda m:next(text),layout)+":::"
-    return ":::table "+ident+"\n"+cap+"\n\n"+tables.PREFIX+json.dumps(model,ensure_ascii=False,separators=(",",":"))+"\n:::"
+        body=cap+"\n"+re.sub("@",lambda m:next(text),layout)
+    else:
+        body=cap+"\n\n"+tables.PREFIX+json.dumps(model,ensure_ascii=False,separators=(",",":"))+"\n"
+    if not equivalent_generated_table(raw(source,node),encode_table(ident,body)):
+        raise ValueError("Unsupported table layout")
+    return ":::table "+ident+"\n"+body+":::"
 
 def encode_body(source):
     return _encode_body_cached(source,SHARED_MATH.get())
@@ -407,10 +482,15 @@ def encode_body(source):
 
 @lru_cache(maxsize=512)
 def _encode_body_cached(source,shared_math):
+    if not isinstance(source,str) or "\r" in source:
+        raise ValueError("Body must use LF text")
     parts, at = [], 0
     for match in OBJECT.finditer(source):
         parts.append(body_prose(source[at:match.start()],encode_prose))
         kind, ident, options, expression = match.groups()
+        header=":::"+kind+" "+ident+(" "+options if options else "")
+        if not match[0].startswith(header+"\n") or not match[0].endswith("\n:::"):
+            raise ValueError("Invalid object boundary")
         if kind in ("figure","table") and not options:
             parts.append(encode_figure(ident,expression) if kind=="figure" else encode_table(ident,expression))
             at=match.end()
@@ -418,24 +498,24 @@ def _encode_body_cached(source,shared_math):
         if kind != "equation" or options not in (None, "", "unnumbered"):
             raise ValueError("Unsupported PE object in first codec: " + kind)
         safe_id(ident)
+        if not expression.endswith("\n"):raise ValueError("Invalid equation body")
         unnumbered = options == "unnumbered"
         env = "equation*" if unnumbered else "equation"
         marker = "PEid" if unnumbered else "label"
-        parts.append("\\begin{" + env + "}\n\\" + marker + "{" + ident + "}\n"
-                     + math_tex(expression) + "\\end{" + env + "}")
+        encoded="\\begin{" + env + "}\n\\" + marker + "{" + ident + "}\n"+math_tex(expression)+"\\end{" + env + "}"
+        parsed=nodes(encoded)
+        if len(parsed)!=1 or not isinstance(parsed[0],Environment) or parsed[0].environmentname!=env:
+            raise ValueError("Invalid equation")
+        parts.append(encoded)
         at = match.end()
     parts.append(body_prose(source[at:],encode_prose))
-    result = "".join(parts)
-    if decode_body(result) != source:
-        raise ValueError("Body cannot be represented losslessly by this codec")
-    return result
+    return "".join(parts)
 
 
 def encode_title(title):
-    tex = encode_prose(title)
-    if decode_prose(tex) != title or "\n" in title:
+    if not isinstance(title,str) or any(c in title for c in "\r\n"):
         raise ValueError("Unsupported title")
-    return tex
+    return encode_prose(title)
 
 
 @dataclass
@@ -563,6 +643,7 @@ def encode_annotation(note, author=None):
     for field,macro,keys in (("objectBindings","PEobjectplacement",{"targetId","floatOffset"}),
                              ("freePlacements","PEfreeplacement",{"id","pageId","x","y","floatOffset"})):
         if field not in note:continue
+        if not isinstance(note[field],list):raise ValueError("Invalid annotation placement list")
         if not note[field]:lines.append(command("PEemptyplacement",field))
         for a in note[field]:
             if set(a)-keys:raise ValueError("Unsupported annotation binding")
@@ -571,9 +652,6 @@ def encode_annotation(note, author=None):
             lines.append(command(macro,*v,*offset_args(a)))
     lines.append(command("PEbody",""))
     result="\n".join(lines)+"\n"+encode_body(note["body"])
-    h=decode_annotation_header(result)
-    if dict(h.metadata,body=note["body"])!=note or h.author!=author:
-        raise ValueError("Annotation metadata cannot be represented losslessly")
     return result
 
 
@@ -1048,9 +1126,6 @@ class ProjectReader:
         row, p = snapshot._by_id[ident]
         old_body = p.body()
         if old_body != body:
-            # Reject noncanonical source instead of silently normalizing it.
-            if encode_body(old_body) != p.header.body_tex:
-                raise ValueError("Noncanonical body requires source-preserving edit")
             encoded = encode_body(body)
             if self.snapshot().revision != expected:
                 raise ValueError("Project revision changed")

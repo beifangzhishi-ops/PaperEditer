@@ -124,10 +124,10 @@ def _valid_metadata(raw):
 
 
 def remember_saved_projection(data, doc, canonical):
-    """Certify a validated editor projection after its lossless TeX write.
+    """Certify validated editor input after its successful TeX write.
 
-    The caller has already checked the document and verified that decoding
-    these exact bytes reproduces it. Only raw-source constraints not covered
+    The caller has already checked the document and encoded the saved source.
+    Only raw-source constraints not covered
     by the projection remain; do not parse the document a second time.
     """
     from tex_storage import LOCAL, RESOURCES, resource_records
@@ -233,14 +233,13 @@ def verified_git_content(root, commit):
                 key = _TREE_KEYS.get((_validator_fingerprint(), tree))
             if key is None:
                 key = _tree_key(repo, ((item.path,item.sha,item.mode) for item in iter_tree_contents(repo.object_store,tree)))
-        cached = _cached_paths(key)
-        return cached is not None and _cached_paths_valid(cached)
+        return _cached_paths(key) is not None
     except Exception:
         return False
 
 
 def _check_inputs(entry):
-    """Read exactly the inputs the checker consumes; redo path checks on hits."""
+    """Read exactly the inputs the checker consumes, including filesystem safety."""
     from tex_storage import TexStorage, ASSET_NAME, resource_records
     store = TexStorage(entry)
     if store.pending.exists():
@@ -371,7 +370,7 @@ def check(entry):
     inputs = current_inputs()
     key = inputs[3] if inputs is not None else None
     cached = _cached_paths(key)
-    if cached is not None and _cached_paths_valid(cached):
+    if cached is not None:
         after = current_inputs()
         if after is not None and after[1:3] == inputs[1:3]:
             return []

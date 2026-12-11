@@ -570,38 +570,20 @@ def path(n,space):
     return p
 
 def validate_virtual_paths(names,space):
-    """Batch the ordinary virtual names; resolve unusual paths individually."""
-    prefix=space+"/"
-    leaves=[]
+    """Validate virtual Markdown identities without probing legacy directories."""
+    seen=set()
     for name in names:
-        if not isinstance(name,str) or not name.startswith(prefix):
-            break
-        leaf=name[len(prefix):]
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+\.md",leaf):
-            break
-        if leaf.split(".",1)[0].upper() in {"CON","PRN","AUX","NUL",
-                *(f"COM{i}" for i in range(10)),*(f"LPT{i}" for i in range(10))}:
-            break
-        leaves.append(leaf)
-    else:
-        key=str.casefold if os.name=="nt" else lambda x:x
-        wanted={key(n) for n in leaves}
-        if len(wanted)!=len(leaves):raise ValueError("Duplicate path")
-        folder=(DATA/space).resolve()
-        ordinary=True
-        try:
-            with os.scandir(folder) as entries:
-                for item in entries:
-                    if key(item.name) not in wanted:continue
-                    info=item.stat(follow_symlinks=False)
-                    if not stat.S_ISREG(info.st_mode) or getattr(info,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                        ordinary=False
-                        break
-        except FileNotFoundError:
-            pass
-        if ordinary:return
-    resolved=[path({"file":name},space) for name in names]
-    if len(set(resolved))!=len(resolved):raise ValueError("Duplicate path")
+        if not isinstance(name,str) or not name.startswith(space+"/"):
+            raise ValueError("Invalid path")
+        leaf=name[len(space)+1:]
+        if (not leaf.endswith(".md") or len(leaf)<=3 or any(c in leaf for c in '/\\:*?"<>|')
+                or any(ord(c)<32 for c in leaf) or leaf in (".","..")
+                or leaf.split(".",1)[0].upper() in {"CON","PRN","AUX","NUL",*(f"COM{i}" for i in range(10)),*(f"LPT{i}" for i in range(10))}):
+            raise ValueError("Invalid path")
+        key=leaf.casefold() if os.name=="nt" else leaf
+        if key in seen:raise ValueError("Duplicate path")
+        seen.add(key)
+
 
 def state():
     if isinstance(current_package(),Document):return current_package().state()

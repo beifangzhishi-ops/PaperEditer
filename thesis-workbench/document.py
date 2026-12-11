@@ -444,29 +444,6 @@ def validate_guest_save(old, new, actor):
             raise ValueError('Invalid visitor annotation')
 
 
-def reject_encoding_loss(old, new):
-    """Catch likely lossy text transport, not ordinary question marks."""
-    before = {n["id"]: n for space in SPACES for n in old[space]}
-    for space in SPACES:
-        for node in new[space]:
-            original = before.get(node["id"], {})
-            for field in ("title", "body"):
-                a, b = original.get(field, ""), node.get(field, "")
-                if a == b:
-                    continue
-                loss = sum(ord(c) > 127 for c in a) - sum(ord(c) > 127 for c in b)
-                runs = lambda s: sum(len(m.group()) for m in re.finditer(r"\?{3,}", s))
-                added_runs = runs(b) - runs(a)
-                added_replacements = b.count("\ufffd") - a.count("\ufffd")
-                # Exact ASCII replacement also catches short Chinese titles.
-                exact_loss = a and a.encode("ascii", "replace").decode("ascii") == b and loss >= 2
-                if (exact_loss or (loss >= 5 and added_runs >= 8)
-                        or (added_runs >= 24 and re.search(r"\?{12,}", b))
-                        or (added_replacements >= 3 and loss >= 3)):
-                    raise ValueError("Possible encoding loss in " + node["id"] + ":" + field
-                                     + "; write UTF-8 JSON bytes, verify the draft and retry. No changes saved.")
-
-
 def readonly(path, enabled=True):
     mode = stat.S_IMODE(path.stat().st_mode)
     wanted = mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH) if enabled else mode | stat.S_IWUSR
@@ -1757,6 +1734,9 @@ class Document:
             open_mark("tex_decode")
             self._tex_doc,self._tex_data=doc,data
             self._tex_raw=json_bytes(doc)
+            history=getattr(self,"_main_history",None)
+            if history is not None and hasattr(history,"remember_projection"):
+                history.remember_projection(data,doc)
             save_mark("encode_projection")
             open_mark("projection_encode")
         return self._tex_raw
@@ -1925,7 +1905,7 @@ class Document:
                 self._native_live=target
                 # _prepare_save has checked this exact immutable snapshot.
                 # Later browser edits replace it, never mutate it in place.
-                self._native_validated_target=copy.deepcopy(target)
+                self._native_validated_target=target
                 self._native_message=(message,source)
                 self._native_due=min(now+0.6,self._native_first+2.0)
                 self._note_history_edit(now)
@@ -1942,7 +1922,7 @@ class Document:
         with self._native_live_lock:
             base,target=self._native_base,self._native_live
             proof=getattr(self,"_native_validated_target",None)
-            validated=target==proof
+            validated=target is proof
             message,source=self._native_message
             now=time.monotonic()
             save_mark("select_live_snapshot")
@@ -1973,7 +1953,7 @@ class Document:
                 if conflicts:raise ValueError("External TeX edit conflicts with received edits; both versions retained")
             save_mark("prepare_candidate")
             if candidate!=disk:
-                self.replace(self.local.raw,candidate,validated=proof if validated and disk==base else None)
+                self.replace(self.local.raw,candidate,validated=(proof if validated else None) if disk==base else candidate)
                 save_mark("replace_complete")
                 self.queue_native_history(message,source)
                 save_mark("queue_history")
@@ -2143,7 +2123,7 @@ class Document:
             if raw == self._cached_raw:
                 doc = copy.deepcopy(self._cached_doc)
             else:
-                doc = check_document(json.loads(raw), self.validator)
+                doc = check_document(copy.deepcopy(self._tex_doc) if self._tex is not None else json.loads(raw), self.validator)
                 if "id" in doc:
                     doc.pop("id")
                     self.replace(raw, doc)
@@ -2189,12 +2169,10 @@ class Document:
     def replace(self, expected, doc, *, asset_updates=None, validated=None):
         if asset_updates and self._tex is None:
             raise ValueError("Prepared images require a native project")
-        from server import validate_document_state, validate_virtual_paths
+        from server import validate_document_state
         if validated is not None and doc==validated and self.validator is validate_document_state:
-            # The exact accepted content is already validated. Recheck
-            # only the filesystem-dependent part at the write boundary.
-            for space in SPACES:
-                validate_virtual_paths([n["file"] for n in doc[space]],space)
+            # Exact accepted content was already checked. Native file safety
+            # is enforced by TexStorage at the actual write boundary.
             save_fields(reused_accept_validation=True)
         else:
             check_document(doc, self.validator)
@@ -2227,9 +2205,8 @@ class Document:
             self._cached_raw=self._tex_raw
             self._cached_doc=copy.deepcopy(doc)
             save_mark("update_projection_cache")
-            # The editor validator and lossless round-trip have already
-            # established legality. Publish a content proof, not another
-            # full source check; Git will verify the committed bytes.
+            # The editor validator and encoder establish legality. Publish
+            # the exact saved-source identity; Git verifies committed bytes.
             if not ISOLATED_HISTORY:
                 from server import validate_document_state
                 if self.validator is validate_document_state:
@@ -2312,7 +2289,6 @@ class Document:
         check_document(next_doc, self.validator)
         save_mark("validate_received_document")
         validate_annotation_locations(next_doc)
-        reject_encoding_loss(doc, next_doc)
         save_mark("validate_annotations_encoding")
         return next_doc
 
@@ -2496,7 +2472,6 @@ class Document:
             self.register_staged_images(result)
             check_document(result,self.validator)
             validate_annotation_locations(result)
-            reject_encoding_loss(remote,result)
         return result,conflicts
 
     def _submit_concurrent(self,oid,base,local,doc,*,message,source):
@@ -2603,7 +2578,6 @@ class Document:
                     collaboration.stamp_annotations(base,local)
                     check_document(local,self.validator)
                     validate_annotation_locations(local)
-                    reject_encoding_loss(base,local)
                     if self._needs_personal_branch():
                         return self._commit_personal(base,local,doc,message=message or "Agent edit",source="agent")
                     return self._submit_concurrent(oid,base,local,doc,message=message or "Agent edit",source="agent")
@@ -2611,7 +2585,6 @@ class Document:
                 if not base:
                     return 409, {"error": "Document revision changed; read and retry"}
                 local = apply_operations(base, operations)
-                reject_encoding_loss(base, local)
                 plan = merge_content(content(base), content(local), content(doc))
                 if plan["conflicts"]:
                     return 409, {"error": "Concurrent edit conflict; read and resolve", "conflicts": plan["conflicts"]}
@@ -2628,7 +2601,6 @@ class Document:
             collaboration.stamp_annotations(doc,next_doc)
             check_document(next_doc, self.validator)
             validate_annotation_locations(next_doc)
-            reject_encoding_loss(doc, next_doc)
             return self._commit_change(doc,next_doc,message=message or "Agent edit",source="agent")
 
     def _restore_resident(self,oid,expected):

@@ -65,6 +65,7 @@ class CanonicalProject:
                 if changes:
                     raise StaleReplica("Canonical resource metadata requires a committed update")
                 doc = check_document(self._tex.project_doc(portable), self.validator)
+                self.history.remember_projection(data,doc)
                 self.local.doc, self.local.raw, self.local.data = doc, json_bytes(doc), data
                 try:
                     yield doc
@@ -83,7 +84,12 @@ class CanonicalProject:
             raise RuntimeError("Canonical writes require an isolated candidate")
         if expected != self.local.raw:
             raise StaleReplica("Candidate changed")
-        self._tex.save(doc, self.local.doc, self.local.data, asset_updates=asset_updates)
+        data=self._tex.save(doc, self.local.doc, self.local.data, asset_updates=asset_updates)
+        self.history.remember_projection(data,doc)
+        from server import validate_document_state
+        if self.validator is validate_document_state:
+            from petex import remember_saved_projection
+            remember_saved_projection(data,doc,self._tex._save_canonical[2])
 
     def record(self, doc, message, source, **kwargs):
         if not self.candidate:

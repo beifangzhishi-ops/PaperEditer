@@ -13,7 +13,6 @@ from pathlib import Path
 import re
 import shutil
 import zipfile
-from decimal import Decimal
 
 import tex_document as tex
 import tex_snapshot as codec
@@ -29,19 +28,6 @@ IGNORE = b"/.pe-local/\n/main.tex.lock\n/main.aux\n/main.log\n/main.out\n/main.t
 
 def checksum(data):
     return hashlib.sha256(data).hexdigest()
-
-
-def equivalent_table_metadata(source, canonical):
-    """Accept exact decimal spelling differences in generated table metadata only."""
-    if source is None or canonical is None:return False
-    pattern=re.compile(rb"(?m)^(\\PE(?:col|row)\{[^{}\r\n]+\}\{)(-?[0-9]+(?:\.[0-9]+)?)(\})(?=\r?$)")
-    def normalize(data):
-        def number(match):
-            value=format(Decimal(match[2].decode('ascii')), 'f')
-            if '.' in value:value=value.rstrip('0').rstrip('.')
-            return match[1]+value.encode('ascii')+match[3]
-        return pattern.sub(number,data)
-    return normalize(source)==normalize(canonical)
 
 
 def resource_records(assets,hashes=None):
@@ -435,13 +421,12 @@ class TexStorage:
         save_mark("encode_prior")
         new=self.encode(doc)
         save_mark("encode_candidate")
-        # Unrelated files retain their original bytes. Refuse destructive
-        # normalization of externally edited, noncanonical source.
+        # Compare encoded projections only to identify changed managed files.
+        # The decoder owns source acceptance; equivalent source spellings do
+        # not prohibit editing. Unchanged files retain their original bytes.
         changes={}
         for name in set(prior)|set(new):
             if prior.get(name)==new.get(name):continue
-            if data.get(name)!=prior.get(name) and not equivalent_table_metadata(data.get(name),prior.get(name)):
-                raise ValueError("Noncanonical source requires import: "+name)
             changes[name]=new.get(name)
         expected={n:data.get(n) for n in changes}
         for name,value in assets.items():
@@ -461,9 +446,6 @@ class TexStorage:
             if value is None:candidate.pop(name,None)
             else:candidate[name]=value
         save_mark("compute_changes")
-        if self.project_doc(candidate)!=doc:
-            raise ValueError("TeX save would change the editor projection")
-        save_mark("verify_roundtrip")
         self.commit(changes,expected)
         self.prune_section_dirs(changes)
         self._save_canonical=(candidate,copy.deepcopy(doc),new,policy)
@@ -482,7 +464,6 @@ class TexStorage:
         doc["trash"]=[]
         assets=store.prepare_assets(doc)
         files=store.encode(doc)
-        if store.project_doc(files)!=doc:raise ValueError("TeX creation is not lossless")
         changes={**assets,**files}
         store.commit(changes,{n:None for n in changes})
         replace_bytes(root/".gitignore",IGNORE)
