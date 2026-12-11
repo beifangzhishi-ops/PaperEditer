@@ -50,6 +50,68 @@ class PeTeXCommandTests(unittest.TestCase):
         self.assertNotIn('PAPEREDITER_NATIVE_LOCAL_ONLY', out.getvalue())
         self.assertFalse(petex.ai_rules_path().exists())
 
+    def test_user_template_discovery_and_copy(self):
+        from native_templates import template_root, list_templates, create_from_template
+        from server import validate_document_state
+        import shutil
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(petex.main(['template']), 0)
+        root = template_root()
+        self.assertEqual(out.getvalue().strip(), str(root))
+        self.assertEqual(list_templates(), ['article', 'book'])
+        for name in list_templates():
+            self.assertEqual(petex.check(root/name/'main.tex'), [])
+        custom = root/'custom'
+        shutil.copytree(root/'article', custom)
+        main = custom/'main.tex'
+        source = main.read_bytes().replace(b'\\begin{document}', b'% custom preamble\n\\begin{document}').replace(b'\\printbibliography', b'% custom suffix\n\\printbibliography')
+        main.write_bytes(source)
+        layout = custom/'figure-layout.tex'
+        layout.write_bytes(layout.read_bytes()+b'\n% custom layout\n')
+        styles = custom/'template'
+        styles.mkdir()
+        (styles/'paper.sty').write_bytes(b'% local style\n')
+        self.assertEqual(petex.check(main), [])
+        a = create_from_template(self.root/'copy-a', 'custom', validate_document_state)
+        b = create_from_template(self.root/'copy-b', 'custom', validate_document_state)
+        self.assertEqual(a.read_bytes(), source)
+        self.assertEqual(b.read_bytes(), source)
+        self.assertFalse((a.parent/'.git').exists())
+        self.assertEqual((a.parent/'figure-layout.tex').read_bytes(), layout.read_bytes())
+        self.assertEqual((a.parent/'template'/'paper.sty').read_bytes(), b'% local style\n')
+        store = TexStorage(a)
+        old, data = store.read()
+        import copy
+        new = copy.deepcopy(old)
+        new['title'] = 'Changed'
+        new['thesis'] = [dict(id='sec-test', title='Methods', level=1, parent=None,
+                              order=0, file='thesis/sec-test.md', body='Text.\n', numbered=True)]
+        store.save(new, old, data)
+        self.assertIn(b'% custom preamble', a.read_bytes())
+        self.assertIn(b'% custom suffix', a.read_bytes())
+        self.assertIn(b'\\input{sections/01-methods.tex}', a.read_bytes())
+        self.assertEqual(petex.check(a), [])
+        self.assertEqual(b.read_bytes(), source)
+        main.write_bytes(source+b'% later edit\n')
+        self.assertNotEqual(main.read_bytes(), b.read_bytes())
+        self.assertEqual(template_root(), root)
+        self.assertEqual(main.read_bytes(), source+b'% later edit\n')
+
+    def test_invalid_user_template_rejected_before_creation(self):
+        from native_templates import template_root, create_from_template
+        from server import validate_document_state
+        root = template_root()
+        entry = root/'book'/'main.tex'
+        entry.write_bytes(entry.read_bytes().replace(b'% PE-end-body', b'% broken marker'))
+        self.assertTrue(petex.check(entry))
+        target = self.root/'invalid-copy'
+        with self.assertRaises(ValueError):
+            create_from_template(target, 'book', validate_document_state)
+        self.assertFalse(target.exists())
+        with self.assertRaises(ValueError):
+            create_from_template(target, '../book', validate_document_state)
+
     def test_empty_arguments_start_service(self):
         import local_runtime
         out = io.StringIO()

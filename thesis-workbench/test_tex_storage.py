@@ -613,6 +613,28 @@ class NativeStorageTests(unittest.TestCase):
         self.assertIn(r"\PEfloatsize{460}{280}",(entry.parent/tex.annotation_path(ident)).read_text(encoding="utf-8"))
         self.assertFalse((staging/"annotations").exists())
 
+    def test_gui_custom_template_project_identity_and_compile(self):
+        import export_jobs
+        from native_templates import template_root
+        root=template_root()
+        template=root/"article"
+        entry=template/"main.tex"
+        entry.write_bytes(entry.read_bytes().replace(b"\\begin{document}",b"% custom\n\\begin{document}"))
+        style=template/"template"
+        style.mkdir()
+        (style/"paper.sty").write_bytes(b"% template style\n")
+        with patch.object(server,"NATIVE_LOCAL_ONLY",True):
+            self.assertIn("article",server.workspace_catalog()["nativeTemplates"])
+            a=server.create_workspace(str(self.root/"copy-a"),template="article")
+            b=server.create_workspace(str(self.root/"copy-b"),template="article")
+        self.assertNotEqual(a.id,b.id)
+        self.assertEqual(a.filename.read_bytes(),entry.read_bytes())
+        self.assertEqual(b.filename.read_bytes(),entry.read_bytes())
+        staging=self.root/"custom-staged"
+        export_jobs.stage_native_compile(a,{"revision":a.state()["revision"]},staging)
+        self.assertEqual((staging/"main.tex").read_bytes(),entry.read_bytes())
+        self.assertEqual((staging/"template"/"paper.sty").read_bytes(),b"% template style\n")
+
     def test_article_template_and_native_compile_input(self):
         import export_jobs
         from tex_document import project_template,section_paths

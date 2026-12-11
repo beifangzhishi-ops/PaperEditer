@@ -710,13 +710,42 @@ TEMPLATES = {
     "article":(ARTICLE_PREAMBLE,HEADINGS[1:],r"\printbibliography"+"\n"+END),
 }
 
+CUSTOM_HEADINGS = re.compile(r"(?m)^% PE-headings: ([a-z,]+)\n")
+CUSTOM_END = "% PE-end-body\n"
+
+
+def custom_entry_parts(main):
+    matches = list(CUSTOM_HEADINGS.finditer(main))
+    if not matches:
+        return None
+    if len(matches) != 1 or main.count(CUSTOM_END) != 1:
+        raise ValueError("Invalid custom template boundaries")
+    marker = matches[0]
+    end = main.index(CUSTOM_END)
+    headings = tuple(marker[1].split(","))
+    if not headings or len(set(headings)) != len(headings) or any(h not in HEADINGS for h in headings):
+        raise ValueError("Invalid custom template headings")
+    if tuple(h for h in HEADINGS if h in headings) != headings:
+        raise ValueError("Custom template headings must follow LaTeX hierarchy")
+    if end < marker.end():
+        raise ValueError("Invalid custom template body range")
+    return main[:marker.end()], headings, main[end:]
+
+
+def entry_parts(main):
+    parts = custom_entry_parts(main)
+    return parts if parts is not None else TEMPLATES[project_template(main)]
+
+
 def project_template(main):
+    if custom_entry_parts(main) is not None:
+        return "custom"
     for ident,(prefix,headings,suffix) in TEMPLATES.items():
         if main.startswith(prefix) and main.endswith(suffix):return ident
     raise ValueError("Not a PE TeX project; use native import for ordinary LaTeX")
 
 def native_headings(main):
-    return TEMPLATES[project_template(main)][1]
+    return entry_parts(main)[1]
 
 LAYOUT_MARKER = "% PE-layout: numbered-v1\n"
 # Only portable project-relative paths. No TeX metacharacters or traversal.
@@ -795,8 +824,8 @@ def paths_by_id(files):
     return result
 
 
-def project_sources(title, sections, *, annotations=(), authors=None, template='legacy-book', layout='numbered'):
-    prefix,headings,suffix=TEMPLATES[template]
+def project_sources(title, sections, *, annotations=(), authors=None, template='legacy-book', layout='numbered', entry_source=None):
+    prefix,headings,suffix=entry_parts(entry_source) if entry_source is not None else TEMPLATES[template]
     paths, files, stack = [], {}, []
     mapping=section_paths(sections,layout)
     for node in sections:
@@ -914,7 +943,7 @@ class ProjectReader:
         return read_text(path)
 
     def _entry(self, main):
-        prefix,headings,suffix=TEMPLATES[project_template(main)]
+        prefix,headings,suffix=entry_parts(main)
         rest = main[len(prefix):-len(suffix)]
         items = nodes(rest, first_only=True)
         if not items or not isinstance(items[0], Macro) or items[0].macroname != "title":

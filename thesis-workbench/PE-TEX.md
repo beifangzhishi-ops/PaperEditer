@@ -11,6 +11,23 @@
 5. 使用文档目录自己的 Git 仓库；暂存自己的修改后独立提交。GUI 也会自动保存和提交；已有暂存修改时暂缓 GUI 历史提交。长时间并行编辑用独立 worktree，不覆盖他人改动。
 6. 使用 `petex sync` 查询和处理同步冲突，保留双方有效修改。
 
+## 模板
+
+运行 `petex template` 获取用户模板目录的绝对路径。每个子目录是一个普通 PeTeX 项目，自定义模板和论文共用 `petex check`。新建项目复制模板的源码及图件，不复制 Git 历史、文档 ID 或私有元数据。
+
+自定义 `main.tex` 使用以下管理区域（标题层级按模板声明）：
+
+```latex
+% PE-headings: section,subsection,subsubsection,paragraph,subparagraph
+\title{Example}
+\maketitle
+% PE-layout: numbered-v1
+\input{sections/01-example.tex}
+% PE-end-body
+```
+
+导言区和末尾排版源码由模板维护，编辑器只更新上述管理区内的标题和章节列表。保留 PeTeX 结构宏和 figure-layout.tex。使用已安装的 LaTeX 文档类和宏包，或将项目自有的 UTF-8 排版源码（.cls、.sty、.tex 等）放入 `template/`，在 main.tex 中使用项目相对路径引用。
+
 ## 项目结构
 
 | 文件 | 职责 |

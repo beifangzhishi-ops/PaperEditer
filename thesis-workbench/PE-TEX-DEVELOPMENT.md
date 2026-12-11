@@ -170,8 +170,18 @@ The public AppContainer owns independent account TeX worktrees and uses in-proce
 
 ## Native templates and compilation
 
-New native projects start blank, choosing Article or Book at creation.
-The project entry defines the class and heading mapping; the compile
+The local user profile owns a templates directory, initialized once with
+blank Article and Book projects. The GUI lists its child projects, and
+`petex template` prints its absolute path. Creation checks the selected
+template with the normal project checker and copies the managed source
+and images without copying its identity, private metadata or Git history.
+Custom entries declare their ordered heading commands with
+`% PE-headings: ...` before the managed title and section list, ending
+with `% PE-end-body`. The editor preserves the preamble, suffix and
+figure layout on save. Project-owned UTF-8 class, package and other
+layout source files live under template/ and are included in creation,
+validation, history and compilation snapshots. Template modifications do not affect existing
+projects. The project entry defines the class and heading mapping; the compile
 button does not choose an export template. Bibliography lives in
 refs.bib (existing source bibliography entries are collected at
 migration). Existing v1 books remain readable. Compile PDF captures an

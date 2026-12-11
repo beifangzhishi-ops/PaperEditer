@@ -458,6 +458,10 @@ def _check_uncached(entry, validated, inputs=None):
             report("main.tex", exc)
     read("figure-layout.tex")
     read("refs.bib", required=False)
+    try:
+        for name in store.template_paths():read(name)
+    except (OSError, ValueError) as exc:
+        report("template", exc)
     meta = set()
     ids = set()
     for name in paths:
@@ -593,6 +597,7 @@ def main(argv=None):
                                      epilog="With no arguments, show help and ensure PaperEditer is running in the background.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("rules", help="Print the PeTeX authoring specification")
+    commands.add_parser("template", help="Print the user template directory path")
     validate = commands.add_parser("check", help="Check a project's source without changing it")
     validate.add_argument("entry", nargs="?", default="main.tex", help="Path to main.tex (default: ./main.tex)")
     sync = commands.add_parser("sync", help="List, inspect or handle account synchronization conflicts",
@@ -628,6 +633,14 @@ def main(argv=None):
         sys.stdout.write(RULES.read_text(encoding="utf-8").rstrip() + "\n\n")
         sys.stdout.write("# 全局 AI 编写行为规则（用户设置）\n\n遵守上述固定格式规范；以下为用户设置的全局编写行为要求。\n\n")
         sys.stdout.write(ai_rules()["rules"] + "\n")
+        return 0
+    if args.command == "template":
+        from native_templates import template_root
+        try:
+            print(template_root())
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"Template directory: {exc}", file=sys.stderr)
+            return 1
         return 0
     if args.command == "sync":
         return sync_command(args, sync)

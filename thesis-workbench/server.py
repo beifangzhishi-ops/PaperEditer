@@ -363,7 +363,11 @@ def workspace_catalog():
         if isinstance(filename,str) and (not NATIVE_LOCAL_ONLY or Path(filename).name=="main.tex"):
             ident=settings.get('recordIds',{}).get(path_key(filename))
             files.append({'id':ident,'path':filename,'name':workspace_name(filename),**workspace_kind(filename),'title':catalog_title(filename),'active':current_package() is not None and path_key(filename)==path_key(current_package().filename),'favorite':filename in favorites,'availability':path_status(filename),'shared':ident in sharing})
-    return {'files':files,'current':workspace_info(),'error':current_error(),'nativeProfile':NATIVE_LOCAL_ONLY,'lastDocument':available_last_document(settings,files)}
+    result={'files':files,'current':workspace_info(),'error':current_error(),'nativeProfile':NATIVE_LOCAL_ONLY,'lastDocument':available_last_document(settings,files)}
+    if NATIVE_LOCAL_ONLY:
+        from native_templates import list_templates
+        result["nativeTemplates"]=list_templates()
+    return result
 
 def available_last_document(prefs,files):
     ident=prefs.get('lastDocument')
@@ -482,7 +486,8 @@ def create_workspace(filename,blank=False,template=None):
         if path.name!="main.tex":
             if path.suffix:raise ValueError("Specify a project directory or main.tex")
             path=path/"main.tex"
-        return create_document(path,validate_document_state,template=template or "article")
+        from document import create_tex_document
+        return create_tex_document(path,validate_document_state,template=template or "article",user_template=True)
     return create_document(path,validate_document_state,None if blank else example_content(),template=template)
 def new_workspace(filename,activate=True,blank=False,template=None):
     doc=create_workspace(filename,blank,template)

@@ -146,19 +146,19 @@ def stage_native_compile(owner, snapshot, directory):
                     raise ValueError("Noncanonical section requires import before compilation")
             tex.encode_title(saved.get("title","PaperEditer"))
         finally:latex_provider.SHARED_MATH.reset(token)
-        # Native entry/layout are restricted to the managed template. Never
-        # compile a modified arbitrary preamble or an injected layout macro.
+        # Custom preambles and layout are local trusted template source;
+        # public replicas cannot supply or modify either of these files.
         main=files["main.tex"].decode("utf-8")
         template=tex.project_template(main)
         expected_layout=tex.read_text(tex.ROOT/"figure-layout.tex").replace("\r\n","\n").encode("utf-8")
-        if files["figure-layout.tex"]!=expected_layout:raise ValueError("Unsupported figure layout; import required")
+        if template!="custom" and files["figure-layout.tex"]!=expected_layout:raise ValueError("Unsupported figure layout; import required")
         # Compatibility for already-created v1 books: add bibliography to
         # the isolated build tree only. No section source is regenerated.
         if template=="legacy-book":
             files["main.tex"]=main.replace(tex.PREAMBLE,tex.BOOK_PREAMBLE,1).replace(tex.END,tex.TEMPLATES["book"][2]).encode("utf-8")
             files["refs.bib"]=latex_provider.bibliography(saved).encode("utf-8")
         for name,data in files.items():
-            if name in ("main.tex","figure-layout.tex","refs.bib") or name.startswith("sections/"):
+            if name in ("main.tex","figure-layout.tex","refs.bib") or name.startswith(("sections/","template/")):
                 replace_bytes(directory/name,data)
         for name,path in saved["assets"].items():
             target=store.path("figures/"+name)

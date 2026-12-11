@@ -76,7 +76,7 @@ def unmark_deleted(source):
     return rest
 
 
-def encode_snapshot(doc, *, template='legacy-book', layout='numbered'):
+def encode_snapshot(doc, *, template='legacy-book', layout='numbered', entry_source=None):
     """Return portable TeX sources and private local TeX metadata separately."""
     allowed={"format","version","id","title","thesis","blocks","trash","originalLabels",
              "importReport","assets","sources","assetHashes","sourceHashes","uploadDirectory",
@@ -84,7 +84,7 @@ def encode_snapshot(doc, *, template='legacy-book', layout='numbered'):
     if set(doc)-allowed:raise ValueError("Unknown document fields: "+str(set(doc)-allowed))
     if doc["format"]!="paperediter" or doc["version"]!=3:raise ValueError("Unsupported JSON version")
     authors=doc.get("annotationAuthors",{})
-    files=t.project_sources(doc.get("title","PaperEditer"),doc["thesis"],annotations=doc["blocks"],authors=authors,template=template,layout=layout)
+    files=t.project_sources(doc.get("title","PaperEditer"),doc["thesis"],annotations=doc["blocks"],authors=authors,template=template,layout=layout,entry_source=entry_source)
     meta=rec("PEschema",doc["format"],doc["version"])
     if "id" in doc:meta+=rec("PEdocumentid",doc["id"])
     if "title" not in doc:meta+=rec("PEtitleabsent")

@@ -363,7 +363,7 @@ def create_document(filename, validator, initial=None, *, record_id=None, templa
 
 
 
-def create_tex_document(filename,validator,initial=None,*,record_id=None,template="book"):
+def create_tex_document(filename,validator,initial=None,*,record_id=None,template="book",user_template=False):
     """Create a fresh native project; only the isolated worker may assign a replica ID."""
     from tex_storage import TexStorage
     filename=Path(filename)
@@ -390,10 +390,14 @@ def create_tex_document(filename,validator,initial=None,*,record_id=None,templat
     if not paragraph_index_valid(doc):doc["paragraphs"]=rebuild(None,doc)
     check_document(doc,validator)
     # Separate creation lock: target must be empty, including hidden files.
-    if template not in ("article","book"):raise ValueError("Invalid native project template")
     filename.parent.parent.mkdir(parents=True,exist_ok=True)
     with file_lock(filename.parent.with_name(filename.parent.name+".pe-create.lock")):
-        TexStorage.create(filename.parent,doc,template=template)
+        if user_template:
+            from native_templates import create_from_template
+            create_from_template(filename.parent,template,validator)
+        else:
+            if template not in ("article","book"):raise ValueError("Invalid native project template")
+            TexStorage.create(filename.parent,doc,template=template)
     return Document(filename,validator,new_copy=True,record_id=record_id)
 
 

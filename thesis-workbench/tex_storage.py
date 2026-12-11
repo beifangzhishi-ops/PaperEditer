@@ -18,7 +18,8 @@ import tex_document as tex
 import tex_snapshot as codec
 from workspace import replace_bytes, save_mark, save_fields
 
-TEXT_NAME = re.compile(r"(?:main\.tex|figure-layout\.tex|refs\.bib|(?:annotations|metadata)/[a-zA-Z0-9_.-]+\.tex|sections/(?:[\w.-]+/)*[\w.-]+\.tex)")
+TEMPLATE_NAME = re.compile(r"template/(?:[a-zA-Z0-9_.-]+/)*[a-zA-Z0-9_.-]+\.(?:tex|cls|sty|clo|def|cfg|fd|bst|bbx|cbx|lbx)")
+TEXT_NAME = re.compile(r"(?:main\.tex|figure-layout\.tex|refs\.bib|(?:annotations|metadata)/[a-zA-Z0-9_.-]+\.tex|sections/(?:[\w.-]+/)*[\w.-]+\.tex|" + TEMPLATE_NAME.pattern + ")")
 ASSET_NAME = re.compile(r"[\w.-]+\.(?:png|jpg|jpeg|gif|webp)",re.I)
 LOCAL = ".pe-local/local.tex"
 RESOURCES = "metadata/resources.tex"
@@ -74,6 +75,8 @@ class TexStorage:
                 name.startswith("figures/") and ASSET_NAME.fullmatch(name[8:])):
             raise ValueError("Invalid managed path: "+name)
         if name.startswith("sections/") and not tex.section_file(name):raise ValueError("Invalid section path")
+        if name.startswith("template/") and any(part in (".","..") or part.endswith(".") for part in name.split("/")):
+            raise ValueError("Invalid template source path")
     def path(self,name):
         self.validate_name(name)
         p=self.root/name
@@ -83,8 +86,25 @@ class TexStorage:
             raise ValueError("Managed path escapes project: "+name)
         return p
 
+    def template_paths(self):
+        folder=self.root/"template"
+        if folder.resolve()!=folder:raise ValueError("Linked template directory")
+        if not folder.exists():return []
+        names=[]
+        def visit(directory):
+            for p in sorted(directory.iterdir()):
+                if p.resolve()!=p:raise ValueError("Linked template source")
+                if p.is_dir():visit(p)
+                elif p.is_file():
+                    name=p.relative_to(self.root).as_posix()
+                    if not TEMPLATE_NAME.fullmatch(name):raise ValueError("Unsupported template source: "+name)
+                    self.validate_name(name)
+                    names.append(name)
+        visit(folder)
+        return names
+
     def text_map(self):
-        names=["main.tex","figure-layout.tex"]
+        names=["main.tex","figure-layout.tex",*self.template_paths()]
         if self.path(LOCAL).is_file():names.append(LOCAL)
         if self.path("refs.bib").exists():names.append("refs.bib")
         main=self.path("main.tex").read_bytes()
@@ -180,14 +200,20 @@ class TexStorage:
         portable=copy.deepcopy(doc)
         portable["assets"]={name:"figures/"+name for name in doc["assets"]}
         portable["uploadDirectory"]=".pe-local/uploads"
-        template=tex.project_template(self.entry.read_bytes().decode("utf-8")) if self.entry.exists() else (self.initial_template or "book")
-        if layout is None:layout=tex.project_layout(self.entry.read_bytes().decode("utf-8")) if self.entry.exists() else "numbered"
-        files,private=codec.encode_snapshot(portable,template=template,layout=layout)
+        source=self.entry.read_bytes().decode("utf-8") if self.entry.exists() else None
+        template=tex.project_template(source) if source is not None else (self.initial_template or "book")
+        if layout is None:layout=tex.project_layout(source) if source is not None else "numbered"
+        files,private=codec.encode_snapshot(portable,template=template,layout=layout,entry_source=source if template=="custom" else None)
         result=self.encoded_files(files,private,doc)
+        if template=="custom":
+            result["figure-layout.tex"]=self.path("figure-layout.tex").read_bytes()
+        if source is not None:
+            for name in self.template_paths():result[name]=self.path(name).read_bytes()
         if template!="legacy-book":
             bib=self.path("refs.bib")
             if bib.exists():result["refs.bib"]=bib.read_bytes()
-            elif self.entry.exists():raise ValueError("Native bibliography file missing")
+            elif self.entry.exists():
+                if template!="custom":raise ValueError("Native bibliography file missing")
             else:
                 from latex_provider import bibliography
                 result["refs.bib"]=bibliography(doc).encode("utf-8")
@@ -200,6 +226,7 @@ class TexStorage:
         if self.project_doc(data)!=doc:raise ValueError("Document changed")
         previous=tex.project_template(data["main.tex"].decode("utf-8"))
         if previous==template:return False
+        if previous=="custom":raise ValueError("Edit custom project templates in source")
         canonical=self.encode(doc)
         if canonical!=data:raise ValueError("Noncanonical source; refusing template rewrite")
         portable=copy.deepcopy(doc)

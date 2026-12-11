@@ -14,7 +14,7 @@ python local_runtime.py
 
 启动器自动打开默认浏览器，日志保存在用户数据 logs/。Windows 可双击 start_local.pyw。
 
-按 [PeTeX 配置](PE-TEX-DEVELOPMENT.md#native-git) 设置独立配置后启动源码服务。PeTeX 服务首页为文档选择界面，通过「打开文件」输入项目目录或 `main.tex` 的绝对路径；新建项目选择 Article 或 Book。独立 PeTeX 配置见 [PE-TEX-DEVELOPMENT.md](PE-TEX-DEVELOPMENT.md)。服务仅监听回环地址，不应直接暴露公网。
+按 [PeTeX 配置](PE-TEX-DEVELOPMENT.md#native-git) 设置独立配置后启动源码服务。PeTeX 服务首页为文档选择界面，通过「打开文件」输入项目目录或 `main.tex` 的绝对路径；新建项目从用户模板目录选择模板，初始提供 Article 和 Book。运行 `petex template` 查看模板目录路径。独立 PeTeX 配置见 [PE-TEX-DEVELOPMENT.md](PE-TEX-DEVELOPMENT.md)。服务仅监听回环地址，不应直接暴露公网。
 
 ## 后台导出与编译
 

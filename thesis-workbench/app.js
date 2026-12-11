@@ -4820,7 +4820,7 @@ async function openWorkspaceDialog(initialCatalog=null){
     const form=el('form','workspacePathForm'),input=el('input','workspacePath');input.type='text';input.required=true;input.autocomplete='off';input.autocapitalize='off';input.spellcheck=false;input.placeholder='C:\\projects\\paper\\main.tex';input.setAttribute('aria-label','\u6587\u6863\u6587\u4ef6\u8def\u5f84');
     const submit=el('button','','\u6253\u5f00');submit.type='submit';form.append(input,submit);d.append(form);
     const template=el('select');template.setAttribute('aria-label','\u65b0\u5efa\u9879\u76ee\u6a21\u677f');
-    for(const [id,name] of [['article','Article'],['book','Book']]){const o=el('option',null,name);o.value=id;template.append(o)}
+
     const create=btn('\u65b0\u5efa\u9879\u76ee',()=>openPath(input.value,'new',catalogData?.nativeProfile?{template:template.value,blank:true}:{}));
     const nativeImport=btn('\u5bfc\u5165\u901a\u7528 LaTeX',()=>showToast('\u901a\u7528 LaTeX \u5bfc\u5165\u6682\u672a\u5b9e\u73b0'));
     const actions=el('div','workspaceFileActions');actions.append(template,create,nativeImport);d.append(actions);if(publicEditor){form.hidden=true;actions.hidden=true}
@@ -4856,6 +4856,13 @@ async function openWorkspaceDialog(initialCatalog=null){
         if(!publicEditor){
             const native=!!catalog.nativeProfile;
             template.hidden=nativeImport.hidden=!native;
+            if(native){
+                const selected=template.value;
+                template.replaceChildren();
+                for(const id of catalog.nativeTemplates||[]){const o=el('option',null,id);o.value=id;template.append(o)}
+                if([...template.options].some(o=>o.value===selected))template.value=selected;
+                create.disabled=!template.options.length;
+            }
             create.textContent=native?'\u65b0\u5efa\u9879\u76ee':'\u65b0\u5efa\u6587\u4ef6';
             input.placeholder=native?'C:\\projects\\paper\\main.tex':'C:\\projects\\paper.json';
             pathHelp.textContent=native?'\u8f93\u5165\u9879\u76ee\u76ee\u5f55\u6216 main.tex \u7edd\u5bf9\u8def\u5f84\u3002\u65b0\u5efa\u65f6\u53ef\u7559\u7a7a\uff0c\u521b\u5efa\u7a7a\u767d\u9879\u76ee\u3002':'\u8f93\u5165 .json \u6587\u4ef6\u7edd\u5bf9\u8def\u5f84\u3002';
