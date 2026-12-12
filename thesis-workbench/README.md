@@ -37,7 +37,7 @@ PeTeX 直接编译项目 PDF，详见 [开发说明](PE-TEX-DEVELOPMENT.md#nativ
 
 表格正文首行为表题，随后为 `wb-table:` 加一行 JSON（版本 `v:1`、`rows`、`cols`、`cells`、`header`、`width`、`style`、`note`）。行列有稳定 ID，单元格记录稳定 ID、零基坐标 `r/c`、跨行列 `rs/cs`、Markdown 内容 `text`、`align/valign` 和可选 `edges`。表宽是正文百分比，列宽是相对权重，行高是最小 CSS 像素高度，边框线宽为 pt。`tables.py` 提供校验、显式旧表转换及 LaTeX `longtable` 生成函数；提供器使用其文档专用正文转换函数处理单元格内公式与引用。当前正文升级后历史原样保留。相同结构的 Diff 在单元格内比较内容；结构修改以表对象为比较单位。
 
-网页进度条下方的「取消导出」终止后台提供器及其子编译进程。取消完成后网页恢复导出前的状态，原有成功导出的文件仍可直接下载。PDF 和 LaTeX 压缩包按文档及格式分别显示最新成功结果；新结果成功保存后清理同格式旧结果，失败或取消保留上一版。下载使用稳定的原生链接和流式响应，支持字节范围续传。
+网页进度条下方的「取消导出」终止后台提供器及其子编译进程。取消完成后网页恢复导出前的状态，原有成功导出的文件仍可直接下载。每个项目仅显示最近一次成功编译的 PDF；新结果保存成功后替换旧结果，失败或取消保留上一版。下载支持字节范围续传。
 
 ## 编辑器交互与阅读状态
 
@@ -135,10 +135,8 @@ Default user data: `%LOCALAPPDATA%/PaperEditer` on Windows,
 `~/Library/Application Support/PaperEditer` on macOS.
 Use `PAPEREDITER_USER_DIR` for a separate profile, especially in tests.
 Settings, history, runtime record and logs live there. Existing documents
-and external images retain their original absolute paths. For JSON profiles, blank-path new
-documents use the user data workspaces folder. No source checkout data is
-published. `PAPEREDITER_HISTORY_DIR`, `PAPEREDITER_DATA_DIR`,
-`PAPEREDITER_PORT` and `PAPEREDITER_URL` remain explicit overrides.
+and external images retain their original absolute paths.
+`PAPEREDITER_HISTORY_DIR`, `PAPEREDITER_PORT` and `PAPEREDITER_URL` remain explicit overrides.
 
 Git >= 2.28 is reused if available; otherwise the
 Windows launcher downloads the official matching Portable Git asset,

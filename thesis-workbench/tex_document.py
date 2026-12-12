@@ -12,7 +12,6 @@ import json
 from urllib.parse import quote, unquote
 from pathlib import Path
 import re
-import subprocess
 import unicodedata
 
 from pe_tex_parser import (
@@ -23,7 +22,6 @@ from functools import lru_cache
 from latex_provider import SHARED_MATH, HEADINGS, ESC, OBJECT, IMAGE, ROOT, Converter, escape, prose, math_tex, safe_id
 from latex_provider import SYMBOL_SEPARATOR, encode_symbol_row, body_prose, INLINE, REFERENCE, EMBED, citation_key
 import tables
-from workspace import replace_bytes
 
 VERSION = 1
 IDENT = re.compile(r"[A-Za-z0-9_.:-]{1,160}\Z")
@@ -901,7 +899,7 @@ def section_paths(sections,layout="numbered"):
 
 
 def included_paths(main):
-    return ProjectReader(Path("."))._entry(main)[1]
+    return decode_entry(main)[1]
 
 
 def paths_by_id(files):
@@ -952,200 +950,27 @@ def read_text(path):
     return path.read_bytes().decode("utf-8")
 
 
-def create_project(root, title, sections, *, git=True, annotations=(), authors=None):
-    """Create only a new project; validate the projection before any write."""
-    root = Path(root)
-    files = project_sources(title, sections, annotations=annotations, authors=authors)
-    root.mkdir(parents=True, exist_ok=True)
-    if any(root.iterdir()):
-        raise FileExistsError("Target project directory must be empty")
-    for name, source in files.items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(source.encode("utf-8"))
-    if git:
-        (root / ".gitattributes").write_bytes(b"*.tex -text diff merge\n*.bib -text diff merge\n")
-        (root / ".gitignore").write_bytes(b"/main.aux\n/main.log\n/main.out\n/main.toc\n/main.pdf\n/main.xdv\n/main.fls\n/main.fdb_latexmk\n/main.synctex.gz\n")
-        subprocess.run(["git", "init", "--initial-branch=main", str(root)],
-                       check=True, capture_output=True)
-    return read_project(root)
-
-
-@dataclass
-class SectionProjection:
-    """Cache only projections of exact source bytes, never mutable editor state."""
-    source: str
-    header: SectionHeader
-    _body: str | None = field(default=None, init=False, repr=False)
-
-    def body(self):
-        if self._body is None:
-            self._body = decode_body(self.header.body_tex)
-        return self._body
-
-
-class ProjectSnapshot:
-    """One content-addressed read. Outline and selected bodies share a revision.
-
-    Reading an outline does not decode any body. Requesting a body never
-    substitutes an empty placeholder for unloaded content.
-    """
-    def __init__(self, title, revision, entries, annotations=()):
-        self.title, self.revision = title, revision
-        self._entries = tuple(entries)
-        self._notes=tuple(annotations)
-        self._by_id = {row["id"]: (row, projection) for row, projection in (*entries,*annotations)}
-
-    def outline(self):
-        return dict(title=self.title, revision=self.revision,
-                    thesis=[dict(row) for row, _ in self._entries],
-                    blocks=[copy.deepcopy(row) for row,_ in self._notes])
-
-    def section(self, ident):
-        row, projection = self._by_id[ident]
-        return dict(copy.deepcopy(row), body=projection.body())
-
-    def read(self, ids):
-        """Return a revision-tagged batch, in requested priority order."""
-        return dict(revision=self.revision, sections=[self.section(ident) for ident in ids])
-
-    def state(self):
-        return dict(title=self.title, revision=self.revision,
-                    thesis=[dict(row, body=p.body()) for row, p in self._entries],
-                    blocks=[self.section(row["id"]) for row,_ in self._notes],
-                    annotationAuthors={row["id"]:copy.deepcopy(p.header.author) for row,p in self._notes
-                                       if p.header.author is not None})
-
-
-class ProjectReader:
-    """Document-scoped in-memory cache; no generated JSON on disk.
-
-    Scan exact source bytes to detect external edits even if timestamps
-    are preserved. Only changed files need header/body conversion. Keep
-    this reader per open document, not globally across user projects.
-    """
-    def __init__(self, root):
-        self.root = Path(root).resolve()
-        self._cache = {}
-        self._main = None
-        self._snapshot = None
-
-    def _source(self, name):
-        path = self.root / name
-        if not path.resolve().is_relative_to(self.root):
-            raise ValueError("Source escapes project directory")
-        return read_text(path)
-
-    def _entry(self, main):
-        prefix,headings,suffix=entry_parts(main)
-        rest = main[len(prefix):-len(suffix)]
-        items = nodes(rest, first_only=True)
-        if not items or not isinstance(items[0], Macro) or items[0].macroname != "title":
-            raise ValueError("Missing document title")
-        first = items[0]
-        title = decode_prose(argument(rest, first))
-        rest = rest[first.pos+first.len:]
-        if not rest.startswith("\n\\maketitle\n"):
-            raise ValueError("Invalid document entry")
-        rest = rest[len("\n\\maketitle\n"):]
-        layout=project_layout(main)
-        if layout=="numbered":rest=rest[len(LAYOUT_MARKER):]
-        paths, seen, at = [], set(), 0
-        for match in INCLUDE.finditer(rest):
-            if match.start() != at or match[1].casefold() in seen or not section_file(match[1]):
-                raise ValueError("Invalid section list")
-            at = match.end()
-            paths.append(match[1])
-            seen.add(match[1].casefold())
-        if at != len(rest):
+def decode_entry(main):
+    prefix,headings,suffix=entry_parts(main)
+    rest = main[len(prefix):-len(suffix)]
+    items = nodes(rest, first_only=True)
+    if not items or not isinstance(items[0], Macro) or items[0].macroname != "title":
+        raise ValueError("Missing document title")
+    first = items[0]
+    title = decode_prose(argument(rest, first))
+    rest = rest[first.pos+first.len:]
+    if not rest.startswith("\n\\maketitle\n"):
+        raise ValueError("Invalid document entry")
+    rest = rest[len("\n\\maketitle\n"):]
+    layout=project_layout(main)
+    if layout=="numbered":rest=rest[len(LAYOUT_MARKER):]
+    paths, seen, at = [], set(), 0
+    for match in INCLUDE.finditer(rest):
+        if match.start() != at or match[1].casefold() in seen or not section_file(match[1]):
             raise ValueError("Invalid section list")
-        return title, paths
-
-    def snapshot(self):
-        main = self._source("main.tex")
-        title, paths = self._entry(main) if self._main != main else self._entry_cache
-        result, stack, cache = [], [], {}
-        digest = hashlib.sha256(main.encode("utf-8"))
-        digest.update(self._source("figure-layout.tex").encode("utf-8"))
-        for name in paths:
-            source = self._source(name)
-            p = self._cache.get(name)
-            if p is None or p.source != source:
-                header = decode_header(source,native_headings(main))
-                new = SectionProjection(source, header)
-                # A heading-only edit need not decode the unchanged body again.
-                if p is not None and p.header.body_tex == header.body_tex:
-                    new._body = p._body
-                p = new
-            sec = p.header
-            if sec.level > len(stack)+1 or any(row["id"]==sec.id for row,_ in result):
-                raise ValueError("Invalid section path or level")
-            stack = stack[:sec.level-1]
-            row = dict(id=sec.id,title=sec.title,level=sec.level,numbered=sec.numbered,
-                       parent=stack[-1] if stack else None,order=len(result))
-            result.append((row,p))
-            stack.append(sec.id)
-            cache[name] = p
-            digest.update(name.encode("utf-8") + b"\0" + source.encode("utf-8"))
-        expected=section_paths([row for row,_ in result],project_layout(main))
-        if list(expected.values())!=paths:raise ValueError("Section paths do not match document outline")
-        notes=[]
-        directory=self.root/"annotations"
-        if directory.exists():
-            if not directory.resolve().is_relative_to(self.root) or not directory.is_dir():
-                raise ValueError("Invalid annotations directory")
-            for path in sorted(directory.glob("*.tex")):
-                name="annotations/"+path.name
-                source=self._source(name)
-                p=self._cache.get(name)
-                if p is None or p.source!=source:
-                    header=decode_annotation_header(source)
-                    new=SectionProjection(source,header)
-                    if p is not None and p.header.body_tex==header.body_tex:new._body=p._body
-                    p=new
-                if annotation_path(p.header.id)!=name:raise ValueError("Invalid annotation path")
-                notes.append((p.header.metadata,p))
-                cache[name]=p
-                digest.update(name.encode("ascii")+b"\0"+source.encode("utf-8"))
-        notes=annotation_order(notes,{row["id"] for row,p in result})
-        revision = digest.hexdigest()
-        if self._snapshot is not None and self._snapshot.revision == revision:
-            return self._snapshot
-        self._cache, self._main, self._entry_cache = cache, main, (title, paths)
-        self._snapshot = ProjectSnapshot(title, revision, result, notes)
-        return self._snapshot
-
-    def update_body(self, ident, body, expected, *, full=False):
-        """Write one changed section; optionally project the legacy full state.
-
-        The caller must use the future Document transaction lock to serialize
-        cooperating writes. The revision check is not an OS-wide file lock.
-        """
-        snapshot = self.snapshot()
-        if snapshot.revision != expected:
-            raise ValueError("Project revision changed")
-        row, p = snapshot._by_id[ident]
-        old_body = p.body()
-        if old_body != body:
-            encoded = encode_body(body)
-            if self.snapshot().revision != expected:
-                raise ValueError("Project revision changed")
-            path = self.root / (annotation_path(ident) if isinstance(p.header,AnnotationHeader) else next(name for name,value in self._cache.items() if value is p))
-            replace_bytes(path, (p.header.header + encoded).encode("utf-8"))
-            snapshot = self.snapshot()
-            # encode_body already proved the round trip. Cache only the exact
-            # bytes just written, not a speculative or unconfirmed editor value.
-            current = snapshot._by_id[ident][1]
-            if current.source == p.header.header + encoded:
-                current._body = body
-        return snapshot.state() if full else snapshot.read([ident])
-
-
-def read_project(root):
-    """Legacy full-state adapter."""
-    return ProjectReader(root).snapshot().state()
-
-
-def update_body(root, ident, body, expected):
-    """Legacy full-state adapter; new consumers should reuse ProjectReader."""
-    return ProjectReader(root).update_body(ident, body, expected, full=True)
+        at = match.end()
+        paths.append(match[1])
+        seen.add(match[1].casefold())
+    if at != len(rest):
+        raise ValueError("Invalid section list")
+    return title, paths

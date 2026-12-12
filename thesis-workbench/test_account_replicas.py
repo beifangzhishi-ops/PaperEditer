@@ -27,7 +27,7 @@ class AccountReplicaTests(unittest.TestCase):
         env.start();self.addCleanup(env.stop)
         for key,value in (("CONFIG",self.root/"profile"/"settings.json"),
                           ("PACKAGE",None),("PUBLIC_DOCS",{}),("ACCOUNT_DOCS",{}),
-                          ("WORKSPACE_ERROR",None),("DATA",self.root/"data")):
+                          ("WORKSPACE_ERROR",None)):
             ctx=patch.object(server,key,value);ctx.start();self.addCleanup(ctx.stop)
         self.validator=server.validate_document_state
 

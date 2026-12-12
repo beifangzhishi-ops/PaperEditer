@@ -5798,54 +5798,16 @@ exportButton.setAttribute('aria-controls','exportPanel');
 $('shortcutSettings').before(exportButton);
 const exportPanel=el('section');exportPanel.id='exportPanel';exportPanel.hidden=true;
 exportPanel.setAttribute('aria-label','导出任务');
-const exportTemplateBox=el('div','exportTemplateBox');
-const exportTemplateLabel=el('label','small','LaTeX 模板');
-const exportTemplateSelect=el('select');exportTemplateSelect.id='exportTemplateSelect';
-exportTemplateLabel.htmlFor=exportTemplateSelect.id;
-const exportMappingDetails=el('details');
-const exportMappingSummary=el('summary','small','文档映射（JSON）');
-const exportMappingText=el('textarea');exportMappingText.id='exportMappingText';exportMappingText.rows=9;
-exportMappingText.setAttribute('aria-label','LaTeX 文档映射 JSON');exportMappingText.spellcheck=false;
-const exportMappingHelp=el('div','small');
-exportMappingDetails.append(exportMappingSummary,exportMappingHelp,exportMappingText);
-exportTemplateBox.append(exportTemplateLabel,exportTemplateSelect,exportMappingDetails);
-const exportPdf=btn('导出为 PDF',()=>startExport('pdf'));
-const exportLatex=btn('导出为 LaTeX 包',()=>startExport('latex'));
-const exportOptions=el('div','exportOptions');exportOptions.append(exportPdf,exportLatex);
+const exportPdf=btn('\u5f00\u59cb\u7f16\u8bd1',()=>startExport('pdf'));
+const exportOptions=el('div','exportOptions');exportOptions.append(exportPdf);
 const nativeExport=btn('\u5bfc\u51fa\u4e3a\u901a\u7528 LaTeX',()=>showToast('\u901a\u7528 LaTeX \u5bfc\u51fa\u6682\u672a\u5b9e\u73b0'));nativeExport.id='nativeExportButton';nativeExport.hidden=true;exportButton.before(nativeExport);
 const importButton=btn('导入',()=>showToast('\u901a\u7528 LaTeX \u5bfc\u5165\u6682\u672a\u5b9e\u73b0'));importButton.id='importButton';importButton.hidden=true;exportButton.before(importButton);
 const exportJobs=el('div','exportJobs');
 const exportNotice=el('div','small');
-exportPanel.append(exportTemplateBox,exportOptions,exportNotice,exportJobs);
+exportPanel.append(exportOptions,exportNotice,exportJobs);
 document.body.append(exportPanel);
 let exportWorkspace=null,exportEnabled=false,exportStarting=false,exportPolling=false,exportTimer=null,exportRows=[];
 let exportGeneration=0;
-let exportTemplates=[],exportTemplateSignature='',exportSavedMappings={},exportDraftMappings={};
-function renderExportMapping(){
-    const id=exportTemplateSelect.value,t=exportTemplates.find(x=>x.id===id);
-    exportMappingDetails.hidden=!t;
-    if(!t)return;
-    const blank={metadata:Object.fromEntries(Object.keys(t.metadata).map(k=>[k,k==='title'?documentTitle():''])),placements:Object.fromEntries(Object.keys(t.slots).filter(k=>k!=='body').map(k=>[k,[]])),headings:t.headings};
-    exportMappingText.value=exportDraftMappings[id]??JSON.stringify(exportSavedMappings[id]||blank,null,2);
-    exportMappingHelp.textContent='必填 metadata：'+t.required.join('、')+'。placements 填目录节点 ID；未指定的章节均输出到正文。';
-}
-function updateExportTemplates(result){
-    exportTemplates=result?.templates||[];
-    exportSavedMappings=result?.settings?.mappings||{};
-    const signature=JSON.stringify([exportWorkspace,exportTemplates]);
-    if(signature===exportTemplateSignature)return;
-    exportTemplateSignature=signature;
-    exportDraftMappings={};
-    const entries=exportTemplates;
-    exportTemplateSelect.replaceChildren(...entries.map(t=>{const o=el('option',null,t.name);o.value=t.id;return o}));
-    const saved=result?.settings?.template;
-    exportTemplateSelect.value=entries.some(t=>t.id===saved)?saved:(entries[0]?.id||'');
-    renderExportMapping();
-}
-exportTemplateSelect.addEventListener('change',()=>{
-    renderExportMapping();
-});
-exportMappingText.addEventListener('input',()=>{exportDraftMappings[exportTemplateSelect.value]=exportMappingText.value});
 const exportStages={queued:'已排队',snapshot:'读取已保存版本',converting:'转换 LaTeX',checking:'自动检查',compiling:'编译 PDF',bibliography:'生成参考文献',rendering:'生成 PDF',compressing:'压缩文件',copying:'保存文件',complete:'已完成',failed:'导出失败',cancelling:'正在取消',cancelled:'已取消'};
 const exportActive=j=>j.state==='running'||j.state==='cancelling';
 const exportCancelling=new Set();
@@ -5863,16 +5825,14 @@ function exportRender(){
     if(publicEditor){exportButton.hidden=importButton.hidden=nativeExport.hidden=true;return}
     exportButton.hidden=!exportEnabled;importButton.hidden=!native;
     if(exportButton.hidden)hideExportPanel();
-    exportPdf.hidden=!exportEnabled;exportLatex.hidden=!exportEnabled||native;
-    nativeExport.hidden=!native;exportPdf.textContent=native?'\u5f00\u59cb\u7f16\u8bd1':'\u5bfc\u51fa\u4e3a PDF';
+    exportPdf.hidden=!exportEnabled;
+    nativeExport.hidden=!native;
     importButton.textContent=native?'\u5bfc\u5165 LaTeX':'\u5bfc\u5165';
-    exportTemplateBox.hidden=native||!exportEnabled||!exportTemplates.length;
     const running=exportRows.find(exportActive);
-    const verb=native?'\u7f16\u8bd1':'\u5bfc\u51fa';
-    const buttonText=running?(running.state==='cancelling'?'\u6b63\u5728\u53d6\u6d88':verb+' '+running.progress+'%'):(native?verb+' PDF':verb);
+    const verb='\u7f16\u8bd1';
+    const buttonText=running?(running.state==='cancelling'?'\u6b63\u5728\u53d6\u6d88':verb+' '+running.progress+'%'):(verb+' PDF');
     if(exportButton.textContent!==buttonText)exportButton.textContent=buttonText;
-    exportPdf.disabled=exportLatex.disabled=!!running||exportStarting;
-    exportTemplateSelect.disabled=exportMappingText.disabled=!!running||exportStarting;
+    exportPdf.disabled=!!running||exportStarting;
     const notice=exportStarting?'正在保存当前版本…':'导出开始后可继续编辑，文件对应开始导出时的已保存版本。';
     if(exportNotice.textContent!==notice&&!nativeUiSelection()?.containsNode(exportNotice,true))exportNotice.textContent=notice;
     const visible=exportRows.filter(j=>j.state!=='cancelled');
@@ -5919,7 +5879,6 @@ function bootstrapExports(workspace,result){
     exportGeneration++;
     if(exportWorkspace!==workspace?.id)hideExportPanel();
     exportWorkspace=workspace?.id||null;
-    updateExportTemplates(result);
     exportEnabled=!!result?.enabled;exportRows=result?.jobs||[];
     exportRender();if(result?.jobsDeferred)pollExports();else scheduleExportPoll();
 }
@@ -5932,7 +5891,6 @@ async function pollExports(){
     const generation=exportGeneration;
     if(workspace!==exportWorkspace){
         exportWorkspace=workspace;exportRows=[];exportEnabled=false;exportRender();
-        updateExportTemplates(null);
     }
     try{
         if(workspace&&currentWorkspace?.history){
@@ -5941,7 +5899,6 @@ async function pollExports(){
             const previous=new Map(exportRows.map(j=>[j.id,j.state]));
             const rows=result.jobs||[],enabled=!!result.enabled;
             exportEnabled=enabled;exportRows=rows;
-            updateExportTemplates(result);
             for(const j of exportRows)if(['running','cancelling'].includes(previous.get(j.id))&&!exportActive(j))showToast(j.state==='complete'?'导出已完成，点击导出下载':j.state==='cancelled'?'导出已取消':'导出失败，点击导出查看原因');
             exportRender();
         }
@@ -5960,10 +5917,6 @@ async function startExport(format){
     try{
         if(!await flushDocument()||workspace!==currentWorkspace?.id)throw new Error('请先保存当前修改后再导出');
         const payload={format,revision:db.revision};
-        if(!currentWorkspace?.native&&exportTemplates.length){
-            payload.template=exportTemplateSelect.value;
-            try{payload.mapping=JSON.parse(exportMappingText.value)}catch{exportMappingDetails.open=true;throw new Error('文档映射必须是有效的 JSON')}
-        }
         const job=await api('/api/exports',payload);
         if(workspace!==currentWorkspace?.id)return;
         exportRows=[job,...exportRows.filter(j=>j.id!==job.id)];exportRender();

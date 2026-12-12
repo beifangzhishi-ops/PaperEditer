@@ -38,13 +38,11 @@ paragraphs, inline and display math, bold/italic, references, citations,
 text annotation anchors, hidden editor metadata, figures/subfigures and structured tables. It uses the PE-native source-span parser and reuses
 the existing converter's prose and math semantics. The codec verifies
 round trips and rejects unsupported constructs rather than dropping them.
-It creates an independent local Git repository; compilation products are
-ignored and text uses LF line endings.
-
-`create_project`, `read_project` and `update_body` are storage
-API. Body updates check the project revision, leave unrelated files
-untouched and reject noncanonical bodies requiring a source-preserving
-edit. No-op updates leave source bytes untouched.
+`TexStorage` owns project creation, exact-byte projection and transactional
+writes; `Document` owns revision checks and the editor save lifecycle.
+Compilation products are ignored and source uses LF line endings.
+Body updates leave unrelated files untouched. No-op updates leave source
+bytes untouched.
 
 ## Incremental conversion
 
@@ -68,12 +66,6 @@ Native source reads resolve each managed parent directory once and validate
 ordinary file entries in batches, falling back to individually resolved
 paths for reparse points and unusual file types. The file bytes are freshly
 read on every source check.
-
-ProjectReader provides an optional per-project, exact-source cache.
-Its outline projection parses only the title and section headings.
-Body projections are lazy, cached and invalidated by changes to source
-bytes. Full-state consumers can use the same reader and reuse unchanged
-projections; writes convert only changed section bodies.
 
 Figures reuse the native figure layout, subfigure labels and includegraphics
 commands. Tables reuse the existing longtable renderer. PE macros preserve
@@ -173,7 +165,7 @@ staged changes and stages only worktree changes. Historical image reads use Git 
 restoring historical resources whose logical names collide with newer
 bytes still requires explicit validation.
 
-The PeTeX source service uses `PAPEREDITER_NATIVE_LOCAL_ONLY=1` to select the native document profile, with independent `PAPEREDITER_USER_DIR` and `PAPEREDITER_HISTORY_DIR`. `PAPEREDITER_VENDOR_DIR` may point to installed frontend dependencies. Without a trusted `native-public.json` binding, this profile remains local-only. A bound profile owns the public supervisor and explicitly selected sharing registrations; all other native documents remain private. Old JSON document opens and bundle import remain disabled in the native profile.
+The management service starts the PeTeX project picker and uses the configured `PAPEREDITER_USER_DIR` and `PAPEREDITER_HISTORY_DIR`. `PAPEREDITER_VENDOR_DIR` may point to installed frontend dependencies. Without a trusted `native-public.json` binding, this profile remains local-only. A bound profile owns the public supervisor and explicitly selected sharing registrations; all other native documents remain private. The document catalog contains registered PeTeX projects.
 
 ### Account replicas and offline cutover
 
@@ -215,8 +207,7 @@ All compilation source files are copied byte-for-byte from the project.
 The compiler input excludes private metadata and annotation files; no entry,
 bibliography or section source is generated or rewritten for compilation. Ordinary LaTeX import/export is not implemented. Native project name defaults to its folder, with the
 editable document title preferred for the editor heading.
-The legacy example.json remains a regression fixture and stable-backend
-compatibility resource, not a new native project template.
+Synthetic editor and codec tests use the tracked example data; new projects use the user template directory.
 
 ## Native history comparison and restore
 

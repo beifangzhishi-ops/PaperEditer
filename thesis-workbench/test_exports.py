@@ -13,6 +13,16 @@ import server
 from document import Document
 
 class ExportTests(unittest.TestCase):
+    @staticmethod
+    def stage_fixture(owner,snapshot,directory):
+        directory.mkdir()
+        (directory/'fixture.json').write_text(json.dumps(snapshot),encoding='utf-8')
+
+    @staticmethod
+    def fixture_owner():
+        from types import SimpleNamespace
+        return SimpleNamespace(_tex=True)
+
     def test_failed_native_snapshot_leaves_no_source_copy(self):
         from types import SimpleNamespace
         with TemporaryDirectory(prefix='native-export-failure-',dir=Path(__file__).parent) as tmp:
@@ -57,6 +67,12 @@ class ExportTests(unittest.TestCase):
                 self.assertEqual(export_jobs.PREPARING,set())
                 self.assertEqual(list((root/'exports').iterdir()),[])
 
+    def test_reject_legacy_export(self):
+        with self.assertRaisesRegex(ValueError,'PeTeX'):
+            export_jobs.start('old',Path('old.json'),{'revision':'r'},'pdf')
+        with self.assertRaisesRegex(ValueError,'PDF'):
+            export_jobs.start('native',Path('main.tex'),{'revision':'r'},'latex',self.fixture_owner())
+
     def test_frozen_provider_command_uses_private_worker(self):
         executable=str(Path("release")/"PaperEditer.exe")
         with patch.object(sys,'frozen',True,create=True),patch.object(sys,'executable',executable):
@@ -64,13 +80,13 @@ class ExportTests(unittest.TestCase):
 
     def test_replace_only_successful_output_of_same_format_and_workspace(self):
         with TemporaryDirectory(prefix='replace-export-test-',dir=Path(__file__).parent) as tmp:
-            root=Path(tmp);doc=root/'fiction.json';provider=root/'provider.py'
+            root=Path(tmp);doc=root/'fiction'/'main.tex';provider=root/'provider.py'
             provider.write_text("""import argparse,json,time
 from pathlib import Path
 p=argparse.ArgumentParser()
 p.add_argument('--snapshot');p.add_argument('--format');p.add_argument('--result')
 a=p.parse_args()
-s=json.loads(Path(a.snapshot).read_text(encoding='utf-8'))
+s=json.loads((Path(a.snapshot).parent/'native-source'/'fixture.json').read_text(encoding='utf-8'))
 time.sleep(.5)
 if s.get('fail'):raise SystemExit(1)
 Path(a.result).write_text(s['revision'],encoding='utf-8')
@@ -87,7 +103,7 @@ Path(a.result).write_text(s['revision'],encoding='utf-8')
             bundle1,bundle1_path=seed(4,'bundle')
             bundle2,bundle2_path=seed(5,'bundle')
             other_pdf,other_path=seed(6,'pdf','other')
-            with patch.object(export_jobs,'user_dir',return_value=root),patch.object(export_jobs,'JOBS',{}),patch.object(export_jobs,'builtin_command',return_value=[sys.executable,str(provider)]),patch.object(export_jobs.latex_provider,'validate_mapping'):
+            with patch.object(export_jobs,'user_dir',return_value=root),patch.object(export_jobs,'JOBS',{}),patch.object(export_jobs,'builtin_command',return_value=[sys.executable,str(provider)]),patch.object(export_jobs,'stage_native_compile',side_effect=self.stage_fixture):
                 def completed(kind):
                     return [j['id'] for j in export_jobs.listing('fiction',doc)['jobs'] if j['state']=='complete' and j['format']==kind]
                 def wait(job):
@@ -99,15 +115,15 @@ Path(a.result).write_text(s['revision'],encoding='utf-8')
                     self.fail('Export did not finish')
                 self.assertEqual(completed('pdf'),[previous_pdf])
                 self.assertEqual(completed('bundle'),[])
-                failed=export_jobs.start('fiction',doc,{'thesis':[],'revision':'failed','fail':True},'pdf')
+                failed=export_jobs.start('fiction',doc,{'thesis':[],'revision':'failed','fail':True},'pdf',self.fixture_owner())
                 self.assertEqual(completed('pdf'),[previous_pdf])
                 self.assertEqual(wait(failed),'failed')
                 self.assertTrue(previous_path.is_file())
-                cancelled=export_jobs.start('fiction',doc,{'thesis':[],'revision':'cancelled'},'pdf')
+                cancelled=export_jobs.start('fiction',doc,{'thesis':[],'revision':'cancelled'},'pdf',self.fixture_owner())
                 export_jobs.cancel(cancelled['id'],'fiction')
                 self.assertEqual(wait(cancelled),'cancelled')
                 self.assertTrue(previous_path.is_file())
-                new_pdf=export_jobs.start('fiction',doc,{'thesis':[],'revision':'new-pdf'},'pdf')
+                new_pdf=export_jobs.start('fiction',doc,{'thesis':[],'revision':'new-pdf'},'pdf',self.fixture_owner())
                 self.assertEqual(completed('pdf'),[previous_pdf])
                 self.assertEqual(export_jobs.download(previous_pdf,'fiction')[0],previous_path)
                 self.assertEqual(wait(new_pdf),'complete')
@@ -115,13 +131,10 @@ Path(a.result).write_text(s['revision'],encoding='utf-8')
                 self.assertFalse(old_path.exists())
                 self.assertFalse(previous_path.exists())
                 self.assertIsNone(export_jobs.download(previous_pdf,'fiction'))
-                self.assertEqual(completed('latex'),[old_tex])
-                new_tex=export_jobs.start('fiction',doc,{'thesis':[],'revision':'new-tex'},'latex')
-                self.assertEqual(wait(new_tex),'complete')
-                self.assertFalse(old_tex_path.exists())
+                self.assertEqual(completed('latex'),[])
+                self.assertTrue(old_tex_path.exists())
                 export_jobs.JOBS.clear()
                 self.assertEqual(completed('pdf'),[new_pdf['id']])
-                self.assertEqual(completed('latex'),[new_tex['id']])
                 self.assertEqual(completed('bundle'),[])
                 self.assertTrue(all(p.is_file() for p in (bundle1_path,bundle2_path,other_path)))
                 self.assertEqual(export_jobs.download(other_pdf,'other')[0],other_path)
@@ -138,11 +151,11 @@ Path(a.result).write_text(s['revision'],encoding='utf-8')
 
     def test_cancel_process_tree(self):
         with TemporaryDirectory(prefix='cancel-test-',dir=Path(__file__).parent) as tmp:
-            root=Path(tmp);doc=root/'fiction.json';provider=root/'provider.py';beat=root/'heartbeat'
+            root=Path(tmp);doc=root/'fiction'/'main.tex';provider=root/'provider.py';beat=root/'heartbeat'
             child="from pathlib import Path\nimport time,sys\np=Path(sys.argv[1])\nwhile True:\n p.write_text(str(time.monotonic()));time.sleep(.05)\n"
             provider.write_text('import subprocess,sys,time,json\nfrom pathlib import Path\nsubprocess.Popen([sys.executable,"-c",'+repr(child)+','+repr(str(beat))+'])\nprint(json.dumps(dict(progress=30,stage="compiling")),flush=True)\ntime.sleep(60)\n',encoding='utf-8')
-            with patch.object(export_jobs,'user_dir',return_value=root),patch.object(export_jobs,'JOBS',{}),patch.object(export_jobs,'builtin_command',return_value=[sys.executable,str(provider)]),patch.object(export_jobs.latex_provider,'validate_mapping'):
-                job=export_jobs.start('fiction',doc,{'revision':'saved','thesis':[]},'pdf')
+            with patch.object(export_jobs,'user_dir',return_value=root),patch.object(export_jobs,'JOBS',{}),patch.object(export_jobs,'builtin_command',return_value=[sys.executable,str(provider)]),patch.object(export_jobs,'stage_native_compile',side_effect=self.stage_fixture):
+                job=export_jobs.start('fiction',doc,{'revision':'saved','thesis':[]},'pdf',self.fixture_owner())
                 ident=job['id']
                 try:
                     deadline=time.monotonic()+10
@@ -182,7 +195,7 @@ Path(a.result).write_text(s['revision'],encoding='utf-8')
     def test_background_snapshot_and_download(self):
         with TemporaryDirectory(prefix='export-test-',dir=Path(__file__).parent) as tmp:
             root=Path(tmp)
-            doc=root/'fiction.json'
+            doc=root/'fiction'/'main.tex'
             provider=root/'provider.py'
             provider.write_text("""import argparse,json,time
 from pathlib import Path
@@ -191,22 +204,21 @@ p.add_argument('--snapshot');p.add_argument('--format');p.add_argument('--result
 a=p.parse_args()
 print(json.dumps({'progress':30,'stage':'compiling'}),flush=True)
 time.sleep(1)
-s=json.loads(Path(a.snapshot).read_text(encoding='utf-8'))
+s=json.loads((Path(a.snapshot).parent/'native-source'/'fixture.json').read_text(encoding='utf-8'))
 Path(a.result).write_text(s['thesis'][0]['body'],encoding='utf-8')
 print(json.dumps({'progress':100,'stage':'complete','warnings':['example-ref']}),flush=True)
 """,encoding='utf-8')
-            with patch.object(export_jobs,'user_dir',return_value=root),patch.object(export_jobs,'JOBS',{}),patch.object(export_jobs,'builtin_command',return_value=[sys.executable,str(provider)]),patch.object(export_jobs.latex_provider,'validate_mapping'):
+            with patch.object(export_jobs,'user_dir',return_value=root),patch.object(export_jobs,'JOBS',{}),patch.object(export_jobs,'builtin_command',return_value=[sys.executable,str(provider)]),patch.object(export_jobs,'stage_native_compile',side_effect=self.stage_fixture):
                 snapshot={'revision':'example-rev','thesis':[{'body':'original'}],'assets':{},'sources':{},'assetHashes':{}}
                 started=time.monotonic()
-                job=export_jobs.start('fiction',doc,snapshot,'pdf')
+                job=export_jobs.start('fiction',doc,snapshot,'pdf',self.fixture_owner())
                 self.assertLess(time.monotonic()-started,.8)
                 self.assertEqual(job['state'],'running')
                 snapshot['thesis'][0]['body']='edited later'
                 with self.assertRaisesRegex(ValueError,'already running'):
-                    export_jobs.start('fiction',doc,snapshot,'latex')
+                    export_jobs.start('fiction',doc,snapshot,'pdf',self.fixture_owner())
                 self.assertIsNone(export_jobs.download(job['id'],'other'))
-                self.assertTrue(export_jobs.listing('other',root/'other.json')['enabled'])
-                self.assertEqual(export_jobs.listing('other',root/'other.json')['settings']['template'],'article')
+                self.assertTrue(export_jobs.listing('other',root/'other'/'main.tex')['enabled'])
                 deadline=time.monotonic()+15
                 while time.monotonic()<deadline:
                     state=export_jobs.listing('fiction',doc)['jobs'][0]
@@ -228,7 +240,7 @@ print(json.dumps({'progress':100,'stage':'complete','warnings':['example-ref']})
         from contextlib import contextmanager
         class FakeDocument:
             id='fiction'
-            filename=Path('fiction.json').resolve()
+            filename=Path('fiction/main.tex').resolve()
             def state(self):return {'revision':'saved'}
             @contextmanager
             def transaction(self):
@@ -240,7 +252,7 @@ print(json.dumps({'progress':100,'stage':'complete','warnings':['example-ref']})
                 def post(revision,workspace):
                     conn=HTTPConnection('127.0.0.1',http.server_port,timeout=5)
                     try:
-                        conn.request('POST','/api/exports',json.dumps({'revision':revision,'format':'latex'}),{'Content-Type':'application/json','X-PaperEditer-Workspace':workspace})
+                        conn.request('POST','/api/exports',json.dumps({'revision':revision,'format':'pdf'}),{'Content-Type':'application/json','X-PaperEditer-Workspace':workspace})
                         response=conn.getresponse();response.read();return response.status
                     finally:conn.close()
                 try:

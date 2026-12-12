@@ -101,19 +101,21 @@ class DocumentTests(unittest.TestCase):
         scope = patch.dict(os.environ, {"PAPEREDITER_HISTORY_DIR": str(self.root / "history")})
         scope.start(); self.addCleanup(scope.stop)
         self.data = self.root / "data"
-        p = patch.object(server, "DATA", self.data)
-        p.start()
-        self.addCleanup(p.stop)
-        server.initialize_data()
-        self.file = self.root / "demo.json"
-        self.old = pack(self.data, self.file)
-        with patch.object(server, "PACKAGE", self.old):
-            state = server.state()
-            state["thesis"][0]["body"] = "First.\n\n:::equation eq-test\nx=1\n:::\n"
-            self.assertEqual(server.save(state)[0], 200)
-            state = server.state()
-            state["thesis"][0]["body"] += "\nLast.\n"
-            self.assertEqual(server.save(state)[0], 200)
+        self.data.mkdir()
+        for folder in ("thesis","blocks","assets","original","history"):
+            (self.data/folder).mkdir()
+        node=dict(id="demo-start",title="Test",parent=None,level=1,number="",file="thesis/demo-start.md",source="",order=0)
+        def dump(name,value):
+            (self.data/name).write_text(json.dumps(value),encoding="utf-8")
+        dump("outline.json",[node]);dump("blocks.json",[])
+        dump("original_labels.json",{});dump("import-report.json",{});dump("assets.json",{})
+        before="First.\n"
+        middle="First.\n\n:::equation eq-test\nx=1\n:::\n"
+        for name,body in (("2026-01-01T00-00-00.json",before),("2026-01-02T00-00-00.json",middle)):
+            dump("history/"+name,dict(thesis=[dict(node,body=body)],blocks=[],trash=[]))
+        (self.data/node["file"]).write_text(middle+"\nLast.\n",encoding="utf-8")
+        self.file=self.root/"demo.json"
+        self.old=pack(self.data,self.file)
         self.original = self.file.read_bytes()
         self.doc = Document(self.file, server.validate_document_state)
 

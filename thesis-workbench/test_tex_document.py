@@ -9,6 +9,57 @@ from pathlib import Path
 import tex_document as tex
 
 
+def fixture_project(root,title,sections,*,git=True,annotations=(),authors=None):
+    files=tex.project_sources(title,sections,annotations=annotations,authors=authors)
+    root.mkdir(parents=True)
+    for name,source in files.items():
+        p=root/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(source.encode("utf-8"))
+    if git:
+        subprocess.run(["git","init","--initial-branch=main",str(root)],check=True,capture_output=True)
+    return project_state(root)
+
+
+def project_state(root):
+    import hashlib
+    main=(root/"main.tex").read_text(encoding="utf-8")
+    title,paths=tex.decode_entry(main)
+    headings=tex.native_headings(main)
+    nodes=[];stack=[];seen=set();notes=[];authors={}
+    digest=hashlib.sha256(main.encode())
+    for name in paths:
+        source=(root/name).read_text(encoding="utf-8")
+        digest.update(source.encode())
+        section=tex.decode_section(source,headings)
+        stack=stack[:section.level-1]
+        nodes.append(dict(id=section.id,title=section.title,level=section.level,numbered=section.numbered,
+                          parent=stack[-1] if stack else None,order=len(nodes),body=section.body))
+        stack.append(section.id);seen.add(section.id)
+    for p in sorted((root/"annotations").glob("*.tex")):
+        source=p.read_text(encoding="utf-8");digest.update(source.encode())
+        header=tex.decode_annotation_header(source)
+        n=dict(header.metadata,body=tex.decode_body(header.body_tex))
+        notes.append((n,None))
+        if header.author is not None:authors[n["id"]]=header.author
+    return dict(title=title,revision=digest.hexdigest(),thesis=nodes,
+                blocks=[n for n,_ in tex.annotation_order(notes,seen)],annotationAuthors=authors)
+
+
+def edit_source(root,ident,body,expected):
+    state=project_state(root)
+    if state["revision"]!=expected:raise ValueError("Project revision changed")
+    sections=state["thesis"]
+    if ident in {n["id"] for n in sections}:
+        node=next(n for n in sections if n["id"]==ident)
+        path=root/tex.section_paths(sections)[ident]
+        headings=tex.native_headings((root/"main.tex").read_text(encoding="utf-8"))
+        if node["body"]!=body:path.write_bytes(tex.encode_section(dict(node,body=body),headings).encode("utf-8"))
+    else:
+        node=next(n for n in state["blocks"] if n["id"]==ident)
+        path=root/tex.annotation_path(ident)
+        if node["body"]!=body:path.write_bytes(tex.encode_annotation(dict(node,body=body),state["annotationAuthors"].get(ident)).encode("utf-8"))
+    return project_state(root)
+
+
 class CodecTests(unittest.TestCase):
     def test_aligned_symbol_rows(self):
         body=("[[embed:note-a]]$A$[[endembed:note-a]]\u2003Area, $\\mathrm{m^2}$.\n\n"
@@ -95,20 +146,20 @@ class CodecTests(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "thesis"
-            state = tex.create_project(root, "Example", sections)
+            state = fixture_project(root, "Example", sections)
             self.assertTrue((root / ".git").is_dir())
             self.assertEqual(state["title"], "Example")
             self.assertEqual(state["thesis"], [
                 dict(n,numbered=n.get("numbered",True),order=i) for i,n in enumerate(sections)
             ])
             before = {p:p.read_bytes() for p in root.rglob("*.tex")}
-            self.assertEqual(tex.update_body(root,"chapter-one",sections[0]["body"],state["revision"]),state)
+            self.assertEqual(edit_source(root,"chapter-one",sections[0]["body"],state["revision"]),state)
             self.assertEqual(before,{p:p.read_bytes() for p in root.rglob("*.tex")})
             def git(*args):
                 return subprocess.check_output(["git","-C",str(root),*args])
             git("add","main.tex","sections")
             git("-c","user.name=Test","-c","user.email=test@example.invalid","commit","-m","baseline")
-            changed = tex.update_body(root,"chapter-one","First.\n\nChanged.\n",state["revision"])
+            changed = edit_source(root,"chapter-one","First.\n\nChanged.\n",state["revision"])
             self.assertNotEqual(changed["revision"],state["revision"])
             self.assertEqual([p for p,b in before.items() if p.read_bytes()!=b],
                              [root / tex.section_paths(sections)["chapter-one"]])
@@ -116,11 +167,11 @@ class CodecTests(unittest.TestCase):
             self.assertIn("-Second.",diff)
             self.assertIn("+Changed.",diff)
             with self.assertRaisesRegex(ValueError,"revision"):
-                tex.update_body(root,"chapter-one","Stale",state["revision"])
+                edit_source(root,"chapter-one","Stale",state["revision"])
             # External source edits are visible through the same read API.
             target = root / tex.section_paths(sections)["chapter-two"]
             target.write_bytes(target.read_bytes().replace(b"Results.\n",b"New result.\n"))
-            self.assertEqual(tex.read_project(root)["thesis"][2]["body"],"New result.\n")
+            self.assertEqual(project_state(root)["thesis"][2]["body"],"New result.\n")
 
     def test_native_merge(self):
         sections = [
@@ -129,20 +180,20 @@ class CodecTests(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "project"
-            tex.create_project(root, "Example", sections)
+            fixture_project(root, "Example", sections)
             def git(*args):
                 return subprocess.check_output(["git","-C",str(root),"-c","user.name=Test",
                     "-c","user.email=test@example.invalid",*args],stderr=subprocess.STDOUT)
             git("add",".")
             git("commit","-m","base")
             git("switch","-c","agent")
-            tex.update_body(root,"a","Agent A.\n",tex.read_project(root)["revision"])
+            edit_source(root,"a","Agent A.\n",project_state(root)["revision"])
             git("commit","-am","agent edits A")
             git("switch","main")
-            tex.update_body(root,"b","Human B.\n",tex.read_project(root)["revision"])
+            edit_source(root,"b","Human B.\n",project_state(root)["revision"])
             git("commit","-am","human edits B")
             git("merge","--no-edit","agent")
-            self.assertEqual([n["body"] for n in tex.read_project(root)["thesis"]],
+            self.assertEqual([n["body"] for n in project_state(root)["thesis"]],
                              ["Agent A.\n","Human B.\n"])
             self.assertEqual(git("status","--porcelain"),b"")
 
@@ -155,79 +206,12 @@ class CodecTests(unittest.TestCase):
                                   ":::equation eq:x\nx=1\n:::\n"),
                         dict(id="symbols",title="Symbols",level=1,parent=None,numbered=False,
                              body="$A$\u2003Area, $\\mathrm{m^2}$.\n\n$\\rho$\u2003Density, mass per unit volume.\n")]
-            tex.create_project(root,"Example",sections,git=False)
+            fixture_project(root,"Example",sections,git=False)
             result=subprocess.run(["xelatex","-no-shell-escape","-interaction=nonstopmode",
                                    "-halt-on-error","main.tex"],cwd=root,capture_output=True,
                                    timeout=60)
             self.assertEqual(result.returncode,0,result.stdout.decode(errors="replace")[-4000:])
             self.assertTrue((root/"main.pdf").exists())
-
-    def test_demand_and_invalidation(self):
-        sections = [dict(id=ident,title=ident,level=1,parent=None,body=ident+" body.\n")
-                    for ident in ("a","b","c")]
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "project"
-            tex.create_project(root,"Example",sections,git=False)
-            reader = tex.ProjectReader(root)
-            with patch.object(tex,"decode_body",wraps=tex.decode_body) as decode:
-                first = reader.snapshot()
-                self.assertEqual(decode.call_count,0)
-                self.assertNotIn("body",first.outline()["thesis"][0])
-                self.assertEqual([n["id"] for n in first.read(["c","a"])["sections"]],["c","a"])
-                self.assertEqual(decode.call_count,2)
-                self.assertIs(reader.snapshot(),first)
-                first.section("a")
-                self.assertEqual(decode.call_count,2)
-                p = root / tex.section_paths(sections)["b"]
-                p.write_bytes(p.read_bytes().replace(b"b body.",b"b changed."))
-                second = reader.snapshot()
-                self.assertNotEqual(first.revision,second.revision)
-                self.assertEqual(decode.call_count,2)
-                self.assertEqual(second.section("b")["body"],"b changed.\n")
-                self.assertEqual(first.section("b")["body"],"b body.\n")
-                self.assertEqual(decode.call_count,4)
-                second.section("c")
-                self.assertEqual(decode.call_count,4)
-                p = root / "sections/01-a.tex"
-                p.write_bytes(p.read_bytes().replace(b"\\chapter{a}",b"\\chapter{A}"))
-                third = reader.snapshot()
-                self.assertEqual(third.section("a")["title"],"A")
-                self.assertEqual(decode.call_count,4)
-                third.state()
-                self.assertEqual(decode.call_count,4)
-
-    def test_partial_save_only_decodes_target(self):
-        sections = [dict(id=ident,title=ident,level=1,parent=None,body=ident+" body.\n")
-                    for ident in ("a","b","c")]
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "project"
-            tex.create_project(root,"Example",sections,git=False)
-            reader = tex.ProjectReader(root)
-            snapshot = reader.snapshot()
-            with patch.object(tex,"decode_body",wraps=tex.decode_body) as decode:
-                result = reader.update_body("b","New body.\n",snapshot.revision)
-                self.assertEqual([n["id"] for n in result["sections"]],["b"])
-                self.assertEqual(result["sections"][0]["body"],"New body.\n")
-                self.assertTrue(all("a body." not in c.args[0] and "c body." not in c.args[0]
-                                    for c in decode.call_args_list))
-                count = decode.call_count
-                reader.snapshot().section("b")
-                self.assertEqual(decode.call_count,count)
-                reader.snapshot().state()
-                self.assertEqual(decode.call_count,count+2)
-
-    def test_outline_without_parsing_unsupported_body(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "project"
-            tex.create_project(root,"Example",[
-                dict(id="a",title="A",level=1,parent=None,body="Valid.")
-            ],git=False)
-            p = root / "sections/01-a.tex"
-            p.write_bytes(p.read_bytes().replace(b"Valid.",b"\\unsupported{"))
-            snapshot = tex.ProjectReader(root).snapshot()
-            self.assertEqual(snapshot.outline()["thesis"][0]["title"],"A")
-            with self.assertRaises((ValueError, tex.ParseError)):
-                snapshot.section("a")
 
     def test_figure_table_roundtrip_and_compile(self):
         import tables
@@ -252,8 +236,8 @@ class CodecTests(unittest.TestCase):
         self.assertEqual(tex.decode_body(encoded),body)
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)/"project"
-            tex.create_project(root,"Example",[dict(id="ch",title="Test",level=1,parent=None,body=body)],git=False)
-            self.assertEqual(tex.read_project(root)["thesis"][0]["body"],body)
+            fixture_project(root,"Example",[dict(id="ch",title="Test",level=1,parent=None,body=body)],git=False)
+            self.assertEqual(project_state(root)["thesis"][0]["body"],body)
             (root/"figures").mkdir()
             for name in ("a.png","b.png"):
                 Image.new("RGB",(40,20),"white").save(root/"figures"/name)
@@ -277,32 +261,30 @@ class CodecTests(unittest.TestCase):
         author=dict(created=dict(id="creator",name="\u5f20 & A"),modified=dict(id="editor",name="B_2"))
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)/"project"
-            state=tex.create_project(root,"Example",[section],annotations=notes,authors={"note-a":author})
+            state=fixture_project(root,"Example",[section],annotations=notes,authors={"note-a":author})
             self.assertEqual(state["blocks"],notes)
             self.assertEqual(state["annotationAuthors"],{"note-a":author})
             self.assertNotIn("annotations/",(root/"main.tex").read_text(encoding="utf-8"))
-            reader=tex.ProjectReader(root)
-            before=reader.snapshot()
-            self.assertNotIn("body",before.outline()["blocks"][0])
-            self.assertEqual(before.section("note-a"),note)
+            before=project_state(root)
+            self.assertEqual(before["blocks"][0],note)
             files={p:p.read_bytes() for p in root.rglob("*.tex")}
             def git(*args):
                 return subprocess.check_output(["git","-C",str(root),"-c","user.name=Test",
                     "-c","user.email=test@example.invalid",*args],stderr=subprocess.STDOUT)
             git("add",".");git("commit","-m","base")
             git("switch","-c","note-edit")
-            update=reader.update_body("note-a","New note.",before.revision)
-            self.assertEqual(update["sections"][0]["body"],"New note.")
+            update=edit_source(root,"note-a","New note.",before["revision"])
+            self.assertEqual(update["blocks"][0]["body"],"New note.")
             self.assertEqual([p for p,b in files.items() if p.read_bytes()!=b],
                              [root/tex.annotation_path("note-a")])
-            self.assertEqual(reader.snapshot().state()["annotationAuthors"],{"note-a":author})
-            self.assertEqual(before.section("note-a"),note)
+            self.assertEqual(project_state(root)["annotationAuthors"],{"note-a":author})
+            self.assertEqual(before["blocks"][0],note)
             git("commit","-am","note edit")
             git("switch","main")
-            reader.update_body("ch",section["body"]+"More text.\n",reader.snapshot().revision)
+            edit_source(root,"ch",section["body"]+"More text.\n",project_state(root)["revision"])
             git("commit","-am","section edit")
             git("merge","--no-edit","note-edit")
-            final=tex.read_project(root)
+            final=project_state(root)
             self.assertEqual(final["blocks"][0]["body"],"New note.")
             self.assertEqual(final["thesis"][0]["body"],section["body"]+"More text.\n")
 
@@ -311,7 +293,7 @@ class CodecTests(unittest.TestCase):
         b=dict(id="b",parent=None,level=1,order=0,body="B")
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)/"p"
-            state=tex.create_project(root,"Example",[],annotations=[b,a],git=False)
+            state=fixture_project(root,"Example",[],annotations=[b,a],git=False)
             self.assertEqual([n["id"] for n in state["blocks"]],["a","b"])
             with self.assertRaises(ValueError):
                 tex.project_sources("Example",[],annotations=[dict(a,parent="missing")])
@@ -322,7 +304,7 @@ class CodecTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "invalid"
             with self.assertRaises(ValueError):
-                tex.create_project(root,"Test",[dict(id="orphan",level=2,title="Orphan",body="")],git=False)
+                fixture_project(root,"Test",[dict(id="orphan",level=2,title="Orphan",body="")],git=False)
             self.assertFalse(root.exists())
 
 

@@ -473,40 +473,17 @@ def export_pdf(snapshot,ident,mapping,out,result):
 def main(argv=None):
     p=argparse.ArgumentParser()
     p.add_argument('--snapshot',type=Path,required=True)
-    p.add_argument('--format',choices=['pdf','latex'],required=True)
+    p.add_argument('--format',choices=['pdf'],required=True)
     p.add_argument('--result',type=Path,required=True)
     args=p.parse_args(argv)
     try:
         snapshot=json.loads(args.snapshot.read_text(encoding='utf-8'))
-        if snapshot.get('nativeSource'):
-            require(args.format=='pdf','Native source supports PDF compilation only')
-            source=Path(snapshot['nativeSource']).resolve()
-            require(source==args.snapshot.resolve().parent/'native-source','Invalid native compile input')
-            progress(10,'preparing')
-            compile_pdf(source)
-            shutil.copyfile(source/'main.pdf',args.result)
-            progress(100,'complete',warnings=[])
-            return 0
-        ident=snapshot['latexTemplate'];mapping=snapshot['latexMapping']
-        if args.format=='pdf' and snapshot.get('pdfBuildCache'):
-            warnings=export_pdf(snapshot,ident,mapping,Path(snapshot['pdfBuildCache']),args.result)
-            progress(100,'complete',warnings=warnings)
-            return 0
-        with tempfile.TemporaryDirectory(prefix='latex-',dir=args.result.parent) as temp:
-            out=Path(temp)
-            progress(10,'converting')
-            warnings=generate(snapshot,ident,mapping,out)
-            if args.format=='pdf':
-                compile_pdf(out)
-                shutil.copyfile(out/'main.pdf',args.result)
-            else:
-                progress(75,'compressing')
-                template=load_template(ident)
-                (out/'BUILD.txt').write_text('latexmk -norc -xelatex -latexoption=-no-shell-escape -interaction=nonstopmode -halt-on-error main.tex\nTemplate: '+ident+' v'+str(template['version'])+'\nRequired TeX files: '+', '.join(template['dependencies'])+'\n',encoding='utf-8')
-                with zipfile.ZipFile(args.result,'w',zipfile.ZIP_DEFLATED) as z:
-                    for path in sorted(out.rglob('*')):
-                        if path.is_file():z.write(path,path.relative_to(out).as_posix())
-            progress(100,'complete',warnings=warnings)
+        source=Path(snapshot['nativeSource']).resolve()
+        require(source==args.snapshot.resolve().parent/'native-source','Invalid native compile input')
+        progress(10,'preparing')
+        compile_pdf(source)
+        shutil.copyfile(source/'main.pdf',args.result)
+        progress(100,'complete',warnings=[])
         return 0
     except Exception as e:
         progress(0,'failed',error=str(e))

@@ -28,8 +28,13 @@ class NativeStorageTests(unittest.TestCase):
         env=patch.dict(os.environ,{"PAPEREDITER_HISTORY_DIR":str(self.root/"history"),"PAPEREDITER_USER_DIR":str(self.root)})
         env.start();self.addCleanup(env.stop)
         for key,val in (("CONFIG",self.root/"settings.json"),("PACKAGE",None),
-                        ("WORKSPACE_ERROR",None),("DATA",self.root/"data"),("PUBLIC_DOCS",{})):
+                        ("WORKSPACE_ERROR",None),("PUBLIC_DOCS",{})):
             ctx=patch.object(server,key,val);ctx.start();self.addCleanup(ctx.stop)
+
+    def new_example(self,entry):
+        if server.NATIVE_LOCAL_ONLY:return server.new_workspace(entry)
+        create_document(Path(entry),server.validate_document_state,server.example_content())
+        return server.open_workspace(entry)
 
     def test_large_section_disjoint_merge(self):
         from merge import merge_body
@@ -148,7 +153,7 @@ class NativeStorageTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('PE_NATIVE_BROWSER_MODULES'),'Optional browser test needs installed node modules')
     def test_aligned_symbols_browser(self):
         entry=self.root/'symbols-browser'/'main.tex'
-        info=server.new_workspace(str(entry))
+        info=self.new_example(str(entry))
         state=server.state()
         state['thesis'][0]['body']+='\n\n$A$\u2003Area.\n\n$\\rho$\u2003Density with a long definition that wraps on a narrow screen, $\\mathrm{kg}/\\mathrm{m}^3$.\n'
         code,saved=server.save(state)
@@ -173,7 +178,7 @@ class NativeStorageTests(unittest.TestCase):
 
     def test_create_gui_save_core_edit_and_reopen(self):
         entry=self.root/"native"/"main.tex"
-        info=server.new_workspace(str(entry))
+        info=self.new_example(str(entry))
         doc=server.PACKAGE
         self.assertIsNotNone(doc._tex)
         self.assertEqual(info["path"],str(entry))
@@ -209,6 +214,7 @@ class NativeStorageTests(unittest.TestCase):
         self.assertIsNone(live.pop("historyPending",None))
         self.assertFalse(live.pop("sourcePending"))
         self.assertIsNone(live.pop("sourceError"))
+        self.assertIsNone(live.pop("restoreEpoch"))
         self.assertEqual(SnapshotDocument(entry,server.validate_document_state).state(),live)
         self.assertFalse(any(entry.parent.rglob("document.json")))
         self.assertNotIn(info["id"],server.shared_ids())
@@ -219,7 +225,7 @@ class NativeStorageTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("PE_NATIVE_BROWSER_MODULES"),"Optional browser test needs installed node modules")
     def test_real_browser_save_and_reload(self):
         entry=self.root/"browser"/"main.tex"
-        info=server.new_workspace(str(entry))
+        info=self.new_example(str(entry))
         script=Path(__file__).with_name("test_tex_browser.cjs")
         with patch.object(server,"VENDOR_ROOT",Path(os.environ["PE_NATIVE_BROWSER_MODULES"]).resolve()), patch.dict(os.environ,{"PAPEREDITER_USER_DIR":str(self.root)}), server.WorkbenchServer(("127.0.0.1",0),server.Handler) as http:
             thread=threading.Thread(target=http.serve_forever,daemon=True)
@@ -240,7 +246,7 @@ class NativeStorageTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('PE_NATIVE_BROWSER_MODULES'),'Optional browser test needs installed node modules')
     def test_responsive_tablet_browser(self):
         entry=self.root/'responsive-tablet'/'main.tex'
-        info=server.new_workspace(str(entry))
+        info=self.new_example(str(entry))
         with patch.object(server,'VENDOR_ROOT',Path(os.environ['PE_NATIVE_BROWSER_MODULES']).resolve()), server.WorkbenchServer(('127.0.0.1',0),server.Handler) as http:
             thread=threading.Thread(target=http.serve_forever,daemon=True)
             thread.start()
@@ -252,8 +258,8 @@ class NativeStorageTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('PE_NATIVE_BROWSER_MODULES'),'Optional browser test needs installed node modules')
     def test_resume_document_browser(self):
         with patch.object(server,'NATIVE_LOCAL_ONLY',True), patch.object(server,'VENDOR_ROOT',Path(os.environ['PE_NATIVE_BROWSER_MODULES']).resolve()):
-            first=server.new_workspace(str(self.root/'first'/'main.tex'))
-            second=server.new_workspace(str(self.root/'second'/'main.tex'))
+            first=self.new_example(str(self.root/'first'/'main.tex'))
+            second=self.new_example(str(self.root/'second'/'main.tex'))
             with server.WorkbenchServer(('127.0.0.1',0),server.Handler) as http:
                 thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
                 try:
@@ -262,7 +268,7 @@ class NativeStorageTests(unittest.TestCase):
                     http.shutdown();thread.join(timeout=5)
 
     def test_cached_native_open_state_and_static_assets(self):
-        info=server.new_workspace(str(self.root/"cache"/"main.tex"))
+        info=self.new_example(str(self.root/"cache"/"main.tex"))
         doc=server.PACKAGE
         first=doc.native_state(metadata=True,response=True)
         with patch("document.document_state",side_effect=AssertionError("unnecessary projection")):
@@ -353,7 +359,7 @@ class NativeStorageTests(unittest.TestCase):
             with self.assertRaises(ValueError):storage.text_map()
 
     def test_document_open_timing_logs_cold_resident_and_error(self):
-        info=server.new_workspace(str(self.root/"timing"/"main.tex"))
+        info=self.new_example(str(self.root/"timing"/"main.tex"))
         server.PACKAGE=None
         server.PUBLIC_DOCS.clear()
         traces=[]
@@ -399,7 +405,7 @@ class NativeStorageTests(unittest.TestCase):
 
     def test_buffer_accepts_during_disk_write_and_reopens(self):
         entry=self.root/"buffer"/"main.tex"
-        info=server.new_workspace(str(entry))
+        info=self.new_example(str(entry))
         doc=server.PACKAGE
         disk=doc._tex.text_map()
         first=doc.state()
@@ -532,7 +538,7 @@ class NativeStorageTests(unittest.TestCase):
             self.assertIsNot(reopened,doc)
 
     def test_native_event_request_pins_document(self):
-        info=server.new_workspace(str(self.root/"idle-events"/"main.tex"))
+        info=self.new_example(str(self.root/"idle-events"/"main.tex"))
         doc=server.PACKAGE
         server.PACKAGE=None
         doc.scan()
@@ -566,7 +572,7 @@ class NativeStorageTests(unittest.TestCase):
 
     def test_buffer_merges_external_edits_and_retains_conflict(self):
         entry=self.root/"external-buffer"/"main.tex"
-        server.new_workspace(str(entry))
+        self.new_example(str(entry))
         doc=server.PACKAGE
         state=doc.state()
         state["thesis"][0]["body"]+="\n\nGUI change.\n"
@@ -606,7 +612,7 @@ class NativeStorageTests(unittest.TestCase):
     def test_buffer_retries_failed_write_and_stop_drains(self):
         import urllib.request
         entry=self.root/"stop-buffer"/"main.tex"
-        server.new_workspace(str(entry))
+        self.new_example(str(entry))
         doc=server.PACKAGE
         state=doc.state()
         state["thesis"][0]["body"]+="\n\nPersist on stop.\n"
@@ -702,7 +708,7 @@ class NativeStorageTests(unittest.TestCase):
 
     def test_source_review_requires_current_versions_and_preserves_other_edits(self):
         entry=self.root/"source-review"/"main.tex"
-        server.new_workspace(str(entry))
+        self.new_example(str(entry))
         doc=server.PACKAGE
         state=doc.state()
         state["thesis"][0]["body"]="GUI version.\n"
@@ -734,7 +740,7 @@ class NativeStorageTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("PE_NATIVE_BROWSER_MODULES"),"Optional browser test needs installed node modules")
     def test_source_conflict_browser_review(self):
         entry=self.root/"source-browser"/"main.tex"
-        info=server.new_workspace(str(entry))
+        info=self.new_example(str(entry))
         doc=server.PACKAGE
         state=doc.state()
         state["thesis"][0]["body"]="GUI version.\n"
@@ -761,12 +767,12 @@ class NativeStorageTests(unittest.TestCase):
 
     def test_native_profile_does_not_open_legacy_documents(self):
         legacy=self.root/"legacy.json"
-        server.new_workspace(str(legacy))
-        ident=server.PACKAGE.id
-        with patch.object(server,"NATIVE_LOCAL_ONLY",True):
-            for open_fn in (server.open_workspace,server.register_workspace):
-                with self.assertRaisesRegex(ValueError,"PeTeX"):
-                    open_fn(str(legacy))
+        legacy.write_text('{"format":"paperediter","version":3}',encoding='utf-8')
+        ident="a"*32
+        for open_fn in (server.open_workspace,server.register_workspace,server.new_workspace):
+            with self.assertRaisesRegex(ValueError,"PeTeX"):
+                open_fn(str(legacy))
+        with patch.object(server,"NATIVE_LOCAL_ONLY",True),patch.object(server,"registered_history_paths",return_value={ident:str(legacy)}):
             with self.assertRaisesRegex(ValueError,"PeTeX"):
                 server.registered_document(ident,local=True)
             self.assertEqual(server.workspace_catalog()["files"],[])
@@ -775,7 +781,7 @@ class NativeStorageTests(unittest.TestCase):
 
     def test_native_memory_snapshot_without_source_write(self):
         entry=self.root/"memory-backup"/"main.tex"
-        info=server.new_workspace(str(entry))
+        info=self.new_example(str(entry))
         doc=server.PACKAGE
         state=doc.state()
         original=copy.deepcopy(doc._native_base)
@@ -831,7 +837,7 @@ class NativeStorageTests(unittest.TestCase):
     def test_native_export_flushes_resized_annotation(self):
         import export_jobs
         entry=self.root/"resized-note"/"main.tex"
-        server.new_workspace(str(entry))
+        self.new_example(str(entry))
         doc=server.PACKAGE
         state=doc.state()
         ident=state["blocks"][0]["id"]
@@ -1371,7 +1377,7 @@ class NativeStorageTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("PE_NATIVE_BROWSER_MODULES"),"Optional browser test needs installed node modules")
     def test_live_image_refresh_browser(self):
         entry=self.root/"image-browser"/"main.tex"
-        info=server.new_workspace(str(entry))
+        info=self.new_example(str(entry))
         doc=server.PACKAGE
         state=doc.state()
         state["thesis"][0]["body"]=":::figure fig-live-refresh\nLive image\n\n![Demo](/assets/"+EXAMPLE_IMAGE+")\n:::\n"
@@ -1503,7 +1509,7 @@ class NativeStorageTests(unittest.TestCase):
 
     def test_native_annotation_order_independent_of_invalid_chapter_history(self):
         entry=self.root/"note-history"/"main.tex"
-        info=server.new_workspace(str(entry))
+        info=self.new_example(str(entry))
         doc=server.PACKAGE
         h=doc.history
         for ident in ("sort-first","sort-second"):

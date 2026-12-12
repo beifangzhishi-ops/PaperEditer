@@ -1,5 +1,4 @@
 """Background document export through the built-in LaTeX converter."""
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,7 +11,6 @@ import uuid
 from datetime import datetime, timezone
 
 from local_runtime import user_dir, write_json
-from document import path_key
 from export_process import ProcessTree
 import latex_provider
 import collaboration
@@ -21,25 +19,6 @@ LOCK=threading.RLock()
 JOBS={}
 MAX_RUNNING=1
 PREPARING=set()
-
-def settings_path(document):
-    key=hashlib.sha256(path_key(document).encode('utf-8')).hexdigest()
-    return user_dir()/'latex-mappings'/(key+'.json')
-
-def export_settings(document):
-    if not document:return {'template':'article','mappings':{}}
-    path=settings_path(document)
-    if not path.is_file():return {'template':'article','mappings':{}}
-    value=json.loads(path.read_text(encoding='utf-8'))
-    if value.get('template') not in latex_provider.IDS or not isinstance(value.get('mappings'),dict):
-        raise ValueError('Invalid LaTeX export settings')
-    return value
-
-def save_settings(document,template,mapping):
-    value=export_settings(document)
-    value['template']=template
-    value['mappings'][template]=mapping
-    write_json(settings_path(document),value)
 
 def builtin_command():
     if getattr(sys,'frozen',False):
@@ -57,9 +36,9 @@ def saved_job(ident):
     directory=user_dir()/'exports'/ident
     try:
         job=json.loads((directory/'job.json').read_text(encoding='utf-8'))
-        if job['id']!=ident or job['format'] not in ('pdf','latex') or job['state'] not in ('complete','failed','cancelled'):return None
+        if job['id']!=ident or job['format']!='pdf' or job['state'] not in ('complete','failed','cancelled'):return None
         job=public(job)
-        job['result']=directory/('result.pdf' if job['format']=='pdf' else 'result.zip')
+        job['result']=directory/'result.pdf'
         if job['state']=='complete' and not job['result'].is_file():return None
         return job
     except (OSError,ValueError,KeyError,TypeError):return None
@@ -77,34 +56,17 @@ def all_jobs():
     return jobs
 
 def listing(workspace,document,*,include_jobs=True):
-    native=bool(document and Path(document).name=='main.tex')
-    settings={} if native else export_settings(document)
+    enabled=bool(document and Path(document).name=='main.tex')
     if not include_jobs:
-        return {'enabled':bool(document),'settings':settings,
-                'templates':latex_provider.catalog() if document and not native else [],
-                'native':native,'jobs':[],'jobsDeferred':True}
+        return {'enabled':enabled,'jobs':[],'jobsDeferred':True}
     with LOCK:
-        jobs=all_jobs()
-        rows=[public(j) for j in jobs.values() if j['workspace']==workspace]
+        rows=[public(j) for j in all_jobs().values() if j['workspace']==workspace and j['format']=='pdf']
     rows.sort(key=lambda j:j['created'],reverse=True)
-    # Keep the latest successful output for each format.
-    latest_outputs=set()
-    visible=[]
-    for row in rows:
-        kind=row['format']
-        if row['state']=='complete' and kind in ('pdf','latex'):
-            if kind in latest_outputs:continue
-            latest_outputs.add(kind)
-        visible.append(row)
-    rows=visible
+    latest=next((j for j in rows if j['state']=='complete'),None)
+    rows=[j for j in rows if j['state']!='complete' or j==latest]
     recent=rows[:12]
-    # Cancellation/failure history must never displace the last usable export.
-    for kind in ('pdf','latex'):
-        latest=next((j for j in rows if j['format']==kind and j['state']=='complete'),None)
-        if latest and latest not in recent:recent.append(latest)
-    return {'enabled':bool(document),'settings':settings,
-            'templates':latex_provider.catalog() if document and not native else [],
-            'native':native,'jobs':recent}
+    if latest and latest not in recent:recent.append(latest)
+    return {'enabled':enabled,'jobs':recent}
 
 def retire_previous_output(job):
     # Called only after the new successful result and its metadata are durable.
@@ -169,25 +131,11 @@ def stage_native_compile(owner, snapshot, directory):
             raise ValueError("Native source changed while capturing compile input")
 
 
-def start(workspace,document,snapshot,kind,owner=None,template=None,mapping=None):
+def start(workspace,document,snapshot,kind,owner=None):
     if collaboration.ACTOR.get() is not None:raise ValueError('Export is available only in the local editor')
-    if kind not in ('pdf','latex'):raise ValueError('Invalid export format')
-    native=bool(owner is not None and getattr(owner,'_tex',None) is not None)
-    if native and kind!='pdf':raise ValueError('General TeX import/export is not implemented yet')
-    command=builtin_command() if native else None
-    if not native:
-        settings=export_settings(document)
-        template=template or settings['template']
-        mapping=settings['mappings'].get(template,{}) if mapping is None else mapping
-        shared_content=False
-        if owner is not None:
-            with owner.transaction() as saved:
-                shared_content=bool(saved.get('remoteEdited'))
-        latex_provider.validate_mapping(template,mapping,snapshot['thesis'])
-        snapshot={**snapshot,'latexTemplate':template,'latexMapping':mapping,'sharedContent':shared_content}
-        if kind=='pdf':
-            snapshot['pdfBuildCache']=str(user_dir()/'pdf-build-cache'/settings_path(document).stem/template)
-        command=builtin_command()
+    if kind!='pdf' or owner is None or getattr(owner,'_tex',None) is None:
+        raise ValueError('A PeTeX project and PDF format are required')
+    command=builtin_command()
     with LOCK:
         if len(PREPARING)+sum(j['state'] in ('running','cancelling') for j in JOBS.values())>=MAX_RUNNING:
             raise ValueError('An export is already running')
@@ -195,21 +143,18 @@ def start(workspace,document,snapshot,kind,owner=None,template=None,mapping=None
         PREPARING.add(ident)
     directory=user_dir()/'exports'/ident
     try:
-        if not native:save_settings(document,template,mapping)
         directory.mkdir(parents=True,exist_ok=False)
         snap=directory/'snapshot.json'
-        if native:
-            source=directory/'native-source'
-            stage_native_compile(owner,snapshot,source)
-            snapshot={'revision':snapshot['revision'],'nativeSource':str(source)}
+        source=directory/'native-source'
+        stage_native_compile(owner,snapshot,source)
+        snapshot={'revision':snapshot['revision'],'nativeSource':str(source)}
         snap.write_text(json.dumps(snapshot,ensure_ascii=False),encoding='utf-8')
-        ext='pdf' if kind=='pdf' else 'zip'
-        result=directory/('result.'+ext)
+        result=directory/'result.pdf'
         stamp=datetime.now().strftime('%Y%m%d_%H%M%S')
         job=dict(id=ident,workspace=workspace,revision=snapshot['revision'],format=kind,
                  state='running',progress=0,stage='queued',warnings=[],error='',
                  created=datetime.now(timezone.utc).isoformat(),
-                 filename=f'{Path(document).parent.name if native else ("review" if kind=="pdf" else "latex")}_{stamp}.{ext}',
+                 filename=f'{Path(document).parent.name}_{stamp}.pdf',
                  result=result)
         thread=threading.Thread(target=run,args=(job,command,snap),daemon=True)
         with LOCK:

@@ -7,7 +7,6 @@ portable project repository. No document JSON is written.
 """
 import re
 import copy
-from pathlib import Path
 
 import tex_document as t
 
@@ -166,7 +165,7 @@ def decode_snapshot(files,private,*,derived_files=False,cache=None):
         return row[1]
     main=files["main.tex"]
     title,paths,headings,layout=parsed(("entry",),main,lambda:(
-        *t.ProjectReader(Path("."))._entry(main),t.native_headings(main),t.project_layout(main)))
+        *t.decode_entry(main),t.native_headings(main),t.project_layout(main)))
     def metadata(name,source):
         return parsed(("metadata",name),source,lambda:tuple(records(source)))
     doc=dict(title=title,thesis=[],blocks=[],trash=[])

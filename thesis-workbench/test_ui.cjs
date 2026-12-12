@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {execFileSync}=require('node:child_process');
 const data=JSON.parse(execFileSync('python',['-c',
-    "import server,json,base64;from workspace import Package;server.PACKAGE=Package('example.json');s=server.state();s.update(workspace={'id':'test','name':'example.json'},originalLabels={},importReport={});print(json.dumps({'state':s,'image':base64.b64encode(server.PACKAGE.read('assets/demo.png')).decode()}))"
+    "import json,base64,hashlib;from pathlib import Path;from merge import strip_annotation_titles;r=Path('example-data');s={k:[dict(n,body=(r/n['file']).read_text(encoding='utf-8')) for n in json.loads((r/f).read_text(encoding='utf-8'))] for k,f in [('thesis','outline.json'),('blocks','blocks.json')]};s['trash']=[];strip_annotation_titles(s);s['revision']=hashlib.sha256(json.dumps(s,sort_keys=True,ensure_ascii=False).encode()).hexdigest();s.update(workspace={'id':'test','name':'example.json'},originalLabels={},importReport={});print(json.dumps({'state':s,'image':base64.b64encode((r/'assets/demo.png').read_bytes()).decode()}))"
 ],{cwd:__dirname,encoding:'utf8'}));
 let origin='http://127.0.0.1:18761';
 async function fixture(browser,mobile=false,shared=null,legacy=null){
@@ -70,12 +70,12 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             if(!shared?.exportTest)return r.fulfill({json:{enabled:false,jobs:[]}});
             if(r.request().method()==='GET'){
                 if(shared.headerTest)await shared.exportGate;
-                return r.fulfill({json:{enabled:shared.exportEnabled!==false,jobs:shared.exportJobs||[],templates:shared.exportTemplates||[],settings:shared.exportSettings||{}}});
+                return r.fulfill({json:{enabled:shared.exportEnabled!==false,jobs:shared.exportJobs||[]}});
             }
             const payload=r.request().postDataJSON();
             assert.equal(payload.revision,currentState().revision);
             shared.lastExportPayload=payload;
-            const job={id:'test-job-'+(shared.exportJobs.length+1),workspace:currentState().workspace.id,revision:payload.revision,format:payload.format,state:'running',progress:20,stage:'converting',created:new Date().toISOString(),filename:'test.zip',warnings:[]};
+            const job={id:'test-job-'+(shared.exportJobs.length+1),workspace:currentState().workspace.id,revision:payload.revision,format:payload.format,state:'running',progress:20,stage:'converting',created:new Date().toISOString(),filename:'test.pdf',warnings:[]};
             shared.exportJobs=[job,...shared.exportJobs];return r.fulfill({status:202,json:job});
         }
         if(name==='/api/shortcuts'){
@@ -95,7 +95,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             const state=currentState(u.searchParams.get('doc'));if(u.searchParams.get('since')===state.revision&&u.searchParams.get('workspace')===state.workspace.id)return r.fulfill({json:{unchanged:true,revision:state.revision,workspace:state.workspace,reviewState:state.reviewState}});
             if(u.searchParams.get('bootstrap')==='1'){
                 if(shared?.headerTest){shared.bootstrapRequests=(shared.bootstrapRequests||0)+1;await new Promise(r=>setTimeout(r,250))}
-            return r.fulfill({json:{...state,exports:{enabled:!!shared?.exportTest&&shared.exportEnabled!==false,jobs:shared?.exportJobs||[],templates:shared?.exportTemplates||[],settings:shared?.exportSettings||{}}}});
+            return r.fulfill({json:{...state,exports:{enabled:!!shared?.exportTest&&shared.exportEnabled!==false,jobs:shared?.exportJobs||[]}}});
             }
             return r.fulfill({json:state});
         }
@@ -3440,30 +3440,22 @@ async function run(){
             origin='http://127.0.0.1:'+downloadServer.address().port;
             try{
             for(const mobile of [false,true]){
-                const shared={workspace:{...data.state.workspace,history:true},state:structuredClone(data.state),reading:{},recent:[],exportTest:true,exportJobs:[],exportTemplates:['article','sjtu-doctor'].map(id=>JSON.parse(fs.readFileSync(require('node:path').join(__dirname,'latex_templates',id,'mapping.json'),'utf8')))};
+                const shared={workspace:{...data.state.workspace,history:true,native:true},state:structuredClone(data.state),reading:{},recent:[],exportTest:true,exportJobs:[]};
                 shared.exportJobs.push({id:'previous-pdf',workspace:shared.workspace.id,revision:'previous-revision',format:'pdf',state:'complete',progress:100,stage:'complete',created:'2026-01-01T00:00:00Z',filename:'previous.pdf',warnings:[]});
-                shared.exportSettings={template:'sjtu-doctor',mappings:{'sjtu-doctor':{metadata:{title:'Fictional thesis'},placements:{}}}};
                 const {p,context,errors}=await fixture(browser,mobile,shared);
                 try{
                     await headerControl(p,'exportButton');
-                    assert.deepEqual(await p.locator('#exportPanel .exportOptions button:visible').allTextContents(),['导出为 PDF','导出为 LaTeX 包']);
-                    assert.equal(await p.locator('#exportTemplateSelect').inputValue(),'sjtu-doctor');
-                    assert.deepEqual(JSON.parse(await p.locator('#exportMappingText').inputValue()),shared.exportSettings.mappings['sjtu-doctor']);
-                    await p.locator('#exportTemplateSelect').selectOption('article');
-                    await p.locator('#exportPanel summary').click();
-                    const articleMapping={metadata:{title:'Fictional article',author:'Example Author'},placements:{}};
-                    await p.locator('#exportMappingText').fill(JSON.stringify(articleMapping));
-                    await p.locator('#exportPanel summary').click();
+                    assert.deepEqual(await p.locator('#exportPanel .exportOptions button:visible').allTextContents(),['\u5f00\u59cb\u7f16\u8bd1']);
                     const previousPdf=p.getByRole('link',{name:'下载 PDF',exact:true});
                     await previousPdf.waitFor();
                     await previousPdf.evaluate(a=>{window.previousExportLink=a});
-                    await p.getByRole('button',{name:'导出为 LaTeX 包',exact:true}).click();
+                    await p.getByRole('button',{name:'开始编译',exact:true}).click();
                     await p.locator('#exportPanel progress').waitFor();
-                    assert.equal(shared.lastExportPayload.template,'article');
-                    assert.deepEqual(shared.lastExportPayload.mapping,articleMapping);
+                    assert.equal(shared.lastExportPayload.format,'pdf');
+                    assert.deepEqual(Object.keys(shared.lastExportPayload).sort(),['format','revision']);
                     assert.equal(await p.locator('#exportPanel progress').getAttribute('value'),'20');
                     await p.getByRole('button',{name:'取消导出',exact:true}).click();
-                    await p.waitForFunction(()=>!document.querySelector('#exportPanel progress')&&document.querySelector('#exportButton').textContent==='导出');
+                    await p.waitForFunction(()=>!document.querySelector('#exportPanel progress')&&document.querySelector('#exportButton').textContent==='编译 PDF');
                     assert.equal(await p.locator('#exportPanel progress').count(),0);
                     assert.equal(await p.locator('#exportPanel .exportJobTitle').filter({hasText:'已取消'}).count(),0);
                     assert(await previousPdf.evaluate(a=>a===window.previousExportLink));
@@ -3474,7 +3466,7 @@ async function run(){
                     assert.equal(downloaded.suggestedFilename(),'previous.pdf');
                     assert.equal(await downloaded.failure(),null);
                     assert.deepEqual(fs.readFileSync(await downloaded.path()),pdfBytes);
-                    await p.getByRole('button',{name:'导出为 LaTeX 包',exact:true}).click();
+                    await p.getByRole('button',{name:'开始编译',exact:true}).click();
                     await p.locator('#exportPanel progress').waitFor();
                     const missing='fig:test-missing-reference';
                     shared.exportJobs=shared.exportJobs.map(j=>j.id==='previous-pdf'?{...j,warnings:[missing]}:j);
@@ -3507,10 +3499,7 @@ async function run(){
                     assert.equal(await p.locator('#exportPanel').isVisible(),false);
                     await p.evaluate(()=>{if(!editingEnabled)toggleEditMode();find('demo-start').body+='\n\nLater edit';change();});
                     await p.waitForFunction(()=>document.querySelector('#status').textContent==='已保存');
-                    shared.exportJobs[0]={...shared.exportJobs[0],state:'complete',progress:100,stage:'complete'};
                     await headerControl(p,'exportButton');
-                    await p.getByRole('link',{name:'下载 LaTeX 压缩包'}).waitFor();
-                    await p.getByRole('button',{name:'导出为 PDF',exact:true}).click();
                     await p.locator('#exportPanel progress').waitFor();
                     assert.equal(await previousPdf.count(),1);
                     const newest={...shared.exportJobs[0],state:'complete',progress:100,stage:'complete',filename:'new.pdf'};
@@ -3521,7 +3510,7 @@ async function run(){
                     assert.deepEqual(errors,[]);
                     const bounds=await p.locator('#exportPanel').boundingBox();assert(bounds.x>=0&&bounds.x+bounds.width<= (mobile?390:1280));
                     if(mobile){const anchor=await p.locator('#headerMore').boundingBox();assert(Math.abs(bounds.y-anchor.y-anchor.height-7)<2);assert(!await p.locator('#headerMorePanel').isVisible())}
-                    await p.reload();await p.waitForFunction(()=>!document.querySelector('header').hasAttribute('data-initializing'));await headerControl(p,'exportButton');await p.getByRole('link',{name:'下载 LaTeX 压缩包'}).waitFor();
+                    await p.reload();await p.waitForFunction(()=>!document.querySelector('header').hasAttribute('data-initializing'));await headerControl(p,'exportButton');await p.getByRole('link',{name:'下载 PDF'}).waitFor();
                     assert.equal(await previousPdf.count(),1);
                     assert.equal(await previousPdf.getAttribute('download'),'new.pdf');
                     if(mobile)await p.keyboard.press('Escape');else await headerControl(p,'exportButton');

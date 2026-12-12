@@ -1,29 +1,27 @@
 import os
 import tempfile
 import json
-import hashlib
 from http.client import HTTPConnection
 import threading
 import urllib.request
+import urllib.error
 import urllib.parse
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import server
-from workspace import Package, pack, unpack
 
 
 class WorkspaceTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='.test-data-', dir=Path(__file__).resolve().parent)
+        self.tmp=tempfile.TemporaryDirectory(prefix=".test-native-service-")
         self.addCleanup(self.tmp.cleanup)
-        self.data = Path(self.tmp.name) / "data"
-        scope=patch.dict(os.environ,{"PAPEREDITER_HISTORY_DIR":str(Path(self.tmp.name)/"history")})
+        self.root=Path(self.tmp.name)
+        scope=patch.dict(os.environ,{"PAPEREDITER_HISTORY_DIR":str(self.root/"history"),"PAPEREDITER_USER_DIR":str(self.root/"profile")})
         scope.start();self.addCleanup(scope.stop)
-        self.context = patch.object(server, "DATA", self.data)
-        self.context.start()
-        self.addCleanup(self.context.stop)
+        for name,value in (("CONFIG",self.root/"settings.json"),("PACKAGE",None),("PUBLIC_DOCS",{}),("WORKSPACE_ERROR",None),("STOPPING",False)):
+            ctx=patch.object(server,name,value);ctx.start();self.addCleanup(ctx.stop)
 
     def test_stop_drains_posts_even_if_client_disconnects(self):
         entered=threading.Event();release=threading.Event();stopping=threading.Event()
@@ -75,148 +73,61 @@ class WorkspaceTests(unittest.TestCase):
                 finally:
                     release.set();http.shutdown();thread.join(5)
 
-    def test_create_and_open_builtin_example(self):
-        from document import EXAMPLE_IMAGE, EXAMPLE_IMAGE_PATH, objects
-        root=Path(self.tmp.name)
-        template=server.ROOT/'example.json'
-        original=template.read_bytes()
-        with patch.object(server,'CONFIG',root/'settings.json'), patch.object(server,'PACKAGE',None), patch.object(server,'WORKSPACE_ERROR',None):
-            new=root/'new.json'
-            info=server.new_workspace(str(new))
-            self.assertEqual(info['path'],str(new))
-            self.assertEqual(len(server.state()['thesis']),2)
-            self.assertEqual(len(server.state()['blocks']),4)
-            self.assertEqual(server.state()['trash'],[])
-            self.assertEqual(server.PACKAGE.history_list()['total'],1)
-            before=new.read_bytes()
-            for invalid in (str(new),'relative.json',str(root/'missing'/'new.json'),str(root/'bad.txt')):
-                with self.assertRaises((ValueError,FileExistsError,FileNotFoundError)):
-                    server.new_workspace(invalid)
-                self.assertEqual(server.workspace_info(),info)
-            self.assertEqual(new.read_bytes(),before)
-            orphan=root/'orphan.json'
-            orphan.with_name(orphan.name+'.history.git').mkdir()
-            with self.assertRaises(FileExistsError):server.new_workspace(str(orphan))
-            self.assertFalse(orphan.exists())
-            second=root/'second.json'
-            example=server.new_workspace(str(second))
-            self.assertNotEqual(example['id'],info['id'])
-            sample=server.state()
-            self.assertEqual({x['kind'] for x in objects(sample)}, {'section','block','paragraph','equation','figure','table'})
-            self.assertIn('wb-id:demo-subfig-2',sample['thesis'][0]['body'])
-            self.assertIn('[[embed:demo-independent]]',sample['thesis'][1]['body'])
-            self.assertTrue(any(n.get('objectBindings') for n in sample['blocks']))
-            self.assertTrue(any(n.get('annotation') for n in sample['blocks']))
-            self.assertTrue(any(n.get('freePlacements') for n in sample['blocks']))
-            self.assertEqual(server.PACKAGE.asset(EXAMPLE_IMAGE),EXAMPLE_IMAGE_PATH.read_bytes())
-            self.assertEqual(json.loads(new.read_bytes())['thesis'],sample['thesis'])
-            self.assertEqual(template.read_bytes(),original)
-            server.open_workspace(str(new))
-            state=server.state();state['thesis']=[dict(id='copied',title='',body=sample['thesis'][0]['body'],parent=None,level=1,order=0,file='thesis/copied.md')]
-            self.assertEqual(server.PACKAGE.asset(EXAMPLE_IMAGE),EXAMPLE_IMAGE_PATH.read_bytes())
-            self.assertEqual(server.save(state)[0],200)
-            self.assertEqual(json.loads(new.read_bytes())['assets'][EXAMPLE_IMAGE],str(EXAMPLE_IMAGE_PATH.resolve()))
-            self.assertEqual(server.workspace_catalog()['files'][0]['path'],str(new))
-            self.assertEqual(server.PACKAGE.history_list()['total'],2)
-            saved=new.read_bytes()
-            server.forget_workspace(str(second))
-            self.assertTrue(second.is_file())
-            self.assertTrue((root/'history'/(example['id']+'.git')).is_dir())
-            self.assertFalse(second.with_name(second.name+'.history.git').exists())
-            self.assertEqual([f['path'] for f in server.workspace_catalog()['files']],[str(new)])
-            server.forget_workspace(str(new))
-            self.assertEqual(server.workspace_catalog()['files'],[])
-            self.assertEqual(server.workspace_info()['id'],info['id'])
-            self.assertEqual(server.settings_load()['workspace'],str(new))
-            server.open_workspace(str(new),remember=False)
-            self.assertEqual(server.workspace_catalog()['files'],[])
-            self.assertEqual(new.read_bytes(),saved)
-            server.open_workspace(str(new))
-            self.assertEqual(len(server.workspace_catalog()['files']),1)
+    def test_create_register_and_favorite_native_projects(self):
+        a=self.root/"a"/"main.tex";b=self.root/"b"/"main.tex"
+        first=server.new_workspace(str(a),template="article")
+        self.assertTrue(a.is_file())
+        self.assertTrue(first["native"])
+        self.assertEqual(server.state()["thesis"],[])
+        self.assertEqual(server.workspace_info()["id"],first["id"])
+        second=server.new_workspace(str(b),activate=False,template="book")
+        self.assertTrue(b.is_file())
+        self.assertNotEqual(first["id"],second["id"])
+        self.assertEqual(server.workspace_info()["id"],first["id"])
+        for path in (a,b):server.favorite_workspace(str(path),True)
+        server.reorder_favorites([str(b),str(a)])
+        self.assertEqual([r["id"] for r in server.workspace_catalog()["files"]],[second["id"],first["id"]])
+        server.save_reading({"view":"thesis","panes":[{}]})
+        server.open_workspace(str(b.parent))
+        self.assertIsNone(server.reading_position())
+        server.open_workspace(str(a))
+        self.assertEqual(server.reading_position(),{"view":"thesis","panes":[{}]})
+        server.forget_workspace(str(b))
+        self.assertTrue(b.is_file())
+        self.assertTrue((b.parent/".git").is_dir())
 
-    def test_favorites_copy_move_and_background_delivery(self):
-        import shutil
-        from document import readonly, history_root
-        root=Path(self.tmp.name)
-        with patch.object(server,'CONFIG',root/'settings.json'), patch.object(server,'PACKAGE',None), patch.object(server,'WORKSPACE_ERROR',None):
-            a=root/'a.json'; b=root/'b.json'; c=root/'c.json'; d=root/'d.json'
-            first=server.new_workspace(str(a))
-            server.favorite_workspace(str(a),True)
-            server.save_reading({'view':'thesis','panes':[{}]})
-            tag=server.PACKAGE.tag(name='keep this')
-            head=server.PACKAGE.history.head()
-            a.rename(b)
-            moved=server.open_workspace(str(b))
-            self.assertEqual(first['id'],moved['id'])
-            self.assertEqual(server.PACKAGE.history.head(),head)
-            self.assertEqual(server.PACKAGE.tag()['id'],tag['id'])
-            self.assertEqual(server.reading_position(),{'view':'thesis','panes':[{}]})
-            self.assertEqual(server.workspace_catalog()['files'][0]['path'],str(b))
-            self.assertTrue(server.workspace_catalog()['files'][0]['favorite'])
-            shutil.copyfile(b,c)
-            copied=server.register_workspace(str(c))
-            self.assertNotEqual(copied['id'],first['id'])
-            self.assertEqual(server.workspace_info()['id'],first['id'])
-            self.assertEqual(c.read_bytes(),b.read_bytes())
-            server.favorite_workspace(str(c),True)
-            server.reorder_favorites([str(c),str(b)])
-            self.assertEqual([x['path'] for x in server.workspace_catalog()['files'][:2]],[str(c),str(b)])
-            delivery=server.new_workspace(str(d),activate=False,blank=True)
-            self.assertEqual(server.workspace_info()['id'],first['id'])
-            self.assertEqual(json.loads(d.read_bytes())['thesis'],[])
-            self.assertEqual(server.workspace_catalog()['files'][-1]['path'],str(d))
-            self.assertNotIn('id',json.loads(d.read_bytes()))
-            server.forget_workspace(str(c))
-            self.assertTrue(c.exists())
-            self.assertTrue((history_root()/(copied['id']+'.git')).exists())
-            b.rename(a)
-            readonly(a,False)
-            body=json.loads(a.read_bytes());body['thesis'][0]['body']+='\nChanged after move.'
-            a.write_text(json.dumps(body),encoding='utf-8')
-            self.assertEqual(server.open_workspace(str(a),attach_from=str(b))['id'],first['id'])
-            self.assertTrue(server.workspace_catalog()['files'][0]['favorite'])
-            from document import Document
-            a.rename(b)
-            self.assertEqual(Document(b,server.validate_document_state).id,first['id'])
-            self.assertEqual(server.workspace_catalog()['files'][0]['path'],str(b))
-            self.assertTrue(server.workspace_catalog()['files'][0]['favorite'])
+    def test_legacy_storage_is_not_a_service_document(self):
+        old=self.root/"legacy.json"
+        raw=b'{"format":"paperediter","version":3}'
+        old.write_bytes(raw)
+        for method in (server.open_workspace,server.register_workspace,server.new_workspace):
+            with self.assertRaisesRegex(ValueError,"PeTeX"):method(str(old))
+        self.assertEqual(old.read_bytes(),raw)
+        for value in ("","relative","invalid.json"):
+            with self.assertRaises(ValueError):server.new_workspace(value)
+        with server.WorkbenchServer(("127.0.0.1",0),server.Handler) as http:
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            try:
+                url=f"http://127.0.0.1:{http.server_port}/api/state"
+                with self.assertRaises(urllib.error.HTTPError) as error:urllib.request.urlopen(url,timeout=5)
+                self.assertEqual(error.exception.code,409)
+            finally:http.shutdown();thread.join(5)
 
-    def test_default_workspace_creation(self):
-        root=Path(self.tmp.name)
-        directory=root/'workspaces'
-        with patch.object(server,'DEFAULT_WORKSPACE_DIR',directory), patch.object(server,'CONFIG',root/'settings.json'), patch.object(server,'PACKAGE',None), patch.object(server,'WORKSPACE_ERROR',None):
-            first=server.new_workspace('')
-            original=Path(first['path']).read_bytes()
-            second=server.new_workspace('   ')
-            for info in (first,second):
-                path=Path(info['path'])
-                self.assertEqual(path.parent,directory)
-                self.assertEqual(path.suffix,'.json')
-                self.assertTrue((root/'history'/(info['id']+'.git')).is_dir())
-            self.assertNotEqual(first['id'],second['id'])
-            self.assertNotEqual(first['path'],second['path'])
-            self.assertEqual(Path(first['path']).read_bytes(),original)
-            self.assertEqual(server.workspace_info()['id'],second['id'])
-            self.assertEqual(len(server.state()['thesis']),2)
-            self.assertEqual(server.PACKAGE.history_list()['total'],1)
-            self.assertEqual([f['path'] for f in server.workspace_catalog()['files']],[second['path'],first['path']])
-            with self.assertRaises(ValueError):server.open_workspace('')
-            self.assertEqual(server.workspace_info(),second)
-
-    def test_initialization_and_save(self):
-        server.initialize_data()
-        state = server.state()
-        self.assertEqual(len(state["thesis"]), 1)
-        self.assertEqual(state["blocks"], [])
-        state["thesis"][0]["body"] = "Example edit.\n"
-        code, result = server.save(state)
-        self.assertEqual(code, 200)
-        self.assertNotEqual(result["revision"], state["revision"])
-        self.assertEqual(server.state()["thesis"][0]["body"], "Example edit.\n")
-        self.assertEqual(len(list((self.data / "history").glob("*.json"))), 1)
-        server.initialize_data()
-        self.assertEqual(server.state()["thesis"][0]["body"], "Example edit.\n")
-        self.assertEqual(server.save(state)[0], 409)
+    def test_native_save_isolated_by_document(self):
+        from document import create_tex_document
+        from tex_storage import TexStorage
+        a=self.root/"one"/"main.tex";b=self.root/"two"/"main.tex"
+        for entry in (a,b):create_tex_document(entry,server.validate_document_state,server.example_content())
+        first=server.open_workspace(str(a))
+        second=server.register_workspace(str(b))
+        state=server.state();before=TexStorage(b).text_map()
+        state["thesis"][0]["body"]+="\n\nChanged one."
+        self.assertEqual(server.save(state)[0],200)
+        server.PACKAGE.flush_native_source()
+        self.assertIn("Changed one.",TexStorage(a).read()[0]["thesis"][0]["body"])
+        self.assertEqual(TexStorage(b).text_map(),before)
+        self.assertEqual(server.registered_document(second["id"],local=True).id,second["id"])
+        self.assertEqual(server.workspace_info()["id"],first["id"])
 
     def test_review_progress_is_workspace_scoped_and_versioned(self):
         config=Path(self.tmp.name)/'review-settings.json'
@@ -269,208 +180,6 @@ class WorkspaceTests(unittest.TestCase):
                     self.assertEqual(server.settings_load()['reading'],{'demo':{'view':'thesis'}})
                 finally:
                     http.shutdown();thread.join(timeout=5)
-
-    def test_conditional_state_detects_external_edits(self):
-        server.initialize_data()
-        with patch.object(server,'CONFIG',Path(self.tmp.name)/'settings.json'), patch.object(server,'PACKAGE',None), patch.object(server,'WORKSPACE_ERROR',None):
-            with server.WorkbenchServer(('127.0.0.1',0),server.Handler) as http:
-                thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
-                try:
-                    url=f'http://127.0.0.1:{http.server_port}/api/state'
-                    def get(suffix=''):
-                        with urllib.request.urlopen(url+suffix,timeout=5) as response:return json.load(response)
-                    initial=get();query='?'+urllib.parse.urlencode({'since':initial['revision'],'workspace':initial['workspace']['id']})
-                    with patch.object(server.export_jobs,'listing',return_value={'enabled':True,'jobs':[{'id':'example'}]}) as exports:
-                        bootstrap=get('?bootstrap=1')
-                        self.assertEqual(bootstrap['exports'],{'enabled':True,'jobs':[{'id':'example'}]})
-                        self.assertEqual(bootstrap['workspace'],initial['workspace'])
-                        exports.assert_called_once_with(initial['workspace']['id'],None,include_jobs=True)
-                        self.assertNotIn('exports',get())
-                    self.assertEqual(get(query),{'unchanged':True,'revision':initial['revision'],'workspace':initial['workspace'],'reviewState':{'version':0,'state':None},'collaborationBranch':False,'historyPending':None,'sourcePending':False,'sourceError':None,'assetVersion':None,'syncStatus':None})
-                    server.path(initial['thesis'][0],'thesis').write_text('External agent update.\n',encoding='utf-8')
-                    changed=get(query)
-                    self.assertNotEqual(changed['revision'],initial['revision'])
-                    self.assertEqual(changed['thesis'][0]['body'],'External agent update.\n')
-                    self.assertEqual(server.save(initial)[0],409)
-                    self.assertNotIn('unchanged',get('?'+urllib.parse.urlencode({'since':changed['revision'],'workspace':'wrong'})))
-                finally:
-                    http.shutdown();thread.join(timeout=5)
-
-    def test_realtime_edit_and_atomic_binary_image(self):
-        from document import EXAMPLE_IMAGE_PATH, Document
-        import time
-        root=Path(self.tmp.name)
-        with patch.object(server,'CONFIG',root/'settings.json'), patch.object(server,'PACKAGE',None), patch.object(server,'WORKSPACE_ERROR',None):
-            filename=root/'sync.json';info=server.new_workspace(str(filename))
-            server.PACKAGE.scan()
-            with server.WorkbenchServer(('127.0.0.1',0),server.Handler) as http:
-                thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
-                url=f'http://127.0.0.1:{http.server_port}'
-                def get(path,headers=None):
-                    return urllib.request.urlopen(urllib.request.Request(url+path,headers=headers or {}),timeout=5)
-                def post(path,payload,ct='application/json'):
-                    data=json.dumps(payload).encode() if ct=='application/json' else payload
-                    req=urllib.request.Request(url+path,data=data,headers={'Content-Type':ct,'X-PaperEditer-Workspace':info['id']})
-                    with urllib.request.urlopen(req,timeout=5) as r:return json.load(r)
-                try:
-                    with get('/api/events') as stream:
-                        self.assertIn('text/event-stream',stream.headers['Content-Type'])
-                        def event():
-                            lines=[]
-                            while True:
-                                line=stream.readline()
-                                if line==b'\n':return b''.join(lines)
-                                if not line:raise AssertionError('Event stream closed')
-                                lines.append(line)
-                        self.assertIn(b'data: ready',event())
-                        initial=server.state();owner=initial['thesis'][0]['id']
-                        initial['thesis'][0]['body']='Remote browser update.'
-                        result=post('/api/save',initial)
-                        start=time.monotonic();self.assertIn(b'data: update',event());print('Save event after response: %.1f ms'%((time.monotonic()-start)*1000))
-                        self.assertEqual(server.state()['revision'],result['revision'])
-                        before=server.state();count=server.PACKAGE.history_list()['total']
-                        image=EXAMPLE_IMAGE_PATH.read_bytes()
-                        result=post('/api/upload',image,'application/octet-stream');path=result['url'];name=path.rsplit('/',1)[1]
-                        self.assertEqual(post('/api/upload',image,'application/octet-stream'),result)
-                        self.assertEqual(server.state()['revision'],before['revision'])
-                        self.assertEqual(server.PACKAGE.history_list()['total'],count)
-                        self.assertNotIn(name,json.loads(filename.read_bytes())['assets'])
-                        # Staged images survive reopening the document and can be previewed.
-                        self.assertEqual(Document(filename,server.validate_document_state).asset(name),image)
-                        with get(path) as response:
-                            self.assertEqual(response.read(),image);etag=response.headers['ETag']
-                        with self.assertRaises(urllib.error.HTTPError) as cached:get(path,{'If-None-Match':etag})
-                        self.assertEqual(cached.exception.code,304);self.assertEqual(cached.exception.read(),b'')
-                        before['thesis'][0]['body']+='\n\n:::figure sync-image\nImage\n\n![Image]('+path+')\n:::\n'
-                        result=post('/api/save',before)
-                        self.assertIn(b'data: update',event())
-                        disk=json.loads(filename.read_bytes());self.assertIn(name,disk['assets'])
-                        self.assertEqual(disk['assetHashes'][name],hashlib.sha256(image).hexdigest())
-                        self.assertEqual(server.PACKAGE.history_list()['total'],count+1)
-                        server.PACKAGE.scan();self.assertEqual(server.state()['revision'],result['revision'])
-                        self.assertEqual(server.PACKAGE.history_list()['total'],count+1)
-                finally:
-                    http.shutdown();thread.join(timeout=5)
-
-    def test_incomplete_workspace_is_not_overwritten(self):
-        self.data.mkdir()
-        sentinel = self.data / "outline.json"
-        sentinel.write_text("[]", encoding="utf-8")
-        with self.assertRaises(RuntimeError):
-            server.initialize_data()
-        self.assertEqual(sentinel.read_text(encoding="utf-8"), "[]")
-        self.assertFalse((self.data / "blocks.json").exists())
-
-    def test_blank_thesis_node_round_trip(self):
-        server.initialize_data()
-        package=pack(self.data,Path(self.tmp.name)/'blank.json')
-        with patch.object(server,'PACKAGE',package):
-            s=server.state()
-            s['thesis'].append(dict(id='blank',title='',body='',parent='demo-start',level=2,order=1,file='thesis/blank.md'))
-            self.assertEqual(server.save(s)[0],200)
-        with patch.object(server,'PACKAGE',Package(package.filename)):
-            s=server.state()
-            self.assertEqual((s['thesis'][-1]['title'],s['thesis'][-1]['body']),('',''))
-            s['thesis'][-1]['title']='Filled title'
-            self.assertEqual(server.save(s)[0],200)
-
-    def test_invalid_path(self):
-        server.initialize_data()
-        with self.assertRaises(ValueError):
-            server.path({"file": "../outside.md"}, "thesis")
-
-    def test_soft_deleted_annotation_persists_and_restores(self):
-        server.initialize_data()
-        package=pack(self.data,Path(self.tmp.name)/"trash.json")
-        with patch.object(server,"PACKAGE",package):
-            s=server.state()
-            n=dict(id='note',parent=None,level=1,order=0,file='blocks/note.md',body='Content')
-            s['blocks']=[n]
-            self.assertEqual(server.save(s)[0],200)
-            s=server.state()
-            s['blocks'][0]['deletedAt']='2026-12-07T00:00:00Z'
-            self.assertEqual(server.save(s)[0],200)
-        with patch.object(server,"PACKAGE",Package(package.filename)):
-            s=server.state()
-            self.assertEqual(s['blocks'][0]['deletedAt'],'2026-12-07T00:00:00Z')
-            self.assertEqual(s['trash'],[])
-            with self.assertRaisesRegex(ValueError,"Legacy recycle-bin"):
-                server.save(dict(s,trash=[{"id":"old"}]))
-            del s['blocks'][0]['deletedAt']
-            self.assertEqual(server.save(s)[0],200)
-            self.assertEqual(server.state()['blocks'][0]['id'],'note')
-
-    def test_package_save_and_round_trip(self):
-        server.initialize_data()
-        original=server.state()
-        package=pack(self.data,Path(self.tmp.name)/"example.json")
-        self.assertEqual(package.manifest(),{
-            f.relative_to(self.data).as_posix():__import__('hashlib').sha256(f.read_bytes()).hexdigest()
-            for f in self.data.rglob("*") if f.is_file()
-        })
-        index = json.loads(package.filename.read_text(encoding="utf-8"))
-        self.assertEqual(index["format"], "paperediter")
-        self.assertTrue((package.filename.parent / index["files"]["thesis/demo-start.md"]).is_file())
-        self.assertTrue(any(o["type"] == "section" for o in index["objects"]))
-        with patch.object(server,"PACKAGE",package):
-            self.assertEqual(server.state(),original)
-            original["thesis"][0]["body"]="Saved in referenced Markdown.\n"
-            self.assertEqual(server.save(original)[0],200)
-            self.assertEqual(server.save(original)[0],409)
-            self.assertEqual(len(server.glob_data(self.data/"history","*.json")),1)
-            self.assertEqual(server.state()["thesis"][0]["body"],"Saved in referenced Markdown.\n")
-        export=Path(self.tmp.name)/"export"
-        unpack(Package(package.filename),export)
-        self.assertEqual((export/"thesis/demo-start.md").read_text(encoding="utf-8"),"Saved in referenced Markdown.\n")
-
-    def test_direct_reference_and_rollback(self):
-        server.initialize_data()
-        root=Path(self.tmp.name)
-        external=root/"existing.md"
-        external.write_text("Existing text",encoding="utf-8")
-        p=pack(self.data,root/"test.json")
-        p.reference("blocks/existing.md",external)
-        self.assertEqual(p.read("blocks/existing.md"),b"Existing text")
-        with self.assertRaises(RuntimeError):
-            with p.transaction(True):
-                p.write("blocks/existing.md",b"Not saved")
-                p.write("blocks/new.md",b"Not saved")
-                raise RuntimeError("abort")
-        self.assertEqual(external.read_bytes(),b"Existing text")
-        self.assertFalse(p.exists("blocks/new.md"))
-        p.write("blocks/existing.md",b"Edited directly")
-        self.assertEqual(external.read_bytes(),b"Edited directly")
-        with self.assertRaises(ValueError):
-            p.read("../outside")
-
-    def test_open_remembers_file_and_rejects_invalid(self):
-        server.initialize_data()
-        root=Path(self.tmp.name)
-        first=pack(self.data,root/"first.paper")
-        second=pack(self.data,root/"second.json")
-        with patch.object(server,"PACKAGE",first),patch.object(server,"CONFIG",root/"settings.json"),patch.object(server,"WORKSPACE_ERROR",None):
-            result=server.open_workspace(str(second.filename))
-            self.assertEqual(result["name"],"second.json")
-            self.assertEqual(server.load(root/"settings.json")["workspace"],str(second.filename))
-            self.assertEqual([x['path'] for x in server.workspace_catalog()['files']],[str(second.filename)])
-            position={'view':'thesis','active':0,'open':[],'panes':[{'id':'demo-start','reading':{'top':120}}]}
-            server.save_reading(position)
-            self.assertEqual(server.reading_position(),position)
-            with self.assertRaises(ValueError):
-                server.open_workspace("../first.paper")
-            with self.assertRaises(FileNotFoundError):
-                server.open_workspace(str(root/"missing.json"))
-            invalid=root/"invalid.json"
-            invalid.write_text("{}",encoding="utf-8")
-            with self.assertRaises(ValueError):
-                server.open_workspace(str(invalid))
-            self.assertEqual(server.workspace_info()["name"],"second.json")
-            server.open_workspace(str(first.filename))
-            self.assertIsNone(server.reading_position())
-            server.open_workspace(str(second.filename))
-            self.assertEqual(server.reading_position(),position)
-            self.assertEqual([x['path'] for x in server.workspace_catalog()['files']],[str(second.filename),str(first.filename)])
-            self.assertNotIn('roots',server.settings_load())
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import collaboration
 import server
+import document
 
 
 class CollaborationTests(unittest.TestCase):
@@ -25,10 +26,17 @@ class CollaborationTests(unittest.TestCase):
         root=Path(self.tmp.name)
         stack=contextlib.ExitStack();self.addCleanup(stack.close)
         stack.enter_context(patch.dict(os.environ,{'PAPEREDITER_USER_DIR':str(root/'profile'),'PAPEREDITER_HISTORY_DIR':str(root/'history')}))
-        for name,value in {'CONFIG':root/'settings.json','PACKAGE':None,'WORKSPACE_ERROR':None,'STOPPING':False,'PUBLIC_DOCS':{},'PUBLIC_HTTP':None,'DATA':root/'data','RUNTIME':None}.items():
+        for name,value in {'CONFIG':root/'settings.json','PACKAGE':None,'WORKSPACE_ERROR':None,'STOPPING':False,'PUBLIC_DOCS':{},'PUBLIC_HTTP':None,'RUNTIME':None}.items():
             stack.enter_context(patch.object(server,name,value))
-        self.first=server.new_workspace(str(root/'first.json'))
-        self.second=server.new_workspace(str(root/'second.json'))
+        stack.enter_context(patch.object(document,'ISOLATED_HISTORY',True))
+        for name,value in {'NATIVE_LOCAL_ONLY':False,'ACCOUNT_DOCS':{},'PUBLIC_ACCESS_IDS':None,'ACCOUNT_SYNC_PENDING':set()}.items():
+            stack.enter_context(patch.object(server,name,value))
+        first=root/'first'/'main.tex';second=root/'second'/'main.tex'
+        for entry in (first,second):
+            document.create_tex_document(entry,server.validate_document_state,server.example_content())
+        self.first=server.open_workspace(str(first))
+        self.second=server.open_workspace(str(second))
+        server.write_json(server.CONFIG.with_name('document-sharing.json'),[self.first['id'],self.second['id']])
         self.local=self.start(server.Handler)
         server.RUNTIME={'port':int(self.local.rsplit(':',1)[1]),'host':'127.0.0.1','instance':'test-instance','token':'a'*64}
         server.write_json(server.runtime_path(),server.RUNTIME)
@@ -113,7 +121,7 @@ class CollaborationTests(unittest.TestCase):
         self.select(b,self.first)
         self.assertIsNone(self.req('/api/state?doc='+self.first['id'],cookie=b)[1]['readingPosition'])
         self.assertEqual(self.req('/api/state?doc='+self.first['id'],cookie=a)[1]['readingPosition'],reading)
-        old=state['revision'];state['thesis'][0]['body']+='\nAlice addition.\n';state['blocks'][0]['body']+='\nAlice note.'
+        state['thesis'][0]['body']+='\nAlice addition.\n';state['blocks'][0]['body']+='\nAlice note.'
         code,saved,_=self.req('/api/save',state,cookie=a,headers={'X-PaperEditer-Workspace':self.first['id']})
         self.assertEqual(code,200,saved);self.assertEqual(saved['annotationAuthors'][state['blocks'][0]['id']]['modified']['id'],self.alice)
         self.assertNotIn('Alice addition',self.req('/api/state?doc='+self.first['id'],cookie=b)[1]['thesis'][0]['body'])
@@ -124,6 +132,10 @@ class CollaborationTests(unittest.TestCase):
         self.assertNotIn('Alice addition',latest['thesis'][0]['body']);self.assertIn('Bob addition',latest['thesis'][1]['body'])
         alice=self.req('/api/state?doc='+self.first['id'],cookie=a)[1]
         self.assertIn('Alice addition',alice['thesis'][0]['body']);self.assertNotIn('Bob addition',alice['thesis'][1]['body'])
+        account=server.ACCOUNT_DOCS[(self.first['id'],__import__('collab_branches').account_key({'id':self.bob,'name':'Bob'}))]
+        account.flush_native_source()
+        with account.transaction() as saved:
+            self.assertTrue(account.flush_native_history(saved,force=True))
         history=self.req('/api/history?workspace='+self.first['id']+'&doc='+self.first['id'],cookie=b)[1]
         self.assertEqual(history['items'][0]['author'],'Bob')
         self.assertEqual(history['items'][0]['authorId'],self.bob)
@@ -270,62 +282,7 @@ class CollaborationTests(unittest.TestCase):
         self.assertIsNotNone(self.accounts.login('Alice renamed','Replacement-password-456'))
         self.assertEqual(collaboration.Accounts().credentials(self.alice)[0]['password'],'Replacement-password-456')
 
-    def test_recovery_branch_http_and_admin(self):
-        a,b=self.login('Alice'),self.login('Bob')
-        ident=self.first['id']
-        self.select(a,self.first);self.select(b,self.first)
-        head={'X-PaperEditer-Workspace':ident}
-        def get(cookie):
-            code,state,_=self.req('/api/state?doc='+ident,cookie=cookie)
-            self.assertEqual(code,200,state)
-            return state
-        def save(cookie,state,body):
-            state=copy.deepcopy(state)
-            state['thesis'][0]['body']=body
-            return self.req('/api/save',{**state,'collaborationProtocol':1},cookie=cookie,headers=head)
-        base=get(a)
-        first='Alice shared body.\\n\\nCommon second.\\n'
-        second='Bob isolated body.\\n\\nCommon second.\\n'
-        self.assertEqual(save(a,base,first)[0],200)
-        code,result,_=save(b,base,second)
-        self.assertEqual(code,200,result);self.assertTrue(result['collaborationBranch'])
-        self.assertEqual(result['savedState']['thesis'][0]['body'],second)
-        self.assertEqual(get(a)['thesis'][0]['body'],first)
-        bob=get(b);self.assertTrue(bob['collaborationBranch'])
-        self.assertEqual(bob['thesis'][0]['body'],second)
-        # A fresh session for the same account sees the same branch.
-        b2=self.login('Bob')
-        self.assertEqual(get(b2)['revision'],bob['revision'])
-        self.assertEqual(save(b2,bob,second+'\\nBob subsequent edit.')[0],200)
-        self.assertIn('subsequent',get(b)['thesis'][0]['body'])
-        self.assertNotIn('subsequent',get(a)['thesis'][0]['body'])
-        self.assertNotEqual(self.req('/api/collaboration',{'action':'branch-list'},cookie=b)[0],200)
-        code,listing,_=self.req('/api/collaboration',{'action':'branch-list'},local=True)
-        self.assertEqual(code,200,listing)
-        item=next(x for x in listing['items'] if x['document']==ident and x['active'] and x['actor']['id']==self.bob)
-        alice=next(x for x in listing['items'] if x['document']==ident and x['active'] and x['actor']['id']==self.alice)
-        alice_request={'side':alice['side'],'id':ident,'key':alice['key'],'action':'branch-review'}
-        _,ap,_=self.req('/api/collaboration',alice_request,local=True)
-        self.assertFalse(ap['conflicts'])
-        self.assertEqual(self.req('/api/collaboration',{**alice_request,'versions':ap['versions'],'choices':{}},local=True)[1]['status'],'merged')
-        self.assertEqual(item['actor']['id'],self.bob)
-        request={'side':item['side'],'id':ident,'key':item['key']}
-        _,cases,_=self.req('/api/collaboration',{**request,'action':'branch-cases'},local=True)
-        case=cases['items'][0]['id']
-        _,archived,_=self.req('/api/collaboration',{**request,'action':'branch-case','case':case},local=True)
-        self.assertEqual(archived['snapshots']['local']['state']['thesis'][0]['body'],second)
-        _,preview,_=self.req('/api/collaboration',{**request,'action':'branch-review'},local=True)
-        self.assertTrue(preview['conflicts'])
-        choices={c['key']:'local' for c in preview['conflicts']}
-        code,merged,_=self.req('/api/collaboration',{**request,'action':'branch-review','versions':preview['versions'],'choices':choices},local=True)
-        self.assertEqual(code,200,merged);self.assertEqual(merged['status'],'merged')
-        self.assertFalse(get(b).get('collaborationBranch'))
-        self.assertEqual(get(a)['revision'],get(b)['revision'])
-        self.assertIn('Bob subsequent edit.',get(a)['thesis'][0]['body'])
-
     def test_guest_annotation_permission(self):
-        legacy=collaboration.config();legacy.pop('anonymousEnabled');legacy['guestDocument']=self.first['id']
-        collaboration.write_json(collaboration.config_path(),legacy)
         self.assertFalse(collaboration.config()['anonymousEnabled'])
         self.assertEqual(self.req('/api/state')[0],401)
         collaboration.save_config({**collaboration.config(),'anonymousEnabled':True})
@@ -353,15 +310,10 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(saved['annotationAuthors'][note]['created']['id'],actor['id'])
         state=self.req('/api/state?doc='+self.first['id'],cookie=cookie)[1];state['blocks'][-1]['body']='Updated guest note\n'
         self.assertEqual(self.req('/api/save',state,cookie=cookie,headers=head)[0],200)
-        other=self.req('/')[2]['Set-Cookie'].split(';',1)[0];self.req('/api/workspaces/open',{'path':self.first['id']},cookie=other);state=self.req('/api/state?doc='+self.first['id'],cookie=other)[1];state['blocks'][-1]['body']='Not mine'
+        other=self.req('/')[2]['Set-Cookie'].split(';',1)[0];self.req('/api/workspaces/open',{'path':self.first['id']},cookie=other);state=self.req('/api/state?doc='+self.first['id'],cookie=other)[1];state['blocks'][0]['body']='Not mine'
         self.assertEqual(self.req('/api/save',state,cookie=other,headers=head)[0],400)
         collaboration.save_config({**collaboration.config(),'anonymousEnabled':False})
         self.assertEqual(self.req('/api/state',cookie=cookie)[0],401)
-
-    @unittest.skipUnless(os.environ.get('PAPEREDITER_COLLAB_BROWSER')=='1','Run with PAPEREDITER_COLLAB_BROWSER=1 for browser checks')
-    def test_browser_recovery_branch(self):
-        result=subprocess.run([shutil.which('node'),'test_collaboration_ui.cjs',self.local,self.public,self.first['id'],self.second['id'],'--branch-only'],cwd=Path(__file__).resolve().parent,capture_output=True,text=True,encoding='utf-8',timeout=150)
-        self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
 
     @unittest.skipUnless(os.environ.get('PAPEREDITER_COLLAB_BROWSER')=='1','Run with PAPEREDITER_COLLAB_BROWSER=1 for browser checks')
     def test_browser_document_share(self):

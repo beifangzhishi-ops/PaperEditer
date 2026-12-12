@@ -204,11 +204,10 @@ class PeTeXCommandTests(unittest.TestCase):
         (data/"blocks").mkdir()
         (data/"thesis"/"existing.md").write_text("test",encoding="utf-8")
         paths={"thesis":["thesis/existing.md","thesis/missing.md","thesis/sec:methods.md","thesis/CON.md"],"blocks":["blocks/note.md"]}
-        with patch.object(server,"DATA",data):
-            with patch.object(server,"path",side_effect=AssertionError("Per-file resolve")):
-                [server.validate_virtual_paths(names,space) for space,names in paths.items()]
-            with self.assertRaises(ValueError):server.validate_virtual_paths(["thesis/../escape.md"],"thesis")
-            with self.assertRaises(ValueError):server.validate_virtual_paths(["thesis/existing.md"]*2,"thesis")
+        with patch.object(Path,"resolve",side_effect=AssertionError("Per-file resolve")):
+            for space,names in paths.items():server.validate_virtual_paths(names,space)
+        with self.assertRaises(ValueError):server.validate_virtual_paths(["thesis/../escape.md"],"thesis")
+        with self.assertRaises(ValueError):server.validate_virtual_paths(["thesis/existing.md"]*2,"thesis")
 
     def test_rule_api_and_cli_use_same_profile(self):
         import server

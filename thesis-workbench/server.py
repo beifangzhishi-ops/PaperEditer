@@ -1,10 +1,9 @@
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, unquote, parse_qs
-import json, hashlib, mimetypes, uuid, os, threading, re, datetime, base64, traceback, contextlib, stat
-from workspace import Package
-from document import Document, content, object_value, create_document, EXAMPLE_IMAGE, REF, validate_annotation_locations, path_status, path_key, registered_history_paths
-from merge import merge_content, strip_annotation_titles
+import json, hashlib, mimetypes, os, threading, re, datetime, base64, traceback, contextlib
+from document import Document, content, object_value, create_tex_document, EXAMPLE_IMAGE, REF, path_status, path_key, registered_history_paths
+from merge import merge_content
 from document_core import validate_document_state, validate_virtual_paths
 from local_runtime import user_dir, service_settings, validate_port_settings, bind_server, write_json, runtime_path, ensure_git, check_profile, prepare_profile, FROZEN
 import secrets, hmac, socket, gzip
@@ -47,8 +46,6 @@ def versioned_html():
     return re.sub(rb'(/(?:vendor/[^"?]+|workbench\.js|style\.css|visual\.css))(?:\?[^"]*)?"',version,(ROOT/'index.html').read_bytes())
 
 NATIVE_LOCAL_ONLY=os.environ.get('PAPEREDITER_NATIVE_LOCAL_ONLY')=='1'
-DEFAULT_WORKSPACE_DIR=user_dir()/'workspaces'
-DATA=Path(os.environ.get('PAPEREDITER_DATA_DIR',str(user_dir()/'data'))).expanduser().resolve()
 PACKAGE=None
 CONFIG=user_dir()/'settings.json'
 RUNTIME=None
@@ -208,7 +205,7 @@ def collaboration_available():
 
 
 def shared_kind(filename):
-    return bool(filename) and (Path(filename).suffix.lower()=='.tex')==NATIVE_LOCAL_ONLY
+    return bool(filename) and Path(filename).name=='main.tex'
 
 
 def public_identity(ident):
@@ -232,7 +229,7 @@ def shared_ids():
         path=CONFIG.with_name('document-sharing.json')
         registry=registered_history_paths()
         if not path.exists():
-            write_json(path, [] if NATIVE_LOCAL_ONLY else sorted(i for i,p in registry.items() if shared_kind(p)))
+            write_json(path, [])
         return {i for i in json.loads(path.read_text(encoding='utf-8')) if shared_kind(registry.get(i))}
 
 def shared_documents():
@@ -348,13 +345,10 @@ def reconcile_file_records(settings):
     return changed
 def catalog_title(filename):
     try:
-        if Path(filename).suffix.lower()==".tex":
-            from tex_document import ProjectReader
-            entry=Path(filename)
-            title,_=ProjectReader(entry.parent)._entry(entry.read_text(encoding="utf-8"))
-            return entry.parent.name if not title.strip() or title=="PaperEditer" else title
-        with open(filename,encoding="utf-8") as f:title=json.load(f).get("title")
-        return title if isinstance(title,str) and title.strip() else Path(filename).stem
+        from tex_document import decode_entry
+        entry=Path(filename)
+        title,_=decode_entry(entry.read_text(encoding="utf-8"))
+        return entry.parent.name if not title.strip() or title=="PaperEditer" else title
     except (OSError,ValueError,AttributeError):return workspace_name(filename)
 
 def workspace_catalog():
@@ -363,10 +357,10 @@ def workspace_catalog():
     favorites=settings.get('favorites',[])
     sharing=shared_ids()
     for filename in dict.fromkeys(favorites+settings.get('recent',[])):
-        if isinstance(filename,str) and (not NATIVE_LOCAL_ONLY or Path(filename).name=="main.tex"):
+        if isinstance(filename,str) and Path(filename).name=="main.tex":
             ident=settings.get('recordIds',{}).get(path_key(filename))
             files.append({'id':ident,'path':filename,'name':workspace_name(filename),**workspace_kind(filename),'title':catalog_title(filename),'active':current_package() is not None and path_key(filename)==path_key(current_package().filename),'favorite':filename in favorites,'availability':path_status(filename),'shared':ident in sharing})
-    result={'files':files,'current':workspace_info(),'error':current_error(),'nativeProfile':NATIVE_LOCAL_ONLY,'lastDocument':available_last_document(settings,files)}
+    result={'files':files,'current':workspace_info(),'error':current_error(),'nativeProfile':True,'lastDocument':available_last_document(settings,files)}
     if NATIVE_LOCAL_ONLY:
         from native_templates import list_templates
         result["nativeTemplates"]=list_templates()
@@ -401,9 +395,6 @@ def record_workspace(p,remember=True,activate=True,previous=None,legacy_id=None,
     if remember:settings['recent']=[filename]+[x for x in settings.get('recent',[]) if isinstance(x,str) and path_key(x)!=key]
     if rid:
         settings.setdefault('recordIds',{})[key]=rid
-        reading=settings.setdefault('reading',{})
-        old_key=sha(str(p))[:24]
-        if old_key in reading and rid not in reading:reading[rid]=reading[old_key]
     settings_save(settings)
 def forget_workspace(filename):
     if not isinstance(filename,str) or not filename:raise ValueError('Invalid recent path')
@@ -431,7 +422,7 @@ def reorder_favorites(paths):
     return workspace_catalog()
 def register_workspace(filename,attach_from=None,new_copy=False):
     p=workspace_path(filename)
-    if NATIVE_LOCAL_ONLY and p.name!="main.tex":raise ValueError("Open a PeTeX project directory or main.tex")
+    if p.name!="main.tex":raise ValueError("Open a PeTeX project directory or main.tex")
     candidate=next((d for d in PUBLIC_DOCS.values() if path_key(d.filename)==path_key(p)),None) if p.suffix.lower()==".tex" and not (attach_from or new_copy) else None
     if candidate is None:
         candidate=open_registered_source(p,attach_from,new_copy)
@@ -445,7 +436,7 @@ def register_workspace(filename,attach_from=None,new_copy=False):
 def open_workspace(filename,remember=True,attach_from=None,new_copy=False):
     global PACKAGE,WORKSPACE_ERROR
     p=workspace_path(filename)
-    if NATIVE_LOCAL_ONLY and p.name!="main.tex":raise ValueError("Open a PeTeX project directory or main.tex")
+    if p.name!="main.tex":raise ValueError("Open a PeTeX project directory or main.tex")
     candidate=next((d for d in PUBLIC_DOCS.values() if path_key(d.filename)==path_key(p)),None) if p.suffix.lower()==".tex" and not (attach_from or new_copy) else None
     if candidate is None:candidate=open_registered_source(p,attach_from,new_copy)
     if candidate._tex is not None:
@@ -455,7 +446,7 @@ def open_workspace(filename,remember=True,attach_from=None,new_copy=False):
     previous,previous_error=PACKAGE,WORKSPACE_ERROR
     try:
         PACKAGE=candidate
-        initialize_data();state()
+        state()
         record_workspace(p,remember,previous=candidate.previous_path,rid=candidate.id)
         WORKSPACE_ERROR=None
     except BaseException:
@@ -466,9 +457,10 @@ def open_workspace(filename,remember=True,attach_from=None,new_copy=False):
 def example_content():
     # Read the tracked fixture without modifying it. Each new document has
     # its own identity and history at the requested path.
-    template=Package(ROOT/'example.json')
-    with template.transaction():
-        initial={space:[dict(n,body=template.read(n['file']).decode('utf-8').replace('/assets/demo.png','/assets/'+EXAMPLE_IMAGE)) for n in json.loads(template.read(index))] for space,index in [('thesis','outline.json'),('blocks','blocks.json')]}
+    fixture=ROOT/'example-data'
+    initial={space:[dict(n,body=(fixture/n['file']).read_text(encoding='utf-8').replace('/assets/demo.png','/assets/'+EXAMPLE_IMAGE))
+                    for n in json.loads((fixture/index).read_text(encoding='utf-8'))]
+             for space,index in [('thesis','outline.json'),('blocks','blocks.json')]}
     start,method=initial['thesis']
     start['title']='示例：正文与对象'
     start['body']=start['body'].replace('Synthetic color swatches','示例图：可复制整图或子图').replace('\n:::\n\n:::table','\n\n![Second swatch](/assets/'+EXAMPLE_IMAGE+' "wb-id:demo-subfig-2")\n:::\n\n:::table')
@@ -477,26 +469,19 @@ def example_content():
     initial['blocks'].append(dict(id='demo-independent',parent=None,level=1,number='',file='blocks/demo-independent.md',source='',order=2,body='批注：选中标签或浮窗可以复制、剪切和删除。'))
     initial['blocks'].append(dict(id='demo-object',parent=None,level=1,number='',file='blocks/demo-object.md',source='',order=3,body='这是公式对象上的批注。',objectBindings=[{'targetId':'demo-eq','floatOffset':{'x':14,'y':8}}]))
     return initial
-def create_workspace(filename,blank=False,template=None):
-    if isinstance(filename,str) and not filename.strip():
-        if NATIVE_LOCAL_ONLY:raise ValueError('Specify a project directory or main.tex')
-        DEFAULT_WORKSPACE_DIR.mkdir(parents=True,exist_ok=True)
-        path=DEFAULT_WORKSPACE_DIR/('Untitled-'+uuid.uuid4().hex+'.json')
-    else:
-        path=workspace_path(filename)
-    if NATIVE_LOCAL_ONLY:
-        if path.suffix.lower()==".json":raise ValueError("Create a PE-TeX project, not a JSON document")
-        if path.name!="main.tex":
-            if path.suffix:raise ValueError("Specify a project directory or main.tex")
-            path=path/"main.tex"
-        from document import create_tex_document
-        return create_tex_document(path,validate_document_state,template=template or "article",user_template=True)
-    return create_document(path,validate_document_state,None if blank else example_content(),template=template)
-def new_workspace(filename,activate=True,blank=False,template=None):
-    doc=create_workspace(filename,blank,template)
+def create_workspace(filename,template=None):
+    path=workspace_path(filename)
+    if path.name!="main.tex":
+        if path.suffix:raise ValueError("Specify a PeTeX project directory or main.tex")
+        path=path/"main.tex"
+    return create_tex_document(path,validate_document_state,template=template or "article",user_template=True)
+
+def new_workspace(filename,activate=True,template=None):
+    doc=create_workspace(filename,template)
     if activate:return open_workspace(str(doc.filename))
     record_workspace(doc.filename,activate=False,rid=doc.id)
     return {'id':doc.id,'path':str(doc.filename),'name':workspace_name(doc.filename),**workspace_kind(doc.filename),'history':True}
+
 def reading_position():
     return personal_settings().get('reading',{}).get(workspace_info()['id'])
 def save_reading(position):
@@ -518,70 +503,14 @@ def save_review(payload):
                 raise ValueError('Invalid review unit')
     result={'version':previous['version']+1,'state':value};reviews[key]=result;save_personal_settings(settings)
     return 200,result
-def package_name(p): return p.relative_to(DATA).as_posix()
-def read(p):
-    if current_package() is not None and p.is_relative_to(DATA):return current_package().read(package_name(p)).decode('utf-8').replace('\r\n','\n').replace('\r','\n')
-    return p.read_text(encoding='utf-8')
-def exists(p):
-    if current_package() is not None and p.is_relative_to(DATA):return current_package().exists(package_name(p))
-    return p.exists()
-def glob_data(p,pattern):
-    if current_package() is not None:
-        from fnmatch import fnmatch
-        prefix=package_name(p)+'/'
-        return [DATA/name for name in current_package().names(prefix) if '/' not in name[len(prefix):] and fnmatch(name[len(prefix):],pattern)]
-    return list(p.glob(pattern))
-def workspace_tx(write=False):
-    return current_package().transaction(write) if current_package() is not None else contextlib.nullcontext()
-def load(p): return json.loads(read(p))
-def sha(s): return hashlib.sha256(s.encode('utf-8')).hexdigest()
-def atomic(p,s):
-    if current_package() is not None and p.is_relative_to(DATA):
-        current_package().write(package_name(p),s.encode('utf-8'));return
-    t=p.with_name(p.name+'.'+uuid.uuid4().hex+'.tmp')
-    t.write_text(s,encoding='utf-8')
-    os.replace(t,p)
-def dump(p,o): atomic(p,json.dumps(o,ensure_ascii=False,indent=2)+'\n')
-def initialize_data():
-    """Initialize a new workspace only; never overwrite an existing one."""
-    if isinstance(current_package(),Document):return
-    required=['outline.json','blocks.json','original_labels.json','import-report.json']
-    if current_package() is not None:
-        if not all(exists(DATA/name) for name in required):raise RuntimeError('Incomplete workspace package')
-        return
-    if DATA.exists() and any(DATA.iterdir()):
-        if not all((DATA/name).is_file() for name in required):
-            raise RuntimeError('Incomplete data directory. Restore from backup or use a new empty directory.')
-        for name in ['thesis','blocks','assets','original','history']:
-            (DATA/name).mkdir(exist_ok=True)
-        return
-    DATA.mkdir(parents=True,exist_ok=True)
-    for name in ['thesis','blocks','assets','original','history']:
-        (DATA/name).mkdir(exist_ok=True)
-    node={'id':'demo-start','title':'开始写作','parent':None,'level':1,'number':'','file':'thesis/demo-start.md','source':'','order':0}
-    atomic(DATA/node['file'],'这是一个通用示例工作区。点击正文直接编辑，也可以通过目录新建章节。\n\n行内公式示例：$E=mc^2$。\n')
-    dump(DATA/'outline.json',[node])
-    dump(DATA/'blocks.json',[])
-    dump(DATA/'original_labels.json',{})
-    dump(DATA/'assets.json',{})
-    dump(DATA/'import-report.json',{'source':'demo','sections':1,'assets':0,'warnings':[]})
-def now(): return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='milliseconds')
-def idx(space): return DATA/('outline.json' if space=='thesis' else 'blocks.json')
-def path(n,space):
-    p=(DATA/n['file']).resolve()
-    if p.parent!=(DATA/space).resolve() or p.suffix!='.md':raise ValueError('Invalid path')
-    return p
+def sha(s):return hashlib.sha256(s.encode('utf-8')).hexdigest()
+def now():return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='milliseconds')
 
 def state():
-    if isinstance(current_package(),Document):return current_package().state()
-    with workspace_tx():
-        out={}
-        for space in ['thesis','blocks']:
-            out[space]=[dict(n,body=read(path(n,space))) for n in load(idx(space))]
-        out['trash']=[]
-        strip_annotation_titles(out)
-        out['revision']=sha(json.dumps(out,sort_keys=True,ensure_ascii=False))
-        return out
+    doc=current_package()
+    if doc is None:raise ValueError("Choose a registered document")
+    return doc.state()
+
 def copied_asset_registration(name):
     match=COPY_ASSET.fullmatch(name)
     if not match or len(name)>512 or Path(name).suffix.lower() not in IMAGE_TYPES:return None
@@ -602,35 +531,10 @@ def copied_asset_registration(name):
 
 def save(payload):
     with LOCK:
-        if isinstance(current_package(),Document):return current_package().save(payload,message='审阅：拒绝修改' if payload.get('reviewAction')=='reject' else 'Automatic save',source='review' if payload.get('reviewAction')=='reject' else 'editor',asset_resolver=copied_asset_registration,concurrent=payload.get("collaborationProtocol")==1,defer_history=True)
-        return save_legacy(payload)
+        doc=current_package()
+        if doc is None:return 409,{'error':'Choose a registered document'}
+        return doc.save(payload,message='审阅：拒绝修改' if payload.get('reviewAction')=='reject' else 'Automatic save',source='review' if payload.get('reviewAction')=='reject' else 'editor',asset_resolver=copied_asset_registration,concurrent=payload.get("collaborationProtocol")==1,defer_history=True)
 
-def save_legacy(payload):
-    with LOCK,workspace_tx(True):
-        old=state()
-        if old['revision']!=payload.get('revision'):
-            return 409,{'error':'其他网页或 Agent 已修改文件。请复制当前草稿，刷新后合并。'}
-        validate_document_state(payload)
-        strip_annotation_titles(payload)
-        for space in ['thesis','blocks']:
-            prior={n['id']:n for n in old[space]}
-            for n in payload[space]:
-                prev=prior.get(n['id'])
-                if prev and prev['file']!=n['file']:raise ValueError('Existing path cannot change')
-                if not prev and exists(path(n,space)):
-                    # Allow restoring previously removed node from history, but never overwrite unrelated ID.
-                    if not any(any(x['id']==n['id'] and x['file']==n['file'] for x in load(h)[space]) for h in glob_data(DATA/'history','*.json')):
-                        raise ValueError('Existing file conflict')
-        if all(old[s]==payload[s] for s in ['thesis','blocks']):return 200,{'revision':old['revision']}
-        stamp=now().replace(':','-')+'-'+uuid.uuid4().hex[:8]
-        dump(DATA/'history'/(stamp+'.json'),old)
-        for space in ['thesis','blocks']:
-            prior={n['id']:n for n in old[space]}
-            for i,n in enumerate(payload[space]):
-                n['order']=i
-                if n['id'] not in prior or prior[n['id']]['body']!=n['body']:atomic(path(n,space),n['body'])
-            dump(idx(space),[{k:v for k,v in n.items() if k!='body'} for n in payload[space]])
-        return 200,{'revision':state()['revision']}
 class Handler(BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
     def log_message(self,fmt,*args):print(now(),fmt%args,flush=True)
@@ -817,9 +721,9 @@ class Handler(BaseHTTPRequestHandler):
             if p=='/api/state':
                 package=current_package()
                 native=isinstance(package,Document) and package._native_buffer
-                with LOCK,(contextlib.nullcontext() if native else workspace_tx()):
+                with LOCK,(contextlib.nullcontext() if native or package is None else package.transaction()):
                     open_mark("state_service_lock_wait")
-                    if current_error():return self.respond(409,{'error':current_error()})
+                    if package is None or current_error():return self.respond(409,{'error':current_error() or 'Choose a registered document'})
                     s=package.native_state(metadata=True,response=True) if native else state();q=parse_qs(u.query)
                     open_mark("state_projection")
                     if isinstance(current_package(),Document) and current_package()._tex is not None:s['assetVersion']=current_package()._native_asset_versions
@@ -836,8 +740,6 @@ class Handler(BaseHTTPRequestHandler):
                     if native:pass
                     elif isinstance(current_package(),Document):
                         s['assetPaths']=current_package().local.doc['assets'];s['originalLabels']=current_package().local.doc['originalLabels'];s['importReport']={} if collaboration.ACTOR.get() is not None else current_package().local.doc['importReport']
-                    else:
-                        s['originalLabels']=load(DATA/'original_labels.json');s['importReport']=load(DATA/'import-report.json')
                     s['workspace']=info
                     s['readingPosition']=prefs.get('reading',{}).get(info['id'])
                     s['reviewState']=review
@@ -851,7 +753,7 @@ class Handler(BaseHTTPRequestHandler):
             if p=='/api/annotation-order':
                 package=current_package()
                 native=isinstance(package,Document) and package._native_buffer
-                with LOCK,(contextlib.nullcontext() if native else workspace_tx()):
+                with LOCK,(contextlib.nullcontext() if native or package is None else package.transaction()):
                     package=current_package()
                     if parse_qs(u.query).get('workspace')!=[workspace_info()['id']]:return self.respond(409,{'error':'工作区已切换'})
                     ids=[n['id'] for n in state()['blocks']]
@@ -862,7 +764,7 @@ class Handler(BaseHTTPRequestHandler):
                     if isinstance(package,Document):
                         q=parse_qs(u.query)
                         if q.get('workspace')!=[workspace_info()['id']]:return self.respond(409,{'error':'工作区已切换'})
-                    else:return self.respond(200,[f.stem for f in sorted(glob_data(DATA/'history','*.json'),reverse=True)][:150])
+                    else:return self.respond(409,{'error':'Choose a registered document'})
                 offset=max(0,int(q.get('offset',['0'])[0]))
                 limit=min(200,max(1,int(q.get('limit',['100'])[0])))
                 object_id=q.get('object',[None])[0]
@@ -880,7 +782,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not re.fullmatch(r'[\w.+-]+',key):raise ValueError('Invalid history ID')
                 with LOCK:
                     package=current_package()
-                    if not isinstance(package,Document):return self.respond(200,load(DATA/'history'/(key+'.json')))
+                    if package is None:return self.respond(409,{'error':'Choose a registered document'})
                     if parse_qs(u.query).get('workspace')!=[workspace_info()['id']]:return self.respond(409,{'error':'工作区已切换'})
                 # The request already owns its document scope. Native Git
                 # snapshots are immutable and need no global service lock.
@@ -891,43 +793,21 @@ class Handler(BaseHTTPRequestHandler):
                 if elapsed>=100:self.log_message("History item: %.1fms",elapsed)
                 return self.respond(200,past)
             if p.startswith('/assets/'):
+                package=current_package()
+                name=p[len('/assets/'):]
+                if package is None or not re.fullmatch(r'[\w.-]+',name):return self.respond(404,{'error':'Not found'})
                 historic=parse_qs(u.query).get('history',[None])[0]
                 if historic:
-                    with LOCK:
-                        package=current_package()
-                    if isinstance(package,Document) and package._native_buffer:
-                        name=p[len('/assets/'):]
-                        if not re.fullmatch(r'[\w.-]+',name):return self.respond(404,{'error':'Not found'})
-                        if collaboration.identity().get('guest'):return self.respond(403,{'error':'Login required for history'})
-                        try:data=package.historical_asset(historic,name)
-                        except (FileNotFoundError,PermissionError,ValueError):return self.respond(404,{'error':'Historical image unavailable'})
-                        return self.image_response(data,name)
-                with LOCK:
-                    if current_package() is not None:
-                        name=p[len('/assets/'):]
-                        if isinstance(current_package(),Document):
-                            if not re.fullmatch(r'[\w.-]+',name):return self.respond(404,{'error':'Not found'})
-                            historic=parse_qs(u.query).get('history',[None])[0]
-                            if historic:
-                                if collaboration.identity().get('guest'):return self.respond(403,{'error':'Login required for history'})
-                                try:data=current_package().historical_asset(historic,name)
-                                except (FileNotFoundError,PermissionError,ValueError):return self.respond(404,{'error':'Historical image unavailable'})
-                                return self.image_response(data,name)
-                            try:data=current_package().asset(name)
-                            except (FileNotFoundError,PermissionError):
-                                # The editor renders immediately, before the debounced save
-                                # registers the alias. Only resolve through this service's catalog.
-                                entry=copied_asset_registration(name)
-                                if entry is None:return self.respond(404,{'error':'Not found'})
-                                try:data=Path(entry[0]).read_bytes()
-                                except (FileNotFoundError,PermissionError):return self.respond(404,{'error':'Not found'})
-                        else:
-                            if not re.fullmatch(r'[\w.-]+',name) or not current_package().exists('assets/'+name):return self.respond(404,{'error':'Not found'})
-                            data=current_package().read('assets/'+name)
-                    else:
-                        name=p[len('/assets/'):];target=(DATA/'assets'/name).resolve()
-                        if not target.is_relative_to((DATA/'assets').resolve()) or not target.is_file():return self.respond(404,{'error':'Not found'})
-                        data=target.read_bytes()
+                    if collaboration.identity().get('guest'):return self.respond(403,{'error':'Login required for history'})
+                    try:data=package.historical_asset(historic,name)
+                    except (FileNotFoundError,PermissionError,ValueError):return self.respond(404,{'error':'Historical image unavailable'})
+                else:
+                    try:data=package.asset(name)
+                    except (FileNotFoundError,PermissionError):
+                        entry=copied_asset_registration(name)
+                        if entry is None:return self.respond(404,{'error':'Not found'})
+                        try:data=Path(entry[0]).read_bytes()
+                        except (FileNotFoundError,PermissionError):return self.respond(404,{'error':'Not found'})
                 return self.image_response(data,name)
             if p.startswith('/vendor/'):return self.file(VENDOR_ROOT/p[len('/vendor/'):],VENDOR_ROOT)
             if p=='/workbench.js':
@@ -944,7 +824,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.do_GET()
         self.send_response(405);self.send_header('Content-Length','0');self.end_headers()
     def session_script(self,public,actor):
-        data=json.dumps({'public':public,'user':actor,'basePath':self.base_path() if public else '', 'nativeProfile':NATIVE_LOCAL_ONLY,'collaborationAvailable':collaboration_available(),'imeProbe':bool(not public and NATIVE_LOCAL_ONLY and os.environ.get('PAPEREDITER_IME_PROBE')=='1')},ensure_ascii=True).replace('<','\\u003c')
+        data=json.dumps({'public':public,'user':actor,'basePath':self.base_path() if public else '', 'nativeProfile':True,'collaborationAvailable':collaboration_available(),'imeProbe':bool(not public and NATIVE_LOCAL_ONLY and os.environ.get('PAPEREDITER_IME_PROBE')=='1')},ensure_ascii=True).replace('<','\\u003c')
         bootstrap=";(()=>{const id=new URLSearchParams(location.search).get('doc');if(id){const u=window.papereditSession.basePath+'/api/state?'+new URLSearchParams({bootstrap:'1',doc:id});window.papereditBootstrap={id,promise:fetch(u).then(r=>r.ok?r.json():null).catch(()=>null)}}})();"
         return self.respond(200,('window.papereditSession='+data+bootstrap).encode('utf-8'),'text/javascript; charset=utf-8')
     def upload_image(self,data,staged=False):
@@ -957,21 +837,16 @@ class Handler(BaseHTTPRequestHandler):
             if kind not in ['PNG','JPEG','WEBP','GIF']:raise ValueError('Unsupported image type')
         ext={'PNG':'png','JPEG':'jpg','WEBP':'webp','GIF':'gif'}[kind]
         name=hashlib.sha256(data).hexdigest()[:24]+'.'+ext
-        with LOCK,workspace_tx(True):
-            if current_error() or (current_package() is not None and self.headers.get('X-PaperEditer-Workspace')!=workspace_info()['id']):return self.respond(409,{'error':'Workspace changed'})
-            target=DATA/'assets'/name
-            if isinstance(current_package(),Document):
-                if staged:current_package().stage_upload(name,data)
-                else:current_package().upload(name,data);notify_change()
-            elif not exists(target):
-                if current_package() is not None:current_package().write(package_name(target),data)
-                else:
-                    temp=target.with_suffix('.tmp');temp.write_bytes(data);os.replace(temp,target)
-            resource_path=None
-            if isinstance(current_package(),Document):
-                doc=current_package().local.doc
-                resource_path=doc['assets'].get(name) or str(Path(doc['uploadDirectory'])/name)
-        return self.respond(200,{'url':'/assets/'+name,**({'path':resource_path} if resource_path else {})})
+        doc=current_package()
+        if doc is None or current_error() or self.headers.get('X-PaperEditer-Workspace')!=doc.id:
+            return self.respond(409,{'error':'Workspace changed'})
+        with doc.transaction(True):
+            if staged:doc.stage_upload(name,data)
+            else:doc.upload(name,data);notify_change()
+            saved=doc.local.doc
+            resource_path=saved['assets'].get(name) or str(Path(saved['uploadDirectory'])/name)
+        return self.respond(200,{'url':'/assets/'+name,'path':resource_path})
+
     def do_POST(self):
         global ACTIVE_POSTS
         if self.path=='/api/settings/stop':return self.dispatch_post()
@@ -1065,8 +940,7 @@ class Handler(BaseHTTPRequestHandler):
                     snapshot={k:doc[k] for k in ('thesis','assets','sources')}
                     snapshot['assetHashes']=doc.get('assetHashes',{})
                     snapshot['revision']=current['revision']
-                    job=export_jobs.start(info['id'],str(owner.filename),snapshot,payload.get('format'),owner,
-                                          template=payload.get('template'),mapping=payload.get('mapping'))
+                    job=export_jobs.start(info['id'],str(owner.filename),snapshot,payload.get('format'),owner)
                 return self.respond(202,job)
             if self.path=='/api/settings/stop':
                 if not self.is_admin():return self.respond(403,{'error':'Management service required'})
@@ -1127,7 +1001,7 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:return self.respond(200,remember_document(payload))
             if self.path=='/api/workspaces/new':
                 with LOCK:
-                    result=new_workspace(payload['path'],activate=not (payload.get('background',False) or payload.get('browser')),blank=payload.get('blank',False),template=payload.get('template'))
+                    result=new_workspace(payload['path'],activate=not (payload.get('background',False) or payload.get('browser')),template=payload.get('template'))
                     if not (payload.get('background',False) or payload.get('browser')):notify_change()
                 return self.respond(200,result)
             if self.path=='/api/workspaces/favorite':
@@ -1216,28 +1090,29 @@ def registered_documents():
     registry=registered_history_paths()
     result={}
     for filename in dict.fromkeys(settings.get('recent',[])+settings.get('favorites',[])+[settings.get('workspace')]):
-        if not isinstance(filename,str):continue
+        if not isinstance(filename,str) or Path(filename).name!='main.tex':continue
         ident=records.get(path_key(filename))
         if ident and registry.get(ident) and path_key(registry[ident])==path_key(filename):
             result[ident]=filename
-    if isinstance(PACKAGE,Document):result[PACKAGE.id]=str(PACKAGE.filename)
+    if isinstance(PACKAGE,Document) and PACKAGE.filename.name=='main.tex':result[PACKAGE.id]=str(PACKAGE.filename)
     return result
 
 
 def open_registered_source(entry,attach_from=None,new_copy=False):
-    if NATIVE_LOCAL_ONLY and Path(entry).name=="main.tex":
+    if Path(entry).name!='main.tex':raise ValueError('Open a PeTeX project directory or main.tex')
+    if NATIVE_LOCAL_ONLY:
         from account_replicas import open_local
         doc=open_local(entry,validate_document_state,attach_from=attach_from,new_copy=new_copy)
         doc._account_commit_callback=request_account_sync
         return doc
-    return Document(entry,validate_document_state,attach_from,new_copy,background_history=Path(entry).suffix.lower()==".tex")
+    return Document(entry,validate_document_state,attach_from,new_copy,background_history=True)
 
 
 def registered_document(ident,local=False,*,activity=True):
     filename=(registered_history_paths() if local else registered_documents()).get(ident)
     open_mark("registry_lookup")
     if not filename:raise ValueError('Unknown registered document')
-    if NATIVE_LOCAL_ONLY and Path(filename).name!="main.tex":raise ValueError("Open a PeTeX project directory or main.tex")
+    if Path(filename).name!="main.tex":raise ValueError("Open a PeTeX project directory or main.tex")
     doc=PUBLIC_DOCS.get(ident)
     if doc is None and isinstance(PACKAGE,Document) and path_key(PACKAGE.filename)==path_key(filename) and PACKAGE.id==ident:
         doc=PUBLIC_DOCS[ident]=PACKAGE
@@ -2054,7 +1929,8 @@ def warm_history_indexes():
         SERVICE_EXIT.wait(.2 if pending else 1)
 
 def run_service():
-    global PACKAGE,WORKSPACE_ERROR,RUNTIME,STOPPING,PUBLIC_HTTP,PUBLIC_MANAGER
+    global PACKAGE,WORKSPACE_ERROR,RUNTIME,STOPPING,PUBLIC_HTTP,PUBLIC_MANAGER,NATIVE_LOCAL_ONLY
+    NATIVE_LOCAL_ONLY=True
     STOPPING=False
     SERVICE_EXIT.clear()
     check_profile()
@@ -2071,21 +1947,9 @@ def run_service():
             settings_save(settings)
             settings=settings_load()
             if reconcile_file_records(settings):settings_save(settings)
-            if NATIVE_LOCAL_ONLY:
-                # The homepage is a project picker, not a global active document.
-                PACKAGE=None;WORKSPACE_ERROR=None
-                if 'workspace' in settings:
-                    settings.pop('workspace');settings_save(settings)
-            else:
-                filename=os.environ.get('PAPEREDITER_WORKSPACE')
-                if not filename:filename=settings.get('workspace')
-                if filename:
-                    try:
-                        open_workspace(filename,remember=filename!=settings.get('workspace'))
-                    except Exception:
-                        PACKAGE=None;WORKSPACE_ERROR='上次打开的工作区无法读取，请重新选择文件。'
-                elif 'PAPEREDITER_DATA_DIR' in os.environ:initialize_data()
-                else:WORKSPACE_ERROR='尚未打开文档，请输入服务器上的 .json 文件路径。'
+            # The homepage is a project picker, not a global active document.
+            PACKAGE=None;WORKSPACE_ERROR=None
+            settings.pop('workspace',None);settings_save(settings)
             write_json(runtime_path(),RUNTIME)
             print(f'PaperEditer 127.0.0.1:{port}',flush=True)
             def replica_catalog():
@@ -2097,13 +1961,13 @@ def run_service():
             if collaboration_available():
                 from replica_manager import Manager
                 from native_public import binding
-                runtime=binding() if NATIVE_LOCAL_ONLY else None
-                PUBLIC_MANAGER=Manager(replica_catalog,replica_document,validate_document_state,notify_change,visibility=replica_visibility,runtime_root=runtime['runtimeRoot'] if runtime else None,native=NATIVE_LOCAL_ONLY,local_identity=local_identity,request_sync=request_account_sync)
+                runtime=binding()
+                PUBLIC_MANAGER=Manager(replica_catalog,replica_document,validate_document_state,notify_change,visibility=replica_visibility,runtime_root=runtime['runtimeRoot'] if runtime else None,native=True,local_identity=local_identity,request_sync=request_account_sync)
                 PUBLIC_MANAGER.start_background()
             threading.Thread(target=run_native_jobs,daemon=True).start()
             threading.Thread(target=scan_workspaces,daemon=True).start()
             threading.Thread(target=warm_history_indexes,daemon=True).start()
-            if NATIVE_LOCAL_ONLY:threading.Thread(target=sync_account_workspaces,daemon=True).start()
+            threading.Thread(target=sync_account_workspaces,daemon=True).start()
             http.serve_forever()
         finally:
             SERVICE_EXIT.set()

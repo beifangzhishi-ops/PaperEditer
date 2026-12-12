@@ -54,7 +54,7 @@ class SnapshotTests(unittest.TestCase):
             root=Path(tmp)
             for name,value in files.items():
                 p=root/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(value.encode("utf-8"))
-            self.assertEqual(tex.ProjectReader(root).snapshot().state()["blocks"],projected["blocks"])
+            self.assertEqual(__import__("test_tex_document").project_state(root)["blocks"],projected["blocks"])
         files[path]=codec.unmark_deleted(files[path])
         self.assertEqual(files[path],active)
         self.assertEqual(codec.decode_snapshot(files,local),dict(original,trash=[]))

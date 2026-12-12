@@ -242,38 +242,6 @@ class LatexProviderTests(unittest.TestCase):
                     self.assertNotIn(pages['large'],prose_pages,pages)
                     self.assertLess(int(pages['large']),int(pages['prose-47']),pages)
 
-    def test_background_zip_for_both_templates(self):
-        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
-            root=Path(tmp);s=self.fixture(root);doc=root/'fiction.json'
-            with patch.object(export_jobs,'user_dir',return_value=root),patch.object(export_jobs,'JOBS',{}):
-                for ident in lp.IDS:
-                    job=export_jobs.start('fiction',doc,s,'latex',template=ident,mapping=self.mapping(ident))
-                    deadline=time.monotonic()+30
-                    while time.monotonic()<deadline:
-                        state=export_jobs.status(job['id'],'fiction')
-                        if state['state']!='running':break
-                        time.sleep(.05)
-                    self.assertEqual(state['state'],'complete',state)
-                    with zipfile.ZipFile(export_jobs.download(job['id'],'fiction')[0]) as z:
-                        self.assertIsNone(z.testzip())
-                        self.assertIn('main.tex',z.namelist())
-                        self.assertIn('metadata.tex',z.namelist())
-                        self.assertIn(ident,z.read('BUILD.txt').decode())
-                        self.assertNotIn('snapshot.json',z.namelist())
-                    self.assertEqual(export_jobs.export_settings(doc)['template'],ident)
-                    self.assertEqual(export_jobs.export_settings(doc)['mappings'][ident],self.mapping(ident))
-                self.assertEqual(set(export_jobs.export_settings(doc)['mappings']),set(lp.IDS))
-                self.assertEqual(export_jobs.export_settings(root/'other.json')['template'],'article')
-                job=export_jobs.start('fiction',doc,s,'latex')
-                deadline=time.monotonic()+30
-                while time.monotonic()<deadline:
-                    state=export_jobs.status(job['id'],'fiction')
-                    if state['state']!='running':break
-                    time.sleep(.05)
-                self.assertEqual(state['state'],'complete',state)
-                with zipfile.ZipFile(export_jobs.download(job['id'],'fiction')[0]) as z:
-                    self.assertIn('sjtu-doctor',z.read('BUILD.txt').decode())
-
     def test_cache_failure_and_asset_validation(self):
         import hashlib
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
