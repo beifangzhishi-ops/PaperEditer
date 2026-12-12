@@ -749,7 +749,7 @@ async function rejectReview(){
         const units=currentReviewUnits(),i=units.findIndex(u=>u.key===selected);if(i<0)return;
         const u=units[i],before=reviewUndoSnapshot(),candidate=reviewCandidate(u);
         paneBox.inert=true;saving=true;status('保存中');
-        const r=await api('/api/save',{...candidate,title:candidate.title??null,revision:db.revision,reviewAction:'reject'});
+        const r=await api('/api/save',savePayload(candidate,{reviewAction:'reject'}));
         if(workspace!==currentWorkspace?.id)return;
         endTypingUndo();pushEditHistory(undoStack,before,null,30);redoStack=[];
         Object.assign(db,r.reviewDocument||candidate,{revision:r.revision,paragraphs:r.paragraphs,sourcePending:!!r.sourcePending,sourceError:r.sourceError||null,historyPending:r.historyPending||null});if(!candidate.title)delete db.title;updateDocumentIdentity();

@@ -131,6 +131,14 @@ def _history_sync_key(master, replica):
     return tuple(result)
 
 
+def local_sync_probe(ident, filename):
+    """Observe committed sources without opening a document projection."""
+    from git_replica import Repository
+    git=ensure_git()
+    return _history_sync_key(Repository(Path(filename).parent,git),
+                             Repository(account_folder(ident,collaboration.administrator())/"project",git))
+
+
 def sync_local(doc, *, choices=None, expected=None, preview=False, periodic=False):
     from git_replica import Coordinator, Repository
     from petex import verified_git_content

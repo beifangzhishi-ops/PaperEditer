@@ -86,7 +86,7 @@ class CanonicalProject:
             raise StaleReplica("Candidate changed")
         data=self._tex.save(doc, self.local.doc, self.local.data, asset_updates=asset_updates)
         self.history.remember_projection(data,doc)
-        from server import validate_document_state
+        from document_core import validate_document_state
         if self.validator is validate_document_state:
             from petex import remember_saved_projection
             remember_saved_projection(data,doc,self._tex._saved_generated_files)

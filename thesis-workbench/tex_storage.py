@@ -69,6 +69,7 @@ class TexStorage:
         if self.entry.name!="main.tex":raise ValueError("Open the PE project's main.tex")
         self.pending=self.root/".pe-local"/"transaction"
         self.initial_template=template
+        self._decode_cache={}
 
     def validate_name(self,name):
         if not (TEXT_NAME.fullmatch(name) or name==LOCAL or
@@ -146,7 +147,7 @@ class TexStorage:
             local=local_records(local).decode("utf-8")
             local+=portable_records(data[RESOURCES].decode("utf-8"))
         files={n:b.decode("utf-8") for n,b in data.items() if n not in (LOCAL,RESOURCES)}
-        doc=codec.decode_snapshot(files,{"local.tex":local},derived_files=True)
+        doc=codec.decode_snapshot(files,{"local.tex":local},derived_files=True,cache=self._decode_cache)
         doc.setdefault("assets",{})
         # Native image contents are versioned by Git, not a second hash registry.
         doc.pop("assetHashes",None)

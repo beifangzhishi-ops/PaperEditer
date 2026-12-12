@@ -2,14 +2,14 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, unquote, parse_qs
 import json, hashlib, mimetypes, uuid, os, threading, re, datetime, base64, traceback, contextlib, stat
-from workspace import Package, OBJECT
+from workspace import Package
 from document import Document, content, object_value, create_document, EXAMPLE_IMAGE, REF, validate_annotation_locations, path_status, path_key, registered_history_paths
 from merge import merge_content, strip_annotation_titles
+from document_core import validate_document_state, validate_virtual_paths
 from local_runtime import user_dir, service_settings, validate_port_settings, bind_server, write_json, runtime_path, ensure_git, check_profile, prepare_profile, FROZEN
 import secrets, hmac, socket, gzip
 from document import file_lock, COPY_ASSET, IMAGE_TYPES, OPEN_TIMING, open_mark
 import export_jobs
-import tables
 import time
 import collaboration
 import collab_branches
@@ -66,6 +66,8 @@ PUBLIC_HTTP=None
 PUBLIC_MANAGER=None
 PUBLIC_DOCS={}
 ACCOUNT_DOCS={}
+# Last successful committed-source observation survives editor eviction.
+COLD_ACCOUNT_SYNC={}
 ACCOUNT_SYNC_WAKE=threading.Condition()
 ACCOUNT_SYNC_PENDING=set()
 ACCOUNT_SYNC_ACTIVE=set()
@@ -101,10 +103,11 @@ NATIVE_IDLE_SECONDS=30*60
 PUBLIC_ACCESS_IDS=None
 REQUEST_DOC=contextvars.ContextVar("request_document",default=None)
 
-def touch_resident(doc):
-    # All registry and lease changes are serialized by LOCK.
+def touch_resident(doc, *, activity=True):
+    # Registry leases and scheduling are independent of browser activity.
     if doc._native_buffer:
-        doc._resident_access=time.monotonic()
+        if activity:doc._resident_access=time.monotonic()
+        elif not hasattr(doc,'_resident_access'):doc._resident_access=time.monotonic()-NATIVE_IDLE_SECONDS
         if doc._account_replica and getattr(doc,"_native_job_wake",None) is not NATIVE_JOBS_WAKE:
             doc._native_job_wake=NATIVE_JOBS_WAKE
             NATIVE_JOBS_WAKE.set()
@@ -569,23 +572,6 @@ def path(n,space):
     if p.parent!=(DATA/space).resolve() or p.suffix!='.md':raise ValueError('Invalid path')
     return p
 
-def validate_virtual_paths(names,space):
-    """Validate virtual Markdown identities without probing legacy directories."""
-    seen=set()
-    for name in names:
-        if not isinstance(name,str) or not name.startswith(space+"/"):
-            raise ValueError("Invalid path")
-        leaf=name[len(space)+1:]
-        # These are virtual identities, not Windows filenames. In particular,
-        # stable TeX section IDs can contain colons (e.g. sec:methods).
-        if (not leaf.endswith(".md") or len(leaf)<=3 or any(c in leaf for c in '/\\')
-                or any(ord(c)<32 for c in leaf)):
-            raise ValueError("Invalid path")
-        key=leaf.casefold() if os.name=="nt" else leaf
-        if key in seen:raise ValueError("Duplicate path")
-        seen.add(key)
-
-
 def state():
     if isinstance(current_package(),Document):return current_package().state()
     with workspace_tx():
@@ -596,36 +582,6 @@ def state():
         strip_annotation_titles(out)
         out['revision']=sha(json.dumps(out,sort_keys=True,ensure_ascii=False))
         return out
-def check(nodes,space):
-    if not isinstance(nodes,list) or len(nodes)>4000:raise ValueError('Invalid nodes')
-    ids=set();files=[]
-    for n in nodes:
-        if not re.fullmatch(r'[\w:.-]{1,160}',n.get('id','')) or n['id'] in ids:raise ValueError('Duplicate or invalid ID')
-        ids.add(n['id'])
-        if space=='thesis' and (not isinstance(n.get('title'),str) or len(n['title'])>500):raise ValueError('Invalid title')
-        if 'deletedAt' in n and (space!='blocks' or not isinstance(n['deletedAt'],str) or not n['deletedAt'] or len(n['deletedAt'])>64):raise ValueError('Invalid annotation deletion timestamp')
-        if 'numbered' in n and (space!='thesis' or type(n['numbered']) is not bool):raise ValueError('Invalid section numbering')
-        if not isinstance(n.get('body'),str) or len(n['body'])>3000000:raise ValueError('Invalid body')
-        for match in OBJECT.finditer(n['body']):
-            if match[1]=='table':
-                try:tables.parse(match[4])
-                except (KeyError,TypeError,ValueError,OverflowError) as exc:raise ValueError('Invalid structured table: '+match[2]) from exc
-        files.append(n['file'])
-    validate_virtual_paths(files,space)
-    byid={n['id']:n for n in nodes}
-    for n in nodes:
-        seen={n['id']};par=n.get('parent')
-        while par:
-            if par not in byid or par in seen:raise ValueError('Invalid parent/cycle')
-            seen.add(par);par=byid[par].get('parent')
-    return ids
-def validate_document_state(payload):
-        title=payload.get("title")
-        if title is not None and (not isinstance(title,str) or not title.strip() or len(title)>1000 or any(c in title for c in "\r\n")):raise ValueError("Invalid document title")
-        active_ids=check(payload['thesis'],'thesis');block_ids=check(payload['blocks'],'blocks')
-        if active_ids&block_ids:raise ValueError('Duplicate cross-space ID')
-        if payload.get('trash',[]) != []:raise ValueError('Legacy recycle-bin writes are no longer supported')
-
 def copied_asset_registration(name):
     match=COPY_ASSET.fullmatch(name)
     if not match or len(name)>512 or Path(name).suffix.lower() not in IMAGE_TYPES:return None
@@ -656,7 +612,6 @@ def save_legacy(payload):
             return 409,{'error':'其他网页或 Agent 已修改文件。请复制当前草稿，刷新后合并。'}
         validate_document_state(payload)
         strip_annotation_titles(payload)
-        validate_annotation_locations(payload)
         for space in ['thesis','blocks']:
             prior={n['id']:n for n in old[space]}
             for n in payload[space]:
@@ -1103,14 +1058,15 @@ class Handler(BaseHTTPRequestHandler):
                     info=workspace_info()
                     if current_error() or not isinstance(current_package(),Document) or self.headers.get('X-PaperEditer-Workspace')!=info['id']:
                         return self.respond(409,{'error':'工作区已切换'})
-                    with current_package().transaction() as doc:
-                        current=current_package().state()
-                        if payload.get('revision')!=current['revision']:return self.respond(409,{'error':'文档版本已变化，请同步后重试'})
-                        snapshot={k:doc[k] for k in ('thesis','assets','sources')}
-                        snapshot['assetHashes']=doc.get('assetHashes',{})
-                        snapshot['revision']=current['revision']
-                        job=export_jobs.start(info['id'],str(current_package().filename),snapshot,payload.get('format'),current_package(),
-                                              template=payload.get('template'),mapping=payload.get('mapping'))
+                    owner=current_package()
+                with owner.transaction() as doc:
+                    current=owner.state()
+                    if payload.get('revision')!=current['revision']:return self.respond(409,{'error':'文档版本已变化，请同步后重试'})
+                    snapshot={k:doc[k] for k in ('thesis','assets','sources')}
+                    snapshot['assetHashes']=doc.get('assetHashes',{})
+                    snapshot['revision']=current['revision']
+                    job=export_jobs.start(info['id'],str(owner.filename),snapshot,payload.get('format'),owner,
+                                          template=payload.get('template'),mapping=payload.get('mapping'))
                 return self.respond(202,job)
             if self.path=='/api/settings/stop':
                 if not self.is_admin():return self.respond(403,{'error':'Management service required'})
@@ -1125,7 +1081,7 @@ class Handler(BaseHTTPRequestHandler):
                             with ACCOUNT_SYNC_WAKE:
                                 ACCOUNT_SYNC_WAKE.notify_all()
                                 if not ACCOUNT_SYNC_WAKE.wait_for(lambda:not ACCOUNT_SYNC_ACTIVE,timeout=60):
-                                    raise RuntimeError('????????????????')
+                                    raise RuntimeError('Account synchronization did not stop')
                             drain_native_jobs()
                             with LOCK:
                                 documents=resident_documents()
@@ -1277,7 +1233,7 @@ def open_registered_source(entry,attach_from=None,new_copy=False):
     return Document(entry,validate_document_state,attach_from,new_copy,background_history=Path(entry).suffix.lower()==".tex")
 
 
-def registered_document(ident,local=False):
+def registered_document(ident,local=False,*,activity=True):
     filename=(registered_history_paths() if local else registered_documents()).get(ident)
     open_mark("registry_lookup")
     if not filename:raise ValueError('Unknown registered document')
@@ -1294,10 +1250,10 @@ def registered_document(ident,local=False):
         doc=open_registered_source(entry) if local else Document(entry,validate_document_state)
         if doc.id!=ident:raise ValueError('Document registration changed')
         PUBLIC_DOCS[ident]=doc
-        if doc._account_replica:request_account_sync(ident)
+        if doc._account_replica and activity:request_account_sync(ident)
     if local and doc._tex is not None:
         doc.enable_native_buffer()
-        touch_resident(doc)
+        touch_resident(doc,activity=activity)
     open_mark("resident_setup")
     return doc
 
@@ -1341,7 +1297,7 @@ def star_account_document(ident,actor,*,wait=True):
             if not requested:
                 request_public_account(ident,actor)
                 requested=True
-        if STOPPING or time.monotonic()>=deadline:raise RuntimeError("?????????????")
+        if STOPPING or time.monotonic()>=deadline:raise RuntimeError("Account provisioning timed out")
         # Wait without the registry lock so the host can provision this account.
         with ACCOUNT_SYNC_WAKE:ACCOUNT_SYNC_WAKE.wait(.2)
 
@@ -1477,7 +1433,7 @@ def recovery_request(payload, *, replica=False):
     if action=='branch-image':
         return branch_store.archived_image(payload['digest'])
     if action in ('branch-review','branch-retry'):
-        if replica and public_star_metadata(ident):raise ValueError('??????????????????')
+        if replica and public_star_metadata(ident):raise ValueError('Use account synchronization to review this document')
         with registered_scope(ident,local=not replica) as doc:
             if action=='branch-review':
                 choices=payload.get('choices')
@@ -1839,7 +1795,7 @@ def manage_account_sync(payload):
 def sync_account_document(ident, *, periodic=False):
     """One task per document; individual public accounts share its merge lock."""
     import document
-    from account_replicas import account_folder,public_accounts,sync_local,sync_public
+    from account_replicas import account_folder,public_accounts,sync_local,sync_public,local_sync_probe
     from replica_sync import StaleReplica
     if SERVICE_EXIT.is_set() or STOPPING:return
     with LOCK:filename=(registered_history_paths() if NATIVE_LOCAL_ONLY else registered_documents()).get(ident)
@@ -1878,8 +1834,29 @@ def sync_account_document(ident, *, periodic=False):
             attempt(doc,lambda:sync_public(shared,doc))
     elif NATIVE_LOCAL_ONLY:
         if (account_folder(ident,collaboration.administrator())/"project"/"main.tex").is_file():
-            with LOCK:doc=registered_document(ident,local=True)
-            attempt(doc,lambda:sync_local(doc,periodic=periodic))
+            with LOCK:
+                resident=PUBLIC_DOCS.get(ident)
+                previous=COLD_ACCOUNT_SYNC.get(ident)
+            # A periodic probe of a closed document needs only Git refs and
+            # history metadata. Do not reconstruct its editor projection.
+            skip=False
+            if periodic and resident is None and previous is not None:
+                try:skip=local_sync_probe(ident,filename)==previous
+                except (OSError,ValueError,RuntimeError):pass
+            if not skip:
+                with LOCK:
+                    doc=registered_document(ident,local=True,activity=False)
+                    # Pin across the gap before acquiring the worker lease.
+                    doc._resident_users=getattr(doc,"_resident_users",0)+1
+                try:
+                    attempt(doc,lambda:sync_local(doc,periodic=periodic))
+                    observation=getattr(doc,"_idle_sync_observation",None)
+                    with LOCK:
+                        if doc._account_sync.get("status")=="synced" and observation:
+                            COLD_ACCOUNT_SYNC[ident]=observation[0]
+                        else:COLD_ACCOUNT_SYNC.pop(ident,None)
+                finally:
+                    with LOCK:doc._resident_users-=1
         manager=PUBLIC_MANAGER
         if manager is not None and manager.native:
             manager.sync_native_document(public_identity(ident))

@@ -21,6 +21,7 @@ from local_runtime import user_dir, ensure_git, git_executable
 from workspace import Package, json_bytes, replace_bytes, OBJECT, IMAGE, save_profile, save_mark, save_fields
 from merge import merge_content, block_label, strip_annotation_titles
 from paragraphs import paragraph_index_valid, rebuild, paragraph_value
+from document_core import VERSION, IMAGE_TYPES, ASSET, REF, annotation_locations, validate_annotation_locations, validate_document_state, check_document
 import collaboration
 import collab_branches
 import traceback
@@ -35,11 +36,8 @@ def open_mark(stage):
         trace["phases"].append([stage, round((now - trace["last"]) * 1000, 2)])
         trace["last"] = now
 
-VERSION = 3
 SPACES = ("thesis", "blocks")
-IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 OID = re.compile(r"[0-9a-f]{40,64}")
-ASSET = re.compile(r"[\w.-]+")
 # A copied resource is a local alias, not a filesystem path supplied by a client.
 COPY_ASSET = re.compile(r"pe-copy-([0-9a-f]{32})--([\w.-]+)")
 COPY_REF = re.compile(r'!\[[^\]\n]*\]\(/assets/(pe-copy-[0-9a-f]{32}--[\w.-]+)(?=[\s)])')
@@ -52,36 +50,7 @@ def copied_asset_names(doc):
 UPLOADED_ASSET = re.compile(r"[0-9a-f]{24}\.(?:png|jpg|webp|gif)")
 UPLOADED_REF = re.compile(r'!\[[^\]\n]*\]\(/assets/([0-9a-f]{24}\.(?:png|jpg|webp|gif))(?=[\s)])')
 TAG = re.compile(r"[0-9a-f]{32}")
-REF = re.compile(r"\[\[(ref|eqref|embed|endembed|cite):([^\]\n]+)\]\]")
 
-
-
-def annotation_locations(doc):
-    """Count actual placements, not the metadata describing a text anchor."""
-    notes = {n["id"]: n for n in doc["blocks"]}
-    locations = {key: [] for key in notes}
-    for owner in doc["thesis"] + doc["blocks"]:
-        for m in REF.finditer(owner["body"]):
-            if m[1] == "embed" and m[2] in notes:
-                locations[m[2]].append(("text", owner, m.start(), m.end()))
-    for key, n in notes.items():
-        locations[key].extend(("object", b) for b in (n.get("objectBindings") or []))
-        locations[key].extend(("free", b) for b in (n.get("freePlacements") or []))
-    return locations
-
-
-def validate_annotation_locations(doc):
-    if any(len(places) > 1 for places in annotation_locations(doc).values()):
-        raise ValueError("An annotation may have only one placement; copy it to create another")
-    for owner in doc["thesis"] + doc["blocks"]:
-        starts, ends = set(), set()
-        for m in REF.finditer(owner["body"]):
-            if m[1] == "embed":
-                starts.add(m[2])
-            elif m[1] == "endembed":
-                if m[2] not in starts or m[2] in ends:
-                    raise ValueError("Invalid annotation end anchor")
-                ends.add(m[2])
 
 
 def split_annotation_locations(doc):
@@ -1260,26 +1229,6 @@ def apply_operations(doc, operations):
     return doc
 
 
-def check_document(doc, validator):
-    if not isinstance(doc, dict) or doc.get("format") != "paperediter" or doc.get("version") != VERSION:
-        raise ValueError("Not a single-file PaperEditer document")
-    if "id" in doc and (not isinstance(doc["id"], str) or not re.fullmatch(r"[0-9a-f]{32}", doc["id"])):
-        raise ValueError("Invalid document ID")
-    validator(content(doc))
-    for key in ("originalLabels", "importReport", "assets", "sources"):
-        if not isinstance(doc.get(key), dict):
-            raise ValueError("Invalid document " + key)
-    for name, path in doc["assets"].items():
-        if not ASSET.fullmatch(name) or Path(name).suffix.lower() not in IMAGE_TYPES or not isinstance(path, str) or not Path(path).is_absolute() or Path(path).suffix.lower() not in IMAGE_TYPES:
-            raise ValueError("Invalid image resource")
-    for path in doc["sources"].values():
-        if not isinstance(path, str) or not Path(path).is_absolute():
-            raise ValueError("Invalid source path")
-    if not isinstance(doc.get("uploadDirectory"), str) or not Path(doc["uploadDirectory"]).is_absolute():
-        raise ValueError("Invalid upload directory")
-    return doc
-
-
 def history_root():
     return Path(os.environ.get("PAPEREDITER_HISTORY_DIR", str(user_dir() / "history"))).resolve()
 
@@ -2207,7 +2156,6 @@ class Document:
     def replace(self, expected, doc, *, asset_updates=None, validated=None):
         if asset_updates and self._tex is None:
             raise ValueError("Prepared images require a native project")
-        from server import validate_document_state
         if validated is not None and doc==validated and self.validator is validate_document_state:
             # Exact accepted content was already checked. Native file safety
             # is enforced by TexStorage at the actual write boundary.
@@ -2246,7 +2194,6 @@ class Document:
             # The editor validator and encoder establish legality. Publish
             # the exact saved-source identity; Git verifies committed bytes.
             if not ISOLATED_HISTORY:
-                from server import validate_document_state
                 if self.validator is validate_document_state:
                     from petex import remember_saved_projection
                     remember_saved_projection(data, self._tex_doc, self._tex._saved_generated_files)
@@ -2298,7 +2245,7 @@ class Document:
             for i, n in enumerate(next_doc[space]):
                 n["order"] = i
         strip_annotation_titles(next_doc)
-        next_doc["paragraphs"] = rebuild(doc, next_doc)
+        next_doc["paragraphs"] = rebuild(doc, next_doc, trusted=True)
         save_mark("rebuild_paragraphs")
         strip_legacy_annotation_ranges(next_doc)
         register_example_resource(next_doc)
@@ -2326,8 +2273,6 @@ class Document:
         save_mark("prepare_metadata_resources")
         check_document(next_doc, self.validator)
         save_mark("validate_received_document")
-        validate_annotation_locations(next_doc)
-        save_mark("validate_annotations_encoding")
         return next_doc
 
     def _save_result(self,doc,*,source="editor",branch=False,submitted=None):
@@ -2509,7 +2454,6 @@ class Document:
             register_example_resource(result)
             self.register_staged_images(result)
             check_document(result,self.validator)
-            validate_annotation_locations(result)
         return result,conflicts
 
     def _submit_concurrent(self,oid,base,local,doc,*,message,source):
@@ -2615,7 +2559,6 @@ class Document:
                     self.register_staged_images(local)
                     collaboration.stamp_annotations(base,local)
                     check_document(local,self.validator)
-                    validate_annotation_locations(local)
                     if self._needs_personal_branch():
                         return self._commit_personal(base,local,doc,message=message or "Agent edit",source="agent")
                     return self._submit_concurrent(oid,base,local,doc,message=message or "Agent edit",source="agent")
@@ -2637,8 +2580,7 @@ class Document:
             strip_legacy_annotation_ranges(next_doc)
             register_example_resource(next_doc)
             collaboration.stamp_annotations(doc,next_doc)
-            check_document(next_doc, self.validator)
-            validate_annotation_locations(next_doc)
+            check_document(next_doc,self.validator)
             return self._commit_change(doc,next_doc,message=message or "Agent edit",source="agent")
 
     def _restore_resident(self,oid,expected):
@@ -2653,7 +2595,6 @@ class Document:
                 return 409,{"error":"Finish active Git operations before restoring"}
             past=strip_annotation_titles(self.history.item(oid))
             check_document(past,self.validator)
-            validate_annotation_locations(past)
             if not paragraph_index_valid(past):raise ValueError("Invalid historical paragraph index")
             self._primary_read()
             restored=self.history.restore_files(oid,self._tex_data)
@@ -2693,7 +2634,6 @@ class Document:
                 desired=self.branches.archive_projection(past,image=lambda name:self.history.history_image_bytes(oid,name))
                 desired["uploadDirectory"]=doc["uploadDirectory"]
                 check_document(desired,self.validator)
-                validate_annotation_locations(desired)
                 return self._commit_personal(doc,desired,doc,message="Restore shared version "+oid[:12],source="restore")
             if self._tex is not None and not object_id and self.history.imported_commit(oid):
                 # Remote portable history contains the shared editor content,
@@ -2721,7 +2661,6 @@ class Document:
                     next_doc["assets"][name]=str(target)
                     updates[name]=(before,after)
                 check_document(next_doc,self.validator)
-                validate_annotation_locations(next_doc)
                 if not paragraph_index_valid(next_doc):raise ValueError("Invalid historical paragraph index")
                 self.replace(self.local.raw,next_doc,asset_updates=updates)
                 self.record(next_doc,"Restore shared native version "+oid[:12],"restore")
@@ -2731,7 +2670,6 @@ class Document:
                 # including preamble/template and bibliography changes that
                 # the legacy editor projection cannot represent.
                 check_document(past,self.validator)
-                validate_annotation_locations(past)
                 if not paragraph_index_valid(past):
                     raise ValueError("Invalid historical paragraph index")
                 restored=self.history.restore_files(oid,self.local.branch_data if getattr(self.local,"branch",None) else self._tex_data)
@@ -2775,8 +2713,7 @@ class Document:
             if split or not paragraph_index_valid(next_doc):
                 next_doc["paragraphs"] = rebuild(doc, next_doc)
             collaboration.stamp_annotations(doc,next_doc)
-            check_document(next_doc, self.validator)
-            validate_annotation_locations(next_doc)
+            check_document(next_doc,self.validator)
             return self._commit_change(doc,next_doc,message="Restore " + (object_id + " " if object_id else "") + oid[:12],source="restore")
 
     def upload(self, name, data):

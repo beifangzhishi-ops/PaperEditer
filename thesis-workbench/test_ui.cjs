@@ -134,6 +134,14 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             shared.workspace={id:filename,name:filename.split(/[\\/]/).pop(),path:filename};shared.recent=[shared.workspace,...shared.recent.filter(x=>x.path!==filename)];
             return r.fulfill({json:shared.workspace})
         }
+        if(name==='/api/merge'){
+            const payload=r.request().postDataJSON();
+            // Mock the transport only; semantic merge uses the production core.
+            const json=JSON.parse(execFileSync('python',['-X','utf8','-c',
+                'import json,sys;from merge import merge_content;p=json.load(sys.stdin);print(json.dumps(merge_content(p["base"],p["local"],p["remote"],p.get("choices"))))'
+            ],{cwd:__dirname,encoding:'utf8',input:JSON.stringify(payload)}));
+            return r.fulfill({json});
+        }
         if(name==='/api/save'){
             if(shared?.unavailable)return r.fulfill({status:503,json:{error:'Service is stopping'}});
             const payload=r.request().postDataJSON(),state=currentState(r.request().headers()['x-paperediter-workspace']);
@@ -183,9 +191,10 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
         if(name==='/assets/demo.png'||name==='/assets/pe-copy-test--demo.png'||(shared?.sectionCopy&&currentState().assetPaths?.[name.slice('/assets/'.length)]==='C:/source/original.png'))return r.fulfill({body:Buffer.from(data.image,'base64'),contentType:'image/png'});
         if(name.startsWith('/assets/pe-copy-'))return r.fulfill({status:404,body:'Missing image'});
         if(name==='/workbench.js')return r.fulfill({body:['app.js','visual.js','table.js','review.js'].map(n=>shared?.perfSources?.[n]||fs.readFileSync(path.join(__dirname,n),'utf8')).join('\n;\n'),contentType:'text/javascript'});
-        const file=name==='/'?'index.html':name.startsWith('/vendor/')?'node_modules/'+name.slice(8):name.slice(1);
-        const resolved=path.resolve(__dirname,file);
-        if(!resolved.startsWith(__dirname+path.sep)||!fs.existsSync(resolved))return r.fulfill({status:404});
+        const vendor=name.startsWith('/vendor/'),root=vendor?path.resolve(process.env.PE_NATIVE_BROWSER_MODULES||path.join(__dirname,'node_modules')):__dirname;
+        const file=name==='/'?'index.html':vendor?name.slice(8):name.slice(1);
+        const resolved=path.resolve(root,file);
+        if(!resolved.startsWith(root+path.sep)||!fs.existsSync(resolved))return r.fulfill({status:404});
         const ext=path.extname(resolved),type={'.js':'text/javascript','.css':'text/css','.html':'text/html','.woff2':'font/woff2','.woff':'font/woff'}[ext];
         return r.fulfill({path:resolved,...(type?{contentType:type}:{})});
     });
@@ -1824,11 +1833,11 @@ async function run(){
             replicaTest.replica.documents[workspace.id]={status:'synced'};await poll();assert.equal(await p.evaluate(()=>replicaWarning),'');assert.equal(await p.evaluate(()=>dialog.open),false);
             replicaTest.replica.documents[workspace.id]={status:'paused'};await poll();assert.equal(await p.evaluate(()=>dialog.open),true);assert.match(await p.locator('#dialogBody').textContent(),/待处理冲突/);
             const merged=await p.evaluate(()=>{
-                const n=(id,body)=>({id,body,parent:null,level:1,order:0});
+                const n=(id,body)=>({id,body,title:'Test',file:(id==='sec'?'thesis/':'blocks/')+id+'.md',parent:null,level:1,order:0});
                 const base={thesis:[n('sec','First.')],blocks:[],trash:[]};
                 const a={...base,thesis:[n('sec','[[embed:block-a]]First.')],blocks:[n('block-a','A')]};
                 const b={...base,thesis:[n('sec','First[[embed:block-b]].')],blocks:[n('block-b','B')]};
-                return mergeSnapshots(base,a,b);
+                return mergePlan(base,a,b);
             });
             assert.deepEqual(merged.conflicts,[]);assert.deepEqual(merged.state.blocks.map(n=>n.id),['block-a','block-b']);assert.equal(merged.state.thesis[0].body,'[[embed:block-a]]First[[embed:block-b]].');
             assert.deepEqual(errors,[]);await context.close();console.log('PASS: automatic retry and history stay silent, persistent error and conflict prompt, independent annotations merge');return;
@@ -5910,7 +5919,13 @@ async function run(){
             const merged=a.replace('x=1','x=2').replace('Paragraph A.','Paragraph A edited.');
             await p.waitForFunction(merged=>find('demo-start').body===merged&&!dirty,merged);await q.waitForFunction(merged=>find('demo-start').body===merged&&!dirty,merged);
             // Conflict only the overlapping paragraph; retain independent edits.
-            const plan=await p.evaluate(()=>{const base='One\n\nTwo\n\nThree\n',local='Local one\n\nTwo\n\nLocal three\n',remote='Remote one\n\nRemote two\n\nThree\n',conflicts=[];const state=mergeBody(base,local,remote,(s,e,l,r)=>{conflicts.push([l,r]);return r});return {state,conflicts}});
+            const plan=await p.evaluate(async()=>{
+                const doc=body=>({thesis:[{id:'sec',title:'Test',parent:null,level:1,order:0,file:'thesis/sec.md',body}],blocks:[],trash:[]});
+                const base=doc('One\n\nTwo\n\nThree\n'),local=doc('Local one\n\nTwo\n\nLocal three\n'),remote=doc('Remote one\n\nRemote two\n\nThree\n');
+                const first=await mergePlan(base,local,remote);
+                const resolved=await mergePlan(base,local,remote,Object.fromEntries(first.conflicts.map(c=>[c.key,'remote'])));
+                return {state:resolved.state.thesis[0].body,conflicts:first.conflicts.map(c=>[c.local,c.remote])};
+            });
             assert.deepEqual(plan,{state:'Remote one\n\nRemote two\n\nLocal three\n',conflicts:[['Local one','Remote one']]});
             // Concurrent separate sections and a reader update without refresh.
             await edit(p,'demo-start',merged+'\nDesktop.');await edit(q,'demo-method','Mobile section.');await p.evaluate(()=>save());await q.evaluate(()=>save());

@@ -6,6 +6,7 @@ in a separate private map and MUST NOT be published or committed to the
 portable project repository. No document JSON is written.
 """
 import re
+import copy
 from pathlib import Path
 
 import tex_document as t
@@ -98,7 +99,13 @@ def encode_snapshot(doc, *, template='legacy-book', layout='numbered', entry_sou
         for key,v in doc["originalLabels"].items():
             if set(v)!={"number","page"}:raise ValueError("Unsupported original label")
             meta+=rec("PEoriginal",key,v["number"],v["page"])
-    for i,n in enumerate(doc["thesis"]):
+    section_ids={n["id"] for n in doc["thesis"]}
+    reuse=reuse or {}
+    for n in doc["thesis"]:
+        name=section_meta_path(n["id"])
+        if name in reuse:
+            files[name]=reuse[name]
+            continue
         allowed_node={"id","title","level","parent","order","body","numbered","number","file","source"}
         if set(n)-allowed_node:raise ValueError("Unsupported section fields")
         m=""
@@ -106,13 +113,16 @@ def encode_snapshot(doc, *, template='legacy-book', layout='numbered', entry_sou
             if k in n and not (derived_files and k=="file" and n[k]==virtual_file("thesis",n["id"])):m+=rec("PEsectionfield",k,n[k])
         m+=rec("PEsectionfield","order",n["order"])
         if "numbered" not in n:m+=rec("PEsectionfield","numbered","absent")
-        files[section_meta_path(n["id"])]=m
+        files[name]=m
     by_id={n["id"] for n in doc["blocks"]}
     for ident,a in authors.items():
         if ident not in by_id:
             meta+=rec("PEattribution",ident,a["created"]["id"],a["created"]["name"],a["modified"]["id"],a["modified"]["name"])
     for ident,items in doc.get("paragraphs",{}).items():
-        name=section_meta_path(ident) if ident in {n["id"] for n in doc["thesis"]} else t.annotation_path(ident).replace("annotations/","metadata/",1)
+        name=section_meta_path(ident) if ident in section_ids else t.annotation_path(ident).replace("annotations/","metadata/",1)
+        if name in reuse:
+            files[name]=reuse[name]
+            continue
         files[name]=files.get(name,"")+rec("PEparagraphs")
         for item in items:
             if set(item)!={"id","hash"}:raise ValueError("Unsupported paragraph metadata")
@@ -145,19 +155,33 @@ def virtual_file(space,ident):
     return space+"/"+ident+".md"
 
 
-def decode_snapshot(files,private,*,derived_files=False):
-    """Full legacy in-memory projection, with no filesystem or network reads."""
-    title,paths=t.ProjectReader(Path("."))._entry(files["main.tex"])
+def decode_snapshot(files,private,*,derived_files=False,cache=None):
+    """Project exact source bytes; reuse decoded unchanged fragments per project."""
+    previous=cache if cache is not None else {}
+    next_cache={}
+    def parsed(key,source,decode):
+        old=previous.get(key)
+        row=old if old is not None and old[0]==source else (source,decode())
+        next_cache[key]=row
+        return row[1]
+    main=files["main.tex"]
+    title,paths,headings,layout=parsed(("entry",),main,lambda:(
+        *t.ProjectReader(Path("."))._entry(main),t.native_headings(main),t.project_layout(main)))
+    def metadata(name,source):
+        return parsed(("metadata",name),source,lambda:tuple(records(source)))
     doc=dict(title=title,thesis=[],blocks=[],trash=[])
-    stack=[];notes=[];authors={};paragraphs={}
+    stack=[];seen=set();notes=[];authors={};paragraphs={}
     for name in paths:
-        s=t.decode_section(files[name],t.native_headings(files["main.tex"]))
-        if s.id in stack or any(n["id"]==s.id for n in doc["thesis"]) or s.level>len(stack)+1:raise ValueError("Invalid section tree")
+        source=files[name]
+        s=parsed(("section",name),(source,headings),lambda:t.decode_section(source,headings))
+        if s.id in seen or s.level>len(stack)+1:raise ValueError("Invalid section tree")
+        seen.add(s.id)
         stack=stack[:s.level-1]
         n=dict(id=s.id,title=s.title,level=s.level,numbered=s.numbered,parent=stack[-1] if stack else None,
                order=len(doc["thesis"]),body=s.body)
         stack.append(s.id)
-        for macro,a in records(files[section_meta_path(s.id)]):
+        meta=section_meta_path(s.id)
+        for macro,a in metadata(meta,files[meta]):
             if macro=="PEsectionfield":
                 k,v=a
                 if k=="numbered" and v=="absent":n.pop("numbered",None)
@@ -168,21 +192,24 @@ def decode_snapshot(files,private,*,derived_files=False):
             elif macro=="PEparagraph":paragraphs[s.id].append(dict(id=a[0],hash=a[1]))
             else:raise ValueError("Invalid section metadata")
         doc["thesis"].append(n)
-    if list(t.section_paths(doc["thesis"],t.project_layout(files["main.tex"])).values())!=paths:raise ValueError("Invalid section layout")
+    if list(t.section_paths(doc["thesis"],layout).values())!=paths:raise ValueError("Invalid section layout")
     for name,source in files.items():
         if not name.startswith("annotations/"):continue
-        h=t.decode_annotation_header(source)
-        n=dict(h.metadata,body=t.decode_body(h.body_tex))
+        def decode_note():
+            h=t.decode_annotation_header(source)
+            return h,t.decode_body(h.body_tex)
+        h,body=parsed(("annotation",name),source,decode_note)
+        n=dict(copy.deepcopy(h.metadata),body=body)
         if t.annotation_path(n["id"])!=name:raise ValueError("Invalid annotation filename")
-        if h.author is not None:authors[n["id"]]=h.author
+        if h.author is not None:authors[n["id"]]=copy.deepcopy(h.author)
         notes.append((n,None))
-        m=files.get(name.replace("annotations/","metadata/",1),"")
-        for macro,v in records(m):
+        meta=name.replace("annotations/","metadata/",1)
+        for macro,v in metadata(meta,files.get(meta,"")):
             if macro=="PEparagraphs":paragraphs[n["id"]]=[]
             elif macro=="PEparagraph":paragraphs[n["id"]].append(dict(id=v[0],hash=v[1]))
             else:raise ValueError("Invalid annotation paragraph metadata")
-    doc["blocks"]=[n for n,p in t.annotation_order(notes,{n["id"] for n in doc["thesis"]})]
-    for macro,v in records(files["metadata/document.tex"]):
+    doc["blocks"]=[n for n,p in t.annotation_order(notes,seen)]
+    for macro,v in metadata("metadata/document.tex",files["metadata/document.tex"]):
         if macro=="PEschema":doc.update(format=v[0],version=int(v[1]))
         elif macro=="PEdocumentid":doc["id"]=v[0]
         elif macro=="PEtitleabsent":doc.pop("title",None)
@@ -212,4 +239,7 @@ def decode_snapshot(files,private,*,derived_files=False):
     if derived_files:
         for space in ("thesis","blocks"):
             for node in doc[space]:node.setdefault("file",virtual_file(space,node["id"]))
+    if cache is not None:
+        cache.clear()
+        cache.update(next_cache)
     return doc

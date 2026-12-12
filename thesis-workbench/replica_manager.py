@@ -28,7 +28,7 @@ from replica_transport import ControlClient, RemoteEndpoint
 import replica_sandbox as sandbox
 
 ROOT = Path(__file__).resolve().parent
-PUBLIC_PY = ("server.py", "workspace.py", "document.py", "merge.py", "paragraphs.py",
+PUBLIC_PY = ("server.py", "workspace.py", "document.py", "document_core.py", "merge.py", "paragraphs.py",
              "local_runtime.py", "export_jobs.py", "export_process.py", "latex_provider.py",
              "tables.py", "collaboration.py", "collab_branches.py",
              "replica_sync.py", "replica_transport.py", "replica_worker.py", "replica_entry.py", "replica_history.py", "replica_versions.py")

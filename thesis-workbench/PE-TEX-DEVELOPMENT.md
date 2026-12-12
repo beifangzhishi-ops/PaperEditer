@@ -19,6 +19,17 @@ TeX commands, not a second serialized document. The compiler ignores the
 nonprinting object and annotation anchors. The GUI should be able to preserve
 the user's source, rather than regenerate an entire project after each edit.
 
+`document_core.py` owns document-state and annotation-anchor validation; both
+`petex check` and the server use it. `merge.py` owns three-way semantic merge;
+the browser submits conflicting edits and resolution choices through the merge
+API. The browser does not implement a second merge algorithm.
+
+The local account background scheduler probes Git state without loading a clean
+evicted editor projection. Background activity does not refresh the browser
+idle timestamp. Export preparation reserves a job slot, then releases the
+registry lock before copying the document snapshot; failed preparation releases
+the reservation and removes its temporary files.
+
 ## Source codec
 
 `tex_document.py` implements the bidirectional codec:
@@ -36,6 +47,12 @@ untouched and reject noncanonical bodies requiring a source-preserving
 edit. No-op updates leave source bytes untouched.
 
 ## Incremental conversion
+
+The storage instance caches decoded entry, section, annotation and metadata
+fragments by exact source content and parsing context. Unchanged owners reuse
+trusted paragraph fingerprints and unchanged TeX metadata bytes during saving.
+A fresh projection is still assembled from those fragments, and the browser
+receives the complete state.
 
 The GUI receives a complete in-memory state, renders the selected section first and defers off-screen content.
 Distinct saved history baselines are fetched concurrently and deduplicated.

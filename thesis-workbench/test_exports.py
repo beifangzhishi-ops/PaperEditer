@@ -13,6 +13,50 @@ import server
 from document import Document
 
 class ExportTests(unittest.TestCase):
+    def test_failed_native_snapshot_leaves_no_source_copy(self):
+        from types import SimpleNamespace
+        with TemporaryDirectory(prefix='native-export-failure-',dir=Path(__file__).parent) as tmp:
+            root=Path(tmp)
+            def fail(owner,snapshot,directory):
+                directory.mkdir(parents=True)
+                (directory/'main.tex').write_text('test source',encoding='utf-8')
+                raise ValueError('snapshot rejected')
+            with patch.object(export_jobs,'user_dir',return_value=root),patch.object(export_jobs,'JOBS',{}),patch.object(export_jobs,'stage_native_compile',side_effect=fail):
+                with self.assertRaisesRegex(ValueError,'snapshot rejected'):
+                    export_jobs.start('fiction',root/'main.tex',{'revision':'r'},'pdf',SimpleNamespace(_tex=True))
+                self.assertEqual(list((root/'exports').iterdir()),[])
+                self.assertEqual(export_jobs.JOBS,{})
+
+    def test_preparing_export_releases_registry_lock(self):
+        from types import SimpleNamespace
+        with TemporaryDirectory(prefix='native-export-parallel-',dir=Path(__file__).parent) as tmp:
+            root=Path(tmp)
+            entered=threading.Event();release=threading.Event();finished=threading.Event()
+            def stage(*args):
+                entered.set()
+                if not release.wait(5):raise RuntimeError("Snapshot test timeout")
+                raise ValueError("Snapshot rejected")
+            def start():
+                try:export_jobs.start('a',root/'main.tex',{'revision':'r'},'pdf',SimpleNamespace(_tex=True))
+                except ValueError:pass
+                finally:finished.set()
+            with patch.object(export_jobs,'user_dir',return_value=root),patch.object(export_jobs,'JOBS',{}),patch.object(export_jobs,'PREPARING',set()),patch.object(export_jobs,'stage_native_compile',side_effect=stage):
+                worker=threading.Thread(target=start,daemon=True)
+                worker.start()
+                try:
+                    self.assertTrue(entered.wait(2))
+                    self.assertTrue(export_jobs.LOCK.acquire(timeout=.5))
+                    try:
+                        self.assertEqual(export_jobs.listing('b',root/'main.tex')['jobs'],[])
+                        with self.assertRaisesRegex(ValueError,'already running'):
+                            export_jobs.start('b',root/'main.tex',{'revision':'r'},'pdf',SimpleNamespace(_tex=True))
+                    finally:export_jobs.LOCK.release()
+                finally:
+                    release.set();worker.join(6)
+                self.assertTrue(finished.is_set())
+                self.assertEqual(export_jobs.PREPARING,set())
+                self.assertEqual(list((root/'exports').iterdir()),[])
+
     def test_frozen_provider_command_uses_private_worker(self):
         executable=str(Path("release")/"PaperEditer.exe")
         with patch.object(sys,'frozen',True,create=True),patch.object(sys,'executable',executable):

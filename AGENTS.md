@@ -39,6 +39,8 @@
 
 ## PeTeX 文档后端
 
+- Keep PeTeX as the sole supported document architecture. Remove obsolete format compatibility rather than extending it; preserve user documents and Git history. Share validation and semantic merge across CLI, server and browser. Background work must not extend browser residency or hold the global registry lock during document I/O.
+
 - PE TeX projects use a project-local Git repository; TeX source is authoritative. Store only necessary document semantics as native TeX extensions; do not create a parallel JSON document. Preserve unsupported source or reject explicitly rather than lose information.
 
 - PeTeX browser opening returns the document projection before Git history checks. Process Git history and automatic commits in the background; cache commit lists and node history incrementally by Git commit ID. Use Git status to detect uncommitted changes. Git owns image content history; do not maintain a separate image hash registry.

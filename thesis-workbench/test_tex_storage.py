@@ -31,6 +31,49 @@ class NativeStorageTests(unittest.TestCase):
                         ("WORKSPACE_ERROR",None),("DATA",self.root/"data"),("PUBLIC_DOCS",{})):
             ctx=patch.object(server,key,val);ctx.start();self.addCleanup(ctx.stop)
 
+    def test_large_section_disjoint_merge(self):
+        from merge import merge_body
+        rows=[f"Paragraph {i}." for i in range(1501)]
+        base="\n\n".join(rows)
+        left=base.replace(rows[0],"Local first.",1)
+        right=base.replace(rows[-1],"Remote last.",1)
+        def conflict(*args):self.fail(f"Independent edits conflict: {args[0]}")
+        result=merge_body(base,left,right,conflict)
+        self.assertEqual(result,"\n\n".join(["Local first.",*rows[1:-1],"Remote last."]))
+
+    def test_incremental_source_projection(self):
+        entry=self.root/"incremental-projection"/"main.tex"
+        create_document(entry,server.validate_document_state,server.example_content())
+        store=TexStorage(entry)
+        old,data=store.read()
+        name=next(n for n in data if n.startswith("sections/"))
+        changed=dict(data)
+        source=data[name].decode("utf-8")
+        section=tex.decode_section(source,tex.native_headings(data["main.tex"].decode("utf-8")))
+        # A legitimate external edit touches a single section source.
+        node=next(n for n in old["thesis"] if n["id"]==section.id)
+        changed[name]=tex.encode_section(dict(node,body=node["body"]+"\n\nAgent edit."),tex.native_headings(data["main.tex"].decode("utf-8"))).encode("utf-8")
+        with patch.object(tex,"decode_section",wraps=tex.decode_section) as sections,patch.object(tex,"decode_annotation_header",wraps=tex.decode_annotation_header) as notes:
+            projected=store.project_doc(changed)
+            self.assertEqual(sections.call_count,1)
+            self.assertEqual(notes.call_count,0)
+        self.assertEqual(projected,TexStorage(entry).project_doc(changed))
+        self.assertEqual(store.project_doc(data),old)
+
+    def test_incremental_paragraph_hashing(self):
+        import paragraphs
+        old={"thesis":[{"id":f"s{i}","body":f"Section {i}"} for i in range(1000)],"blocks":[]}
+        old["paragraphs"]=paragraphs.rebuild(None,old)
+        new=copy.deepcopy(old)
+        new["thesis"][5]["body"]="Edited section"
+        with patch.object(paragraphs,"fingerprint",wraps=paragraphs.fingerprint) as fingerprint:
+            result=paragraphs.rebuild(old,new,trusted=True)
+            self.assertEqual(fingerprint.call_count,2)
+        self.assertEqual(result["s4"],old["paragraphs"]["s4"])
+        self.assertEqual(result["s5"][0]["id"],old["paragraphs"]["s5"][0]["id"])
+        new["paragraphs"]=result
+        self.assertTrue(paragraphs.paragraph_index_valid(new))
+
     def test_native_virtual_colon_identity_reopens(self):
         from petex import check
         entry=self.root/"colon-id"/"main.tex"
@@ -459,6 +502,34 @@ class NativeStorageTests(unittest.TestCase):
             self.assertEqual(reopened.state()["revision"],revision)
             self.assertIn("Retain buffered edits.",reopened.state()["thesis"][0]["body"])
             self.assertEqual(server.evict_idle_native(reopened._resident_access+1),[])
+
+    def test_periodic_sync_does_not_keep_editor_resident(self):
+        entry=self.root/"cold-sync"/"main.tex"
+        create_document(entry,server.validate_document_state,server.example_content())
+        with patch.object(server,"NATIVE_LOCAL_ONLY",True),patch.object(server,"STOPPING",False),patch.object(server,"PUBLIC_MANAGER",None),patch.object(server,"COLD_ACCOUNT_SYNC",{}):
+            info=server.open_workspace(str(entry))
+            doc=server.PACKAGE
+            server.PACKAGE=None
+            ident=info["id"]
+            doc.scan()
+            doc._resident_access=100
+            server.sync_account_document(ident,periodic=True)
+            self.assertEqual(doc._resident_access,100)
+            self.assertEqual(doc._account_sync["status"],"synced")
+            self.assertIn(ident,server.COLD_ACCOUNT_SYNC)
+            self.assertEqual(server.evict_idle_native(100+server.NATIVE_IDLE_SECONDS),[ident])
+            with patch.object(server,"open_registered_source",side_effect=AssertionError("cold projection opened")):
+                server.sync_account_document(ident,periodic=True)
+            self.assertNotIn(ident,server.PUBLIC_DOCS)
+            # An Agent commit must still invalidate the cold observation.
+            section=next((entry.parent/"sections").rglob("*.tex"))
+            section.write_bytes(section.read_bytes()+b"\n")
+            subprocess.run(["git","-C",str(entry.parent),"add","-A"],check=True)
+            subprocess.run(["git","-C",str(entry.parent),"-c","user.name=Agent","-c","user.email=agent@example.test","commit","-m","Agent edit"],check=True)
+            server.sync_account_document(ident,periodic=True)
+            reopened=server.PUBLIC_DOCS.get(ident)
+            self.assertIsNotNone(reopened)
+            self.assertIsNot(reopened,doc)
 
     def test_native_event_request_pins_document(self):
         info=server.new_workspace(str(self.root/"idle-events"/"main.tex"))

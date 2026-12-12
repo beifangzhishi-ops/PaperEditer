@@ -282,6 +282,15 @@ class PeTeXCommandTests(unittest.TestCase):
         self.assertIn('FAIL: 3 error(s)', out.getvalue())
         self.assertEqual(self.files(), before)
 
+    def test_unpaired_end_anchor_is_rejected_by_shared_check(self):
+        section = self.root/tex.section_paths([self.section])['sec:method']
+        raw=section.read_bytes()
+        marker=br"\PEanchor{note}"
+        self.assertIn(marker,raw)
+        section.write_bytes(raw.replace(marker,b'',1))
+        errors=petex.check(self.entry)
+        self.assertTrue(any('Invalid annotation end anchor' in msg for _,_,msg in errors),errors)
+
     def test_missing_source(self):
         (self.root/tex.section_paths([self.section])['sec:method']).unlink()
         self.assertTrue(petex.check(self.entry))

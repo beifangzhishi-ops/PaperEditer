@@ -372,7 +372,7 @@ def _check_uncached(entry, validated, inputs=None):
     import tex_snapshot as snapshot
     from tex_storage import TexStorage, LOCAL, RESOURCES
     from document import check_document
-    from server import validate_document_state
+    from document_core import validate_document_state
 
     if inputs is not None:
         # The successful path decodes the exact source map only once.

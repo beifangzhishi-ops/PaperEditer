@@ -56,7 +56,7 @@ def paragraph_index_valid(doc):
     return True
 
 
-def rebuild(old, new):
+def rebuild(old, new, *, trusted=False):
     """Preserve equal and uniquely moved paragraphs, then align replacements.
 
     Ambiguous repeated text or multiple unrelated replacements cannot carry
@@ -65,14 +65,20 @@ def rebuild(old, new):
     previous = old.get("paragraphs", {}) if old else {}
     old_nodes, new_nodes = nodes(old or {}), nodes(new)
     before, after, assigned, used = {}, {}, {}, set()
+    unchanged={}
     for owner, n in old_nodes.items():
-        spans = prose_spans(n["body"])
         records = previous.get(owner, [])
+        if trusted and owner in previous and owner in new_nodes and n["body"]==new_nodes[owner]["body"]:
+            unchanged[owner]=records
+            continue
+        spans = prose_spans(n["body"])
         if len(spans) == len(records):
-            before[owner] = [(fingerprint(s[2]), r["id"]) for s, r in zip(spans, records) if isinstance(r, dict) and "id" in r and r.get("hash") == fingerprint(s[2])]
+            hashes=[fingerprint(span[2]) for span in spans]
+            before[owner] = [(h, r["id"]) for h, r in zip(hashes, records) if isinstance(r, dict) and "id" in r and r.get("hash") == h]
             if len(before[owner]) != len(spans):
                 before[owner] = []
     for owner, n in new_nodes.items():
+        if owner in unchanged:continue
         after[owner] = [fingerprint(s[2]) for s in prose_spans(n["body"])]
         assigned[owner] = [None] * len(after[owner])
     replacements = []
@@ -119,7 +125,10 @@ def rebuild(old, new):
                 for (_, id), ni in zip(remaining, new_positions):
                     assigned[owner][ni] = id
                     used.add(id)
-    return {owner: [{"id": id or "para-" + uuid.uuid4().hex, "hash": h} for id, h in zip(assigned[owner], hashes)] for owner, hashes in after.items()}
+    result={owner: [{"id": id or "para-" + uuid.uuid4().hex, "hash": h} for id, h in zip(assigned[owner], hashes)] for owner, hashes in after.items()}
+    # Copy the records, not their hashes or prose. Unchanged owners cannot donate IDs.
+    result.update({owner:[dict(r) for r in records] for owner,records in unchanged.items()})
+    return {owner:result[owner] for owner in new_nodes}
 
 
 def paragraph_value(doc, id):

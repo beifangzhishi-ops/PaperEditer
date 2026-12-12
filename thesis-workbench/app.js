@@ -403,7 +403,7 @@ async function restoreLayout(saved){
     }));
     return {panes:restored,active:Math.max(0,Math.min(restored.length-1,Number(saved.active)||0)),pageLocked:saved.pageLocked===true&&canLockPages(restored)};
 }
-function defaultHomeLayout(){return {panes:[makePane({id:db.thesis.find(n=>n.id==='chap:introduction')?.id||db.thesis[0]?.id||DOCUMENT_ROOT,edit:false})],active:0}}
+function defaultHomeLayout(){return {panes:[makePane({id:db.thesis[0]?.id||DOCUMENT_ROOT,edit:false})],active:0}}
 function replacePane(pi,id,object=null){
     const previous=panes[pi],old=paneBox.children[pi];
     if(old&&old._readingPane===previous)capturePane(old);
@@ -679,115 +679,13 @@ async function api(url,body,signal){
 function stripAnnotationTitles(state){for(const n of state.blocks||[])delete n.title;if(Object.hasOwn(state,"trash"))state.trash=[];return state}
 function snapshotContent(s){return clone({thesis:s.thesis,blocks:s.blocks,trash:[],...(s.title?{title:s.title}:{})})}
 function editableSnapshot(){return snapshotContent(db)}
+function savePayload(snapshot,extra={}){return {...snapshot,title:snapshot.title??null,revision:snapshot.revision??db.revision,restoreEpoch:db.restoreEpoch||null,collaborationProtocol:1,...extra}}
 function durableCollaboration(){return !!(currentWorkspace?.history||publicEditor)}
 // Three-way reconciliation. Stable node IDs, not whole-document last-writer-wins.
 function syncEqual(a,b){
     if(a===b)return true;
     if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
     const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&syncEqual(a[k],b[k]));
-}
-function nodeContent(n){if(!n)return undefined;const {parent,order,level,...content}=n;return content}
-function mergeAddedAnchors(base,local,remote){
-    const pattern=/\[\[(?:embed|endembed):([^\]]+)\]\]/g,original=new Set([...base.matchAll(pattern)].map(m=>m[1]));
-    function additions(raw){
-        const ids=new Set(),gaps=new Map(),parts=[];let end=0,size=0;
-        for(const m of raw.matchAll(pattern)){
-            if(original.has(m[1]))continue;
-            const part=raw.slice(end,m.index);parts.push(part);size+=part.length;ids.add(m[1]);
-            if(!gaps.has(size))gaps.set(size,[]);gaps.get(size).push(m[0]);end=m.index+m[0].length;
-        }
-        parts.push(raw.slice(end));return parts.join('')===base?{ids,gaps}:null;
-    }
-    const a=additions(local),b=additions(remote);if(!a||!b||[...a.ids].some(id=>b.ids.has(id)))return null;
-    const parts=[];let end=0;
-    for(const at of [...new Set([...a.gaps.keys(),...b.gaps.keys()])].sort((x,y)=>x-y)){
-        parts.push(base.slice(end,at),...(a.gaps.get(at)||[]),...(b.gaps.get(at)||[]));end=at;
-    }
-    return parts.join('')+base.slice(end);
-}
-function mergeAddedNodes(original,mine,theirs){
-    const ids=new Set(original.map(n=>n.id)),layout=seq=>seq.map(n=>[n.id,n.parent||null]);
-    function additions(seq){
-        if(!syncEqual(layout(seq.filter(n=>ids.has(n.id))),layout(original)))return null;
-        const gaps=new Map();let at=0;
-        for(const n of seq){if(ids.has(n.id))at++;else{if(!gaps.has(at))gaps.set(at,[]);gaps.get(at).push(n)}}return gaps;
-    }
-    const a=additions(mine),b=additions(theirs);if(!a||!b)return null;
-    const added=new Set([...a.values()].flat().map(n=>n.id));if([...b.values()].flat().some(n=>added.has(n.id)))return null;
-    const result=[];for(let at=0;at<=original.length;at++){result.push(...(a.get(at)||[]),...(b.get(at)||[]));if(at<original.length)result.push(original[at])}return result;
-}
-function mergeBody(base,local,remote,resolveConflict){
-    const anchors=mergeAddedAnchors(base,local,remote);if(anchors!==null)return anchors;
-    // Paragraphs and explicit equation/figure/table blocks are indivisible units.
-    // Preserve the exact original Markdown including blank lines.
-    if(!window.Diff?.diffArrays)return null;
-    function chunks(raw){const out=[];let end=0;const prose=s=>{if(s)out.push(...s.split(/(\n[ \t]*\n+)/).filter(Boolean))};for(const m of raw.matchAll(objectPattern())){prose(raw.slice(end,m.index));out.push(m[0]);end=m.index+m[0].length}prose(raw.slice(end));return out}
-    const original=chunks(base);
-    function edits(raw){let at=0,change=null;const result=[],parts=Diff.diffArrays(original,chunks(raw),{timeout:250});if(!parts)return null;for(const part of parts){if(!part.added&&!part.removed){if(change){result.push(change);change=null}at+=part.count;continue}if(!change)change={start:at,end:at,values:[]};if(part.removed){at+=part.count;change.end=at}else change.values.push(...part.value)}if(change)result.push(change);return result}
-    const a=edits(local),b=edits(remote);if(!a||!b)return null;
-    const overlaps=(x,y)=>x.start===y.start||Math.max(x.start,y.start)<Math.min(x.end,y.end)||(x.start===x.end&&x.start>=y.start&&x.start<=y.end)||(y.start===y.end&&y.start>=x.start&&y.start<=x.end);
-    const remaining=[...a.map(h=>({...h,side:'local'})),...b.map(h=>({...h,side:'remote'}))],combined=[];
-    while(remaining.length){
-        const group=[remaining.shift()];for(let i=0;i<group.length;i++)for(let j=remaining.length-1;j>=0;j--)if(group[i].side!==remaining[j].side&&overlaps(group[i],remaining[j]))group.push(...remaining.splice(j,1));
-        const start=Math.min(...group.map(h=>h.start)),end=Math.max(...group.map(h=>h.end)),left=group.filter(h=>h.side==='local'),right=group.filter(h=>h.side==='remote');
-        if(!left.length||!right.length){combined.push(...group);continue}
-        const apply=edits=>{const value=original.slice(start,end);for(const h of edits.sort((x,y)=>y.start-x.start))value.splice(h.start-start,h.end-h.start,...h.values);return value.join('')};
-        const l=apply(left),r=apply(right);if(l!==r&&!resolveConflict)return null;
-        combined.push({start,end,values:[l===r?l:resolveConflict(start,end,l,r)]});
-    }
-    const result=[...original];for(const h of combined.sort((x,y)=>y.start-x.start))result.splice(h.start,h.end-h.start,...h.values);return result.join('');
-}
-function mergeSnapshots(base,local,remote,choices={}){
-    [base,local,remote]=[base,local,remote].map(s=>stripAnnotationTitles(clone(s)));
-    if(syncEqual(local,remote)||syncEqual(base,local))return {state:remote,conflicts:[]};
-    if(syncEqual(base,remote))return {state:local,conflicts:[]};
-    const conflicts=[];
-    function choose(key,label,a,b){if(!choices[key])conflicts.push({key,label,local:a,remote:b});return choices[key]==='remote'?b:a}
-    function select(key,label,o,a,b){if(syncEqual(a,b)||syncEqual(b,o))return a;if(syncEqual(a,o))return b;return choose(key,label,a,b)}
-    const result={};
-    const title=select('document:title','文档标题',base.title,local.title,remote.title);if(title)result.title=title;
-    for(const space of ['thesis','blocks']){
-        const original=base[space],mine=local[space],theirs=remote[space],maps=[original,mine,theirs].map(list=>new Map(list.map(n=>[n.id,n]))),[om,lm,rm]=maps;
-        const layout=list=>list.map(n=>[n.id,n.parent||null]);
-        const ol=layout(original),ll=layout(mine),rl=layout(theirs);
-        const deleteEdit=original.some(n=>(!lm.has(n.id)&&rm.has(n.id)&&!syncEqual(nodeContent(n),nodeContent(rm.get(n.id))))||(!rm.has(n.id)&&lm.has(n.id)&&!syncEqual(nodeContent(n),nodeContent(lm.get(n.id)))));
-        const additions=space==='blocks'&&!deleteEdit?mergeAddedNodes(original,mine,theirs):null;
-        const structureConflict=deleteEdit||(!additions&&!syncEqual(ol,ll)&&!syncEqual(ol,rl)&&!syncEqual(ll,rl));
-        const key='structure:'+space;
-        if(structureConflict&&!choices[key])conflicts.push({key,label:(space==='thesis'?'文档树':'批注')+'：目录结构或删除冲突',local:mine,remote:theirs});
-        const selected=structureConflict?(choices[key]==='remote'?theirs:mine):syncEqual(ol,ll)?theirs:syncEqual(ol,rl)||syncEqual(ll,rl)?mine:additions||mine;
-        result[space]=selected.map((n,i)=>{
-            const o=om.get(n.id),a=lm.get(n.id),b=rm.get(n.id);let value;
-            if(!a||!b)value=nodeContent(n);
-            else if(!o)value=select(space+':'+n.id,(space==='blocks'?blockLabel(n.body):n.title)||n.id,undefined,nodeContent(a),nodeContent(b));
-            else{
-                const ac=nodeContent(a),bc=nodeContent(b),oc=nodeContent(o);
-                if(syncEqual(ac,bc)||syncEqual(bc,oc))value=ac;
-                else if(syncEqual(ac,oc))value=bc;
-                else{
-                    // Independently edited fields and nonoverlapping body objects can merge.
-                    value={};for(const field of new Set([...Object.keys(oc),...Object.keys(ac),...Object.keys(bc)])){
-                        const x=oc[field],y=ac[field],z=bc[field];let v;
-                        if(field==='body'&&!syncEqual(x,y)&&!syncEqual(x,z)&&!syncEqual(y,z)){
-                            const merged=mergeBody(x,y,z,(start,end,l,r)=>choose(space+':'+n.id+':body:'+start+':'+end,((space==='blocks'?blockLabel(n.body):n.title)||n.id)+'：正文对象',l,r));v=merged===null?choose(space+':'+n.id+':body',((space==='blocks'?blockLabel(n.body):n.title)||n.id)+'：正文',y,z):merged;
-                        }else v=select(space+':'+n.id+':'+field,((space==='blocks'?blockLabel(n.body):n.title)||n.id)+'：'+field,x,y,z);
-                        if(v!==undefined)value[field]=v;
-                    }
-                }
-            }
-            return {...value,parent:n.parent||null,order:i,level:n.level};
-        });
-    }
-    result.trash=[];
-    // Moving an explicitly identified object can appear as a deletion plus
-    // insertion in a textual diff. Never introduce duplicate stable IDs.
-    function identityCounts(s){const counts=new Map(),add=id=>counts.set(id,(counts.get(id)||0)+1);for(const n of [...s.thesis,...s.blocks]){add(n.id);for(const m of n.body.matchAll(objectPattern()))add(m[2]);for(const m of n.body.matchAll(/wb-id:([^\s"]+)/g))add(m[1])}return counts}
-    const originalCounts=[base,local,remote].map(identityCounts);
-    if([...identityCounts(result)].some(([id,count])=>count>Math.max(1,...originalCounts.map(m=>m.get(id)||0)))){
-        const k='identity-transaction';if(!choices[k])return {state:local,conflicts:[{key:k,label:'对象移动或复制冲突（避免重复 ID）',local,remote}]};
-        return {state:choices[k]==='remote'?remote:local,conflicts:[]};
-    }
-    return {state:result,conflicts};
 }
 function draftKey(){return accountStoragePrefix+(currentWorkspace?.id||'directory')+':'+draftTab}
 function openDraftDB(){
@@ -827,7 +725,8 @@ function applySynced(remote,merged,preserveEditor=false){
     if(redraw&&preserveEditor)refreshHistoryDiff();if(redraw)reviewDocumentChanged('remote');persistDraft();syncStatus();if(dirty){clearTimeout(timer);timer=setTimeout(save,100)}
 }
 async function mergePlan(base,local,remote,choices={}){
-    if(!durableCollaboration()||syncEqual(local,remote)||syncEqual(base,local)||syncEqual(base,remote))return mergeSnapshots(base,local,remote,choices);
+    if(syncEqual(local,remote)||syncEqual(base,local))return {state:remote,conflicts:[]};
+    if(syncEqual(base,remote))return {state:local,conflicts:[]};
     return api('/api/merge',{base,local,remote,choices});
 }
 async function reconcile(remote,base=syncBase,local=editableSnapshot(),respectFocus=false){
@@ -837,7 +736,7 @@ async function reconcile(remote,base=syncBase,local=editableSnapshot(),respectFo
     if(durableCollaboration()&&!syncEqual(base,local)){
         const snapshot={...local,revision:db.revision,clipboardAssets:{...db.clipboardAssets}};
         try{
-            const r=await api('/api/save',{...snapshot,title:snapshot.title??null,collaborationProtocol:1});
+            const r=await api('/api/save',savePayload(snapshot));
             if(workspace!==currentWorkspace?.id)return;
             acceptSaveResult(r,snapshot,at);
             return;
@@ -1128,7 +1027,7 @@ async function save(){
     saving=true;const v=version, snapshot={...editableSnapshot(),revision:db.revision,clipboardAssets:{...db.clipboardAssets}};
     status(currentWorkspace?.native?'发送中':'保存中');
     try{
-        const r=await api('/api/save',{...snapshot,title:snapshot.title??null,restoreEpoch:db.restoreEpoch||null,collaborationProtocol:1});
+        const r=await api('/api/save',savePayload(snapshot));
         acceptSaveResult(r,snapshot,v);
     }catch(e){if(e.temporary){waitForReconnect()}else if(e.status===409){syncNeeded=true;status('等待同步 · 请结束当前输入');persistDraft()}else{status('保存失败 · 草稿保留');showToast(e.message);console.warn(e)}}
     finally{saving=false;if(!dirty&&reviewWritePending)flushReviewWrite();if(reconnecting)return;if(syncNeeded||syncSignalPending)syncNow();else if(dirty&&!conflict&&v!==version){clearTimeout(timer);timer=setTimeout(save,currentWorkspace?.native?150:850)}}
@@ -2477,7 +2376,7 @@ async function load(force=false){
             }
         }
         const live=panes[livePaneIndex()];
-        if(view==='thesis'&&live&&!live.id)live.id=db.thesis.find(n=>n.id==='chap:introduction')?.id||db.thesis[0]?.id||DOCUMENT_ROOT;
+        if(view==='thesis'&&live&&!live.id)live.id=db.thesis[0]?.id||DOCUMENT_ROOT;
         for(const p of panes){if(!p.history&&p.id&&p.id!==DOCUMENT_ROOT&&(!find(p.id)||deletedAnnotation(p.id)))p.id=null;p.edit=false}
         syncLiveComparison();
         if(firstReadingLoad&&!hadNavState){for(const n of all())if(children(spaceOf(n.id),n.id).length)open.add(n.id)}
@@ -3517,10 +3416,6 @@ function freeNoteAnchor(placement,pane=null){
     const r=page.getBoundingClientRect(),x=r.left+Math.min(Math.max(0,r.width-18),Math.max(0,r.width*placement.x)),y=r.top+Math.min(Math.max(0,r.height-18),Math.max(0,placement.y));
     return {left:x,right:x,top:y,bottom:y,height:1,width:0}
 }
-function placeExistingFreeNote(id,placement){
-    const n=find(id);if(!n||!placement)return;
-    checkpoint();n.freePlacements=[...freeNotePlacements(n),placement];change(false)
-}
 function objectNoteBindings(n){return Array.isArray(n.objectBindings)?n.objectBindings:[]}
 function objectNoteAnchor(id,pane=null){
     const nodes=[...document.querySelectorAll('.visualCard[data-object],.resizeImage[data-subfigure],.editableHeading[data-bind-object]')].filter(x=>(x.dataset.object||x.dataset.bindObject)===id&&x.getClientRects().length);
@@ -3533,11 +3428,6 @@ function objectAnnotationBinding(source,e){
     if(!owner)return null;
     const pane=e.target.closest('.pane');
     return {mode:'object',targetId,owner,quote:'',anchorRect:()=>objectNoteAnchor(targetId,pane)}
-}
-function bindNoteToObject(id,binding){
-    const n=find(id);if(!n||!binding||id===binding.targetId)return;
-    if(objectNoteBindings(n).some(x=>x.targetId===binding.targetId)){showToast('该批注已绑定此对象');return}
-    checkpoint();n.objectBindings=[...objectNoteBindings(n),{targetId:binding.targetId,floatOffset:{x:14,y:8}}];change(false)
 }
 function simpleContextMenu(e,explicit){
     const history=e.target.closest('.historyPreview');
@@ -4000,20 +3890,6 @@ function moveTo(id,other,where){
     if(where==='inside'){const last=descendants(s,other).at(-1);if(last)at=list.indexOf(last)+1}
     list.splice(Math.max(0,at),0,n);normalizeOrder(s);if(n.parent)open.add(n.parent);change(true);
 }
-function moveRelative(n,d){const s=spaceOf(n.id),sib=children(s,n.parent),i=sib.indexOf(n);if(sib[i+d])moveTo(n.id,sib[i+d].id,d<0?'before':'after')}
-function indent(n){const s=spaceOf(n.id),sib=children(s,n.parent),i=sib.indexOf(n);if(i>0)moveTo(n.id,sib[i-1].id,'inside')}
-function outdent(n){if(n.parent)moveTo(n.id,n.parent,'after')}
-function mergePrev(n){
-    const s=spaceOf(n.id),sib=children(s,n.parent),p=sib[sib.indexOf(n)-1];
-    if(!p){showToast('没有上一节点');return}
-    if(!confirm('将“'+n.title+'”合并至“'+p.title+'”？引用原节点的链接也会迁移。'))return;
-    checkpoint();p.body+='\n\n## '+n.title+'\n\n'+n.body;
-    for(const c of children(s,n.id))c.parent=p.id;
-    for(const a of all())a.body=a.body.replace(refPattern(),(m,k,id)=>id===n.id?'[['+k+':'+p.id+']]':m);
-    db[s]=db[s].filter(x=>x!==n);normalizeOrder(s);panes.forEach(x=>{if(!x.history&&x.id===n.id)x.id=p.id});change(true);
-}
-// Soft deletion changes annotation visibility, not the prose model. Keep the
-// mounted editors, chapter loading jobs and reading anchors intact.
 function changeSoftAnnotationVisibility(){
     const positions=[...paneBox.children].filter(p=>p.clientHeight).map(p=>({pane:p,card:firstVisibleChapterCard(p),top:p.scrollTop,left:p.scrollLeft}));
     for(const r of positions)r.offset=r.card?.getBoundingClientRect().top;
@@ -4661,22 +4537,6 @@ function prepareAnnotationPaste(text,owner){
         const note=!claimed.has(id)&&!annotationLocations(source).length?source:annotationCopy(source);
         claimed.add(id);mapped.set(id,note.id);clearAnnotationPlacement(note);note.annotation={owner};return '[[embed:'+note.id+']]'
     })
-}
-function splitLegacyAnnotationPlacements(){
-    const index=annotationLocationIndex(),edits=new Map();
-    for(const n of [...db.blocks]){
-        const places=annotationLocations(n,index);if(places.length<2)continue;
-        const old=clone(n);
-        places.forEach((place,i)=>{
-            const note=i?annotationCopy(old):n;clearAnnotationPlacement(note);
-            if(place.kind==='text'){
-                const owner=find(place.owner);note.annotation={owner:place.owner};
-                if(old.annotation?.owner===place.owner&&old.annotation.floatOffset)note.annotation.floatOffset=clone(old.annotation.floatOffset);
-                if(i&&owner){if(!edits.has(owner.id))edits.set(owner.id,[]);edits.get(owner.id).push({...place,id:note.id})}
-            }else if(place.kind==='object')note.objectBindings=[clone(place.binding)];else note.freePlacements=[clone(place.placement)]
-        })
-    }
-    for(const [owner,positions] of edits){const n=find(owner);for(const p of positions.sort((a,b)=>b.start-a.start))n.body=n.body.slice(0,p.start)+'[[embed:'+p.id+']]'+n.body.slice(p.end)}
 }
 function annotationLocationMenu(note){
     const place=annotationLocations(note)[0];
@@ -6258,8 +6118,8 @@ window.addEventListener('online',()=>syncNow());
 window.addEventListener('beforeunload',e=>{captureReading();flushReading();if(dirty){if(currentWorkspace?.native&&!saving)save();e.preventDefault();e.returnValue=''}});
 document.addEventListener('DOMContentLoaded',async()=>{
     if(typeof editor!=='function'||typeof newNode!=='function'||!window.marked||!window.DOMPurify){
-        status('??????????');
-        paneBox.replaceChildren(el('p','empty','??????????'));
+        status('\u6587\u6863\u52a0\u8f7d\u5931\u8d25');
+        paneBox.replaceChildren(el('p','empty','\u6587\u6863\u52a0\u8f7d\u5931\u8d25'));
         revealInitialHeader();return;
     }
     // MathLive registers its element asynchronously on some browsers. Do not

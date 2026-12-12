@@ -90,10 +90,26 @@ def merge_body(base, local, remote, choose):
     if anchors is not None:
         return anchors
     original, a, b = chunks(base), chunks(local), chunks(remote)
-    if max(len(original), len(a), len(b)) > 3000:
-        return choose("body", local, remote, base)
     def edits(value, side):
-        return [(i, j, value[k:l], side) for op, i, j, k, l in difflib.SequenceMatcher(None, original, value, autojunk=False).get_opcodes() if op != "equal"]
+        # Compare only the changed span. Common prefix/suffix are exact
+        # anchors, even when the entire section is very large.
+        start=0
+        end,other_end=len(original),len(value)
+        while start<min(end,other_end) and original[start]==value[start]:
+            start+=1
+        while end>start and other_end>start and original[end-1]==value[other_end-1]:
+            end-=1
+            other_end-=1
+        before,after=original[start:end],value[start:other_end]
+        if not before and not after:return []
+        # Bound ambiguous massive replacements without discarding independent
+        # edits outside the changed span. Popular separators need not anchor
+        # a large diff; unique paragraph/object fragments still do.
+        size=max(len(before),len(after))
+        if size>12000:return [(start,end,after,side)]
+        matcher=difflib.SequenceMatcher(None,before,after,autojunk=size>3000)
+        return [(start+i,start+j,after[k:l],side)
+                for op,i,j,k,l in matcher.get_opcodes() if op!="equal"]
     remaining = edits(a, "local") + edits(b, "remote")
     combined = []
     def overlap(x, y):

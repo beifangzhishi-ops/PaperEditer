@@ -20,6 +20,7 @@ import collaboration
 LOCK=threading.RLock()
 JOBS={}
 MAX_RUNNING=1
+PREPARING=set()
 
 def settings_path(document):
     key=hashlib.sha256(path_key(document).encode('utf-8')).hexdigest()
@@ -188,11 +189,13 @@ def start(workspace,document,snapshot,kind,owner=None,template=None,mapping=None
             snapshot['pdfBuildCache']=str(user_dir()/'pdf-build-cache'/settings_path(document).stem/template)
         command=builtin_command()
     with LOCK:
-        if sum(j['state'] in ('running','cancelling') for j in JOBS.values())>=MAX_RUNNING:
+        if len(PREPARING)+sum(j['state'] in ('running','cancelling') for j in JOBS.values())>=MAX_RUNNING:
             raise ValueError('An export is already running')
-        if not native:save_settings(document,template,mapping)
         ident=uuid.uuid4().hex
-        directory=user_dir()/'exports'/ident
+        PREPARING.add(ident)
+    directory=user_dir()/'exports'/ident
+    try:
+        if not native:save_settings(document,template,mapping)
         directory.mkdir(parents=True,exist_ok=False)
         snap=directory/'snapshot.json'
         if native:
@@ -209,9 +212,17 @@ def start(workspace,document,snapshot,kind,owner=None,template=None,mapping=None
                  filename=f'{Path(document).parent.name if native else ("review" if kind=="pdf" else "latex")}_{stamp}.{ext}',
                  result=result)
         thread=threading.Thread(target=run,args=(job,command,snap),daemon=True)
-        JOBS[ident]=job
-        thread.start()
-        return public(job)
+        with LOCK:
+            PREPARING.discard(ident)
+            JOBS[ident]=job
+            thread.start()
+            return public(job)
+    except BaseException:
+        with LOCK:JOBS.pop(ident,None)
+        shutil.rmtree(directory,ignore_errors=True)
+        raise
+    finally:
+        with LOCK:PREPARING.discard(ident)
 
 def run(job,command,snap):
     final={'state':'complete','progress':100,'stage':'complete'}
