@@ -219,7 +219,7 @@ class NativeStorageTests(unittest.TestCase):
         self.assertFalse(any(entry.parent.rglob("document.json")))
         self.assertNotIn(info["id"],server.shared_ids())
         self.assertNotIn(info["id"],server.public_documents())
-        with self.assertRaisesRegex(ValueError,"local-only"):
+        with self.assertRaisesRegex(RuntimeError,"Public replica manager unavailable"):
             server.document_sharing({"id":info["id"],"shared":True})
 
     @unittest.skipUnless(os.environ.get("PE_NATIVE_BROWSER_MODULES"),"Optional browser test needs installed node modules")
