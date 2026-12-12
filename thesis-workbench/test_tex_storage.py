@@ -916,6 +916,10 @@ class NativeStorageTests(unittest.TestCase):
         first_body=state["thesis"][0]["body"]
         owner=state["thesis"][0]["id"]
         state["thesis"][0]["body"]+="\n\nNew Git edit.\r\nPreserve line endings.\r\n"
+        with self.assertRaisesRegex(ValueError,"Body must use LF text"):
+            doc.save(state)
+        self.assertEqual(history.head(),first)
+        state["thesis"][0]["body"]=state["thesis"][0]["body"].replace("\r\n","\n")
         self.assertEqual(doc.save(state)[0],200)
         second=history.head()
         self.assertNotEqual(first,second)
@@ -1344,6 +1348,88 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(NativeHistory(entry).visible_rows(),updated)
         self.assertEqual(h.figure_tree(first),h.figure_tree(second))
 
+    def test_invalid_history_preserves_adjacent_changes_and_stops_git_reads(self):
+        from tex_history import NativeHistory
+        entry=self.root/"index-gap"/"main.tex"
+        doc=create_document(entry,server.validate_document_state,server.example_content())
+        h=doc.history
+        first=h.head()
+        owner=doc.state()["thesis"][0]["id"]
+        chapter=entry.parent/tex.paths_by_id(doc._tex.text_map())[owner]
+        original=chapter.read_bytes()
+        invalid=re.sub(rb"\\label\{[^}]+\}",b"",original,count=1)
+        self.assertNotEqual(original,invalid)
+        def commit(source,message):
+            chapter.write_bytes(source)
+            h.run("--work-tree="+str(entry.parent),"-C",str(entry.parent),"add",chapter.relative_to(entry.parent).as_posix())
+            tree=h.run("write-tree").decode().strip()
+            parent=h.head()
+            oid=h.run("commit-tree",tree,"-p",parent,data=message.encode()).decode().strip()
+            h.run("update-ref",h.ref,oid,parent)
+            return oid
+        bad=commit(invalid,"Missing label")
+        repair=commit(original,"Repair")
+        changed=commit(original+b"\nNew paragraph.\n","Edit")
+        latest=commit(original,"Edit again")
+        rows=h.visible_rows()
+        with self.assertRaisesRegex(ValueError,"stable label"):
+            h.warm_history()
+        self.assertEqual(set(h.load_node_index()),{first,changed,latest})
+        self.assertIn(owner,h.load_node_index()[changed])
+        self.assertIn(owner,h.load_node_index()[latest])
+        self.assertEqual(NativeHistory(entry).load_node_index(),h.load_node_index())
+        with patch.object(h,"run",side_effect=AssertionError("idle index retried Git")):
+            for _ in range(5):
+                self.assertFalse(h.warm_history())
+            with self.assertRaisesRegex(ValueError,"stable label"):
+                h.list(object_id=owner,node_scope=True)
+        self.assertEqual([e["id"] for e in h.browser_list(0,10)["items"]],[r[0] for r in rows])
+        with self.assertRaisesRegex(ValueError,"stable label"):
+            h.item(bad)
+        self.assertEqual(h.head(),latest)
+        self.assertEqual(chapter.read_bytes(),original)
+        newer=commit(original,"No content change")
+        with patch.object(h,"_snapshot",wraps=h._snapshot) as snapshot:
+            self.assertFalse(h.warm_history())
+            self.assertEqual([c.args[0] for c in snapshot.call_args_list],[newer])
+        self.assertEqual(h.load_node_index()[newer],[])
+        self.assertNotIn(repair,h.load_node_index())
+        self.assertNotIn(bad,h.load_node_index())
+
+    def test_history_retry_resumes_after_io_error_and_skips_only_invalid_pairs(self):
+        from document import History
+        from tex_history import NativeHistory
+        entry=self.root/"index-io"/"main.tex"
+        h=create_document(entry,server.validate_document_state,server.example_content()).history
+        ids=[f"{i:040x}" for i in range(24)]
+        rows=[(oid,) for oid in ids]
+        seen=[]
+        def read(oid):
+            seen.append(oid)
+            if oid==ids[4] and seen.count(oid)==1:
+                raise OSError("temporary read failure")
+            if oid in (ids[19],ids[20]):
+                raise ValueError("invalid section")
+            return {"thesis":[{"id":"example","body":oid}],"blocks":[]}
+        with patch.object(h,"visible_rows",return_value=rows),patch.object(h,"_snapshot",side_effect=read):
+            with self.assertRaisesRegex(OSError,"temporary read failure"):
+                h.warm_history()
+            self.assertEqual(set(NativeHistory(entry).load_node_index()),set(ids[:3]))
+            with self.assertRaisesRegex(ValueError,"invalid section"):
+                h.warm_history()
+            with self.assertRaisesRegex(ValueError,"invalid section"):
+                h.warm_history()
+            self.assertEqual(set(h.load_node_index()),set(ids)-set(ids[18:21]))
+            self.assertEqual(seen[:6],ids[:5]+[ids[3]])
+            self.assertEqual(seen.count(ids[4]),2)
+            self.assertFalse(h.warm_history())
+            self.assertEqual(seen.count(ids[19]),1)
+            self.assertEqual(seen.count(ids[20]),1)
+            with self.assertRaisesRegex(ValueError,"invalid section"):
+                h.node_history(rows,"example",partial=True)
+            with self.assertRaisesRegex(ValueError,"invalid section"):
+                History.annotation_order(h,["unknown"])
+
     def test_native_annotation_order_independent_of_invalid_chapter_history(self):
         entry=self.root/"note-history"/"main.tex"
         info=server.new_workspace(str(entry))
@@ -1362,8 +1448,13 @@ class NativeStorageTests(unittest.TestCase):
         commit("Invalid old chapter")
         chapter.write_bytes(valid)
         commit("Repair chapter")
+        h.warm_browser_history(prewarm=True)
         with self.assertRaisesRegex(ValueError,"stable label"):
             h.warm_history()
+        with patch.object(h,"run",side_effect=AssertionError("invalid preview retried Git")):
+            for _ in range(3):
+                h.warm_browser_history(prewarm=True)
+                self.assertFalse(h.warm_history())
         expected={"ids":["sort-second","sort-first"],"indexing":False}
         with patch.object(h,"_snapshot",side_effect=AssertionError("No chapter decoding")):
             self.assertEqual(h.annotation_order(["sort-first","sort-second","unknown"]),expected)

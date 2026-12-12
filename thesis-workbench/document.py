@@ -5,6 +5,7 @@ import copy
 import datetime
 import difflib
 import hashlib
+from itertools import pairwise
 import json
 import os
 import re
@@ -502,7 +503,8 @@ class History:
         self._node_history_tip = None
         self._node_history_values = None
         self._node_index_error = None
-        self._node_index_complete_head = None
+        self._node_index_scanned_head = None
+        self._node_snapshot_errors = {}
         self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
         self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                         GIT_AUTHOR_NAME="PaperEditer", GIT_AUTHOR_EMAIL="paperediter@localhost",
@@ -722,17 +724,19 @@ class History:
         with self._list_lock:
             old_parents={oid:before[i-1] if i else None for i,oid in enumerate(before)}
             new_parents={oid:after[i-1] if i else None for i,oid in enumerate(after)}
-            changes=self.load_node_index()
-            for oid in list(changes):
-                if oid not in new_parents or oid not in old_parents or old_parents[oid]!=new_parents[oid]:del changes[oid]
-            self._node_history_tip=None
-            self._node_history_values=None
-            self._node_index_complete_head=None
-            self._node_index_error=None
-            self._object_histories.clear()
-            if not self.read_only:
-                try:replace_bytes(self.node_index_path,json_bytes({'version':1,'changes':changes,'sha256':hashlib.sha256(json_bytes(changes)).hexdigest()}))
-                except OSError:self.node_index_path.unlink(missing_ok=True)
+            self._invalidate_node_comparisons(old_parents, new_parents)
+
+    def _invalidate_node_comparisons(self, before, after):
+        changes = self.load_node_index()
+        for oid in list(changes):
+            if oid not in after or oid not in before or after[oid] != before[oid]:
+                del changes[oid]
+        for oid in self._node_snapshot_errors.keys() - after.keys():
+            del self._node_snapshot_errors[oid]
+        self._node_history_tip = self._node_history_values = self._node_index_scanned_head = None
+        self._node_index_error = None
+        self._object_histories.clear()
+        self._save_node_index(invalidated=True)
 
     def visible_rows(self):
         from replica_versions import Mirror
@@ -792,51 +796,70 @@ class History:
         self._node_history_changes = changes
         return changes
 
+    def _save_node_index(self, *, invalidated=False):
+        if self.read_only:
+            return
+        changes = self._node_history_changes
+        try:
+            replace_bytes(self.node_index_path, json_bytes({'version': 1, 'changes': changes,
+                          'sha256': hashlib.sha256(json_bytes(changes)).hexdigest()}))
+        except OSError:
+            if invalidated:
+                self.node_index_path.unlink(missing_ok=True)
+
     @staticmethod
     def node_values(doc):
         return {node['id']: (space, {k: v for k, v in node.items() if space != 'blocks' or k != 'title'})
                 for space in SPACES for node in doc[space]}
 
+    def _node_snapshots(self, ids):
+        return self.versions(ids)
+
     def index_node_batch(self, rows, batch_size=16):
-        # A commit's changes depend only on its immutable snapshot and its
-        # parent. Work newest first so a partial index is a useful prefix.
+        # A comparison needs both adjacent visible snapshots. A failed
+        # snapshot blocks its two comparisons, never the rest of the chain.
         changes = self.load_node_index()
-        start = next((i for i, row in enumerate(rows) if row[0] not in changes), len(rows))
+        errors = self._node_snapshot_errors
+        def pending(i):
+            oid = rows[i][0]
+            return (oid not in changes and oid not in errors
+                    and (i + 1 == len(rows) or rows[i+1][0] not in errors))
+        start = next((i for i in range(len(rows)) if pending(i)), len(rows))
         if start == len(rows):
             return False
         end = start
-        while end < min(start + batch_size, len(rows)) and rows[end][0] not in changes:
+        while end < min(start + batch_size, len(rows)) and pending(end):
             end += 1
         ids = [row[0] for row in rows[start:min(end + 1, len(rows))]]
-        # Reuse the boundary snapshot when a new save extends a warm index.
-        boundary = ids[-1] if end < len(rows) else None
-        cached_boundary = boundary is not None and boundary == self._node_history_tip
-        pending = ids[:-1] if cached_boundary else ids
-        values = [self.node_values(doc) for doc in self.versions(pending)]
-        if cached_boundary:
-            values.append(self._node_history_values)
-        if end == len(rows):
-            values.append({})
-        if len(values) != end - start + 1:
-            raise ValueError('Incomplete history snapshots')
-        for i, oid in enumerate(ids[:end-start]):
-            current, previous = values[i], values[i+1]
-            changes[oid] = sorted(key for key in current.keys() | previous.keys() if current.get(key) != previous.get(key))
-        if start == 0:
-            self._node_history_tip, self._node_history_values = ids[0], values[0]
-        # Cache entries are keyed by immutable commit IDs; discard unreachable
-        # entries if the repository history has changed.
-        reachable = {row[0] for row in rows}
-        for oid in changes.keys() - reachable:
-            del changes[oid]
-        if not self.read_only:
-            try:
-                replace_bytes(self.node_index_path, json_bytes({'version': 1, 'changes': changes,
-                              'sha256': hashlib.sha256(json_bytes(changes)).hexdigest()}))
-            except OSError:
-                # A derived cache must not prevent history access.
-                pass
-        return any(row[0] not in changes for row in rows[end:])
+        boundary = end < len(rows) and ids[-1] == self._node_history_tip
+        def values():
+            # Capture the previous tip before publishing the new one.
+            cached = self._node_history_values
+            needed = ids[:-1] if boundary else ids
+            for oid, doc in zip(needed, self._node_snapshots(needed), strict=True):
+                value = self.node_values(doc) if doc is not None else None
+                if start == 0 and oid == ids[0] and value is not None:
+                    self._node_history_tip, self._node_history_values = oid, value
+                yield value
+            if boundary:
+                yield cached
+            elif end == len(rows):
+                yield {}
+
+        count = len(changes)
+        try:
+            for oid, (current, previous) in zip(ids[:end-start], pairwise(values()), strict=True):
+                if current is not None and previous is not None:
+                    changes[oid] = sorted(key for key in current.keys() | previous.keys()
+                                          if current.get(key) != previous.get(key))
+        finally:
+            # Even an interrupted Git read must not discard completed pairs.
+            if len(changes) != count:
+                reachable = {row[0] for row in rows}
+                for oid in changes.keys() - reachable:
+                    del changes[oid]
+                self._save_node_index()
+        return any(pending(i) for i in range(end, len(rows)))
 
     def warm_history(self):
         # The service calls this outside the document and global locks.
@@ -846,18 +869,29 @@ class History:
         try:
             rows = self.visible_rows()
             head = rows[0][0] if rows else None
-            if head == self._node_index_complete_head:
+            self._node_index_error = None
+            if head == self._node_index_scanned_head:
                 return False
+            failures = len(self._node_snapshot_errors)
             more = self.index_node_batch(rows)
             if not more:
-                self._node_index_complete_head = head
-            self._node_index_error = None
-            return more
+                self._node_index_scanned_head = head
         except Exception as exc:
             self._node_index_error = str(exc)
             raise
+        else:
+            # Report new gaps once to the worker without marking the whole
+            # index unavailable or scheduling another read of those commits.
+            if len(self._node_snapshot_errors) > failures:
+                raise ValueError(next(reversed(self._node_snapshot_errors.values())))
+            return more
         finally:
             self._list_lock.release()
+
+    def _check_node_gap(self, rows, pos):
+        for oid, *_ in rows[pos:pos+2]:
+            if oid in self._node_snapshot_errors:
+                raise ValueError(self._node_snapshot_errors[oid])
 
     def node_history(self, rows, object_id, partial=False):
         changes = self.load_node_index()
@@ -867,6 +901,7 @@ class History:
             while self.index_node_batch(rows):
                 pass
         prefix = next((i for i, row in enumerate(rows) if row[0] not in changes), len(rows))
+        self._check_node_gap(rows, prefix)
         return [row for row in rows[:prefix] if object_id in changes[row[0]]], prefix < len(rows)
 
     def annotation_order(self, ids):
@@ -878,13 +913,16 @@ class History:
                 raise RuntimeError(self._node_index_error)
             remaining = set(ids)
             order = []
-            for oid, *_ in rows:
-                if not remaining or oid not in changes:
+            for i, (oid, *_) in enumerate(rows):
+                if not remaining:
                     break
+                if oid not in changes:
+                    self._check_node_gap(rows, i)
+                    return {'ids': order, 'indexing': True}
                 found = remaining.intersection(changes[oid])
                 order.extend(sorted(found))
                 remaining.difference_update(found)
-            return {'ids': order, 'indexing': bool(remaining and any(oid not in changes for oid, *_ in rows))}
+            return {'ids': order, 'indexing': False}
 
     def list(self, offset=0, limit=100, object_id=None, node_scope=False, partial=False, list_head=None):
         with self._list_lock:

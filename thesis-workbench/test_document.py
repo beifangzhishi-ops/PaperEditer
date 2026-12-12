@@ -472,7 +472,10 @@ class DocumentTests(unittest.TestCase):
             if not pending:
                 finished.set()
             return pending
-        with patch.object(server, 'PACKAGE', self.doc), patch.object(server, 'PUBLIC_DOCS', {}), patch.object(server, 'STOPPING', False), patch.object(history, 'warm_history', side_effect=warm):
+        exit_event = threading.Event()
+        with patch.object(server, 'PACKAGE', self.doc), patch.object(server, 'PUBLIC_DOCS', {}), \
+                patch.object(server, 'STOPPING', False), patch.object(server, 'SERVICE_EXIT', exit_event), \
+                patch.object(history, 'warm_history', side_effect=warm):
             worker = threading.Thread(target=server.warm_history_indexes, daemon=True)
             worker.start()
             try:
@@ -482,7 +485,7 @@ class DocumentTests(unittest.TestCase):
                     self.assertTrue(self.doc.history_list(object_id=chapter)['items'])
                     versions.assert_not_called()
             finally:
-                server.STOPPING = True
+                exit_event.set()
                 worker.join(5)
             self.assertFalse(worker.is_alive())
 

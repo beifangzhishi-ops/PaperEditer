@@ -244,6 +244,9 @@ class Mirror:
         h = self.history
         rows = h.log_rows(h.head())
         if through:
+            # The published manifest already covers the entire reachable log.
+            if rows and rows[0][0] == through:
+                return []
             if not any(r[0] == through for r in rows):
                 raise ValueError("Native history changed; refusing to discard versions")
             old=set(h.run("rev-list",through).decode().splitlines())

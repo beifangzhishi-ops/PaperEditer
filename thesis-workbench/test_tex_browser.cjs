@@ -364,8 +364,9 @@ const {chromium}=require(path.join(modules,'playwright-core'));
         assert.equal(await page.getByRole('button',{name:'AI \u89c4\u5219',exact:true}).count(),await page.evaluate(()=>nativeProfile)?1:0);
         await page.evaluate(()=>dialog.close());
         await page.evaluate(()=>{select(db.thesis[0].id);if(!editingEnabled)toggleEditMode()});
-        const editor=page.locator('.pane .visualDocument .richText[contenteditable="true"]').first();
-        await editor.waitFor({timeout:15000});
+        const editor=page.locator('.pane.activepane .visualDocument .part-text .richText').first();
+        await editor.click();
+        assert(await editor.evaluate(e=>e.isContentEditable));
         await editor.fill('Native browser edit.');
         await page.waitForFunction(()=>db.thesis[0].body.includes('Native browser edit.')&&!dirty&&!saving,{},{timeout:30000});
         // The test server has no scan loop: the ACK must be from memory.

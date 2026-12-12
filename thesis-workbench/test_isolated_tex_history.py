@@ -215,6 +215,10 @@ class IsolatedNativeHistoryTests(unittest.TestCase):
                 mirror.publish(catalog["stamp"], catalog["pending"] + [row])
                 self.assertEqual(doc.historical_asset(archive_id, EXAMPLE_IMAGE), doc.historical_asset(first, EXAMPLE_IMAGE))
                 self.assertTrue(doc.history.imported_commit(archive_id))
+                self.assertFalse(doc.history.warm_history())
+                self.assertEqual(set(doc.history.load_node_index()),{first,archive_id})
+                with patch.object(doc.history,"run",side_effect=AssertionError("idle mirror invoked Git")):
+                    self.assertFalse(doc.history.warm_history())
                 subprocess.run([git_executable(), "-C", str(doc.filename.parent), "fsck", "--full"], check=True, capture_output=True)
 
 if __name__ == "__main__":

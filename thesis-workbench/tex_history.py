@@ -192,7 +192,12 @@ class NativeHistory(History):
                             "version":uuid.uuid4().hex if changed else cached["version"]}
                     self._browser_cache=cached
         if prewarm and cached and self._prewarmed_head!=cached["head"]:
-            for entry in cached["items"][:2]:self.item(entry["id"])
+            for entry in cached["items"][:2]:
+                try:self.item(entry["id"])
+                except (ValueError,KeyError):
+                    # An optional preview must not block the list or the
+                    # independent index. Explicit item reads report errors.
+                    continue
             self._prewarmed_head=cached["head"]
         return cached
 
@@ -276,18 +281,9 @@ class NativeHistory(History):
         if not extended:
             super().log_rows(head)
             if old_rows:
-                # The legacy node index compares adjacent visible versions.
-                # Only invalidate entries whose comparison neighbor changed.
                 old_next={r[0]:old_rows[i+1][0] if i+1<len(old_rows) else None for i,r in enumerate(old_rows)}
                 new_next={r[0]:self._log_rows[i+1][0] if i+1<len(self._log_rows) else None for i,r in enumerate(self._log_rows)}
-                changes=self.load_node_index()
-                for oid in list(changes):
-                    if oid not in new_next or oid not in old_next or new_next[oid]!=old_next[oid]:del changes[oid]
-                self._node_history_tip=self._node_history_values=self._node_index_complete_head=None
-                self._object_histories.clear()
-                if not self.read_only:
-                    try:replace_bytes(self.node_index_path,json_bytes({'version':1,'changes':changes,'sha256':hashlib.sha256(json_bytes(changes)).hexdigest()}))
-                    except OSError:self.node_index_path.unlink(missing_ok=True)
+                self._invalidate_node_comparisons(old_next,new_next)
         if not self.read_only:
             payload={"head":head,"rows":self._log_rows}
             try:replace_bytes(self.log_cache_path,json_bytes({"data":payload,"sha256":hashlib.sha256(json_bytes(payload)).hexdigest()}))
@@ -353,6 +349,22 @@ class NativeHistory(History):
     def versions(self,ids):
         imported=self.replica_archive().read_many(ids)
         for oid in ids:yield imported[oid] if oid in imported else self._snapshot(oid)
+
+    def _node_snapshots(self,ids):
+        # Resolve imported IDs once, then decode each version independently.
+        # Keep errors on this instance only, so a new decoder can retry them.
+        archive=self.replica_archive()
+        refs=archive.refs()
+        for oid in ids:
+            commit=refs.get(oid,oid)
+            with self._snapshot_lock:
+                value=self._snapshot_cache.get(commit)
+            if value is None:
+                try:
+                    value=archive.snapshot(commit) if oid in refs else self._snapshot(commit)
+                except (ValueError,KeyError) as exc:
+                    self._node_snapshot_errors[oid]=f"History {oid[:12]}: {exc}"
+            yield value
 
     def history_image_bytes(self,oid,name):
         if not ASSET_NAME.fullmatch(name):raise ValueError("Invalid historical image name")

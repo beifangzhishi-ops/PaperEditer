@@ -205,7 +205,14 @@ compatibility resource, not a new native project template.
 
 The visual Diff and incremental review continue to compare decoded
 semantic objects, retaining the existing formula/table/annotation
-presentation. The semantic per-object history index is used.
+presentation. The semantic node index compares adjacent visible versions
+in newest-first batches and saves completed comparisons even when a read
+is interrupted. A decoding failure leaves a gap on each side of the
+affected snapshot. The resident history remembers the failed ID, continues
+with older pairs and indexes new saves as they arrive. Reopening the
+document in a fresh instance retries gaps and reuses saved comparisons.
+The full version list remains available. Reading an affected snapshot or
+requesting node history across a gap reports the error.
 Annotation modification ordering uses Git changes to the independent note
 source and metadata paths, cached by HEAD; it does not decode old chapters
 or wait for the semantic node index.
