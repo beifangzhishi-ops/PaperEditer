@@ -28,11 +28,11 @@ from replica_transport import ControlClient, RemoteEndpoint
 import replica_sandbox as sandbox
 
 ROOT = Path(__file__).resolve().parent
-PUBLIC_PY = ("server.py", "workspace.py", "document.py", "document_core.py", "history_core.py", "merge.py", "paragraphs.py",
+PUBLIC_PY = ("server.py", "server_jobs.py", "workspace.py", "document.py", "document_core.py", "history_core.py", "merge.py", "paragraphs.py",
              "local_runtime.py", "export_jobs.py", "export_process.py", "latex_provider.py",
              "tables.py", "collaboration.py", "account_identity.py",
              "replica_sync.py", "replica_transport.py", "replica_worker.py", "replica_entry.py", "replica_history.py", "replica_versions.py")
-PUBLIC_STATIC = ("index.html", "app.js", "drafts.js", "history-ui.js", "collaboration-ui.js", "visual.js", "table.js", "review.js",
+PUBLIC_STATIC = ("index.html", "document-index.js", "editor-sync.js", "navigation.js", "app.js", "drafts.js", "history-ui.js", "collaboration-ui.js", "visual.js", "table.js", "review.js",
                  "style.css", "visual.css", "manifest.webmanifest",
                  "app-icon-192.png", "app-icon-512.png")
 VENDORS = ("diff", "dompurify", "katex", "marked", "mathlive")

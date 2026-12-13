@@ -17,6 +17,10 @@
 !/thesis-workbench/README.md
 !/thesis-workbench/AGENTS.md
 !/thesis-workbench/app.js
+!/thesis-workbench/document-index.js
+!/thesis-workbench/editor-sync.js
+!/thesis-workbench/navigation.js
+!/thesis-workbench/server_jobs.py
 !/thesis-workbench/drafts.js
 !/thesis-workbench/history-ui.js
 !/thesis-workbench/collaboration-ui.js

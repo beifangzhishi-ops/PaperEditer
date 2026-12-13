@@ -30,14 +30,14 @@ history_core.py owns Git history query, index and tag operations, while
 tex_history.py handles native source-tree history. Whole-document restore
 fences previous browser submissions with a token persisted in the project's
 private Git directory. Ordinary prose editing reuses unchanged owner
-projections and immutable draft snapshots. Portable imported versions use only native TeX Git trees; the obsolete JSON archive and SQLite snapshot store are no longer supported. Browser draft persistence, history UI and account administration have separate source modules, delivered in the same workbench bundle.
+projections and immutable draft snapshots. Portable imported versions use only native TeX Git trees; the obsolete JSON archive and SQLite snapshot store are no longer supported. Browser document indexing, sync, navigation, draft persistence, history UI and account administration have separate source modules, delivered in the same workbench bundle.
 
 
 The local account background scheduler probes Git state without loading a clean
 evicted editor projection. Background activity does not refresh the browser
 idle timestamp. Export preparation reserves a job slot, then releases the
 registry lock before copying the document snapshot; failed preparation releases
-the reservation and removes its temporary files.
+the reservation and removes its temporary files. The server delegates native write scheduling, periodic source discovery, and history indexing to server_jobs.py with explicit registry and lifecycle dependencies.
 
 ## Source codec
 

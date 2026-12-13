@@ -190,7 +190,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
         if(name.startsWith('/assets/')&&shared?.sectionCopy)(shared.assetReads??=[]).push({name,doc:u.searchParams.get('doc')});
         if(name==='/assets/demo.png'||name==='/assets/pe-copy-test--demo.png'||(shared?.sectionCopy&&currentState().assetPaths?.[name.slice('/assets/'.length)]==='C:/source/original.png'))return r.fulfill({body:Buffer.from(data.image,'base64'),contentType:'image/png'});
         if(name.startsWith('/assets/pe-copy-'))return r.fulfill({status:404,body:'Missing image'});
-        if(name==='/workbench.js')return r.fulfill({body:(shared?.perfSources?Object.keys(shared.perfSources):['app.js','drafts.js','history-ui.js','collaboration-ui.js','visual.js','table.js','review.js']).map(n=>shared?.perfSources?.[n]||fs.readFileSync(path.join(__dirname,n),'utf8')).join('\n;\n'),contentType:'text/javascript'});
+        if(name==='/workbench.js')return r.fulfill({body:(shared?.perfSources?Object.keys(shared.perfSources):['document-index.js','editor-sync.js','navigation.js','app.js','drafts.js','history-ui.js','collaboration-ui.js','visual.js','table.js','review.js']).map(n=>shared?.perfSources?.[n]||fs.readFileSync(path.join(__dirname,n),'utf8')).join('\n;\n'),contentType:'text/javascript'});
         const vendor=name.startsWith('/vendor/'),root=vendor?path.resolve(process.env.PE_NATIVE_BROWSER_MODULES||path.join(__dirname,'node_modules')):__dirname;
         const file=name==='/'?'index.html':vendor?name.slice(8):name.slice(1);
         const resolved=path.resolve(root,file);
@@ -6174,6 +6174,39 @@ async function run(){
             console.log('PASS: desktop/mobile default and explicit new paths, collision preserves current document, seeded creation and deleting recent records');return;
         }
         const {p,context,errors}=await fixture(browser);
+        if(process.argv.includes('--incremental-prose-only')){
+            const result=await p.evaluate(()=>{
+                const n=find('demo-start'),other=db.thesis.find(x=>x.id!==n.id);
+                const root=[...paneBox.querySelectorAll('.visualDocument')].find(x=>x._owner===n.id);
+                if(!other||!root)throw new Error('Missing test chapters');
+                reindex();const prior=draftContent(),otherProjection=ownerProjection(other);
+                const priorBody=n.body,otherDraft=prior.thesis.find(x=>x.id===other.id);
+                const old={reindex,refreshObjectLabels,refreshObjectAnnotations,refreshFreeNotes};
+                let full=0,globalRefresh=0;
+                reindex=(...a)=>{full++;return old.reindex(...a)};
+                refreshObjectLabels=(...a)=>{globalRefresh++;return old.refreshObjectLabels(...a)};
+                refreshObjectAnnotations=(...a)=>{globalRefresh++;return old.refreshObjectAnnotations(...a)};
+                refreshFreeNotes=(...a)=>{globalRefresh++;return old.refreshFreeNotes(...a)};
+                try{
+                    n.body+='\\n\\nIncremental plain prose.';
+                    change(false,root);
+                    const next=draftContent();
+                    const facts={full,globalRefresh,untouchedOwner:otherProjection===ownerProjection(other),
+                        untouchedDraft:otherDraft===next.thesis.find(x=>x.id===other.id),
+                        previousImmutable:prior.thesis.find(x=>x.id===n.id).body===priorBody,
+                        currentDraft:next.thesis.find(x=>x.id===n.id).body===n.body};
+                    n.body+=' [[eqref:demo-eq]]';change(false,root);
+                    facts.referenceReindexed=full===1;
+                    return facts
+                }finally{
+                    reindex=old.reindex;refreshObjectLabels=old.refreshObjectLabels;
+                    refreshObjectAnnotations=old.refreshObjectAnnotations;refreshFreeNotes=old.refreshFreeNotes;
+                }
+            });
+            assert.deepEqual(result,{full:0,globalRefresh:0,untouchedOwner:true,untouchedDraft:true,previousImmutable:true,currentDraft:true,referenceReindexed:true});
+            await p.evaluate(()=>flushDocument());assert.deepEqual(errors,[]);await context.close();
+            console.log('PASS: prose reuses untouched owner and draft, no global object refresh; reference change rebuilds');return
+        }
         if(process.argv.includes('--object-transfer-only')){
             await p.evaluate(()=>{
                 db.assetPaths={'demo.png':'C:/source/original.png'};
