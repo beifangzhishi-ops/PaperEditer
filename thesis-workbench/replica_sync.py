@@ -13,7 +13,7 @@ import re
 import threading
 from pathlib import Path
 
-from document import (ASSET, COPY_ASSET, IMAGE_TYPES, content, revision, validate_annotation_locations,
+from document import (ASSET, IMAGE_TYPES, content, revision, validate_annotation_locations,
                       check_document)
 from merge import merge_content
 from local_runtime import write_json
@@ -352,17 +352,18 @@ def snapshot_document(doc, validator, resource_path=Path):
     return validate({"state": state, "images": images, "paragraphs": index}, validator)
 
 
-class DocumentEndpoint:
-    """Adapter for a locally trusted Document object.
+class NativeDocumentEndpoint:
+    """Revision-checked native source and history transport.
 
-    On the public side this adapter must run *inside* the untrusted sandbox.
-    The host must not construct a Document against the public filesystem.
+    On the public side this adapter runs inside the isolated worker. The
+    host never constructs a Document against public filesystem paths.
     """
+    native_images = True
     def __init__(self, document, resource_dir, *, incoming_public=False):
         self.document = document
         self.resources = Path(resource_dir).resolve()
         self.incoming_public = incoming_public
-        self.resource_roots = ((document._tex.root if document._tex is not None else document.filename.parent).resolve(), self.resources)
+        self.resource_roots = (document._tex.root.resolve(), self.resources)
 
     @contextlib.contextmanager
     def _transaction(self, write=False):
@@ -395,10 +396,6 @@ class DocumentEndpoint:
             return set()
         with self._transaction() as doc:
             return {name for name, path in doc["assets"].items() if self.resource_path(path) is None}
-
-    def read(self):
-        with self._transaction() as doc:
-            return snapshot_document(doc, self.document.validator, self.resource_path)
 
     def image(self, digest):
         if not isinstance(digest, str) or not HASH.fullmatch(digest):
@@ -566,95 +563,6 @@ class DocumentEndpoint:
                 docs[ident]=doc
             if docs:mirror.archive.put(docs)
 
-    def compare_and_swap(self, expected, snapshot, image):
-        document = self.document
-        validate(snapshot, document.validator)
-        with self._transaction(True) as old:
-            current = snapshot_document(old, document.validator, self.resource_path)
-            if token(current) != expected:
-                raise StaleReplica("Document changed during synchronization")
-            if current == snapshot:
-                return
-            state = copy.deepcopy(snapshot["state"])
-            next_doc = copy.deepcopy(old)
-            for space in ("thesis", "blocks"):
-                by_id = {n["id"]: n for n in old[space]}
-                for node in state[space]:
-                    prior = by_id.get(node["id"])
-                    if prior is not None:
-                        node["file"] = prior["file"]
-                        if "source" in prior:
-                            node["source"] = prior["source"]
-                next_doc[space] = state[space]
-            if state["title"]:
-                next_doc["title"] = state["title"]
-            else:
-                next_doc.pop("title", None)
-            next_doc["trash"] = []
-            next_doc["paragraphs"] = copy.deepcopy(snapshot["paragraphs"])
-            hashes = next_doc.setdefault("assetHashes", {})
-            if not self.incoming_public:
-                # A private-side exclusion must not be reintroduced by an
-                # already registered public copy. Keep historical bytes.
-                for name in referenced_assets(state) - snapshot["images"].keys():
-                    next_doc["assets"].pop(name, None)
-                    hashes.pop(name, None)
-            for name, digest in snapshot["images"].items():
-                if name in old["assets"]:
-                    existing_path = self.resource_path(old["assets"][name])
-                    if existing_path is None:
-                        raise StaleReplica("Local resource is outside synchronization roots")
-                    try:
-                        existing = file_hash(existing_path)
-                    except (FileNotFoundError, PermissionError):
-                        if not COPY_ASSET.fullmatch(name):
-                            raise
-                    else:
-                        if existing != digest:
-                            raise ValueError("Image identity collision with local history")
-                        continue
-                data = image_bytes(image(digest), digest, name)
-                self.resources.mkdir(parents=True, exist_ok=True)
-                target = self.resources / (digest + Path(name).suffix.lower())
-                if self.incoming_public and self.resource_path(target) != target:
-                    raise ValueError("Invalid managed replica resource path")
-                if target.exists():
-                    if file_hash(target) != digest:
-                        raise ValueError("Corrupted local replica resource")
-                else:
-                    try:
-                        with target.open("xb") as f:
-                            f.write(data)
-                            f.flush()
-                            os.fsync(f.fileno())
-                    except BaseException:
-                        target.unlink(missing_ok=True)
-                        raise
-                next_doc["assets"][name] = str(target)
-                hashes[name] = digest
-            validate_annotation_locations(next_doc)
-            if self.incoming_public:
-                # Do not accept a public claim to be a local administrator.
-                with collaboration.as_actor({"id": "public-sync", "name": "Public synchronization"}):
-                    collaboration.stamp_annotations(old, next_doc)
-                    check_document(next_doc, document.validator)
-                    document.replace(document.local.raw, next_doc)
-                    document.record(next_doc, "Merge public replica", "public-sync")
-            else:
-                collaboration.stamp_annotations(old, next_doc)
-                check_document(next_doc, document.validator)
-                document.replace(document.local.raw, next_doc)
-                document.record(next_doc, "Synchronize private master", "replica-sync")
-
-
-class NativeDocumentEndpoint(DocumentEndpoint):
-    """Portable, revision-checked source updates for a native TeX worktree.
-
-    No peer paths, TeX programs, or Git objects cross the boundary. Images
-    are verified before the native multi-file transaction begins.
-    """
-    native_images = True
-
     def _committed_snapshot(self, doc):
         # An image-only external edit has no semantic revision change. Commit
         # it before exposing a synchronization version that might overwrite
@@ -748,5 +656,4 @@ class NativeDocumentEndpoint(DocumentEndpoint):
 
 
 def document_endpoint(document, resource_dir, *, incoming_public=False):
-    cls = NativeDocumentEndpoint if document._tex is not None else DocumentEndpoint
-    return cls(document, resource_dir, incoming_public=incoming_public)
+    return NativeDocumentEndpoint(document, resource_dir, incoming_public=incoming_public)

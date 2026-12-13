@@ -1656,7 +1656,7 @@ function switchView(v){
         for(const p of panes)if(!p.history&&p.id&&p.id!==DOCUMENT_ROOT&&(!find(p.id)||deletedAnnotation(p.id))){p.id=null;p.reading=null;p.edit=false}
         const live=panes[livePaneIndex()];if(live&&!live.id)live.id=defaultHomeLayout().panes[0].id;
     }
-    view=v;syncLiveComparison();$('treeTab').classList.toggle('active',v==='thesis');$('blockTab').classList.toggle('active',v==='blocks');search='';$('search').value='';
+    view=v;readingInteracted=true;syncLiveComparison();$('treeTab').classList.toggle('active',v==='thesis');$('blockTab').classList.toggle('active',v==='blocks');search='';$('search').value='';
 }
 function setView(v){
     $('menu').hidden=true;

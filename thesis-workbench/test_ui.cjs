@@ -1152,7 +1152,8 @@ async function checkTreeReturn(browser,mobile){
     assert(Math.abs(await p.evaluate(scroll)-top)<30);
     // A switch away immediately after restoration must not overwrite the saved anchor.
     await clickTab(p,'#blockTab');
-    await p.waitForTimeout(650);
+    await p.waitForFunction(()=>view==='blocks'&&homeLayout?.panes[0].id==='demo-method');
+    await p.evaluate(()=>flushReading());
     assert.equal(shared.reading[workspace.id].home.panes[0].id,'demo-method');
     const second=await fixture(browser,!mobile,shared);
     await second.p.locator('#treeTab').click();
@@ -6188,7 +6189,7 @@ async function run(){
                 refreshObjectAnnotations=(...a)=>{globalRefresh++;return old.refreshObjectAnnotations(...a)};
                 refreshFreeNotes=(...a)=>{globalRefresh++;return old.refreshFreeNotes(...a)};
                 try{
-                    n.body+='\\n\\nIncremental plain prose.';
+                    n.body+='\n\nIncremental plain prose.';
                     change(false,root);
                     const next=draftContent();
                     const facts={full,globalRefresh,untouchedOwner:otherProjection===ownerProjection(other),

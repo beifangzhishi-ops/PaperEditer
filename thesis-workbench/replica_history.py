@@ -8,12 +8,10 @@ import re
 import time
 
 from dulwich.objects import Blob, Commit, Tag, Tree
-from dulwich.repo import Repo
 
 REF = b"refs/heads/main"
 ZERO = b"0" * 40
 OID = re.compile(rb"[0-9a-f]{40}")
-DOC = b"document.json"
 
 
 def encode(value):
@@ -64,32 +62,6 @@ def commits(repo, start):
         head=obj.parents[0] if obj.parents else None
 
 
-def blob(repo, spec):
-    commit,sep,path=spec.partition(":")
-    if not sep or path!="document.json":
-        raise ValueError("Only canonical document snapshots are supported")
-    obj=repo[oid(commit)]
-    if not isinstance(obj,Commit):
-        raise ValueError("Not a commit")
-    mode, ident=repo[obj.tree][DOC]
-    if mode!=0o100644 or not isinstance(repo[ident],Blob):
-        raise ValueError("Invalid document tree")
-    return repo[ident]
-
-
-def run(path, args, data=None, env=None, allowed=(0,)):
-    args=tuple(args)
-    if args==("init","--bare","--initial-branch=main",str(path)):
-        repo=Repo.init_bare(str(path),mkdir=True,default_branch=REF)
-        repo.close()
-        return b""
-    repo=Repo(str(path))
-    try:
-        return dispatch(repo,args,data,env or {},allowed)
-    finally:
-        repo.close()
-
-
 def dispatch(repo,args,data,env,allowed):
     cmd=args[0]
     if args==("rev-parse","--is-bare-repository"):
@@ -106,21 +78,8 @@ def dispatch(repo,args,data,env,allowed):
         return value+b"\n"
     if cmd=="rev-list" and len(args)==2:
         return b"".join(c.id+b"\n" for c in commits(repo,args[1]))
-    if cmd=="show" and len(args)==2:
-        return blob(repo,args[1]).data
-    if args==("cat-file","--batch"):
-        out=bytearray()
-        for spec in data.decode("ascii").splitlines():
-            obj=blob(repo,spec)
-            out.extend(obj.id+b" blob "+str(len(obj.data)).encode()+b"\n"+obj.data+b"\n")
-        return bytes(out)
     if args==("hash-object","-w","--stdin"):
         obj=Blob.from_string(data);repo.object_store.add_object(obj)
-        return obj.id+b"\n"
-    if args==("mktree",):
-        match=re.fullmatch(rb"100644 blob ([0-9a-f]{40})\tdocument\.json\n",data)
-        if not match or not isinstance(repo[match[1]],Blob):raise ValueError("Invalid document blob")
-        obj=Tree();obj.add(DOC,0o100644,match[1]);repo.object_store.add_object(obj)
         return obj.id+b"\n"
     if cmd=="commit-tree" and (len(args)==2 or len(args)==4 and args[2]=="-p"):
         obj=Commit();obj.tree=oid(args[1]);obj.parents=[oid(args[3])] if len(args)==4 else []

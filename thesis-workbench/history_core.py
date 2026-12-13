@@ -64,8 +64,7 @@ class History:
             raise ValueError('Read-only history operation')
         import document
         if document.ISOLATED_HISTORY:
-            from replica_history import run
-            return run(self.path, args, data, env or self.env, allowed)
+            raise RuntimeError("Isolated Git operations require IsolatedNativeHistory")
         cmd = [document.git_executable() if self.read_only else document.ensure_git(), "-c", "core.longpaths=true", "-c", "core.hooksPath=" + os.devnull, "-c", "gc.auto=0",
                "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"]
         if bare:
