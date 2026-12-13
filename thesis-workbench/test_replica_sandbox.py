@@ -1,4 +1,4 @@
-"""Opt-in Windows isolation probe; no production files or ports are used."""
+"""Opt-in production-mode AppContainer probe. Set PAPEREDITER_TEST_LPAC=1 for the experimental LPAC mode."""
 import ctypes
 import json
 import os
@@ -97,7 +97,7 @@ class SandboxTests(unittest.TestCase):
                            "PATH": str(code), "TEMP": str(data), "TMP": str(data),
                            "USERPROFILE": str(data), "LOCALAPPDATA": str(data), "APPDATA": str(data)}
                     process = sandbox.launch([code/"python.exe", "-I", "-S", code/"probe.py", data, private, code,
-                                              str(management.getsockname()[1])], env, code, sid, lpac=os.environ.get("PAPEREDITER_TEST_NORMAL_CONTAINER") != "1")
+                                              str(management.getsockname()[1])], env, code, sid, lpac=os.environ.get("PAPEREDITER_TEST_LPAC") == "1")
                     try:
                         path = data/"result.json"
                         deadline = time.monotonic() + 20

@@ -351,3 +351,5 @@ in the background, with pagination anchored to its selected head. The
 resident history caches six immutable projections by resolved Git commit,
 prewarming the two newest visible versions. Historical reads retain
 reachability and account checks but do not hold the service-wide lock.
+
+The opt-in Windows isolation probe defaults to the same normal AppContainer mode as the production supervisor; PAPEREDITER_TEST_LPAC=1 tests the experimental LPAC mode separately. Neither mode grants outbound loopback or access to private host files.
