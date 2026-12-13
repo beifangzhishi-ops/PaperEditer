@@ -48,25 +48,24 @@ def document_id(value):
 
 def get_endpoint(ident, account=None):
     from account_replicas import public_accounts, account_folder, star_registration
-    with server.LOCK:
-        if ident not in server.registered_documents():
-            return None
-        star=star_registration(ident) if document.ISOLATED_HISTORY else None
-        if account is not None:
-            if not document.ISOLATED_HISTORY or not isinstance(account,str) or not account_identity.KEY.fullmatch(account):
-                raise ValueError("Invalid native account endpoint")
-            actor=next((a for a in public_accounts(ident,pending=True) if account_identity.account_key(a)==account),None)
-            if actor is None:return None
-            if star:
-                doc=server.star_account_document(ident,actor,wait=False)
-                if doc is None:return None
-            else:
-                shared=server.registered_document(ident)
-                if shared._tex is None:raise ValueError("Invalid native account endpoint")
-                doc=server.public_account_document(shared,actor)
-            return document_endpoint(doc, account_folder(ident,actor)/"resources")
-        if star:raise ValueError("Star document has no shared endpoint")
-        doc=server.registered_document(ident)
+    if ident not in server.registered_documents():
+        return None
+    star=star_registration(ident) if document.ISOLATED_HISTORY else None
+    if account is not None:
+        if not document.ISOLATED_HISTORY or not isinstance(account,str) or not account_identity.KEY.fullmatch(account):
+            raise ValueError("Invalid native account endpoint")
+        actor=next((a for a in public_accounts(ident,pending=True) if account_identity.account_key(a)==account),None)
+        if actor is None:return None
+        if star:
+            doc=server.star_account_document(ident,actor,wait=False)
+            if doc is None:return None
+        else:
+            shared=server.registered_document(ident)
+            if shared._tex is None:raise ValueError("Invalid native account endpoint")
+            doc=server.public_account_document(shared,actor)
+        return document_endpoint(doc, account_folder(ident,actor)/"resources")
+    if star:raise ValueError("Star document has no shared endpoint")
+    doc=server.registered_document(ident)
     return document_endpoint(doc, ROOT / ident / "resources")
 
 

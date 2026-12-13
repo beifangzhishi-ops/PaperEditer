@@ -64,6 +64,7 @@ PUBLIC_HTTP=None
 PUBLIC_MANAGER=None
 PUBLIC_DOCS={}
 ACCOUNT_DOCS={}
+DOCUMENT_OPEN_LOCKS={}
 # Last successful committed-source observation survives editor eviction.
 COLD_ACCOUNT_SYNC={}
 ACCOUNT_SYNC_WAKE=threading.Condition()
@@ -112,10 +113,8 @@ def touch_resident(doc, *, activity=True):
 
 @contextlib.contextmanager
 def registered_scope(ident, *, local=True):
-    with LOCK:
-        open_mark("registry_service_lock_wait")
-        doc=registered_document(ident,local=local)
-        doc._resident_users=getattr(doc,"_resident_users",0)+1
+    open_mark("registry_service_lock_wait")
+    doc=registered_document(ident,local=local,pin=True)
     try:
         yield doc
     finally:
@@ -145,10 +144,13 @@ def evict_idle_native(now=None):
         for ident,doc in list(PUBLIC_DOCS.items()):
             if doc is PACKAGE or not doc._native_buffer or getattr(doc,"_resident_users",0):continue
             if now-getattr(doc,"_resident_access",now)<NATIVE_IDLE_SECONDS:continue
-            status=doc.native_status()
-            if status["sourcePending"] or status["sourceError"] or status["historyPending"]:continue
-            if doc._account_replica and doc._account_sync.get("status")!="synced":continue
-            del PUBLIC_DOCS[ident]
+            if not doc._native_live_lock.acquire(blocking=False):continue
+            try:
+                status=doc.native_status()
+                if status["sourcePending"] or status["sourceError"] or status["historyPending"]:continue
+                if doc._account_replica and doc._account_sync.get("status")!="synced":continue
+                del PUBLIC_DOCS[ident]
+            finally:doc._native_live_lock.release()
             evicted.append(ident)
     return evicted
 
@@ -527,10 +529,9 @@ def copied_asset_registration(name):
 
 
 def save(payload):
-    with LOCK:
-        doc=current_package()
-        if doc is None:return 409,{'error':'Choose a registered document'}
-        return doc.save(payload,message='审阅：拒绝修改' if payload.get('reviewAction')=='reject' else 'Automatic save',source='review' if payload.get('reviewAction')=='reject' else 'editor',asset_resolver=copied_asset_registration,defer_history=True)
+    doc=current_package()
+    if doc is None:return 409,{'error':'Choose a registered document'}
+    return doc.save(payload,message='审阅：拒绝修改' if payload.get('reviewAction')=='reject' else 'Automatic save',source='review' if payload.get('reviewAction')=='reject' else 'editor',asset_resolver=copied_asset_registration,defer_history=True)
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
@@ -718,7 +719,7 @@ class Handler(BaseHTTPRequestHandler):
             if p=='/api/state':
                 package=current_package()
                 native=isinstance(package,Document) and package._native_buffer
-                with LOCK,(contextlib.nullcontext() if native or package is None else package.transaction()):
+                with (contextlib.nullcontext() if native or package is None else package.transaction()):
                     open_mark("state_service_lock_wait")
                     if package is None or current_error():return self.respond(409,{'error':current_error() or 'Choose a registered document'})
                     s=package.native_state(metadata=True,response=True) if native else state();q=parse_qs(u.query)
@@ -750,7 +751,7 @@ class Handler(BaseHTTPRequestHandler):
             if p=='/api/annotation-order':
                 package=current_package()
                 native=isinstance(package,Document) and package._native_buffer
-                with LOCK,(contextlib.nullcontext() if native or package is None else package.transaction()):
+                with (contextlib.nullcontext() if native or package is None else package.transaction()):
                     package=current_package()
                     if parse_qs(u.query).get('workspace')!=[workspace_info()['id']]:return self.respond(409,{'error':'工作区已切换'})
                     ids=[n['id'] for n in state()['blocks']]
@@ -1019,23 +1020,21 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(403,{'error':'Local PeTeX document required'})
                 return self.respond(200,doc.save_native_memory_snapshot())
             if self.path=='/api/native-source-review':
-                with LOCK:
-                    doc=current_package()
-                    if not self.is_admin() or not isinstance(doc,Document) or self.headers.get('X-PaperEditer-Workspace')!=workspace_info()['id']:
-                        return self.respond(403,{'error':'Local document required'})
-                    token=payload.get('token')
-                    if token is not None and not isinstance(token,str):
-                        raise ValueError("Invalid source review token")
-                    apply=payload.get('apply') is True
-                    result=doc.native_source_review(token,payload.get('choices'),apply)
-                    if apply:notify_change()
-                    return self.respond(200,result)
+                doc=current_package()
+                if not self.is_admin() or not isinstance(doc,Document) or self.headers.get('X-PaperEditer-Workspace')!=workspace_info()['id']:
+                    return self.respond(403,{'error':'Local document required'})
+                token=payload.get('token')
+                if token is not None and not isinstance(token,str):
+                    raise ValueError("Invalid source review token")
+                apply=payload.get('apply') is True
+                result=doc.native_source_review(token,payload.get('choices'),apply)
+                if apply:notify_change()
+                return self.respond(200,result)
             if self.path=='/api/save':
                 started=time.perf_counter()
-                with LOCK:
-                    if current_error() or (current_package() is not None and self.headers.get('X-PaperEditer-Workspace')!=workspace_info()['id']):return self.respond(409,{'error':'工作区已切换，请先保存草稿并刷新。'})
-                    code,result=save(payload)
-                    if code==200 and result.get('revision')!=payload.get('revision'):notify_change()
+                if current_error() or (current_package() is not None and self.headers.get('X-PaperEditer-Workspace')!=workspace_info()['id']):return self.respond(409,{'error':'工作区已切换，请先保存草稿并刷新。'})
+                code,result=save(payload)
+                if code==200 and result.get('revision')!=payload.get('revision'):notify_change()
                 if "saveTiming" in result:
                     phases=result["saveTiming"]
                     self.log_message("PeTeX save total=%.1fms source=%.1fms history=%.1fms pending=%s",
@@ -1043,15 +1042,14 @@ class Handler(BaseHTTPRequestHandler):
                                      phases.get("historyMs",0),result.get("historyPending") or "no")
                 return self.respond(code,result)
             if self.path in ('/api/history/tag','/api/history/restore','/api/merge'):
-                with LOCK:
-                    if not isinstance(current_package(),Document) or current_error() or self.headers.get('X-PaperEditer-Workspace')!=workspace_info()['id']:return self.respond(409,{'error':'工作区已切换或不支持历史'})
-                    if self.path=='/api/merge':
-                        for key in ('base','local','remote'):validate_document_state(payload[key])
-                        return self.respond(200,merge_content(payload['base'],payload['local'],payload['remote'],payload.get('choices')))
-                    if self.path=='/api/history/tag':
-                        return self.respond(200,{'tag':current_package().tag(payload.get('id'),payload.get('name'),payload.get('clear',False),payload.get('revision'))})
-                    code,result=current_package().restore(payload['id'],payload['revision'],payload.get('object'))
-                    if code==200:notify_change()
+                if not isinstance(current_package(),Document) or current_error() or self.headers.get('X-PaperEditer-Workspace')!=workspace_info()['id']:return self.respond(409,{'error':'工作区已切换或不支持历史'})
+                if self.path=='/api/merge':
+                    for key in ('base','local','remote'):validate_document_state(payload[key])
+                    return self.respond(200,merge_content(payload['base'],payload['local'],payload['remote'],payload.get('choices')))
+                if self.path=='/api/history/tag':
+                    return self.respond(200,{'tag':current_package().tag(payload.get('id'),payload.get('name'),payload.get('clear',False),payload.get('revision'))})
+                code,result=current_package().restore(payload['id'],payload['revision'],payload.get('object'))
+                if code==200:notify_change()
                 return self.respond(code,result)
             if self.path=='/api/upload':
                 return self.upload_image(base64.b64decode(payload['data'],validate=True))
@@ -1099,29 +1097,46 @@ def open_registered_source(entry,attach_from=None,new_copy=False):
     return Document(entry,validate_document_state,attach_from,new_copy,background_history=True)
 
 
-def registered_document(ident,local=False,*,activity=True):
+def registered_document(ident,local=False,*,activity=True,pin=False):
+    # Serialize cold construction only for this document. The registry
+    # lock protects identity and leases, not source decoding or Git I/O.
     filename=(registered_history_paths() if local else registered_documents()).get(ident)
     open_mark("registry_lookup")
     if not filename:raise ValueError('Unknown registered document')
     if Path(filename).name!="main.tex":raise ValueError("Open a PeTeX project directory or main.tex")
-    doc=PUBLIC_DOCS.get(ident)
-    if doc is None and isinstance(PACKAGE,Document) and path_key(PACKAGE.filename)==path_key(filename) and PACKAGE.id==ident:
-        doc=PUBLIC_DOCS[ident]=PACKAGE
-    cold=doc is None or path_key(doc.filename)!=path_key(filename)
-    trace=OPEN_TIMING.get()
-    if trace is not None:trace["cache"]="cold" if cold else "resident"
-    if cold:
-        entry=workspace_path(filename)
-        open_mark("workspace_path")
-        doc=open_registered_source(entry) if local else Document(entry,validate_document_state)
-        if doc.id!=ident:raise ValueError('Document registration changed')
-        PUBLIC_DOCS[ident]=doc
-        if doc._account_replica and activity:request_account_sync(ident)
-    if local and doc._tex is not None:
-        doc.enable_native_buffer()
-        touch_resident(doc,activity=activity)
-    open_mark("resident_setup")
-    return doc
+    with LOCK:gate=DOCUMENT_OPEN_LOCKS.setdefault(ident,threading.RLock())
+    with gate:
+        with LOCK:
+            doc=PUBLIC_DOCS.get(ident)
+            if doc is None and isinstance(PACKAGE,Document) and path_key(PACKAGE.filename)==path_key(filename) and PACKAGE.id==ident:
+                doc=PUBLIC_DOCS[ident]=PACKAGE
+            cold=doc is None or path_key(doc.filename)!=path_key(filename)
+            trace=OPEN_TIMING.get()
+            if trace is not None:trace["cache"]="cold" if cold else "resident"
+            if not cold:
+                # Pin the resident before releasing the registry.
+                doc._resident_users=getattr(doc,"_resident_users",0)+1
+        try:
+            if cold:
+                entry=workspace_path(filename)
+                open_mark("workspace_path")
+                doc=open_registered_source(entry) if local else Document(entry,validate_document_state)
+                if doc.id!=ident:raise ValueError('Document registration changed')
+            if local and doc._tex is not None:doc.enable_native_buffer()
+        except BaseException:
+            if not cold:
+                with LOCK:doc._resident_users-=1
+            raise
+        with LOCK:
+            if cold:
+                PUBLIC_DOCS[ident]=doc
+                if doc._account_replica and activity:request_account_sync(ident)
+            elif not pin:
+                doc._resident_users-=1
+            if cold and pin:doc._resident_users=getattr(doc,"_resident_users",0)+1
+            if local and doc._tex is not None:touch_resident(doc,activity=activity)
+        open_mark("resident_setup")
+        return doc
 
 
 def public_documents():
@@ -1144,20 +1159,23 @@ def star_account_document(ident,actor,*,wait=True):
     key=(ident,account_identity.account_key(actor))
     deadline=time.monotonic()+75
     requested=False
+    with LOCK:gate=DOCUMENT_OPEN_LOCKS.setdefault(ident,threading.RLock())
     while True:
-        with LOCK:
+        with gate:
             filename=registered_documents().get(ident)
             if not filename or not public_star_metadata(ident):raise ValueError("Unknown star document")
-            doc=ACCOUNT_DOCS.get(key)
+            with LOCK:doc=ACCOUNT_DOCS.get(key)
             if doc is None:
                 doc=open_star_account(ident,filename,validate_document_state,actor)
                 if doc is not None:
-                    ACCOUNT_DOCS[key]=doc
-                    doc._account_commit_callback=request_account_sync
-                    request_account_sync(ident)
+                    with LOCK:
+                        ACCOUNT_DOCS[key]=doc
+                        doc._account_commit_callback=request_account_sync
+                        request_account_sync(ident)
             if doc is not None:
-                doc._account_actor={k:actor[k] for k in ("id","name","guest") if k in actor}
-                touch_resident(doc)
+                with LOCK:
+                    doc._account_actor={k:actor[k] for k in ("id","name","guest") if k in actor}
+                    touch_resident(doc)
                 return doc
             if not wait:return None
             if not requested:
@@ -1177,27 +1195,28 @@ def public_document(ident):
     if public_star_metadata(ident):
         if not actor:raise ValueError("Star documents require an account")
         return star_account_document(ident,actor)
-    with LOCK:
-        doc=registered_document(ident)
-        if document.ISOLATED_HISTORY and doc._tex is not None and actor:
-            return public_account_document(doc,actor)
-        return doc
+    doc=registered_document(ident)
+    if document.ISOLATED_HISTORY and doc._tex is not None and actor:
+        return public_account_document(doc,actor)
+    return doc
 
 
 def public_account_document(shared,actor):
     from account_replicas import open_public
     key=(shared.id,account_identity.account_key(actor))
-    with LOCK:
+    with LOCK:gate=DOCUMENT_OPEN_LOCKS.setdefault(shared.id,threading.RLock())
+    with gate:
         if public_star_metadata(shared.id):raise RuntimeError("Document synchronization route changed; reopen")
-        doc=ACCOUNT_DOCS.get(key)
+        with LOCK:doc=ACCOUNT_DOCS.get(key)
         if doc is None:
             doc=open_public(shared,actor)
-            ACCOUNT_DOCS[key]=doc
-            doc._account_commit_callback=request_account_sync
-            request_account_sync(shared.id)
-        else:
+            with LOCK:
+                ACCOUNT_DOCS[key]=doc
+                doc._account_commit_callback=request_account_sync
+                request_account_sync(shared.id)
+        with LOCK:
             doc._account_actor={k:actor[k] for k in ("id","name","guest") if k in actor}
-        touch_resident(doc)
+            touch_resident(doc)
         return doc
 
 
@@ -1543,15 +1562,14 @@ def account_sync_review(payload, *, public=False):
     if choices is not None and (not isinstance(choices,dict) or any(v not in ("local","remote") for v in choices.values())):
         raise ValueError("Invalid conflict choices")
     if public:
-        with LOCK:
-            shared=registered_document(ident)
-            actor=next((a for a in public_accounts(ident) if account_identity.account_key(a)==key),None)
-            if actor is None:raise ValueError("Unknown account replica")
-            doc=public_account_document(shared,actor)
+        shared=registered_document(ident)
+        actor=next((a for a in public_accounts(ident) if account_identity.account_key(a)==key),None)
+        if actor is None:raise ValueError("Unknown account replica")
+        doc=public_account_document(shared,actor)
         result=sync_public(shared,doc,choices=choices,expected=versions,preview=choices is None)
     else:
         if key!=account_identity.account_key(collaboration.administrator()):raise ValueError("Unknown administrator replica")
-        with LOCK:doc=registered_document(ident,local=True)
+        doc=registered_document(ident,local=True)
         if not doc._account_replica:raise ValueError("Not an account replica")
         result=sync_local(doc,choices=choices,expected=versions,preview=choices is None)
     if choices is not None:_account_status(doc,result)
@@ -1615,11 +1633,11 @@ def sync_account_document(ident, *, periodic=False):
 
     if document.ISOLATED_HISTORY:
         if public_star_metadata(ident):return
-        with LOCK:shared=registered_document(ident)
+        shared=registered_document(ident)
         actors={a["id"]:a for a in public_accounts(ident)}
         for actor in actors.values():
             if STOPPING or SERVICE_EXIT.is_set():break
-            with LOCK:doc=public_account_document(shared,actor)
+            doc=public_account_document(shared,actor)
             attempt(doc,lambda:sync_public(shared,doc))
     elif NATIVE_LOCAL_ONLY:
         if (account_folder(ident,collaboration.administrator())/"project"/"main.tex").is_file():
@@ -1633,10 +1651,8 @@ def sync_account_document(ident, *, periodic=False):
                 try:skip=local_sync_probe(ident,filename)==previous
                 except (OSError,ValueError,RuntimeError):pass
             if not skip:
-                with LOCK:
-                    doc=registered_document(ident,local=True,activity=False)
-                    # Pin across the gap before acquiring the worker lease.
-                    doc._resident_users=getattr(doc,"_resident_users",0)+1
+                # Pin across the gap before acquiring the worker lease.
+                doc=registered_document(ident,local=True,activity=False,pin=True)
                 try:
                     attempt(doc,lambda:sync_local(doc,periodic=periodic))
                     observation=getattr(doc,"_idle_sync_observation",None)
@@ -1741,7 +1757,7 @@ def run_service():
             def replica_visibility():
                 return {public_identity(i):p for i,p in shared_documents().items()}
             def replica_document(ident):
-                with LOCK:return registered_document(local_identity(ident),local=True)
+                return registered_document(local_identity(ident),local=True)
             if collaboration_available():
                 from replica_manager import Manager
                 from native_public import binding

@@ -9,6 +9,7 @@ import re
 import copy
 
 import tex_document as t
+from document_core import validate_node_fields
 
 # All metadata commands have a fixed field schema. Text is escaped TeX,
 # including line breaks; no JSON serialization or executable metadata.
@@ -83,6 +84,8 @@ def encode_snapshot(doc, *, template='legacy-book', layout='numbered', entry_sou
              "paragraphs","annotationAuthors","remoteEdited"}
     if set(doc)-allowed:raise ValueError("Unknown document fields: "+str(set(doc)-allowed))
     if doc["format"]!="paperediter" or doc["version"]!=3:raise ValueError("Unsupported JSON version")
+    for space in ("thesis","blocks"):
+        for node in doc[space]:validate_node_fields(node,space)
     authors=doc.get("annotationAuthors",{})
     annotations=doc["blocks"]
     if derived_files:
@@ -105,8 +108,6 @@ def encode_snapshot(doc, *, template='legacy-book', layout='numbered', entry_sou
         if name in reuse:
             files[name]=reuse[name]
             continue
-        allowed_node={"id","title","level","parent","order","body","numbered","number","file","source"}
-        if set(n)-allowed_node:raise ValueError("Unsupported section fields")
         m=""
         for k in ("number","file","source"):
             if k in n and not (derived_files and k=="file" and n[k]==virtual_file("thesis",n["id"])):m+=rec("PEsectionfield",k,n[k])

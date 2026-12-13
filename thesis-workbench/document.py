@@ -1315,7 +1315,7 @@ class Document:
             finally:
                 self.local.doc = self.local.raw = None
 
-    def replace(self, expected, doc, *, asset_updates=None, validated=None):
+    def replace(self, expected, doc, *, asset_updates=None, validated=None, restore_epoch=None):
         if validated is not None and doc==validated and self.validator is validate_document_state:
             # Exact accepted content was already checked. Native file safety
             # is enforced by TexStorage at the actual write boundary.
@@ -1326,7 +1326,7 @@ class Document:
         save_mark("validate_before_write")
         if self._tex_raw is not expected:
             raise RuntimeError("Document changed during save; retry")
-        data=self._tex.save(doc,self._tex_doc,self._tex_data,asset_updates=asset_updates)
+        data=self._tex.save(doc,self._tex_doc,self._tex_data,asset_updates=asset_updates,**({"restore_epoch":restore_epoch} if restore_epoch is not None else {}))
         self._tex_data=data
         self._tex_doc=copy.deepcopy(doc)
         self._tex_raw=object()
@@ -1561,12 +1561,7 @@ class Document:
             check_document(next_doc,self.validator)
             return self._commit_change(doc,next_doc,message=message or "Agent edit",source="agent")
 
-    def _advance_restore_epoch(self):
-        epoch=uuid.uuid4().hex
-        replace_bytes(self._restore_epoch_path,epoch.encode("ascii"))
-        self._native_restore_epoch=epoch
-
-    def _restore_portable(self,doc,past,oid):
+    def _restore_portable(self,doc,past,oid,epoch):
         # Remote portable history contains the shared editor content,
         # not the master's private preamble, bibliography or paths.
         # Restore only the portable projection and versioned figures.
@@ -1593,7 +1588,7 @@ class Document:
             updates[name]=(before,after)
         check_document(next_doc,self.validator)
         if not paragraph_index_valid(next_doc):raise ValueError("Invalid historical paragraph index")
-        self.replace(self._tex_raw,next_doc,asset_updates=updates)
+        self.replace(self._tex_raw,next_doc,asset_updates=updates,restore_epoch=epoch)
         return next_doc
 
     def _restore_resident(self,oid,expected):
@@ -1610,12 +1605,13 @@ class Document:
             check_document(past,self.validator)
             if not paragraph_index_valid(past):raise ValueError("Invalid historical paragraph index")
             self._primary_read()
-            self._advance_restore_epoch()
+            epoch=uuid.uuid4().hex
             if self.history.imported_commit(oid):
-                self._restore_portable(self._tex_doc,past,oid)
+                self._restore_portable(self._tex_doc,past,oid,epoch)
             else:
-                restored=self.history.restore_files(oid,self._tex_data)
+                restored=self.history.restore_files(oid,self._tex_data,restore_epoch=epoch)
                 if restored!=past:raise RuntimeError("Historical projection changed")
+            self._native_restore_epoch=epoch
             self._primary_read()
             self._native_live=self._native_base=copy.deepcopy(self._tex_doc)
             self._native_first=None
@@ -1646,8 +1642,9 @@ class Document:
                 return 409,{"error":"Git history is pending; finish Git operations before restoring"}
             past = strip_annotation_titles(self.history.item(oid))
             if self._tex is not None and not object_id and self.history.imported_commit(oid):
-                self._advance_restore_epoch()
-                next_doc=self._restore_portable(doc,past,oid)
+                epoch=uuid.uuid4().hex
+                next_doc=self._restore_portable(doc,past,oid,epoch)
+                self._native_restore_epoch=epoch
                 self.record(next_doc,"Restore shared native version "+oid[:12],"restore")
                 return 200,self._save_result(next_doc,source="restore")
             if self._tex is not None and not object_id:
@@ -1657,8 +1654,9 @@ class Document:
                 check_document(past,self.validator)
                 if not paragraph_index_valid(past):
                     raise ValueError("Invalid historical paragraph index")
-                self._advance_restore_epoch()
-                restored=self.history.restore_files(oid,self._tex_data)
+                epoch=uuid.uuid4().hex
+                restored=self.history.restore_files(oid,self._tex_data,restore_epoch=epoch)
+                self._native_restore_epoch=epoch
                 if restored!=past:raise RuntimeError("Historical projection changed")
                 self.record(restored,"Restore native project "+oid[:12],"restore")
                 return 200,self._save_result(restored,source="restore")

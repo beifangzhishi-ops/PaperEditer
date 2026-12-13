@@ -22,21 +22,21 @@ the user's source, rather than regenerate an entire project after each edit.
 `document_core.py` owns document-state and annotation-anchor validation; both
 `petex check` and the server use it. `merge.py` owns three-way semantic merge;
 the browser submits conflicting edits and resolution choices through the merge
-API. The browser does not implement a second merge algorithm.
+API. The browser does not implement a second merge algorithm. Large changed spans are divided at ordered unique unchanged fragments before bounded local comparison, so distant independent edits do not become one conflict.
 The former single-file and directory JSON backends and personal branch recovery
 have been removed. Local and public accounts use TeX working copies; the host
 coordinates isolated account replicas, not a shared editor bridge.
 history_core.py owns Git history query, index and tag operations, while
 tex_history.py handles native source-tree history. Whole-document restore
 fences previous browser submissions with a token persisted in the project's
-private Git directory. Ordinary prose editing reuses unchanged owner
+private Git directory. The restore token and restored files commit together in the native rollback journal; a failed restore preserves both the token and resident draft. Ordinary prose editing reuses unchanged owner
 projections and immutable draft snapshots. Portable imported versions use only native TeX Git trees; the obsolete JSON archive and SQLite snapshot store are no longer supported. Browser document indexing, sync, navigation, draft persistence, history UI and account administration have separate source modules, delivered in the same workbench bundle.
 
 
 The local account background scheduler probes Git state without loading a clean
 evicted editor projection. Background activity does not refresh the browser
 idle timestamp. Export preparation reserves a job slot, then releases the
-registry lock before copying the document snapshot; failed preparation releases
+registry lock before copying the document snapshot; cold document and account opening use per-document gates, and resident leases protect active instances from eviction. Failed preparation releases
 the reservation and removes its temporary files. The server delegates native write scheduling, periodic source discovery, and history indexing to server_jobs.py with explicit registry and lifecycle dependencies.
 
 ## Source codec
@@ -57,7 +57,7 @@ bytes untouched.
 
 The storage instance caches decoded entry, section, annotation and metadata
 fragments by exact source content and parsing context. Unchanged owners reuse
-trusted paragraph fingerprints and unchanged TeX metadata bytes during saving.
+trusted paragraph fingerprints and unchanged TeX metadata bytes during saving. The shared node-field schema is checked before acknowledging a save and before any source-fragment reuse.
 A fresh projection is still assembled from those fragments, and the browser
 receives the complete state.
 

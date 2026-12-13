@@ -22,6 +22,7 @@ TEMPLATE_NAME = re.compile(r"template/(?:[a-zA-Z0-9_.-]+/)*[a-zA-Z0-9_.-]+\.(?:t
 TEXT_NAME = re.compile(r"(?:main\.tex|figure-layout\.tex|refs\.bib|(?:annotations|metadata)/[a-zA-Z0-9_.-]+\.tex|sections/(?:[\w.-]+/)*[\w.-]+\.tex|" + TEMPLATE_NAME.pattern + ")")
 ASSET_NAME = re.compile(r"[\w.-]+\.(?:png|jpg|jpeg|gif|webp)",re.I)
 LOCAL = ".pe-local/local.tex"
+RESTORE_EPOCH = ".git/paperediter-restore-epoch"
 RESOURCES = "metadata/resources.tex"
 IGNORE = b"/.pe-local/\n/main.tex.lock\n/main.aux\n/main.log\n/main.out\n/main.toc\n/main.pdf\n/main.xdv\n/main.fls\n/main.fdb_latexmk\n/main.synctex.gz\n"
 
@@ -72,7 +73,7 @@ class TexStorage:
         self._decode_cache={}
 
     def validate_name(self,name):
-        if not (TEXT_NAME.fullmatch(name) or name==LOCAL or
+        if not (TEXT_NAME.fullmatch(name) or name in (LOCAL,RESTORE_EPOCH) or
                 name.startswith("figures/") and ASSET_NAME.fullmatch(name[8:])):
             raise ValueError("Invalid managed path: "+name)
         if name.startswith("sections/") and not tex.section_file(name):raise ValueError("Invalid section path")
@@ -364,6 +365,11 @@ class TexStorage:
                 if attempt==7:raise
                 time.sleep(.05*(attempt+1))
 
+    def add_restore_epoch(self,changes,expected,epoch):
+        path=self.path(RESTORE_EPOCH)
+        expected[RESTORE_EPOCH]=path.read_bytes() if path.exists() else None
+        changes[RESTORE_EPOCH]=epoch.encode("ascii")
+
     def commit(self,changes,expected):
         if not changes:return
         save_fields(changed_files=len(changes))
@@ -455,7 +461,7 @@ class TexStorage:
         keep("figure-layout.tex","figure-layout.tex")
         return owned,reuse
 
-    def save(self,doc,old,data,*,asset_updates=None):
+    def save(self,doc,old,data,*,asset_updates=None,restore_epoch=None):
         current=self.text_map()
         save_fields(managed_files=len(current))
         save_mark("reread_source")
@@ -487,6 +493,7 @@ class TexStorage:
             if value is None:candidate.pop(name,None)
             else:candidate[name]=value
         save_mark("compute_changes")
+        if restore_epoch is not None:self.add_restore_epoch(changes,expected,restore_epoch)
         self.commit(changes,expected)
         self.prune_section_dirs(changes)
         self._saved_generated_files=frozenset(new)

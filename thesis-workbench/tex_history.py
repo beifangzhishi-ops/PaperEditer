@@ -300,7 +300,7 @@ class NativeHistory(History):
         listed=self.run("--work-tree="+str(self.root),"-C",str(self.root),"status","--porcelain=v1","-z","--untracked-files=all","--no-renames","--ignore-submodules=none",env=dict(self.env,GIT_OPTIONAL_LOCKS="0"))
         return any(row and not runtime_path(row[3:]) for row in listed.split(b"\0"))
 
-    def restore_files(self,oid,expected):
+    def restore_files(self,oid,expected,*,restore_epoch=None):
         """Restore the managed source tree and registered image bytes.
 
         The caller holds the Document lock and has validated the historical
@@ -336,6 +336,7 @@ class NativeHistory(History):
             if digest and hashlib.sha256(data).hexdigest()!=digest:
                 raise ValueError("Historical resource hash mismatch: "+name)
             changes[path]=data;before[path]=previous
+        if restore_epoch is not None:self.storage.add_restore_epoch(changes,before,restore_epoch)
         self.storage.commit(changes,before)
         self.storage.prune_section_dirs(changes)
         return past

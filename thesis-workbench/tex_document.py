@@ -609,10 +609,8 @@ def read_offset(x,y):
 
 
 def encode_annotation(note, author=None):
-    fields={"id","parent","order","level","body","annotation","objectBindings",
-            "freePlacements","number","file","source","deletedAt","floatSize"}
-    if set(note)-fields:
-        raise ValueError("Unsupported annotation fields")
+    from document_core import validate_node_fields
+    validate_node_fields(note,"blocks")
     if type(note["order"]) is not int or note["order"]<0 or type(note["level"]) is not int or note["level"]<1:
         raise ValueError("Invalid annotation order or level")
     lines=[command("PEannotation",safe_id(note["id"]),safe_id(note["parent"]) if note["parent"] is not None else "",

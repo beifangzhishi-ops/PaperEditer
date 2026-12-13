@@ -56,10 +56,21 @@ def validate_virtual_paths(names,space):
         seen.add(key)
 
 
+NODE_FIELDS = {
+    "thesis":frozenset(("id","title","level","parent","order","body","numbered","number","file","source")),
+    "blocks":frozenset(("id","parent","order","level","body","annotation","objectBindings","freePlacements","number","file","source","deletedAt","floatSize")),
+}
+
+
+def validate_node_fields(node,space):
+    if set(node)-NODE_FIELDS[space]:raise ValueError("Unsupported "+space+" fields")
+
+
 def check_nodes(nodes,space):
     if not isinstance(nodes,list) or len(nodes)>4000:raise ValueError('Invalid nodes')
     ids=set();files=[]
     for n in nodes:
+        validate_node_fields(n,space)
         if not re.fullmatch(r'[\w:.-]{1,160}',n.get('id','')) or n['id'] in ids:raise ValueError('Duplicate or invalid ID')
         ids.add(n['id'])
         if space=='thesis' and (not isinstance(n.get('title'),str) or len(n['title'])>500):raise ValueError('Invalid title')

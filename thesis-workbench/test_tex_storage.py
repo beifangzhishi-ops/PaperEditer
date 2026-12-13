@@ -46,6 +46,69 @@ class NativeStorageTests(unittest.TestCase):
         result=merge_body(base,left,right,conflict)
         self.assertEqual(result,"\n\n".join(["Local first.",*rows[1:-1],"Remote last."]))
 
+    def test_very_large_section_disjoint_merge(self):
+        from merge import merge_body
+        for count in (6000,6001,15000):
+            rows=[f"Paragraph {i}." for i in range(count)]
+            left=rows[:];right=rows[:];expected=rows[:]
+            left[0]=expected[0]="Local first."
+            left[-1]=expected[-1]="Local last."
+            right[count//2]=expected[count//2]="Remote middle."
+            def conflict(*args):self.fail(f"Independent edits conflict: {args[0]}")
+            self.assertEqual(merge_body(*("\n\n".join(x) for x in (rows,left,right)),conflict),"\n\n".join(expected))
+
+    def test_unknown_section_fields_rejected_before_accept(self):
+        info=self.new_example(str(self.root/"unknown-section"/"main.tex"))
+        doc=server.PACKAGE
+        original=doc.state()
+        bad=copy.deepcopy(original)
+        bad["thesis"][0]["unknown"]="not representable"
+        with self.assertRaisesRegex(ValueError,"Unsupported thesis fields"):
+            doc.save(bad,defer_history=True)
+        self.assertEqual(doc.state(),original)
+        # A subsequent valid edit remains persistable.
+        edit=copy.deepcopy(original);edit["thesis"][0]["body"]+="\n\nValid edit."
+        self.assertEqual(doc.save(edit,defer_history=True)[0],200)
+        doc.flush_native_source()
+        self.assertFalse(doc.native_status()["sourcePending"])
+
+    def test_cold_document_open_does_not_block_other_document(self):
+        first=self.new_example(str(self.root/"cold-a"/"main.tex"))
+        second=self.new_example(str(self.root/"resident-b"/"main.tex"))
+        resident=server.PACKAGE
+        server.PACKAGE=None
+        server.PUBLIC_DOCS.pop(first["id"])
+        entered=threading.Event();release=threading.Event();done=threading.Event()
+        errors=[]
+        real_open=server.open_registered_source
+        def open_source(entry,*args,**kwargs):
+            if Path(entry).parent.name=="cold-a":
+                entered.set()
+                if not release.wait(10):raise TimeoutError("Cold open test timed out")
+            return real_open(entry,*args,**kwargs)
+        def open_first():
+            try:
+                with server.registered_scope(first["id"]) as doc:self.assertEqual(doc.id,first["id"])
+            except BaseException as exc:errors.append(exc)
+        def open_second():
+            try:
+                with server.registered_scope(second["id"]) as doc:
+                    self.assertIs(doc,resident);doc.state()
+            except BaseException as exc:errors.append(exc)
+            finally:done.set()
+        with patch.object(server,"open_registered_source",side_effect=open_source):
+            slow=threading.Thread(target=open_first);fast=threading.Thread(target=open_second)
+            slow.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                fast.start()
+                self.assertTrue(done.wait(3),"Unrelated document was blocked by cold open")
+            finally:
+                release.set();slow.join(15)
+                if fast.ident is not None:fast.join(15)
+            self.assertFalse(slow.is_alive());self.assertFalse(fast.is_alive())
+            self.assertEqual(errors,[])
+
     def test_incremental_source_projection(self):
         entry=self.root/"incremental-projection"/"main.tex"
         create_document(entry,server.validate_document_state,server.example_content())
@@ -659,6 +722,28 @@ class NativeStorageTests(unittest.TestCase):
             doc.scan()
             failed=doc.state()
             self.assertTrue(failed['sourcePending']);self.assertEqual(failed['sourceError'],'test disk failure')
+            # Fail after the journal has written the new epoch, but before
+            # the source replacement completes. Both must roll back.
+            from tex_storage import RESTORE_EPOCH
+            old_epoch=doc._native_restore_epoch
+            disk_before=doc._tex.text_map()
+            real_replace=replace_bytes
+            injected=False
+            def fail_source(path,data):
+                nonlocal injected
+                if not injected and Path(path).suffix==".tex" and "sections" in Path(path).parts:
+                    injected=True
+                    self.assertTrue(doc._restore_epoch_path.is_file())
+                    raise OSError("restore write failure")
+                return real_replace(path,data)
+            with patch("tex_storage.replace_bytes",side_effect=fail_source):
+                with self.assertRaisesRegex(OSError,"restore write failure"):
+                    doc.restore(first,failed["revision"])
+            self.assertTrue(injected)
+            self.assertEqual(doc._native_restore_epoch,old_epoch)
+            self.assertFalse(doc._tex.path(RESTORE_EPOCH).exists())
+            self.assertEqual(doc._tex.text_map(),disk_before)
+            self.assertEqual(doc.state(),failed)
             code,result=doc.restore(first,failed['revision'])
         self.assertEqual(code,200,result)
         state=doc.state();self.assertFalse(state['sourcePending']);self.assertIsNone(state['sourceError'])

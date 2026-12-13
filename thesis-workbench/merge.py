@@ -106,10 +106,31 @@ def merge_body(base, local, remote, choose):
         # edits outside the changed span. Popular separators need not anchor
         # a large diff; unique paragraph/object fragments still do.
         size=max(len(before),len(after))
-        if size>12000:return [(start,end,after,side)]
-        matcher=difflib.SequenceMatcher(None,before,after,autojunk=size>3000)
-        return [(start+i,start+j,after[k:l],side)
-                for op,i,j,k,l in matcher.get_opcodes() if op!="equal"]
+        def diff(before,after,offset):
+            size=max(len(before),len(after))
+            if before==after:return []
+            if size<=12000:
+                matcher=difflib.SequenceMatcher(None,before,after,autojunk=size>3000)
+                return [(offset+i,offset+j,after[k:l],side)
+                        for op,i,j,k,l in matcher.get_opcodes() if op!="equal"]
+            # Unique unchanged fragments provide ordered anchors even when
+            # a changed span exceeds the bounded local diff size.
+            counts=collections.Counter(before);other=collections.Counter(after)
+            common={x for x,count in counts.items() if count==1 and other[x]==1}
+            left=[(i,x) for i,x in enumerate(before) if x in common]
+            right=[(i,x) for i,x in enumerate(after) if x in common]
+            if not left:return [(offset,offset+len(before),after,side)]
+            matcher=difflib.SequenceMatcher(None,[x for _,x in left],[x for _,x in right],autojunk=False)
+            result=[];i=j=0
+            for block in matcher.get_matching_blocks():
+                for k in range(block.size):
+                    p,q=left[block.a+k][0],right[block.b+k][0]
+                    result.extend(diff(before[i:p],after[j:q],offset+i))
+                    i,j=p+1,q+1
+            if i==j==0:return [(offset,offset+len(before),after,side)]
+            result.extend(diff(before[i:],after[j:],offset+i))
+            return result
+        return diff(before,after,start)
     remaining = edits(a, "local") + edits(b, "remote")
     combined = []
     def overlap(x, y):

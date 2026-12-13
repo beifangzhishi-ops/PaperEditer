@@ -38,6 +38,13 @@ class SnapshotTests(unittest.TestCase):
         self.assertNotIn("annotations/",files["main.tex"])
         self.assertNotIn(r"\PElegacyanchor","".join(files.values()))
 
+    def test_reused_section_metadata_does_not_bypass_field_validation(self):
+        original=fixture()
+        files,_=codec.encode_snapshot(original)
+        original["thesis"][0]["unknown"]="not representable"
+        with self.assertRaisesRegex(ValueError,"Unsupported thesis fields"):
+            codec.encode_snapshot(original,reuse=files)
+
     def test_soft_delete_only_changes_note(self):
         original=fixture()
         files,local=codec.encode_snapshot(original)
