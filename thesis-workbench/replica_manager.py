@@ -23,22 +23,21 @@ import time
 
 import collaboration
 from local_runtime import FROZEN, user_dir, write_json
-from replica_sync import Coordinator, document_endpoint, ID, StaleReplica
+from replica_sync import ID, StaleReplica
 from replica_transport import ControlClient, RemoteEndpoint
 import replica_sandbox as sandbox
 
 ROOT = Path(__file__).resolve().parent
-PUBLIC_PY = ("server.py", "workspace.py", "document.py", "document_core.py", "merge.py", "paragraphs.py",
+PUBLIC_PY = ("server.py", "workspace.py", "document.py", "document_core.py", "history_core.py", "merge.py", "paragraphs.py",
              "local_runtime.py", "export_jobs.py", "export_process.py", "latex_provider.py",
-             "tables.py", "collaboration.py", "collab_branches.py",
+             "tables.py", "collaboration.py", "account_identity.py",
              "replica_sync.py", "replica_transport.py", "replica_worker.py", "replica_entry.py", "replica_history.py", "replica_versions.py")
 PUBLIC_STATIC = ("index.html", "app.js", "visual.js", "table.js", "review.js",
                  "style.css", "visual.css", "manifest.webmanifest",
                  "app-icon-192.png", "app-icon-512.png")
 VENDORS = ("diff", "dompurify", "katex", "marked", "mathlive")
 NATIVE_PUBLIC_FILES = ("tex_document.py", "tex_snapshot.py", "pe_tex_parser.py", "tex_storage.py",
-                       "tex_history.py", "isolated_tex_history.py", "native_replica_archive.py", "native_collab.py", "account_replicas.py", "latex_templates/figure-layout.tex")
-INTERVAL = 10
+                       "tex_history.py", "isolated_tex_history.py", "native_replica_archive.py", "account_replicas.py", "latex_templates/figure-layout.tex")
 
 
 def _copy_tree(source, target, **kwargs):
@@ -204,7 +203,6 @@ class Supervisor:
                    "TEMP": str(data/"tmp"), "TMP": str(data/"tmp"), "HOME": str(data),
                    "USERPROFILE": str(data), "LOCALAPPDATA": str(data), "APPDATA": str(data),
                    "PAPEREDITER_USER_DIR": str(data), "PAPEREDITER_HISTORY_DIR": str(data/"history"),
-                   "PAPEREDITER_DATA_DIR": str(data/"legacy-data"),
                    "PAPEREDITER_REPLICA_CONTROL": secret, "PAPEREDITER_REPLICA_HANDSHAKE": str(handshake)}
             if FROZEN:env["PYINSTALLER_RESET_ENVIRONMENT"]="1"
             with contextlib.ExitStack() as stack:
@@ -262,9 +260,8 @@ class Supervisor:
 
 
 class Manager:
-    def __init__(self, catalog, get_document, validator, notify, *, visibility=None, runtime_root=None, native=False, local_identity=None, request_sync=None):
+    def __init__(self, catalog, get_document, validator, notify, *, visibility=None, runtime_root=None, local_identity=None, request_sync=None):
         self.supervisor = Supervisor(runtime_root)
-        self.coordinator = Coordinator(user_dir()/"private-replica-sync", validator)
         self.catalog, self.get_document, self.validator, self.notify = catalog, get_document, validator, notify
         self.lock = threading.RLock()
         self.stop_event = threading.Event()
@@ -273,12 +270,10 @@ class Manager:
         self._paused = False
         self.error = None
         self.thread = None
-        self.native = native
         self.local_identity = local_identity or (lambda ident:ident)
         self.request_sync = request_sync or (lambda ident:None)
-        if native:
-            from star_sync import StarCoordinator
-            self.star = StarCoordinator(user_dir()/"star-sync",validator,changed=lambda ident,key:self.request_sync(ident))
+        from star_sync import StarCoordinator
+        self.star = StarCoordinator(user_dir()/"star-sync",validator,changed=lambda ident,key:self.request_sync(ident))
 
     @property
     def paused(self):
@@ -298,24 +293,7 @@ class Manager:
                 self.supervisor.stop()
 
     def start_background(self):
-        if self.native:
-            self.thread=threading.Thread(target=self._native_events,daemon=True,name="PaperEditer account events")
-            self.thread.start()
-            return
-        def run():
-            while not self.stop_event.is_set():
-                try:
-                    with self.lock:
-                        cfg = collaboration.config()
-                        if not self.supervisor.running() and (cfg["enabled"] or self.supervisor.meta.is_file()):
-                            self.configure(cfg)
-                        if cfg["enabled"] and self.supervisor.running() and not self.paused:
-                            self.sync_once()
-                    self.error = None
-                except Exception as exc:
-                    self.error = type(exc).__name__ + ": " + str(exc)
-                self.stop_event.wait(INTERVAL)
-        self.thread = threading.Thread(target=run, daemon=True, name="PaperEditer replica sync")
+        self.thread=threading.Thread(target=self._native_events,daemon=True,name="PaperEditer account events")
         self.thread.start()
 
     def _native_events(self):
@@ -386,7 +364,7 @@ class Manager:
         return result
 
     def sync_native_document(self, ident):
-        if not self.native or self.paused or self.stop_event.is_set() or not self.supervisor.running() or not self.supervisor.public_enabled:return
+        if self.paused or self.stop_event.is_set() or not self.supervisor.running() or not self.supervisor.public_enabled:return
         if ident not in self.catalog():return
         from star_sync import document_merge_lock
         control=self.supervisor.control
@@ -455,17 +433,6 @@ class Manager:
         if choices is not None:self.request_sync(self.local_identity(ident))
         return result
 
-    def endpoints(self, ident):
-        catalog = self.catalog()
-        if ident not in catalog:
-            raise ValueError("Unknown registered document")
-        if not self.supervisor.running():
-            raise RuntimeError("Public replica is offline")
-        doc = self.get_document(ident)
-        local = document_endpoint(doc, user_dir()/"private-replica-resources"/ident, incoming_public=True)
-        remote = RemoteEndpoint(self.supervisor.control, ident, Path(catalog[ident]).name, self.validator, native=doc._tex is not None)
-        return local, remote
-
     def update_visibility(self):
         """Access policy only; no replica or synchronization state is removed."""
         with self.lock:
@@ -474,50 +441,14 @@ class Manager:
 
     def sync_once(self):
         if self.paused:return
-        if getattr(self,'native',False):
-            for ident in self.catalog():self.request_sync(self.local_identity(ident))
-            return
-        control = self.supervisor.control
-        catalog = self.catalog()
-        remote_ids = control.call("status")["documents"]
-        if not isinstance(remote_ids,list) or any(not isinstance(i,str) or not ID.fullmatch(i) for i in remote_ids):
-            raise RuntimeError("Invalid public catalog")
-        self.update_visibility()
-        for ident in catalog:
-            if self.stop_event.is_set() or self.paused:
-                return
-            try:
-                endpoints=self.endpoints(ident)
-                before=self.coordinator.status(ident)
-                record = self.coordinator.sync(ident, *endpoints)
-                self.statuses[ident] = {"status": record["status"], "conflicts": len(record.get("conflicts", [])), "updated": time.time(), **({'history':record['history']} if 'history' in record else {})}
-                if record["status"] == "synced" and record != before:
-                    self.notify()
-            except StaleReplica:
-                self.statuses[ident] = {"status":"waiting"}
-            except Exception as exc:
-                self.statuses[ident] = {"status": "error", "error": type(exc).__name__}
-        self.statuses = {i:v for i,v in self.statuses.items() if i in catalog}
+        for ident in self.catalog():self.request_sync(self.local_identity(ident))
 
     def publish_document(self, ident):
         with self.lock:
             cfg=collaboration.config()
             if not cfg["enabled"]:return
             if not self.supervisor.running():self.configure(cfg)
-            if self.native:
-                self.request_sync(self.local_identity(ident))
-                self.update_visibility()
-                return
-            # Already provisioned documents are continuously synchronized,
-            # whether visible or not. Reopening only changes access policy.
-            if ident in self.supervisor.control.call('status')['documents']:
-                self.update_visibility()
-                return
-            if self.paused:raise RuntimeError("Synchronization paused; cannot provision a new replica")
-            record=self.coordinator.sync(ident,*self.endpoints(ident))
-            self.statuses[ident]={"status":record["status"],"conflicts":len(record.get("conflicts",[])),**({'history':record['history']} if 'history' in record else {})}
-            if record["status"] not in ("synced","paused","interrupted"):
-                raise RuntimeError("Public replica not ready")
+            self.request_sync(self.local_identity(ident))
             self.update_visibility()
 
     def account(self, action, **values):
@@ -536,37 +467,6 @@ class Manager:
                 return ""
             value = self.supervisor.control.call("status").get("observedUrl", "")
             return collaboration.validate_url(value)
-
-    def review(self, ident, choices=None, versions=None):
-        if self.native:
-            raise ValueError("Review the individual account conflict")
-        with self.lock:
-            if self.paused and choices is not None:raise RuntimeError("Synchronization paused")
-            endpoints = self.endpoints(ident)
-            if choices is None:
-                return self.coordinator.preview(ident, *endpoints)
-            record = self.coordinator.sync(ident, *endpoints, choices=choices, expected=versions)
-            self.statuses[ident] = {"status": record["status"], "conflicts": len(record.get("conflicts", [])), **({'history':record['history']} if 'history' in record else {})}
-            self.notify()
-            return self.statuses[ident]
-
-    def rebuild(self):
-        with self.lock:
-            # Rotate the isolation identity and use fresh account storage.
-            # Never reuse untrusted executable files, history, or credentials.
-            self.paused = True
-            self.supervisor.stop()
-            self.supervisor.start(collaboration.config(), reset=True)
-            old = self.coordinator.directory
-            if old.exists():
-                old.rename(old.with_name(old.name + "-old-" + secrets.token_hex(8)))
-            if self.native:
-                for name in ("star-sync",):
-                    root=user_dir()/name
-                    if root.exists():root.rename(root.with_name(name+"-old-"+secrets.token_hex(8)))
-            self.statuses.clear()
-            self.paused = False
-            self.sync_once()
 
     def close(self):
         self.stop_event.set()

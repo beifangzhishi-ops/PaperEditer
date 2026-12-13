@@ -668,6 +668,10 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(doc.history.run('rev-parse','HEAD^').decode().strip(),previous)
         stale=copy.deepcopy(original);stale['thesis'][0]['body']+='\n\nStale tab edit.'
         self.assertEqual(server.save(stale)[0],409)
+        reopened=Document(entry,server.validate_document_state)
+        reopened.enable_native_buffer()
+        self.assertEqual(reopened.state()["restoreEpoch"],state["restoreEpoch"])
+        self.assertEqual(reopened.save(stale,defer_history=True)[0],409)
         doc.scan();self.assertEqual(doc.state()['thesis'],original['thesis'])
         state['thesis'][0]['body']+='\n\nFresh edit.'
         self.assertEqual(server.save(state)[0],200)

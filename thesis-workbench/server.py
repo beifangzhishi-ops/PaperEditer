@@ -11,7 +11,7 @@ from document import file_lock, COPY_ASSET, IMAGE_TYPES, OPEN_TIMING, open_mark
 import export_jobs
 import time
 import collaboration
-import collab_branches
+import account_identity
 import contextvars
 from concurrent.futures import ThreadPoolExecutor
 from http.cookies import SimpleCookie
@@ -160,17 +160,13 @@ def local_document_scope(handler):
     path=urlparse(handler.path).path
     ident=request_document_id(handler)
     local=collaboration.ACTOR.get() is None
-    editor=local and (path.startswith('/assets/') or path.startswith('/api/history') or
-                       path in ('/api/state','/api/save','/api/review',
-                                '/api/annotation-order','/api/upload','/api/merge','/api/native-source-review','/api/native-memory-snapshot'))
-    with collab_branches.editor_scope(editor if local else True):
-        if not ident or not local or not path.startswith(('/api/','/assets/')):
-            yield
-            return
-        with registered_scope(ident) as doc:
-            token=REQUEST_DOC.set(doc)
-            try:yield
-            finally:REQUEST_DOC.reset(token)
+    if not ident or not local or not path.startswith(('/api/','/assets/')):
+        yield
+        return
+    with registered_scope(ident) as doc:
+        token=REQUEST_DOC.set(doc)
+        try:yield
+        finally:REQUEST_DOC.reset(token)
 
 
 def current_package():
@@ -533,7 +529,7 @@ def save(payload):
     with LOCK:
         doc=current_package()
         if doc is None:return 409,{'error':'Choose a registered document'}
-        return doc.save(payload,message='审阅：拒绝修改' if payload.get('reviewAction')=='reject' else 'Automatic save',source='review' if payload.get('reviewAction')=='reject' else 'editor',asset_resolver=copied_asset_registration,concurrent=payload.get("collaborationProtocol")==1,defer_history=True)
+        return doc.save(payload,message='审阅：拒绝修改' if payload.get('reviewAction')=='reject' else 'Automatic save',source='review' if payload.get('reviewAction')=='reject' else 'editor',asset_resolver=copied_asset_registration,defer_history=True)
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
@@ -735,8 +731,8 @@ class Handler(BaseHTTPRequestHandler):
                     prefs=personal_settings()
                     review=prefs.get('reviews',{}).get(info['id'],{'version':0,'state':None})
                     open_mark("workspace_preferences")
-                    if q.get('since')==[s['revision']] and q.get('workspace')==[info['id']] and (not s.get('restoreEpoch') or q.get('restoreEpoch')==[s['restoreEpoch']]):
-                        return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':info,'reviewState':review,'collaborationBranch':bool(s.get('collaborationBranch')),'historyPending':s.get('historyPending'),'sourcePending':s.get('sourcePending',False),'sourceError':s.get('sourceError'),'assetVersion':s.get('assetVersion'),'syncStatus':s.get('syncStatus')})
+                    if q.get('since')==[s['revision']] and q.get('workspace')==[info['id']] and (q.get('restoreEpoch',[''])[0]==(s.get('restoreEpoch') or '')):
+                        return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':info,'reviewState':review,'restoreEpoch':s.get('restoreEpoch'),'historyPending':s.get('historyPending'),'sourcePending':s.get('sourcePending',False),'sourceError':s.get('sourceError'),'assetVersion':s.get('assetVersion'),'syncStatus':s.get('syncStatus')})
                     if native:pass
                     elif isinstance(current_package(),Document):
                         s['assetPaths']=current_package().local.doc['assets'];s['originalLabels']=current_package().local.doc['originalLabels'];s['importReport']={} if collaboration.ACTOR.get() is not None else current_package().local.doc['importReport']
@@ -909,12 +905,6 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:return self.respond(200,save_ai_rules(payload))
             if self.path=='/api/collaboration':
                 if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
-                if payload.get('action') in ('branch-list','branch-cases','branch-case','branch-review','branch-retry','branch-image'):
-                    result=manage_recovery(payload)
-                    if payload['action']=='branch-image':
-                        if result is None:return self.respond(404,{'error':'Missing archived image'})
-                        return self.respond(200,{'data':base64.b64encode(result).decode('ascii')})
-                    return self.respond(200,result)
                 return self.respond(200,manage_collaboration(payload))
             if self.path=='/api/account-sync':
                 if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
@@ -1150,7 +1140,7 @@ def public_star_metadata(ident):
 
 def star_account_document(ident,actor,*,wait=True):
     from account_replicas import open_star_account, request_public_account
-    key=(ident,collab_branches.account_key(actor))
+    key=(ident,account_identity.account_key(actor))
     deadline=time.monotonic()+75
     requested=False
     while True:
@@ -1195,7 +1185,7 @@ def public_document(ident):
 
 def public_account_document(shared,actor):
     from account_replicas import open_public
-    key=(shared.id,collab_branches.account_key(actor))
+    key=(shared.id,account_identity.account_key(actor))
     with LOCK:
         if public_star_metadata(shared.id):raise RuntimeError("Document synchronization route changed; reopen")
         doc=ACCOUNT_DOCS.get(key)
@@ -1286,77 +1276,6 @@ def service_status(handler):
             'configPath':str(CONFIG),'buildType':runtime.get('buildType','source'),'dataDir':str(user_dir())}
 
 
-def recovery_request(payload, *, replica=False):
-    """Administrator-only, bounded, data-only branch access."""
-    from document import recovery_store
-    action=payload.get('action')
-    catalog=registered_documents() if replica else registered_history_paths()
-    def store(ident):
-        if ident not in catalog:raise ValueError('Unknown registered document')
-        return recovery_store(catalog[ident],ident)
-    if action=='branch-list':
-        return {'items':[dict(item,document=ident,name=Path(path).name,
-                              **({'active':False} if replica and public_star_metadata(ident) else {}))
-                         for ident,path in catalog.items()
-                         for item in store(ident).listing(include_inactive=True)]}
-    ident=payload.get('id')
-    branch_store=store(ident)
-    if action=='branch-cases':
-        return {'items':branch_store.cases(payload['key'])}
-    if action=='branch-case':
-        return branch_store.case(payload['key'],payload['case'])
-    if action=='branch-image':
-        return branch_store.archived_image(payload['digest'])
-    if action in ('branch-review','branch-retry'):
-        if replica and public_star_metadata(ident):raise ValueError('Use account synchronization to review this document')
-        with registered_scope(ident,local=not replica) as doc:
-            if action=='branch-review':
-                choices=payload.get('choices')
-                if choices is not None and (not isinstance(choices,dict) or any(v not in ('local','remote') for v in choices.values())):
-                    raise ValueError('Invalid branch merge choices')
-                result=doc.review_branch(payload['key'],choices,payload.get('versions'))
-                if result['status']=='merged':notify_change()
-                return result
-            merged=doc.retry_branches()
-            if merged:notify_change()
-            return {'merged':merged}
-    raise ValueError('Unknown recovery action')
-
-
-def manage_recovery(payload):
-    """The private server never opens paths supplied by the public worker."""
-    action=payload.get('action')
-    if action=='branch-list':
-        result=recovery_request(payload)
-        rows=[dict(x,side='local') for x in result['items']]
-        manager=PUBLIC_MANAGER
-        if manager is not None:
-            try:
-                with manager.lock:
-                    if manager.supervisor.running():
-                        remote=manager.supervisor.control.call('branch-list')
-                        catalog=registered_history_paths()
-                        for item in remote['items']:
-                            ident=local_identity(item.get('document'))
-                            if ident in catalog and collab_branches.KEY.fullmatch(item.get('key','')):
-                                rows.append({**item,'document':ident,'side':'public','name':workspace_name(catalog[ident])})
-            except (OSError,RuntimeError,ValueError,KeyError,TypeError):
-                return {'items':rows,'publicUnavailable':True}
-        return {'items':rows}
-    side=payload.get('side')
-    if side not in ('local','public'):raise ValueError('Invalid branch side')
-    if side=='local':
-        return recovery_request(payload)
-    if payload.get('id') not in registered_history_paths():raise ValueError('Unknown registered document')
-    manager=PUBLIC_MANAGER
-    if manager is None:raise ValueError('Public worker unavailable')
-    fields={k:payload[k] for k in ('id','key','case','choices','versions','digest') if k in payload}
-    fields['id']=public_identity(fields['id'])
-    with manager.lock:
-        if not manager.supervisor.running():raise ValueError('Public worker unavailable')
-        return manager.supervisor.control.call(action,**fields,binary=action=='branch-image',missing=action=='branch-image')
-
-
 def manage_collaboration(payload):
     manager=PUBLIC_MANAGER
     action=payload.get('action')
@@ -1371,8 +1290,6 @@ def manage_collaboration(payload):
             if value['enabled'] and local['portMode']=='fixed' and value['port']==local['preferredPort']:raise ValueError('Management and collaboration ports must differ')
             if any(x['name'].casefold()==value['adminName'].casefold() for x in managed_accounts('accounts')):raise ValueError('Administrator name is already in use')
             apply_public_settings(value,save=True)
-    elif manager is not None and action=='sync-review':
-        return manager.review(public_identity(payload['id']),payload.get('choices'),payload.get('versions'))
     elif manager is not None and action in ('sync-now','sync-pause','sync-resume'):
         with manager.lock:
             if action=='sync-pause':manager.paused=True
@@ -1608,7 +1525,7 @@ def _account_status(doc, result):
 def account_sync_rows():
     with LOCK:
         docs=resident_documents()
-    return [{"document":doc.id,"key":collab_branches.account_key(doc._account_actor),
+    return [{"document":doc.id,"key":account_identity.account_key(doc._account_actor),
              "name":workspace_name(doc.filename),"actor":doc._account_actor,
              **doc._account_sync}
             for doc in docs if doc._account_replica]
@@ -1618,7 +1535,7 @@ def account_sync_review(payload, *, public=False):
     from account_replicas import sync_local,sync_public,public_accounts
     ident=payload.get("id")
     key=payload.get("key")
-    if not isinstance(key,str) or not collab_branches.KEY.fullmatch(key):
+    if not isinstance(key,str) or not account_identity.KEY.fullmatch(key):
         raise ValueError("Invalid account")
     choices=payload.get("choices")
     versions=payload.get("versions")
@@ -1627,12 +1544,12 @@ def account_sync_review(payload, *, public=False):
     if public:
         with LOCK:
             shared=registered_document(ident)
-            actor=next((a for a in public_accounts(ident) if collab_branches.account_key(a)==key),None)
+            actor=next((a for a in public_accounts(ident) if account_identity.account_key(a)==key),None)
             if actor is None:raise ValueError("Unknown account replica")
             doc=public_account_document(shared,actor)
         result=sync_public(shared,doc,choices=choices,expected=versions,preview=choices is None)
     else:
-        if key!=collab_branches.account_key(collaboration.administrator()):raise ValueError("Unknown administrator replica")
+        if key!=account_identity.account_key(collaboration.administrator()):raise ValueError("Unknown administrator replica")
         with LOCK:doc=registered_document(ident,local=True)
         if not doc._account_replica:raise ValueError("Not an account replica")
         result=sync_local(doc,choices=choices,expected=versions,preview=choices is None)
@@ -1663,8 +1580,7 @@ def manage_account_sync(payload):
     if payload.get("id") not in registered_history_paths():raise ValueError("Unknown document")
     fields={k:payload[k] for k in ("id","key","choices","versions") if k in payload}
     fields["id"]=public_identity(fields["id"])
-    if manager.native:return manager.review_native_account(fields["id"],fields["key"],fields.get("choices"),fields.get("versions"))
-    return manager.supervisor.control.call("account-sync-review",**fields)
+    return manager.review_native_account(fields["id"],fields["key"],fields.get("choices"),fields.get("versions"))
 
 
 def sync_account_document(ident, *, periodic=False):
@@ -1700,9 +1616,6 @@ def sync_account_document(ident, *, periodic=False):
         if public_star_metadata(ident):return
         with LOCK:shared=registered_document(ident)
         actors={a["id"]:a for a in public_accounts(ident)}
-        for row in shared.branches.listing():
-            actor=row["actor"]
-            actors.setdefault(actor["id"],actor)
         for actor in actors.values():
             if STOPPING or SERVICE_EXIT.is_set():break
             with LOCK:doc=public_account_document(shared,actor)
@@ -1733,7 +1646,7 @@ def sync_account_document(ident, *, periodic=False):
                 finally:
                     with LOCK:doc._resident_users-=1
         manager=PUBLIC_MANAGER
-        if manager is not None and manager.native:
+        if manager is not None:
             manager.sync_native_document(public_identity(ident))
 
 
@@ -1962,7 +1875,7 @@ def run_service():
                 from replica_manager import Manager
                 from native_public import binding
                 runtime=binding()
-                PUBLIC_MANAGER=Manager(replica_catalog,replica_document,validate_document_state,notify_change,visibility=replica_visibility,runtime_root=runtime['runtimeRoot'] if runtime else None,native=True,local_identity=local_identity,request_sync=request_account_sync)
+                PUBLIC_MANAGER=Manager(replica_catalog,replica_document,validate_document_state,notify_change,visibility=replica_visibility,runtime_root=runtime['runtimeRoot'] if runtime else None,local_identity=local_identity,request_sync=request_account_sync)
                 PUBLIC_MANAGER.start_background()
             threading.Thread(target=run_native_jobs,daemon=True).start()
             threading.Thread(target=scan_workspaces,daemon=True).start()

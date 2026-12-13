@@ -23,6 +23,15 @@ the user's source, rather than regenerate an entire project after each edit.
 `petex check` and the server use it. `merge.py` owns three-way semantic merge;
 the browser submits conflicting edits and resolution choices through the merge
 API. The browser does not implement a second merge algorithm.
+The former single-file and directory JSON backends and personal branch recovery
+have been removed. Local and public accounts use TeX working copies; the host
+coordinates isolated account replicas, not a shared editor bridge.
+history_core.py owns Git history query, index and tag operations, while
+tex_history.py handles native source-tree history. Whole-document restore
+fences previous browser submissions with a token persisted in the project's
+private Git directory. Ordinary prose editing reuses unchanged owner
+projections and immutable draft snapshots.
+
 
 The local account background scheduler probes Git state without loading a clean
 evicted editor projection. Background activity does not refresh the browser

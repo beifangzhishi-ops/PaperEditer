@@ -749,10 +749,10 @@ async function rejectReview(){
         const units=currentReviewUnits(),i=units.findIndex(u=>u.key===selected);if(i<0)return;
         const u=units[i],before=reviewUndoSnapshot(),candidate=reviewCandidate(u);
         paneBox.inert=true;saving=true;status('保存中');
-        const r=await api('/api/save',savePayload(candidate,{reviewAction:'reject'}));
+        const r=await api('/api/save',captureSubmission(candidate,{reviewAction:'reject'}));
         if(workspace!==currentWorkspace?.id)return;
         endTypingUndo();pushEditHistory(undoStack,before,null,30);redoStack=[];
-        Object.assign(db,r.reviewDocument||candidate,{revision:r.revision,paragraphs:r.paragraphs,sourcePending:!!r.sourcePending,sourceError:r.sourceError||null,historyPending:r.historyPending||null});if(!candidate.title)delete db.title;updateDocumentIdentity();
+        Object.assign(db,r.reviewDocument||candidate,{revision:r.revision,restoreEpoch:r.restoreEpoch??db.restoreEpoch??null,paragraphs:r.paragraphs,sourcePending:!!r.sourcePending,sourceError:r.sourceError||null,historyPending:r.historyPending||null});if(!candidate.title)delete db.title;updateDocumentIdentity();
         syncBase=editableSnapshot();dirty=false;version++;persistDraft();reindex();reviewReconcile('local');
         for(const p of panes)if(!p.history&&p.id&&p.id!==DOCUMENT_ROOT&&!find(p.id))p.id=reviewLocation(u);
         renderNav();renderPanes();syncStatus();nextReviewAfter(units,i)

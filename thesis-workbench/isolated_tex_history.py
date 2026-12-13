@@ -13,7 +13,8 @@ from dulwich.object_store import iter_tree_contents
 from dulwich.repo import Repo
 
 import collaboration
-from document import History, revision
+from history_core import History
+from document import revision
 from replica_history import REF, dispatch, oid, commits
 from tex_history import NativeHistory
 from tex_storage import LOCAL

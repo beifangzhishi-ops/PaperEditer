@@ -90,7 +90,7 @@ class StarIntegrationTests(unittest.TestCase):
     def test_star_accounts_without_shared_or_admin_worktree(self):
         import queue
         from concurrent.futures import ThreadPoolExecutor
-        from collab_branches import account_key
+        from account_identity import account_key
         from account_replicas import open_local
         from star_sync import CanonicalEndpoint
         with tempfile.TemporaryDirectory(prefix="pe-star-integration-") as tmp:
@@ -108,7 +108,7 @@ class StarIntegrationTests(unittest.TestCase):
                 events=queue.Queue()
                 def no_bridge(_):raise AssertionError("Star sync must not open an administrator bridge")
                 manager=replica_manager.Manager(lambda:{ident:str(master.filename)},no_bridge,
-                    server.validate_document_state,lambda:None,native=True,
+                    server.validate_document_state,lambda:None,
                     request_sync=events.put,runtime_root=profile/"runtime"/"public-isolation")
                 try:
                     control=manager.supervisor.start(cfg)

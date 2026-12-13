@@ -11,7 +11,7 @@ import time
 import uuid
 
 import collaboration
-import collab_branches
+import account_identity
 from document import Document, resolve_native_history, file_lock
 from local_runtime import user_dir, ensure_git, write_json
 
@@ -25,7 +25,7 @@ def _lock(key):
 
 
 def account_folder(ident, actor):
-    return user_dir() / "account-replicas" / ident / collab_branches.account_key(actor)[:32]
+    return user_dir() / "account-replicas" / ident / account_identity.account_key(actor)[:32]
 
 
 def _identity(actor):
@@ -288,30 +288,20 @@ def open_public(shared, actor):
     folder.mkdir(parents=True, exist_ok=True)
     with file_lock(folder / "provision.lock"):
         if not entry.exists():
-            with collab_branches.editor_scope(False), collaboration.as_actor(None), shared.transaction() as current:
+            with collaboration.as_actor(None), shared.transaction() as current:
                 if not shared.flush_native_history(current, force=True):
                     raise RuntimeError("Shared public history is pending")
                 base = snapshot_document(current, shared.validator)
-                # Preserve any earlier independent account work, rather than
-                # silently substituting the shared version for a saved draft.
-                old = shared.branches.active(collab_branches.account_key(actor))
                 with _public_staging(folder) as tmp:
-                    staging = tmp / "project"
-                    if old:
-                        key = collab_branches.account_key(actor)
-                        frozen = shared.branches.get_snapshot(old.get("frozenBase", old["base"]), key)
-                        base = snapshot_document(frozen, shared.validator)
-                        shutil.copytree(shared.branches.document_path(key).parent, staging)
-                    else:
-                        _copy_public_project(shared, staging)
+                    staging=tmp/"project"
+                    _copy_public_project(shared,staging)
                     # The baseline is written before publishing the project.
                     # A failed provision is retried from the same source.
                     coord._save(sync_id, {"status":"retrying", "base":base})
                     staging.rename(entry.parent)
         write_json(folder / "account.json", actor)
-    with collab_branches.editor_scope(False):
-        doc = Document(shared.filename, shared.validator, background_history=True,
-                       replica_entry=entry, account_actor=actor)
+    doc = Document(shared.filename, shared.validator, background_history=True,
+                   replica_entry=entry, account_actor=actor)
     doc.enable_native_buffer()
     return doc
 
@@ -328,7 +318,7 @@ def public_accounts(ident, *, pending=False):
         marker = folder / "account.json"
         if marker.is_file() and (pending or (folder / "project" / "main.tex").is_file()):
             actor = json.loads(marker.read_bytes())
-            if collab_branches.account_key(actor)[:32] == folder.name:
+            if account_identity.account_key(actor)[:32] == folder.name:
                 result.append(actor)
     return result
 
@@ -340,7 +330,7 @@ def sync_public(shared, account, *, choices=None, expected=None, preview=False):
     folder = account_folder(shared.id, account._account_actor)
     a = document_endpoint(shared, folder / "shared-resources")
     b = document_endpoint(account, folder / "resources")
-    with _lock(("public", shared.id)), collab_branches.editor_scope(False), collaboration.as_actor(None):
+    with _lock(("public", shared.id)), collaboration.as_actor(None):
         if star_registration(shared.id) is not None or not account.account_ready():
             return {"status":"waiting"}
         if preview:
@@ -392,7 +382,7 @@ def open_star_account(ident, filename, validator, actor):
     folder=account_folder(ident,actor)
     entry=folder/"project"/"main.tex"
     if not entry.is_file():return None
-    with collab_branches.editor_scope(False), collaboration.as_actor(None):
+    with collaboration.as_actor(None):
         doc=Document(filename,validator,background_history=True,replica_entry=entry,
                      account_actor=_identity(actor))
     doc.enable_native_buffer()

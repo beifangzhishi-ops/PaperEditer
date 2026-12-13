@@ -1,4 +1,4 @@
-"""Single-file PaperEditer document, protected atomic writes and local Git history."""
+"""PeTeX document lifecycle, transactional source writes and Git history."""
 import contextlib
 import contextvars
 import copy
@@ -18,13 +18,11 @@ import uuid
 from pathlib import Path
 
 from local_runtime import user_dir, ensure_git, git_executable
-from workspace import Package, json_bytes, replace_bytes, OBJECT, IMAGE, save_profile, save_mark, save_fields
+from workspace import json_bytes, replace_bytes, OBJECT, IMAGE, save_profile, save_mark, save_fields
 from merge import merge_content, block_label, strip_annotation_titles
 from paragraphs import paragraph_index_valid, rebuild, paragraph_value
 from document_core import VERSION, IMAGE_TYPES, ASSET, REF, annotation_locations, validate_annotation_locations, validate_document_state, check_document
 import collaboration
-import collab_branches
-import traceback
 
 # Request-local startup diagnostics; idle polling and background scans are untraced.
 OPEN_TIMING = contextvars.ContextVar("document_open_timing", default=None)
@@ -293,44 +291,7 @@ def register_example_resource(doc):
 
 
 def create_document(filename, validator, initial=None, *, record_id=None, template=None):
-    filename = Path(filename)
-    if filename.suffix.lower()==".tex":
-        return create_tex_document(filename,validator,initial,record_id=record_id,template=template or "book")
-    if not filename.is_absolute() or filename.suffix.lower() != ".json":
-        raise ValueError("Specify an absolute .json file path")
-    filename = filename.resolve()
-    if not filename.parent.is_dir():
-        raise FileNotFoundError("Parent directory does not exist")
-    history = filename.with_name(filename.name + ".history.git")
-    with history_index() as index:
-        registered = any(path_key(row["path"]) == path_key(filename) for row in index.values())
-    if filename.exists() or history.exists() or registered:
-        raise FileExistsError("Document or history already exists")
-    with file_lock(filename.with_name(filename.name + ".lock")):
-        if filename.exists() or history.exists():
-            raise FileExistsError("Document or history already exists")
-        doc = dict(format="paperediter", version=VERSION,
-                   thesis=[], blocks=[], trash=[], originalLabels={}, importReport={},
-                   assets={}, sources={}, uploadDirectory=str(filename.with_name(filename.stem + "-assets")))
-        if initial is not None:
-            for key in (*SPACES, "title", "originalLabels", "importReport", "assets", "sources", "assetHashes", "sourceHashes"):
-                if key in initial:
-                    doc[key] = copy.deepcopy(initial[key])
-        strip_annotation_titles(doc)
-        split_annotation_locations(doc)
-        migrate_current_annotation_ranges(doc)
-        register_example_resource(doc)
-        doc["paragraphs"] = copy.deepcopy(initial.get("paragraphs", {})) if initial else {}
-        if not paragraph_index_valid(doc):
-            doc["paragraphs"] = rebuild(None, doc)
-        check_document(doc, validator)
-        with filename.open("xb") as f:
-            f.write(json_bytes(doc))
-            f.flush()
-            os.fsync(f.fileno())
-        readonly(filename)
-    return Document(filename, validator, new_copy=True, record_id=record_id)
-
+    return create_tex_document(filename,validator,initial,record_id=record_id,template=template or "book")
 
 
 def create_tex_document(filename,validator,initial=None,*,record_id=None,template="book",user_template=False):
@@ -457,476 +418,7 @@ def file_lock(path, timeout=15):
 ISOLATED_HISTORY = False
 
 
-class History:
-    """Private bare Git repository. Only the canonical document is committed."""
-    ref = "refs/heads/main"
-
-    def __init__(self, path, *, read_only=False, native_project=None):
-        self.path = path
-        self.read_only = read_only
-        self._log_head = None
-        self._log_rows = []
-        self._object_histories = {}
-        self._list_lock = threading.Lock()
-        self._node_history_changes = None
-        self._node_history_tip = None
-        self._node_history_values = None
-        self._node_index_error = None
-        self._node_index_scanned_head = None
-        self._node_snapshot_errors = {}
-        self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
-        self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
-                        GIT_AUTHOR_NAME="PaperEditer", GIT_AUTHOR_EMAIL="paperediter@localhost",
-                        GIT_COMMITTER_NAME="PaperEditer", GIT_COMMITTER_EMAIL="paperediter@localhost",
-                        GIT_TERMINAL_PROMPT="0")
-        if native_project is not None:
-            # Native projects and the Agent use the same Git configuration
-            # (especially attributes, excludes and Windows line endings).
-            self.env.pop("GIT_CONFIG_NOSYSTEM",None)
-            self.env.pop("GIT_CONFIG_GLOBAL",None)
-        if read_only:
-            self.env['GIT_OPTIONAL_LOCKS'] = '0'
-            if not path.is_dir():
-                raise FileNotFoundError('Document history repository is missing')
-        elif not path.exists():
-            if native_project is None:self.run("init", "--bare", "--initial-branch=main", str(path), bare=False)
-            else:self.run("init","--initial-branch=main",str(native_project),bare=False)
-        expected=b"true" if native_project is None else b"false"
-        if self.run("rev-parse", "--is-bare-repository").strip() != expected:
-            raise ValueError("Unexpected history repository type")
-        if native_project is None and self.run("remote").strip():
-            raise ValueError("PaperEditer history must not have remote repositories")
-
-    def run(self, *args, data=None, bare=True, allowed=(0,), env=None):
-        if self.read_only and args[0] not in ('rev-parse', 'remote', 'rev-list', 'show', 'cat-file', 'for-each-ref', 'log', 'ls-tree', 'diff', 'symbolic-ref'):
-            raise ValueError('Read-only history operation')
-        if ISOLATED_HISTORY:
-            from replica_history import run
-            return run(self.path, args, data, env or self.env, allowed)
-        cmd = [git_executable() if self.read_only else ensure_git(), "-c", "core.longpaths=true", "-c", "core.hooksPath=" + os.devnull, "-c", "gc.auto=0",
-               "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"]
-        if bare:
-            cmd += ["--git-dir=" + str(self.path)]
-        p = subprocess.run(cmd + list(args), input=data, stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, env=env or self.env, timeout=300 if "fast-import" in args else 60,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        if p.returncode not in allowed:
-            raise RuntimeError("Git history: " + p.stderr.decode("utf-8", "replace").strip())
-        return p.stdout
-
-    def head(self):
-        # This repository uses the standard files backend. Reading the ref
-        # avoids spawning Git during every idle browser poll.
-        loose = self.path / self.ref
-        if loose.is_file():
-            value = loose.read_text(encoding="ascii").strip()
-            if OID.fullmatch(value):
-                return value
-        packed = self.path / "packed-refs"
-        if packed.is_file():
-            for line in packed.read_text(encoding="ascii").splitlines():
-                if line.endswith(" " + self.ref):
-                    value = line.split(" ", 1)[0]
-                    if OID.fullmatch(value):
-                        return value
-        return self.run("rev-parse", "--verify", "--quiet", self.ref, allowed=(0, 1)).decode().strip()
-
-    def item(self, oid):
-        if not OID.fullmatch(oid):
-            raise ValueError("Invalid history commit")
-        from replica_versions import Mirror
-        mirror = Mirror(self)
-        imported = mirror.archive.read_many([oid])
-        if oid in imported:
-            # Staged snapshots are not exposed before their manifest is published.
-            if any(e['id'] == oid for e in mirror.manifest()['entries']):
-                return imported[oid]
-            raise ValueError('Unknown history commit')
-        # Require a commit reachable from our history (not arbitrary blob or ref).
-        if oid not in self.run("rev-list", self.ref).decode().splitlines():
-            raise ValueError("Unknown history commit")
-        return json.loads(self.run("show", oid + ":document.json"))
-
-    def current(self, head=None):
-        head = self.head() if head is None else head
-        return json.loads(self.run("show", head + ":document.json")) if head else None
-
-    def versions(self, ids):
-        from replica_versions import Mirror
-        imported = Mirror(self).archive.read_many(ids)
-        native = [oid for oid in ids if oid not in imported]
-        values = iter(self.native_versions(native))
-        for oid in ids:
-            yield imported[oid] if oid in imported else next(values)
-
-    def native_versions(self, ids):
-        if not ids:
-            return
-        raw = self.run("cat-file", "--batch", data="".join(x + ":document.json\n" for x in ids).encode())
-        pos = 0
-        for oid in ids:
-            end = raw.index(b"\n", pos)
-            header = raw[pos:end].split()
-            if len(header) != 3 or header[1] != b"blob":
-                raise ValueError("Missing history document")
-            size = int(header[2])
-            pos = end + 1
-            yield json.loads(raw[pos:pos + size])
-            pos += size + 1
-
-    def append(self, doc, message, source="editor", date=None):
-        previous = self.head()
-        if previous and self.current(previous) == doc:
-            return previous
-        blob = self.run("hash-object", "-w", "--stdin", data=json_bytes(doc)).decode().strip()
-        tree = self.run("mktree", data=f"100644 blob {blob}\tdocument.json\n".encode()).decode().strip()
-        env = collaboration.git_identity(self.env,local=source in ('external','migration','initial'))
-        if date:
-            env.update(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
-        msg = (str(message or "Save").replace("\x00", "")[:1000] + "\n\nPaperEditer-Source: " + source + "\nPaperEditer-Revision: " + revision(doc) + "\n")
-        args = ["commit-tree", tree] + (["-p", previous] if previous else [])
-        commit = self.run(*args, data=msg.encode("utf-8"), env=env).decode().strip()
-        self.run("update-ref", self.ref, commit, previous or "0" * len(commit))
-        return commit
-
-    def import_snapshots(self, snapshots):
-        """One Git process for legacy histories, preserving each distinct state."""
-        if self.head():
-            raise ValueError("Migration requires empty history")
-        stream = bytearray()
-        previous = None
-        for doc, message, source, date in snapshots:
-            if doc == previous:
-                continue
-            timestamp = int(date.timestamp()) if date else int(time.time())
-            msg = (message + "\n\nPaperEditer-Source: " + source + "\nPaperEditer-Revision: " + revision(doc) + "\n").encode("utf-8")
-            raw = json_bytes(doc)
-            stream.extend(f"commit {self.ref}\ncommitter PaperEditer <paperediter@localhost> {timestamp} +0000\ndata {len(msg)}\n".encode())
-            stream.extend(msg)
-            stream.extend(f"M 100644 inline document.json\ndata {len(raw)}\n".encode())
-            stream.extend(raw)
-            stream.extend(b"\n\n")
-            previous = doc
-        stream.extend(b"done\n")
-        self.run("fast-import", "--quiet", "--done", data=bytes(stream))
-
-    def find_revision_commit(self, expected):
-        if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
-            return None, None
-        oid = self.run("log", "-1", "--format=%H", "--grep=^PaperEditer-Revision: " + expected + "$", self.ref).decode().strip()
-        if oid:
-            doc = self.current(oid)
-            if revision(doc) == expected:
-                return oid, doc
-        return None, None
-
-    def find_revision(self, expected):
-        return self.find_revision_commit(expected)[1]
-
-    def native_tags(self):
-        result = {}
-        raw = self.run("for-each-ref", "--format=%(refname:short)%00%(objectname)%00%(*objectname)%00%(contents:subject)", "refs/tags")
-        for line in raw.decode("utf-8").splitlines():
-            name, obj, peeled, label = line.split("\0", 3)
-            if name.startswith("version-") and TAG.fullmatch(name[8:]) and peeled:
-                result[peeled] = {"id": name, "name": label}
-        return result
-
-    def tags(self):
-        from replica_versions import Mirror
-        result = self.native_tags()
-        for e in Mirror(self).manifest()['entries']:
-            if e['tag'] is None:result.pop(e['id'],None)
-            else:result[e['id']]=e['tag']
-        return result
-
-    def tag(self, oid, name=None, clear=False):
-        from replica_versions import Mirror
-        mirror=Mirror(self)
-        oid=mirror.entry_id(oid)
-        self.item(oid)
-        handled, value=mirror.update_tag(oid,name,clear)
-        if handled:return value
-        old = self.tags().get(oid)
-        if clear:
-            if old:
-                self.run("tag", "-d", old["id"])
-            return None
-        if name is None and old:
-            return old
-        name = str(name or datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")).strip()
-        if not name or len(name) > 200 or any(c in name for c in "\r\n\x00"):
-            raise ValueError("Version name must be 1–200 characters on one line")
-        key = old["id"] if old else "version-" + uuid.uuid4().hex
-        self.run("tag", "-a", "-f", key, oid, "-F", "-", data=name.encode("utf-8"),env=collaboration.git_identity(self.env))
-        return {"id": key, "name": name}
-
-    def export_tag(self, oid, timestamp):
-        from replica_versions import Mirror
-        mirror=Mirror(self)
-        oid=mirror.entry_id(oid)
-        self.item(oid)
-        handled,_=mirror.update_tag(oid,timestamp,export=True)
-        if handled:return
-        key = "export-" + uuid.uuid4().hex
-        label = "\u5bfc\u51fa\u6587\u6863\u5305 \u00b7 " + timestamp
-        self.run("tag", "-a", key, oid, "-F", "-", data=label.encode("utf-8"),env=collaboration.git_identity(self.env))
-
-    def native_export_tags(self):
-        result = {}
-        raw = self.run("for-each-ref", "--format=%(refname:short)%00%(*objectname)%00%(contents:subject)", "refs/tags/export-*")
-        for line in raw.decode("utf-8").splitlines():
-            name, oid, label = line.split("\0", 2)
-            if oid:
-                result.setdefault(oid, []).append({"id": name, "name": label})
-        return result
-
-    def export_tags(self):
-        from replica_versions import Mirror
-        result=self.native_export_tags()
-        for e in Mirror(self).manifest()['entries']:
-            result[e['id']]=e['exportTags']
-        return result
-
-    def invalidate_mirror_index(self, before, after):
-        if before==after:return
-        with self._list_lock:
-            old_parents={oid:before[i-1] if i else None for i,oid in enumerate(before)}
-            new_parents={oid:after[i-1] if i else None for i,oid in enumerate(after)}
-            self._invalidate_node_comparisons(old_parents, new_parents)
-
-    def _invalidate_node_comparisons(self, before, after):
-        changes = self.load_node_index()
-        for oid in list(changes):
-            if oid not in after or oid not in before or after[oid] != before[oid]:
-                del changes[oid]
-        for oid in self._node_snapshot_errors.keys() - after.keys():
-            del self._node_snapshot_errors[oid]
-        self._node_history_tip = self._node_history_values = self._node_index_scanned_head = None
-        self._node_index_error = None
-        self._object_histories.clear()
-        self._save_node_index(invalidated=True)
-
-    def visible_rows(self):
-        from replica_versions import Mirror
-        mirror=Mirror(self)
-        if not mirror.path.is_file():return self.log_rows(self.head())
-        return [(e['id'],e['time'],e['message'],e['author'],e['authorId']+'@paperediter.local',e['source']) for e in reversed(mirror.visible())]
-
-    def log_rows(self, head):
-        if self._log_head != head:
-            raw = self.run("log", "--format=%H%x00%aI%x00%s%x00%an%x00%ae%x00%(trailers:key=PaperEditer-Source,valueonly,separator=%x20)%x1e", head)
-            rows = [tuple(entry.strip("\r\n").split("\0", 5)) for entry in raw.decode("utf-8").split("\x1e") if entry.strip("\r\n")]
-            self._log_head, self._log_rows = head, rows
-        return self._log_rows
-
-    def object_history(self, rows, head, object_id):
-        # Git commits are immutable. Continue from the last indexed commit
-        # rather than decoding the same document snapshots on every page.
-        cached = self._object_histories.pop(object_id, None)
-        previous, filtered = None, set()
-        pending = rows
-        if cached:
-            old_head, old_value, old_filtered = cached
-            boundary = next((i for i, row in enumerate(rows) if row[0] == old_head), None)
-            if boundary is not None:
-                previous, filtered, pending = old_value, old_filtered.copy(), rows[:boundary]
-        chronological = list(reversed(pending))
-        for start in range(0, len(chronological), 32):
-            batch = chronological[start:start + 32]
-            for row, doc in zip(batch, self.versions([r[0] for r in batch])):
-                value = object_value(doc, object_id)
-                if value != previous:
-                    filtered.add(row[0])
-                previous = value
-        self._object_histories[object_id] = (head, previous, filtered)
-        while len(self._object_histories) > 8:
-            del self._object_histories[next(iter(self._object_histories))]
-        return [row for row in rows if row[0] in filtered]
-
-    @property
-    def node_index_path(self):
-        return self.path / 'paperediter-node-index.json'
-
-    def load_node_index(self):
-        if self._node_history_changes is not None:
-            return self._node_history_changes
-        try:
-            wrapper = json.loads(self.node_index_path.read_bytes())
-            changes = wrapper['changes']
-            digest = hashlib.sha256(json_bytes(changes)).hexdigest()
-            if wrapper['version'] != 1 or wrapper['sha256'] != digest or not isinstance(changes, dict):
-                raise ValueError('Invalid history index')
-            if not all(OID.fullmatch(key) and isinstance(value, list) and all(isinstance(i, str) for i in value)
-                       for key, value in changes.items()):
-                raise ValueError('Invalid history index entries')
-        except (OSError, ValueError, KeyError, TypeError):
-            changes = {}
-        self._node_history_changes = changes
-        return changes
-
-    def _save_node_index(self, *, invalidated=False):
-        if self.read_only:
-            return
-        changes = self._node_history_changes
-        try:
-            replace_bytes(self.node_index_path, json_bytes({'version': 1, 'changes': changes,
-                          'sha256': hashlib.sha256(json_bytes(changes)).hexdigest()}))
-        except OSError:
-            if invalidated:
-                self.node_index_path.unlink(missing_ok=True)
-
-    @staticmethod
-    def node_values(doc):
-        return {node['id']: (space, {k: v for k, v in node.items() if space != 'blocks' or k != 'title'})
-                for space in SPACES for node in doc[space]}
-
-    def _node_snapshots(self, ids):
-        return self.versions(ids)
-
-    def index_node_batch(self, rows, batch_size=16):
-        # A comparison needs both adjacent visible snapshots. A failed
-        # snapshot blocks its two comparisons, never the rest of the chain.
-        changes = self.load_node_index()
-        errors = self._node_snapshot_errors
-        def pending(i):
-            oid = rows[i][0]
-            return (oid not in changes and oid not in errors
-                    and (i + 1 == len(rows) or rows[i+1][0] not in errors))
-        start = next((i for i in range(len(rows)) if pending(i)), len(rows))
-        if start == len(rows):
-            return False
-        end = start
-        while end < min(start + batch_size, len(rows)) and pending(end):
-            end += 1
-        ids = [row[0] for row in rows[start:min(end + 1, len(rows))]]
-        boundary = end < len(rows) and ids[-1] == self._node_history_tip
-        def values():
-            # Capture the previous tip before publishing the new one.
-            cached = self._node_history_values
-            needed = ids[:-1] if boundary else ids
-            for oid, doc in zip(needed, self._node_snapshots(needed), strict=True):
-                value = self.node_values(doc) if doc is not None else None
-                if start == 0 and oid == ids[0] and value is not None:
-                    self._node_history_tip, self._node_history_values = oid, value
-                yield value
-            if boundary:
-                yield cached
-            elif end == len(rows):
-                yield {}
-
-        count = len(changes)
-        try:
-            for oid, (current, previous) in zip(ids[:end-start], pairwise(values()), strict=True):
-                if current is not None and previous is not None:
-                    changes[oid] = sorted(key for key in current.keys() | previous.keys()
-                                          if current.get(key) != previous.get(key))
-        finally:
-            # Even an interrupted Git read must not discard completed pairs.
-            if len(changes) != count:
-                reachable = {row[0] for row in rows}
-                for oid in changes.keys() - reachable:
-                    del changes[oid]
-                self._save_node_index()
-        return any(pending(i) for i in range(end, len(rows)))
-
-    def warm_history(self):
-        # The service calls this outside the document and global locks.
-        # A busy history reader takes priority over background work.
-        if not self._list_lock.acquire(blocking=False):
-            return True
-        try:
-            rows = self.visible_rows()
-            head = rows[0][0] if rows else None
-            self._node_index_error = None
-            if head == self._node_index_scanned_head:
-                return False
-            failures = len(self._node_snapshot_errors)
-            more = self.index_node_batch(rows)
-            if not more:
-                self._node_index_scanned_head = head
-        except Exception as exc:
-            self._node_index_error = str(exc)
-            raise
-        else:
-            # Report new gaps once to the worker without marking the whole
-            # index unavailable or scheduling another read of those commits.
-            if len(self._node_snapshot_errors) > failures:
-                raise ValueError(next(reversed(self._node_snapshot_errors.values())))
-            return more
-        finally:
-            self._list_lock.release()
-
-    def _check_node_gap(self, rows, pos):
-        for oid, *_ in rows[pos:pos+2]:
-            if oid in self._node_snapshot_errors:
-                raise ValueError(self._node_snapshot_errors[oid])
-
-    def node_history(self, rows, object_id, partial=False):
-        changes = self.load_node_index()
-        if partial and self._node_index_error:
-            raise RuntimeError(self._node_index_error)
-        if not partial:
-            while self.index_node_batch(rows):
-                pass
-        prefix = next((i for i, row in enumerate(rows) if row[0] not in changes), len(rows))
-        self._check_node_gap(rows, prefix)
-        return [row for row in rows[:prefix] if object_id in changes[row[0]]], prefix < len(rows)
-
-    def annotation_order(self, ids):
-        """Latest recorded change first, using the shared newest-first index."""
-        with self._list_lock:
-            rows = self.visible_rows()
-            changes = self.load_node_index()
-            if self._node_index_error:
-                raise RuntimeError(self._node_index_error)
-            remaining = set(ids)
-            order = []
-            for i, (oid, *_) in enumerate(rows):
-                if not remaining:
-                    break
-                if oid not in changes:
-                    self._check_node_gap(rows, i)
-                    return {'ids': order, 'indexing': True}
-                found = remaining.intersection(changes[oid])
-                order.extend(sorted(found))
-                remaining.difference_update(found)
-            return {'ids': order, 'indexing': False}
-
-    def list(self, offset=0, limit=100, object_id=None, node_scope=False, partial=False, list_head=None):
-        with self._list_lock:
-            return self._list(offset, limit, object_id, node_scope, partial, list_head)
-
-    def _list(self, offset, limit, object_id, node_scope, partial, list_head):
-        rows = self.visible_rows()
-        head = rows[0][0] if rows else None
-        if partial and list_head and list_head != head:
-            boundary = next((i for i, row in enumerate(rows) if row[0] == list_head), None)
-            if boundary is None:
-                raise ValueError('History changed; reopen the history list')
-            head, rows = list_head, rows[boundary:]
-        indexing = False
-        if object_id:
-            if node_scope or any(object_id in ids for ids in self.load_node_index().values()):
-                rows, indexing = self.node_history(rows, object_id, partial)
-            else:
-                rows = self.object_history(rows, head, object_id)
-        tags = self.tags()
-        exports = self.export_tags()
-        items = []
-        admin = None
-        for oid, date, message, author, email, source in rows[offset:offset + limit]:
-            if email.endswith('@paperediter.local'):
-                actor = {'id':email.split('@')[0], 'name':author}
-            else:
-                if admin is None:
-                    admin = collaboration.administrator()
-                actor = admin
-            items.append(dict(id=oid, time=date, message=message, source=source.strip(), author=actor['name'], authorId=actor['id'], tag=tags.get(oid), exportTags=exports.get(oid, [])))
-        result = {"items": items, "more": offset + limit < len(rows), "total": len(rows)}
-        if partial:
-            result.update(indexing=indexing, head=head)
-        return result
+from history_core import History
 
 
 def object_value(doc, object_id):
@@ -1297,92 +789,6 @@ def registered_history_paths():
         return dict(result)
 
 
-def index_versions(history):
-    head = history.head()
-    ids = history.run("rev-list", history.ref).decode().splitlines() if head else []
-    ids.reverse()
-    result = {}
-    # Large histories can contain gigabytes of uncompressed JSON. Bound
-    # each Git batch instead of buffering the entire document history.
-    for start in range(0, len(ids), 32):
-        batch = ids[start:start + 32]
-        for oid, doc in zip(batch, history.versions(batch)):
-            result[content_hash(doc)] = oid
-    return result
-
-
-def resolve_history(filename, doc=None, attach_from=None, recover=False, new_copy=False, record_id=None):
-    """Resolve identity under the registry lock; never rewrite old commits."""
-    filename = Path(filename).resolve()
-    root = history_root()
-    key = path_key(filename)
-    legacy = filename.with_name(filename.name + ".history.git")
-    with history_index() as index:
-        found = next(((rid, row) for rid, row in index.items() if path_key(row["path"]) == key), None)
-        if attach_from:
-            if found or legacy.exists():
-                raise ValueError("Target already has a history; refusing to overwrite it")
-            matches = [(rid, row) for rid, row in index.items() if path_key(row["path"]) == path_key(attach_from)]
-            if len(matches) != 1 or path_status(matches[0][1]["path"]) == "present":
-                raise ValueError("Select an unavailable registered source history")
-            found = matches[0]
-        if found:
-            if new_copy:raise ValueError("This path already has a history; open it normally")
-            rid, row = found
-            target = root / (rid + ".git")
-            if (legacy.exists() or row.get("versions") or attach_from) and not target.exists():
-                raise ValueError("Registered history repository is missing; refusing to create a replacement")
-            old_path = row["path"]
-            row["path"] = str(filename)
-            return rid, target, old_path
-        if not legacy.exists() and doc is not None:
-            h = content_hash(doc)
-            matches = [(rid, row) for rid, row in index.items() if h in row.get("versions", {})]
-            absent = [(rid, row) for rid, row in matches if path_status(row["path"]) != "present"]
-            if len(absent) == 1 and len(matches) == 1 and path_status(absent[0][1]["path"]) == "missing" and absent[0][1].get("headHash") == h:
-                rid, row = absent[0]
-                if not (root / (rid + ".git")).is_dir():
-                    raise ValueError("Matched history repository is missing")
-                old_path = row["path"]
-                row["path"] = str(filename)
-                return rid, root / (rid + ".git"), old_path
-            if absent:
-                raise ValueError("History match is ambiguous or not the latest version. Use Relocate on the original record, or open as a new copy.")
-        if recover and not legacy.exists():
-            raise FileNotFoundError("No document history")
-        # Keep the old internal identifier if unique so reading positions survive.
-        old_id = doc.get("id") if doc else None
-        rid = old_id if old_id and old_id not in index and not (root / (old_id + ".git")).exists() else uuid.uuid4().hex
-        if record_id is not None:
-            if not new_copy or not isinstance(record_id, str) or not re.fullmatch(r"[0-9a-f]{32}", record_id) or record_id in index or (root / (record_id + ".git")).exists():
-                raise ValueError("Invalid or occupied replica history ID")
-            rid = record_id
-        target = root / (rid + ".git")
-        row = {"path": str(filename), "versions": {}, "headHash": None}
-        if legacy.exists():
-            source = History(legacy)
-            current = source.current()
-            if doc and current and doc.get("id") and current.get("id") and doc["id"] != current["id"]:
-                raise ValueError("Legacy history belongs to a different document")
-            source.run("fsck", "--full")
-            row["versions"] = index_versions(source)
-            row["headHash"] = content_hash(current) if current else None
-            # Copy and verify first, then publish the registry; retain the old
-            # directory until the index is durable (cleanup below).
-            # The index is the publication boundary; an unregistered
-            # target is not visible to the editor. Copy directly to its
-            # final unique directory, avoiding Windows directory rename
-            # failures from virus scanners holding Git object handles.
-            shutil.copytree(legacy, target)
-            copied = History(target)
-            copied.run("fsck", "--full")
-            if copied.run("show-ref", allowed=(0, 1)) != source.run("show-ref", allowed=(0, 1)):
-                raise RuntimeError("Legacy history changed during migration")
-        index[rid] = row
-    return rid, target, str(filename)
-
-
-
 def resolve_native_history(filename,*,new_copy=False,record_id=None):
     """Register a native project under its own ID, independent of JSON history."""
     filename=Path(filename).resolve()
@@ -1406,9 +812,6 @@ def update_history_index(rid, filename, history, doc, oid):
         row = index[rid]
         if path_key(row["path"]) != path_key(filename):
             raise ValueError("Document was relocated; reopen it")
-        # Initial v2 import and old repositories need all historical hashes.
-        if not row["versions"] and Path(filename).suffix.lower()!=".tex":
-            row["versions"] = index_versions(history)
         h = content_hash(doc)
         row["versions"][h] = oid
         row["headHash"] = h
@@ -1423,40 +826,8 @@ def assert_history_path(rid, filename):
             raise ValueError("Document was relocated; reopen it")
 
 
-def cleanup_legacy(filename, history):
-    legacy = filename.with_name(filename.name + ".history.git")
-    if legacy.exists():
-        source = History(legacy)
-        # Ensure every old ref is still present, allowing a new migration commit.
-        refs = source.run("show-ref", allowed=(0, 1)).decode().splitlines()
-        for line in refs:
-            oid, ref = line.split()
-            if ref == History.ref:
-                history.run("merge-base", "--is-ancestor", oid, History.ref)
-            elif history.run("rev-parse", ref).decode().strip() != oid:
-                raise ValueError("Legacy history ref mismatch; original retained")
-        def clear_readonly(func, path, exc):
-            os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
-            func(path)
-        for attempt in range(12):
-            try:
-                shutil.rmtree(legacy, onerror=clear_readonly)
-                break
-            except OSError:
-                if not legacy.exists():break
-                if attempt == 11:raise
-                time.sleep(min(.25 * (attempt + 1), 2))
-
-
-def recovery_store(filename, ident):
-    if Path(filename).suffix.lower()==".tex" and ISOLATED_HISTORY:
-        from native_collab import NativeStore
-        return NativeStore(history_root()/(ident+'.git'),ident)
-    return collab_branches.Store(history_root()/(ident+'.git'),ident)
-
-
 class SnapshotDocument:
-    """Read saved v3 bytes and existing history without locks or initialization."""
+    """Read current TeX source and existing Git history without initialization."""
     def __init__(self, filename, validator):
         self.filename = Path(filename).resolve()
         self.validator = validator
@@ -1472,45 +843,24 @@ class SnapshotDocument:
         matches=[rid for rid,row in index.items() if path_key(row['path'])==path_key(self.filename)]
         return matches[0] if len(matches)==1 and TAG.fullmatch(matches[0]) else None
 
-    def _recovery_store(self):
-        if not collab_branches.enabled():
-            return None
-        ident=self._registered_id()
-        if not ident:return None
-        store=recovery_store(self.filename,ident)
-        return store if store.active() else None
-
     def state(self):
-        store=self._recovery_store()
-        target=store.document_path() if store else self.filename
-        if target.suffix.lower()==".tex":
-            from tex_storage import TexStorage
-            backend=TexStorage(target)
-            if backend.pending.exists():raise ValueError("Open the native project in PE to recover its transaction")
-            doc,files=backend.read()
-            if backend.pending.exists() or backend.text_map()!=files:
-                raise ValueError("Native project changed during read; retry")
-            doc=check_document(doc,self.validator)
-        else:doc=check_document(json.loads(target.read_bytes()),self.validator)
+        from tex_storage import TexStorage
+        backend=TexStorage(self.filename)
+        if backend.pending.exists():raise ValueError("Open the native project in PE to recover its transaction")
+        doc,files=backend.read()
+        if backend.pending.exists() or backend.text_map()!=files:
+            raise ValueError("Native project changed during read; retry")
+        check_document(doc,self.validator)
         if not paragraph_index_valid(doc):
-            raise ValueError('Invalid paragraph index; open the document in PaperEditer to repair it')
-        result=document_state(doc)
-        if store:result["collaborationBranch"]=True
-        return result
+            raise ValueError("Invalid paragraph index; open the document in PaperEditer to repair it")
+        return document_state(doc)
 
     def existing_history(self):
         if self._history is None:
-            root=history_root()
             self.id=self._registered_id()
-            if not self.id:
-                raise ValueError('No registered history for this document; open it in PaperEditer first')
-            if self.filename.suffix.lower()==".tex":
-                from tex_history import native_history_class
-                store=self._recovery_store()
-                self._history=native_history_class()(store.document_path() if store else self.filename,read_only=True)
-            else:
-                store=self._recovery_store()
-                self._history=History(store.history_path() if store else root/(self.id+'.git'),read_only=True)
+            if not self.id:raise ValueError("No registered history for this document")
+            from tex_history import native_history_class
+            self._history=native_history_class()(self.filename,read_only=True)
         return self._history
 
     def history_list(self, offset=0, limit=100, object_id=None):
@@ -1538,13 +888,15 @@ class Document:
         self._account_actor = account_actor
         self._account_sync = {"status":"waiting"} if self._account_replica else None
         self._account_commit_callback = None
-        self._tex = None
-        if self.filename.suffix.lower()==".tex":
-            if collaboration.ACTOR.get() is not None and not ISOLATED_HISTORY:
-                raise ValueError("Native collaboration requires the isolated worker")
-            from tex_storage import TexStorage
-            self._tex=TexStorage(replica_entry or self.filename)
-        self._native_background=bool(self._tex is not None and background_history)
+        if self.filename.name!="main.tex":
+            raise ValueError("Open a PeTeX project directory or main.tex")
+        if collaboration.ACTOR.get() is not None and not ISOLATED_HISTORY:
+            raise ValueError("Native collaboration requires the isolated worker")
+        if attach_from or (record_id is not None and not ISOLATED_HISTORY):
+            raise ValueError("Native project history is independent")
+        from tex_storage import TexStorage
+        self._tex=TexStorage(replica_entry or self.filename)
+        self._native_background=bool(background_history)
         self._native_scan_ready=not self._native_background
         self._native_buffer=False
         self._native_live_lock=threading.RLock()
@@ -1553,159 +905,39 @@ class Document:
         self._native_asset_versions=None
         self.lock = threading.RLock()
         self.local = threading.local()
-        physical = self._tex.entry if self._tex is not None else self.filename
+        physical = self._tex.entry
         self.lockpath = physical.with_name(physical.name + ".lock")
         self._known = None
         self._known_head = None
-        self._last_gc = time.monotonic()
         self._writes_since_gc = 0
-        self._resource_cache = {}
         self._cached_raw = None
         self._cached_doc = None
         open_mark("document_setup")
         with self.lock, file_lock(self.lockpath):
             open_mark("document_lock_wait")
-            raw = self._primary_read()
-            index = json.loads(raw)
-            legacy_v2 = index.get("format") == "paperediter" and index.get("version") == 2
-            if not legacy_v2:
-                check_document(index, self.validator)
+            self._primary_read()
+            doc=check_document(copy.deepcopy(self._tex_doc),self.validator)
             open_mark("document_validation")
-            if self._tex is not None:
-                if attach_from or (record_id is not None and not ISOLATED_HISTORY):raise ValueError("Native project history is independent")
-                self.id,self.historypath,self.previous_path=resolve_native_history(self.filename,new_copy=new_copy,record_id=record_id)
-                open_mark("history_registration")
-                from tex_history import native_history_class
-                self._main_history=native_history_class()(self._tex.entry)
-                if self._account_replica:self.historypath=self._main_history.path
-                open_mark("git_init")
-            else:
-                self.id, self.historypath, self.previous_path = resolve_history(
-                    self.filename, None if legacy_v2 or new_copy else index, attach_from, new_copy=new_copy, record_id=record_id)
-                if legacy_v2:self.migrate(raw)
-                self._main_history = History(self.historypath)
-            doc = index if self._tex is not None else self.read_doc()
+            self.id,self.historypath,self.previous_path=resolve_native_history(self.filename,new_copy=new_copy,record_id=record_id)
+            open_mark("history_registration")
+            from tex_history import native_history_class
+            self._main_history=native_history_class()(self._tex.entry)
+            self._restore_epoch_path=self._main_history.path/"paperediter-restore-epoch"
+            self._native_restore_epoch=self._restore_epoch_path.read_text(encoding="ascii").strip() if self._restore_epoch_path.exists() else None
+            if self._account_replica:self.historypath=self._main_history.path
+            open_mark("git_init")
             if self._native_background:self.history.pending_reason="opening"
-            self.branches = recovery_store(self.filename,self.id)
-            self._branch_histories = {}
-            self.legacy_id = doc.get("id")
-            if "id" in doc:
-                # Preserve the pre-migration version and its commit identity.
-                self.record(doc, "Initial version", "initial")
-                doc.pop("id")
-                self.replace(self._primary_read(), doc)
-                self.record(doc, "Remove document UUID", "migration")
-            if self._tex is None:cleanup_legacy(self.filename, self.history)
             open_mark("initial_metadata")
             if not paragraph_index_valid(doc):
-                old = self.history.current()
-                doc["paragraphs"] = rebuild(old, doc)
-                self.replace(self._primary_read(), doc)
+                doc["paragraphs"]=rebuild(self.history.current(),doc)
+                self.replace(self._primary_read(),doc)
             open_mark("paragraph_index")
-            self.record(doc, "Initial version", "initial")
+            self.record(doc,"Initial version","initial")
             open_mark("initial_history")
-            original = copy.deepcopy(doc)
-            strip_annotation_titles(doc)
-            if doc != original:
-                self.replace(self._primary_read(), doc)
-                self.record(doc, "Normalize annotations and retire legacy trash", "migration")
-            original = copy.deepcopy(doc)
-            migrated = split_annotation_locations(doc)
-            if migrate_current_annotation_ranges(doc) or migrated:
-                doc["paragraphs"] = rebuild(original, doc)
-                self.replace(self._primary_read(), doc)
-                self.record(doc, "Migrate annotation anchors", "migration")
-            self._primary_readonly()
-            if self._tex is not None and self._tex_doc==doc:
-                self._cached_raw,self._cached_doc=self._tex_raw,copy.deepcopy(doc)
+            self._cached_raw,self._cached_doc=self._tex_raw,copy.deepcopy(doc)
         open_mark("annotation_normalization")
 
-    def migrate(self, raw):
-        old = Package(self.filename)
-        # The old manifest and all referenced files remain untouched except
-        # for replacing the manifest only after a verified migration.
-        with old.transaction() as tx:
-            index = tx["index"]
-            def load(name, default=None):
-                return json.loads(old.read(name)) if old.exists(name) else default
-            doc = dict(format="paperediter", version=VERSION,
-                       thesis=[], blocks=[], trash=load("trash.json", []),
-                       originalLabels=load("original_labels.json", {}), importReport=load("import-report.json", {}),
-                       assets={}, sources={}, uploadDirectory=str(self.filename.with_name(self.filename.stem + "-assets")))
-            for space, key in (("thesis", "outline.json"), ("blocks", "blocks.json")):
-                doc[space] = [dict(n, body=old.read(n["file"]).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")) for n in load(key)]
-            for logical, relative in index["files"].items():
-                target = str(old.resolve(relative))
-                if logical.startswith("assets/") and Path(target).suffix.lower() in IMAGE_TYPES:
-                    doc["assets"][Path(logical).name] = target
-                elif logical.startswith("original/") or logical == "references.bib":
-                    doc["sources"][logical] = target
-            for relative in index.get("sourceFiles", []):
-                doc["sources"][relative] = str(old.resolve(relative))
-            for obj in index.get("objects", []):
-                for key in ("sourcePath", "originalPath"):
-                    if obj.get("id") and obj.get(key):
-                        doc["sources"][obj["id"] + ":" + key] = str(old.resolve(obj[key]))
-            snapshots = []
-            previous = None
-            for name in old.names("history/"):
-                if name.endswith(".json"):
-                    prior = load(name)
-                    past = {**doc, **{k: prior.get(k, [] if k == "trash" else None) for k in (*SPACES, "trash")}}
-                    check_document(past, self.validator)
-                    past["paragraphs"] = rebuild(previous, past)
-                    snapshots.append((name, past))
-                    previous = past
-            doc["paragraphs"] = rebuild(previous, doc)
-            check_document(doc, self.validator)
-        backup = self.filename.with_name(self.filename.name + ".v2-" + uuid.uuid4().hex[:8] + ".backup")
-        with backup.open("xb") as f:
-            f.write(raw)
-            f.flush()
-            os.fsync(f.fileno())
-        if self.historypath.exists():
-            raise FileExistsError("History path already exists; migration was not applied")
-        staging = self.historypath.with_name(self.historypath.name + ".migration-" + uuid.uuid4().hex[:8])
-        history = History(staging)
-        versions = []
-        for name, past in snapshots:
-            date = None
-            try:
-                date = datetime.datetime.fromisoformat(Path(name).stem[:10] + "T" + Path(name).stem[11:23].replace("-", ":", 2) + "+00:00")
-            except ValueError:
-                pass
-            versions.append((past, "Migrated " + Path(name).stem, "migration", date))
-        versions.append((doc, "Migrated current document", "migration", None))
-        history.import_snapshots(versions)
-        if history.current() != doc:
-            raise RuntimeError("Migration verification failed")
-        # Re-read old editable files after the potentially long history import.
-        # A legacy editor must not race migration and silently lose a change.
-        with old.transaction():
-            for space, key in (("thesis", "outline.json"), ("blocks", "blocks.json")):
-                actual = [dict(n, body=old.read(n["file"]).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")) for n in json.loads(old.read(key))]
-                if actual != doc[space]:
-                    raise RuntimeError("Legacy document changed during migration")
-            actual_trash = json.loads(old.read("trash.json")) if old.exists("trash.json") else []
-            if actual_trash != doc["trash"]:
-                raise RuntimeError("Legacy trash changed during migration")
-        if self.filename.read_bytes() != raw:
-            raise RuntimeError("Legacy manifest changed during migration")
-        # Windows may briefly retain a handle to the newly created Git files
-        # (e.g. a scanner). Retry the same atomic rename, never replace an
-        # existing history directory or hide a persistent permission error.
-        for attempt in range(8):
-            try:
-                staging.rename(self.historypath)
-                break
-            except PermissionError as exc:
-                if os.name != 'nt' or getattr(exc, 'winerror', None) not in (5, 32, 33) or self.historypath.exists() or attempt == 7:
-                    raise
-                time.sleep(.15 * (attempt + 1))
-        self.replace(raw, doc)
-
     def _primary_read(self):
-        if self._tex is None:return self.filename.read_bytes()
         self._tex.recover()
         save_mark("recover")
         open_mark("source_recovery")
@@ -1720,32 +952,21 @@ class Document:
             save_mark("decode_source")
             open_mark("tex_decode")
             self._tex_doc,self._tex_data=doc,data
-            self._tex_raw=json_bytes(doc)
+            self._tex_raw=object()
             history=getattr(self,"_main_history",None)
             if history is not None and hasattr(history,"remember_projection"):
                 history.remember_projection(data,doc)
-            save_mark("encode_projection")
-            open_mark("projection_encode")
         return self._tex_raw
 
-    def _primary_readonly(self):
-        if self._tex is None:readonly(self.filename)
-
     def read_doc(self):
-        return check_document(json.loads(self._primary_read()),self.validator)
+        self._primary_read()
+        return check_document(copy.deepcopy(self._tex_doc),self.validator)
 
     @property
     def history(self):
-        return getattr(self.local, "branch_history", None) or self._main_history
-
-    def branch_history(self,key):
-        if key not in self._branch_histories:
-            self._branch_histories[key]=self.branches.history(key) if self._tex is not None else History(self.branches.history_path(key))
-        return self._branch_histories[key]
+        return self._main_history
 
     def record(self, doc, message, source, *, background=False, force=False):
-        if getattr(self.local,"branch",None):
-            return self.history.append(doc,message,source)
         head = self.history.head()
         if self._tex is not None and not background and source in ("initial","external") and (self._native_background or getattr(self,"_queued_history",None)):
             return head
@@ -1875,7 +1096,7 @@ class Document:
             save_mark("live_lock_wait")
             doc=self._native_live
             epoch=getattr(self,"_native_restore_epoch",None)
-            if epoch is not None and payload.get("restoreEpoch")!=epoch:
+            if payload.get("restoreEpoch")!=epoch:
                 return 409,{"error":"Document was restored; reload before saving"}
             if payload.get("revision")!=self._native_projection()[0]["revision"]:
                 save_fields(result="revision_conflict")
@@ -2075,75 +1296,16 @@ class Document:
             save_mark("disk_lock_wait")
             assert_history_path(self.id, self.filename)
             save_mark("assert_history_path")
-            key=collab_branches.account_key(collab_branches.actor()) if not self._account_replica and (self._tex is None or ISOLATED_HISTORY) and collab_branches.enabled() else None
-            branch=self.branches.active(key) if key else None
-            if branch:
-                target=self.branches.document_path(key)
-                if self._tex is not None:
-                    from tex_storage import TexStorage
-                    storage=TexStorage(target)
-                    storage.recover()
-                    data=storage.ensure_portable(storage.text_map())
-                    doc=check_document(storage.project_doc(data),self.validator)
-                    raw=json_bytes(doc)
-                    self.local.branch_storage,self.local.branch_data=storage,data
-                else:
-                    raw=target.read_bytes()
-                    doc=check_document(json.loads(raw),self.validator)
-                self.local.branch,self.local.branch_path,self.local.branch_history=branch,target,self.branch_history(key)
-                self.local.doc,self.local.raw=doc,raw
-                try:
-                    self.record(doc,"Recovered user branch save","recovery")
-                    normalized=strip_annotation_titles(copy.deepcopy(doc))
-                    if normalized!=doc:
-                        self.replace(raw,normalized)
-                        self.record(normalized,"Retire legacy trash","migration")
-                        doc=normalized
-                        self.local.doc=doc
-                        self.local.raw=json_bytes(doc) if self._tex is not None else target.read_bytes()
-                    yield doc
-                finally:
-                    self.local.doc=self.local.raw=self.local.branch=self.local.branch_path=self.local.branch_history=None
-                    self.local.branch_storage=self.local.branch_data=None
-                return
             raw = self._primary_read()
-            if raw == self._cached_raw:
+            if raw is self._cached_raw:
                 doc = copy.deepcopy(self._cached_doc)
             else:
-                doc = check_document(copy.deepcopy(self._tex_doc) if self._tex is not None else json.loads(raw), self.validator)
-                if "id" in doc:
-                    doc.pop("id")
-                    self.replace(raw, doc)
-                    raw = self._primary_read()
+                doc=check_document(copy.deepcopy(self._tex_doc),self.validator)
                 if not paragraph_index_valid(doc):
-                    old = self.history.current()
-                    doc["paragraphs"] = rebuild(old, doc)
-                    self.replace(raw, doc)
-                    raw = self._primary_read()
-                original = copy.deepcopy(doc)
-                strip_annotation_titles(doc)
-                if doc != original:
-                    self.record(original, "Before normalizing annotations", "external")
-                    self.replace(raw, doc)
-                    raw = self._primary_read()
-                    self.record(doc, "Normalize annotations and retire legacy trash", "migration")
-                original = copy.deepcopy(doc)
-                migrated = split_annotation_locations(doc)
-                if migrate_current_annotation_ranges(doc) or migrated:
-                    self.record(original, "Before migrating annotation anchors", "external")
-                    doc["paragraphs"] = rebuild(original, doc)
-                    self.replace(raw, doc)
-                    self.record(doc, "Migrate annotation anchors", "migration")
-                    raw = self._primary_read()
-                legacy_sections=[n for n in doc["thesis"] if "numbered" not in n and not section_numbered(n)]
-                if legacy_sections:
-                    self.record(doc, "Before migrating section numbering", "external")
-                    for n in legacy_sections:n["numbered"]=False
-                    self.replace(raw, doc)
-                    self.record(doc, "Migrate section numbering", "migration")
-                    raw = self._primary_read()
+                    doc["paragraphs"]=rebuild(self.history.current(),doc)
+                    self.replace(raw,doc)
+                    raw=self._primary_read()
                 self._cached_raw, self._cached_doc = raw, copy.deepcopy(doc)
-            self._primary_readonly()
             self.record(doc, "External modification / recovered save", "external")
             self.local.doc = doc
             self.local.raw = raw
@@ -2154,8 +1316,6 @@ class Document:
                 self.local.doc = self.local.raw = None
 
     def replace(self, expected, doc, *, asset_updates=None, validated=None):
-        if asset_updates and self._tex is None:
-            raise ValueError("Prepared images require a native project")
         if validated is not None and doc==validated and self.validator is validate_document_state:
             # Exact accepted content was already checked. Native file safety
             # is enforced by TexStorage at the actual write boundary.
@@ -2164,50 +1324,21 @@ class Document:
             check_document(doc, self.validator)
             save_fields(reused_accept_validation=False)
         save_mark("validate_before_write")
-        target=getattr(self.local,"branch_path",None)
-        if target:
-            if self._tex is not None:
-                storage=self.local.branch_storage
-                data=self.local.branch_data
-                old=storage.project_doc(data)
-                if json_bytes(old)!=expected:raise RuntimeError("Personal native version changed; retry")
-                self.branches.save_snapshot(doc)
-                self.local.branch_data=storage.save(doc,old,data,asset_updates=asset_updates)
-                self.branches.save_snapshot(doc)
-                return
-            if target.read_bytes()!=expected:
-                raise RuntimeError("User branch changed during save; retry")
-            self.branches.save_snapshot(doc)
-            replace_bytes(target,json_bytes(doc))
-            return
-        if self._tex is not None:
-            if self._tex_raw!=expected:
-                raise RuntimeError("Document changed during save; retry")
-            data=self._tex.save(doc,self._tex_doc,self._tex_data,asset_updates=asset_updates)
-            # Reuse the just-validated, transactionally written projection.
-            self._tex_data=data
-            self._tex_doc=copy.deepcopy(doc)
-            self._tex_raw=json_bytes(doc)
-            self._cached_raw=self._tex_raw
-            self._cached_doc=copy.deepcopy(doc)
-            save_mark("update_projection_cache")
-            # The editor validator and encoder establish legality. Publish
-            # the exact saved-source identity; Git verifies committed bytes.
-            if not ISOLATED_HISTORY:
-                if self.validator is validate_document_state:
-                    from petex import remember_saved_projection
-                    remember_saved_projection(data, self._tex_doc, self._tex._saved_generated_files)
-            save_mark("remember_validation")
-            self.history.remember_projection(data, self._tex_doc)
-            save_mark("remember_history_projection")
-            return
-        if self.filename.read_bytes() != expected:
+        if self._tex_raw is not expected:
             raise RuntimeError("Document changed during save; retry")
-        try:
-            readonly(self.filename, False)
-            replace_bytes(self.filename, json_bytes(doc))
-        finally:
-            readonly(self.filename)
+        data=self._tex.save(doc,self._tex_doc,self._tex_data,asset_updates=asset_updates)
+        self._tex_data=data
+        self._tex_doc=copy.deepcopy(doc)
+        self._tex_raw=object()
+        self._cached_raw=self._tex_raw
+        self._cached_doc=copy.deepcopy(doc)
+        save_mark("update_projection_cache")
+        if not ISOLATED_HISTORY and self.validator is validate_document_state:
+            from petex import remember_saved_projection
+            remember_saved_projection(data,self._tex_doc,self._tex._saved_generated_files)
+        save_mark("remember_validation")
+        self.history.remember_projection(data,self._tex_doc)
+        save_mark("remember_history_projection")
 
     def state(self):
         if self._native_buffer and getattr(self.local,"doc",None) is None:return self.native_state()
@@ -2215,9 +1346,8 @@ class Document:
             result=document_state(doc)
             if self._tex is not None:
                 result["historyPending"]=self.history.pending_reason
+                if self._native_restore_epoch is not None:result["restoreEpoch"]=self._native_restore_epoch
                 self._native_scan_ready=True
-            if getattr(self.local,"branch",None):
-                result["collaborationBranch"]=True
             return result
 
     def _prepare_save(self, doc, payload, source, asset_resolver):
@@ -2275,58 +1405,15 @@ class Document:
         save_mark("validate_received_document")
         return next_doc
 
-    def _save_result(self,doc,*,source="editor",branch=False,submitted=None):
+    def _save_result(self,doc,*,source="editor"):
         result={"revision":revision(doc),"paragraphs":doc["paragraphs"],
                 "annotationAuthors":doc.get("annotationAuthors",{}),"assetPaths":doc["assets"],
-                "collaborationBranch":branch}
-        if self._tex is not None:result["historyPending"]=self.history.pending_reason
+                "historyPending":self.history.pending_reason,"restoreEpoch":self._native_restore_epoch}
         if (collaboration.ACTOR.get() or {}).get("guest"):
             active={n["id"] for n in doc["blocks"]}
             result["annotationAuthors"]={k:v for k,v in result["annotationAuthors"].items() if k in active}
         if source=="review":result["reviewDocument"]=content(doc)
-        if submitted is not None:
-            result["submittedRevision"]=revision(submitted)
-            result["submittedParagraphs"]=submitted["paragraphs"]
-            result["savedState"]={**document_state(doc),"assetPaths":doc["assets"],
-                    "originalLabels":doc["originalLabels"],"importReport":{} if collaboration.ACTOR.get() is not None else doc["importReport"],
-                    "collaborationBranch":branch}
-            if (collaboration.ACTOR.get() or {}).get("guest"):
-                result["savedState"]["trash"]=[]
-                active={n["id"] for n in doc["blocks"]}
-                result["savedState"]["annotationAuthors"]={k:v for k,v in result["annotationAuthors"].items() if k in active}
-                result["annotationAuthors"]=result["savedState"]["annotationAuthors"]
         return result
-
-    def _base_for_submission(self,expected):
-        oid,base=self.history.find_revision_commit(expected)
-        if base is not None:return oid,base
-        if self.history is not self._main_history:
-            oid,base=self._main_history.find_revision_commit(expected)
-            if base is not None:return None,base
-        base=self.branches.get_snapshot(expected)
-        if base is not None:return None,base
-        key=collab_branches.account_key(collab_branches.actor())
-        if self.branches.history_path(key).exists():
-            return None,self.branch_history(key).find_revision(expected)
-        return None,None
-
-    def _needs_personal_branch(self):
-        return (not self._account_replica and (self._tex is None or ISOLATED_HISTORY) and collab_branches.enabled()
-                and collab_branches.actor()["id"] != collaboration.ADMIN_ID
-                and not getattr(self.local,"branch",None))
-
-    def _commit_personal(self,base,local,main,*,message,source):
-        """Create a personal head from the exact revision the editor saw.
-        This path intentionally never invokes the merge algorithm.
-        The document lock protects the one-head-per-account invariant.
-        """
-        if local == base:
-            return 200,self._save_result(main,source=source,submitted=local if main!=base else None)
-        case=self.branches.attempt(base,local,main,source=source)
-        saved=self.branches.activate(case,local,message=message,source=source)
-        result=local if saved is None else saved
-        self.branches.finish(case,result=result,status="branched")
-        return 200,self._save_result(result,source=source,branch=True,submitted=local)
 
     def _history_max_due(self,now):
         return self._history_first_edit is not None and now>=self._history_first_edit+30.0
@@ -2356,8 +1443,6 @@ class Document:
 
     def flush_native_history(self,doc,*,force=False):
         if self._tex is None:return True
-        if getattr(self.local,"branch",None):
-            return bool(self.record(doc,"Recovered personal source","recovery"))
         with self._native_live_lock:
             queued=getattr(self,"_queued_history",None)
             started=time.monotonic()
@@ -2393,18 +1478,16 @@ class Document:
         return bool(oid)
 
     def _commit_change(self,doc,next_doc,*,message,source,defer_history=False):
-        if self._needs_personal_branch():
-            return self._commit_personal(doc,next_doc,doc,message=message,source=source)
         timings={}
         if next_doc!=doc:
             started=time.perf_counter()
             self.replace(self.local.raw,next_doc)
             written=time.perf_counter()
-            if self._tex is not None and defer_history and not getattr(self.local,"branch",None):
+            if defer_history:
                 self.queue_native_history(message,source)
             else:
                 self.record(next_doc,message,source)
-                if self._tex is not None and not getattr(self.local,"branch",None) and not self.history.pending_reason:
+                if not self.history.pending_reason:
                     with self._native_live_lock:
                         self._queued_history=None
                         if not self._native_buffer or self._native_live is self._native_base:
@@ -2412,7 +1495,7 @@ class Document:
             if self._tex is not None:
                 timings={"sourceWriteMs":round((written-started)*1000,1),
                          "historyMs":round((time.perf_counter()-written)*1000,1)}
-        result=self._save_result(next_doc,source=source,branch=bool(getattr(self.local,"branch",None)))
+        result=self._save_result(next_doc,source=source)
         if self._tex is not None:result["saveTiming"]=timings
         return 200,result
 
@@ -2456,132 +1539,62 @@ class Document:
             check_document(result,self.validator)
         return result,conflicts
 
-    def _submit_concurrent(self,oid,base,local,doc,*,message,source):
-        # Durable original snapshots and resource bytes precede experimental
-        # merging, even if the eventual merge succeeds or raises.
-        case=self.branches.attempt(base,local,doc,source=source)
-        try:
-            result,conflicts=self._merge_full(base,local,doc)
-            if not conflicts and (collaboration.ACTOR.get() or {}).get("guest"):
-                validate_guest_save(doc,result,collaboration.ACTOR.get())
-            error=None
-        except Exception:
-            result=None
-            conflicts=[]
-            error=traceback.format_exc()
-        if conflicts or error:
-            self.branches.finish(case,conflicts=conflicts,error=error,status="self-conflict")
-            return 409,{"error":"Concurrent edit conflict; original submission retained","conflicts":conflicts,"recoveryCase":case["id"]}
-        if result!=doc:
-            self.replace(self.local.raw,result)
-            self.record(result,message,source)
-        self.branches.finish(case,result=result,status="merged")
-        return 200,self._save_result(result,source=source,branch=bool(getattr(self.local,"branch",None)),submitted=local)
-
-    def save(self, payload, message="Automatic save", source="editor", asset_resolver=None, concurrent=True, defer_history=False):
+    def save(self,payload,message="Automatic save",source="editor",asset_resolver=None,defer_history=False):
         if self._native_buffer and defer_history:
             return self._accept_native(payload,message,source,asset_resolver)
         with self.transaction(True) as doc:
-            if payload.get("revision") != revision(doc):
-                # Older clients cannot adopt an arbitrary merged response.
-                # The first personal save is exact, so no cross-user merge is
-                # needed even if the shared head moved since the page opened.
-                personal=self._needs_personal_branch()
-                if self._tex is not None and not ISOLATED_HISTORY:return 409,{"error":"Native project revision changed; refresh before saving"}
-                if not collab_branches.enabled() or source!="editor" or (not concurrent and not personal):
-                    return 409, {"error": "Document revision changed"}
-                oid,base=self._base_for_submission(payload.get("revision"))
-                if base is None:
-                    return 409, {"error":"Unknown document revision; original browser draft retained","missingBase":True}
-                local=self._prepare_save(base,payload,source,asset_resolver)
-                if personal:
-                    if not concurrent and local==base:
-                        return 409,{"error":"Document revision changed"}
-                    return self._commit_personal(base,local,doc,message=message,source=source)
-                return self._submit_concurrent(oid,base,local,doc,message=message,source=source)
+            if payload.get("restoreEpoch")!=self._native_restore_epoch:
+                return 409,{"error":"Document was restored; reload before saving"}
+            if payload.get("revision")!=revision(doc):
+                return 409,{"error":"Document revision changed; synchronize before saving"}
             next_doc=self._prepare_save(doc,payload,source,asset_resolver)
             return self._commit_change(doc,next_doc,message=message,source=source,defer_history=defer_history)
 
-    def review_branch(self,key,choices=None,versions=None,*,automatic=False):
-        if automatic:
-            return {"status":"manual-required"}
-        with collab_branches.editor_scope(False),self.transaction(True) as main:
-            head=self.branches.active(key)
-            if not head:raise ValueError("No active user recovery branch")
-            local=check_document(self.branches.read_current(key),self.validator)
-            base=self.branches.get_snapshot(head.get("frozenBase",head["base"]),key)
-            native_local=self.branches.archive_projection(local) if self._tex is not None else local
-            native_main=self.branches.archive_projection(main) if self._tex is not None else main
-            current=[revision(native_local),revision(native_main)]
-            if choices is not None and versions!=current:
-                return {"status":"changed","versions":current}
-            case=self.branches.attempt(base,local,main,source="branch-review" if choices is None else "branch-merge",key=key)
-            try:
-                if self._tex is not None:
-                    merged,conflicts=self._merge_full(base,native_local,native_main,choices)
-                else:merged,conflicts=self._merge_full(base,local,main,choices)
-                error=None
-            except Exception:
-                merged=None;conflicts=[];error=traceback.format_exc()
-            if choices is None:
-                self.branches.finish(case,result=merged if not conflicts and not error else None,conflicts=conflicts,error=error,status="preview",key=key)
-                return {"status":"review","versions":current,"conflicts":conflicts,"error":error}
-            if conflicts or error:
-                self.branches.finish(case,conflicts=conflicts,error=error,status="conflict",key=key)
-                return {"status":"conflict","versions":current,"conflicts":conflicts,"error":error}
-            if self._tex is not None:
-                merged,updates=self.branches.prepare_current(self._tex,main,merged)
-            else:updates=None
-            if merged!=main or updates:
-                self.replace(self.local.raw,merged,asset_updates=updates)
-                self.record(merged,"Merge user recovery branch","recovery-merge")
-            self.branches.finish(case,result=merged,status="merged",key=key)
-            self.branches.deactivate(key,case)
-            return {"status":"merged","revision":revision(merged)}
-
-    def retry_branches(self):
-        # Compatibility with older management clients: never publish without
-        # an explicit administrator review and version-checked confirmation.
-        return []
-
     def edit(self, operations, expected, message=None):
         with self.transaction(True) as doc:
-            if expected == revision(doc):
-                next_doc = apply_operations(doc, operations)
-            else:
-                if self._tex is not None and not ISOLATED_HISTORY:return 409,{"error":"Native project revision changed; read and retry"}
-                if collab_branches.enabled():
-                    oid,base=self._base_for_submission(expected)
-                    if not base:return 409,{"error":"Document revision changed; read and retry"}
-                    local=apply_operations(base,operations)
-                    strip_legacy_annotation_ranges(local)
-                    register_example_resource(local)
-                    self.register_staged_images(local)
-                    collaboration.stamp_annotations(base,local)
-                    check_document(local,self.validator)
-                    if self._needs_personal_branch():
-                        return self._commit_personal(base,local,doc,message=message or "Agent edit",source="agent")
-                    return self._submit_concurrent(oid,base,local,doc,message=message or "Agent edit",source="agent")
-                base = self.history.find_revision(expected)
-                if not base:
-                    return 409, {"error": "Document revision changed; read and retry"}
-                local = apply_operations(base, operations)
-                plan = merge_content(content(base), content(local), content(doc))
-                if plan["conflicts"]:
-                    return 409, {"error": "Concurrent edit conflict; read and resolve", "conflicts": plan["conflicts"]}
-                next_doc = {**doc, **plan["state"]}
-                if not plan["state"].get("title"):next_doc.pop("title", None)
-                next_doc["paragraphs"] = rebuild(doc, next_doc)
-                for key in ("assets", "sources", "uploadDirectory"):
-                    if local[key] != base[key]:
-                        if doc[key] != base[key] and local[key] != doc[key]:
-                            return 409, {"error": "Concurrent resource registration conflict"}
-                        next_doc[key] = local[key]
+            if expected!=revision(doc):
+                return 409,{"error":"Document revision changed; read and retry"}
+            next_doc=apply_operations(doc,operations)
             strip_legacy_annotation_ranges(next_doc)
             register_example_resource(next_doc)
             collaboration.stamp_annotations(doc,next_doc)
             check_document(next_doc,self.validator)
             return self._commit_change(doc,next_doc,message=message or "Agent edit",source="agent")
+
+    def _advance_restore_epoch(self):
+        epoch=uuid.uuid4().hex
+        replace_bytes(self._restore_epoch_path,epoch.encode("ascii"))
+        self._native_restore_epoch=epoch
+
+    def _restore_portable(self,doc,past,oid):
+        # Remote portable history contains the shared editor content,
+        # not the master's private preamble, bibliography or paths.
+        # Restore only the portable projection and versioned figures.
+        next_doc=copy.deepcopy(doc)
+        for space in SPACES:
+            prior={n["id"]:n for n in doc[space]}
+            next_doc[space]=copy.deepcopy(past[space])
+            for node in next_doc[space]:
+                if node["id"] in prior:
+                    for field in ("file","source"):
+                        if field in prior[node["id"]]:node[field]=prior[node["id"]][field]
+        if "title" in past:next_doc["title"]=past["title"]
+        else:next_doc.pop("title",None)
+        next_doc["paragraphs"]=copy.deepcopy(past["paragraphs"])
+        next_doc["trash"]=[]
+        if "annotationAuthors" in past:next_doc["annotationAuthors"]=copy.deepcopy(past["annotationAuthors"])
+        else:next_doc.pop("annotationAuthors",None)
+        updates={}
+        for name in past["assets"]:
+            target=self._tex.path("figures/"+name)
+            before=target.read_bytes() if target.is_file() else None
+            after=self.history.history_image_bytes(oid,name)
+            next_doc["assets"][name]=str(target)
+            updates[name]=(before,after)
+        check_document(next_doc,self.validator)
+        if not paragraph_index_valid(next_doc):raise ValueError("Invalid historical paragraph index")
+        self.replace(self._tex_raw,next_doc,asset_updates=updates)
+        return next_doc
 
     def _restore_resident(self,oid,expected):
         # Restore is deliberately NOT a transaction() barrier: pending edits
@@ -2597,8 +1610,12 @@ class Document:
             check_document(past,self.validator)
             if not paragraph_index_valid(past):raise ValueError("Invalid historical paragraph index")
             self._primary_read()
-            restored=self.history.restore_files(oid,self._tex_data)
-            if restored!=past:raise RuntimeError("Historical projection changed")
+            self._advance_restore_epoch()
+            if self.history.imported_commit(oid):
+                self._restore_portable(self._tex_doc,past,oid)
+            else:
+                restored=self.history.restore_files(oid,self._tex_data)
+                if restored!=past:raise RuntimeError("Historical projection changed")
             self._primary_read()
             self._native_live=self._native_base=copy.deepcopy(self._tex_doc)
             self._native_first=None
@@ -2607,7 +1624,6 @@ class Document:
             self._native_error=None
             self._native_history_error=None
             self._native_generation+=1
-            self._native_restore_epoch=uuid.uuid4().hex
             self._queued_history=None
             self._history_first_edit=self._history_last_edit=None
             self.history.pending_reason=None
@@ -2621,7 +1637,7 @@ class Document:
             return 200,result
 
     def restore(self, oid, expected, object_id=None):
-        if self._native_buffer and not object_id and not self._needs_personal_branch() and not self.history.imported_commit(oid):
+        if self._native_buffer and not object_id:
             return self._restore_resident(oid,expected)
         with self.transaction(True) as doc:
             if expected != revision(doc):
@@ -2629,40 +1645,9 @@ class Document:
             if self._tex is not None and not self.flush_native_history(doc,force=True):
                 return 409,{"error":"Git history is pending; finish Git operations before restoring"}
             past = strip_annotation_titles(self.history.item(oid))
-            if self._tex is not None and self._needs_personal_branch():
-                if object_id:raise ValueError("Create your personal version before restoring a single object")
-                desired=self.branches.archive_projection(past,image=lambda name:self.history.history_image_bytes(oid,name))
-                desired["uploadDirectory"]=doc["uploadDirectory"]
-                check_document(desired,self.validator)
-                return self._commit_personal(doc,desired,doc,message="Restore shared version "+oid[:12],source="restore")
             if self._tex is not None and not object_id and self.history.imported_commit(oid):
-                # Remote portable history contains the shared editor content,
-                # not the master's private preamble, bibliography or paths.
-                # Restore only the portable projection and versioned figures.
-                next_doc=copy.deepcopy(doc)
-                for space in SPACES:
-                    prior={n["id"]:n for n in doc[space]}
-                    next_doc[space]=copy.deepcopy(past[space])
-                    for node in next_doc[space]:
-                        if node["id"] in prior:
-                            for field in ("file","source"):
-                                if field in prior[node["id"]]:node[field]=prior[node["id"]][field]
-                if "title" in past:next_doc["title"]=past["title"]
-                else:next_doc.pop("title",None)
-                next_doc["paragraphs"]=copy.deepcopy(past["paragraphs"])
-                next_doc["trash"]=[]
-                if "annotationAuthors" in past:next_doc["annotationAuthors"]=copy.deepcopy(past["annotationAuthors"])
-                else:next_doc.pop("annotationAuthors",None)
-                updates={}
-                for name in past["assets"]:
-                    target=self._tex.path("figures/"+name)
-                    before=target.read_bytes() if target.is_file() else None
-                    after=self.history.history_image_bytes(oid,name)
-                    next_doc["assets"][name]=str(target)
-                    updates[name]=(before,after)
-                check_document(next_doc,self.validator)
-                if not paragraph_index_valid(next_doc):raise ValueError("Invalid historical paragraph index")
-                self.replace(self.local.raw,next_doc,asset_updates=updates)
+                self._advance_restore_epoch()
+                next_doc=self._restore_portable(doc,past,oid)
                 self.record(next_doc,"Restore shared native version "+oid[:12],"restore")
                 return 200,self._save_result(next_doc,source="restore")
             if self._tex is not None and not object_id:
@@ -2672,9 +1657,9 @@ class Document:
                 check_document(past,self.validator)
                 if not paragraph_index_valid(past):
                     raise ValueError("Invalid historical paragraph index")
-                restored=self.history.restore_files(oid,self.local.branch_data if getattr(self.local,"branch",None) else self._tex_data)
+                self._advance_restore_epoch()
+                restored=self.history.restore_files(oid,self._tex_data)
                 if restored!=past:raise RuntimeError("Historical projection changed")
-                if getattr(self.local,"branch",None):self.local.branch_data=self.local.branch_storage.text_map()
                 self.record(restored,"Restore native project "+oid[:12],"restore")
                 return 200,self._save_result(restored,source="restore")
             if object_id:
@@ -2701,11 +1686,6 @@ class Document:
                 # Restore referenced resources if no current mapping exists.
                 for key in ("assets", "sources"):
                     next_doc[key] = {**past[key], **next_doc[key]}
-            else:
-                next_doc = {k: v for k, v in past.items() if k != "id"}
-                next_doc["assets"] = {**doc["assets"], **past["assets"]}
-                if "assetHashes" in doc or "assetHashes" in past:
-                    next_doc["assetHashes"] = {**doc.get("assetHashes", {}), **past.get("assetHashes", {})}
             for n in next_doc["thesis"] + next_doc["blocks"]:
                 n["body"] = collapse_empty_annotation_ranges(n["body"], discard_orphans=True)
             split = split_annotation_locations(next_doc)
@@ -2823,17 +1803,8 @@ class Document:
                 return self.staged_image(doc, name)[1]
             return Path(path).read_bytes()
 
-    def historical_asset(self, oid, name):
-        if self._native_buffer:return self.history.historical_image(oid,name)
-        with self.transaction():
-            if self._tex is not None:return self.history.historical_image(oid,name)
-            past=self.history.item(oid)
-            path=past['assets'].get(name)
-            if not path:raise FileNotFoundError(name)
-            data=Path(path).read_bytes()
-            expected=past.get('assetHashes',{}).get(name)
-            if expected and hashlib.sha256(data).hexdigest()!=expected:raise FileNotFoundError(name)
-            return data
+    def historical_asset(self,oid,name):
+        return self.history.historical_image(oid,name)
 
     def browser_history_list(self,offset=0,limit=100,list_head=None):
         # Browser reads never flush source or force Git commits. Background
@@ -2869,8 +1840,6 @@ class Document:
         with self.transaction() as doc:
             if expected and expected != revision(doc):
                 raise ValueError("Document revision changed; synchronize before tagging")
-            if self._needs_personal_branch():
-                raise ValueError("Save your own edits before naming a version; shared history is administrator-managed")
             if self._tex is not None and not oid:self.flush_native_history(doc,force=True)
             if self._tex is not None and not oid and self.history.pending_reason:
                 raise ValueError("Current version is saved but Git history is pending")
@@ -2970,71 +1939,3 @@ class Document:
                 self.refresh_native_asset_versions(doc)
                 self.flush_native_history(doc)
                 return
-            hashes = {}
-            for name, filename in doc["assets"].items():
-                path = Path(filename)
-                try:
-                    s = path.stat()
-                    signature = (filename, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
-                    old = self._resource_cache.get(name)
-                    if old and old[0] == signature:
-                        h = old[1]
-                    else:
-                        with path.open("rb") as f:
-                            h = hashlib.file_digest(f, "sha256").hexdigest() if hasattr(hashlib, "file_digest") else digest(f.read())
-                    self._resource_cache[name] = (signature, h)
-                    hashes[name] = h
-                except OSError:
-                    hashes[name] = None
-            if hashes != doc.get("assetHashes", {}):
-                next_doc = {**doc, "assetHashes": hashes}
-                self.replace(self.local.raw, next_doc)
-                self.record(next_doc, "External resource fingerprint update", "external")
-            # GC on a separate low-frequency schedule, not each save.
-            if time.monotonic() - self._last_gc > 86400 or self._writes_since_gc >= 200:
-                self.history.run("gc", "--no-detach", "--prune=never")
-                self._last_gc = time.monotonic()
-                self._writes_since_gc = 0
-
-
-def recover_document(filename, validator, oid=None):
-    """Explicit recovery only: retain a byte-for-byte copy of corrupt input."""
-    filename = Path(filename).resolve()
-    if filename.suffix.lower()==".tex":
-        raise ValueError("Native project recovery uses the PE transaction journal; JSON recovery is unavailable")
-    lockpath = filename.with_name(filename.name + ".lock")
-    with file_lock(lockpath):
-        rid, historypath, _ = resolve_history(filename, recover=True)
-        if not historypath.is_dir():
-            raise FileNotFoundError("No document history")
-        history = History(historypath)
-        head = history.current()
-        target = history.item(oid) if oid else head
-        check_document(target, validator)
-        target.pop("id", None)
-        strip_annotation_titles(target)
-        raw = filename.read_bytes() if filename.exists() else None
-        if raw is not None:
-            try:
-                check_document(json.loads(raw), validator)
-            except (ValueError, TypeError, KeyError, UnicodeError):
-                pass
-            else:
-                raise ValueError("Document is valid; use normal restore")
-            backup = filename.with_name(filename.name + ".corrupt-" + uuid.uuid4().hex[:8] + ".backup")
-            with backup.open("xb") as f:
-                f.write(raw)
-                f.flush()
-                os.fsync(f.fileno())
-            if filename.read_bytes() != raw:
-                raise RuntimeError("File changed during recovery")
-            readonly(filename, False)
-        try:
-            replace_bytes(filename, json_bytes(target))
-        finally:
-            if filename.exists():
-                readonly(filename)
-        oid = history.append(target, "Recover corrupt document", "restore")
-        update_history_index(rid, filename, history, target, oid)
-        cleanup_legacy(filename, history)
-        return {"revision": revision(target), "backup": str(backup) if raw is not None else None}

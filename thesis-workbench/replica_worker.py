@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # directory is added, never the writable profile or working directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import collaboration
-import collab_branches
+import account_identity
 import server
 import document
 from document import create_document
@@ -53,9 +53,9 @@ def get_endpoint(ident, account=None):
             return None
         star=star_registration(ident) if document.ISOLATED_HISTORY else None
         if account is not None:
-            if not document.ISOLATED_HISTORY or not isinstance(account,str) or not collab_branches.KEY.fullmatch(account):
+            if not document.ISOLATED_HISTORY or not isinstance(account,str) or not account_identity.KEY.fullmatch(account):
                 raise ValueError("Invalid native account endpoint")
-            actor=next((a for a in public_accounts(ident,pending=True) if collab_branches.account_key(a)==account),None)
+            actor=next((a for a in public_accounts(ident,pending=True) if account_identity.account_key(a)==account),None)
             if actor is None:return None
             if star:
                 doc=server.star_account_document(ident,actor,wait=False)
@@ -78,7 +78,7 @@ def star_info(ident):
     # not turn a new document into a nonexistent legacy worktree.
     legacy=filename is not None and Path(filename).is_file()
     return {"state":"star" if star else "legacy" if legacy else "new",
-            "keys":sorted(collab_branches.account_key(a) for a in public_accounts(ident,pending=True))}
+            "keys":sorted(account_identity.account_key(a) for a in public_accounts(ident,pending=True))}
 
 
 def register_star_document(ident, name, title):
@@ -99,7 +99,7 @@ def register_star_document(ident, name, title):
 def create_star_peer(ident, account, snapshot):
     from account_replicas import public_accounts, provision_star_account, account_folder
     if not server.public_star_metadata(ident):raise ValueError("Star registration required")
-    actor=next((a for a in public_accounts(ident,pending=True) if collab_branches.account_key(a)==account),None)
+    actor=next((a for a in public_accounts(ident,pending=True) if account_identity.account_key(a)==account),None)
     if actor is None:raise StaleReplica("Unknown account provisioning request")
     with server.LOCK:
         filename=server.registered_documents()[ident]
@@ -109,7 +109,7 @@ def create_star_peer(ident, account, snapshot):
         server.ACCOUNT_DOCS[(ident,account)]=doc
         doc._account_commit_callback=server.request_account_sync
         # The first commit is a receiver-created baseline, not a human edit.
-        with collab_branches.editor_scope(False), collaboration.as_actor(None), doc.transaction() as current:
+        with collaboration.as_actor(None), doc.transaction() as current:
             if not doc.record(current,"Initial account version","initial",background=True,force=True) or doc.history.pending_reason:
                 raise StaleReplica("Account initial history pending")
         server.request_account_sync(ident)
@@ -128,19 +128,11 @@ def cached_image(ident, digest, account=None):
     return endpoint.image(digest) if endpoint else None
 
 
-def name_check(value):
-    if not isinstance(value, str) or len(value) > 240 or not re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f]+\.json', value, re.I) or value.startswith("."):
-        raise ValueError("Invalid replica filename")
-    return value
-
-
 def create_replica(ident, name, snapshot, *, native=False):
     ident = document_id(ident)
-    if type(native) is not bool:raise ValueError("Invalid replica storage kind")
-    if native:
-        if not isinstance(name,str) or not 1 <= len(name) <= 240 or any(ord(c)<32 for c in name):
-            raise ValueError("Invalid native replica name")
-    else:name = name_check(name)
+    if native is not True:raise ValueError("Only PeTeX replicas are supported")
+    if not isinstance(name,str) or not 1<=len(name)<=240 or any(ord(c)<32 for c in name):
+        raise ValueError("Invalid native replica name")
     directory = ROOT / ident
     directory.mkdir(parents=True, exist_ok=True)
     resource_dir = directory / "resources"
@@ -164,7 +156,7 @@ def create_replica(ident, name, snapshot, *, native=False):
         initial["assets"][key] = str(path)
         initial["assetHashes"][key] = digest
     with server.LOCK:
-        entry = directory/"native"/"main.tex" if native else directory/name
+        entry = directory/"native"/"main.tex"
         doc = create_document(entry, server.validate_document_state, initial, record_id=ident)
         server.record_workspace(doc.filename, activate=False, rid=ident)
         server.PUBLIC_DOCS[ident] = doc
@@ -256,9 +248,9 @@ class ControlHandler(BaseHTTPRequestHandler):
         if action == "star-status":
             ident=document_id(payload["id"])
             key=payload["account"]
-            if not isinstance(key,str) or not collab_branches.KEY.fullmatch(key):raise ValueError("Invalid account")
+            if not isinstance(key,str) or not account_identity.KEY.fullmatch(key):raise ValueError("Invalid account")
             from account_replicas import public_accounts
-            actor=next((a for a in public_accounts(ident) if collab_branches.account_key(a)==key),None)
+            actor=next((a for a in public_accounts(ident) if account_identity.account_key(a)==key),None)
             if actor is None:raise StaleReplica("Unknown account")
             doc=server.star_account_document(ident,actor,wait=False)
             if doc is None:raise StaleReplica("Account is missing")
@@ -282,7 +274,7 @@ class ControlHandler(BaseHTTPRequestHandler):
             from account_replicas import public_accounts
             ident=document_id(payload["id"])
             if ident not in server.registered_documents():return {"keys":[]}
-            return {"keys":sorted(collab_branches.account_key(a) for a in public_accounts(ident,pending=True))}
+            return {"keys":sorted(account_identity.account_key(a) for a in public_accounts(ident,pending=True))}
         if action == "account-sync-list":
             return {"items":server.account_sync_rows()}
         if action == "account-sync-review":
@@ -301,9 +293,6 @@ class ControlHandler(BaseHTTPRequestHandler):
                     server.POST_DRAIN.notify_all()
                 raise
             return {"ok":True}
-        if action in ("branch-list","branch-cases","branch-case","branch-review","branch-retry","branch-image"):
-            result=server.recovery_request(payload,replica=True)
-            return MISSING if result is None else result
         if action == "status":
             return {"documents": sorted(server.registered_documents()), "observedUrl": collaboration.observed_url(),
                     "accounts": collaboration.Accounts().listing()}
@@ -345,7 +334,7 @@ class ControlHandler(BaseHTTPRequestHandler):
         if account is not None and action not in ("read","image","missing-images","put-image","apply",
                 "history-catalog","history-missing","history-get","history-image","history-missing-images","history-put","history-publish"):
             raise ValueError("Invalid account endpoint action")
-        if account is not None and (not isinstance(account,str) or not collab_branches.KEY.fullmatch(account)):
+        if account is not None and (not isinstance(account,str) or not account_identity.KEY.fullmatch(account)):
             raise ValueError("Invalid account identity")
         if action == "read":
             endpoint = get_endpoint(ident, account)

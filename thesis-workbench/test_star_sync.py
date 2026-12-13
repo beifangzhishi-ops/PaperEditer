@@ -141,7 +141,7 @@ class StarWorkerTests(unittest.TestCase):
     def test_metadata_only_registration_and_direct_account_creation(self):
         import collaboration
         from account_replicas import request_public_account, account_folder
-        from collab_branches import account_key
+        from account_identity import account_key
         key=account_key(self.actor)
         ident=self.ident
         self.assertEqual(self.call("star-register",id=ident,name="Paper",title="Example"),

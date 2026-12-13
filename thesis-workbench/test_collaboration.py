@@ -132,7 +132,7 @@ class CollaborationTests(unittest.TestCase):
         self.assertNotIn('Alice addition',latest['thesis'][0]['body']);self.assertIn('Bob addition',latest['thesis'][1]['body'])
         alice=self.req('/api/state?doc='+self.first['id'],cookie=a)[1]
         self.assertIn('Alice addition',alice['thesis'][0]['body']);self.assertNotIn('Bob addition',alice['thesis'][1]['body'])
-        account=server.ACCOUNT_DOCS[(self.first['id'],__import__('collab_branches').account_key({'id':self.bob,'name':'Bob'}))]
+        account=server.ACCOUNT_DOCS[(self.first['id'],__import__('account_identity').account_key({'id':self.bob,'name':'Bob'}))]
         account.flush_native_source()
         with account.transaction() as saved:
             self.assertTrue(account.flush_native_history(saved,force=True))

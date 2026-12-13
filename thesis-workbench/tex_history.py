@@ -18,7 +18,8 @@ import uuid
 
 import collaboration
 import tex_document as tex
-from document import History, OID, revision, json_bytes
+from history_core import History
+from document import OID, revision, json_bytes
 from tex_storage import TexStorage, TEXT_NAME, LOCAL, ASSET_NAME, RESOURCES, resource_names, resource_records, local_records
 from workspace import replace_bytes
 

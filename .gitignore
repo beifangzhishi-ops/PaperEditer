@@ -52,6 +52,8 @@
 !/thesis-workbench/workspace.py
 !/thesis-workbench/document.py
 !/thesis-workbench/document_core.py
+!/thesis-workbench/history_core.py
+!/thesis-workbench/account_identity.py
 !/thesis-workbench/merge.py
 !/thesis-workbench/paragraphs.py
 !/thesis-workbench/test_document.py
@@ -91,8 +93,6 @@
 !/thesis-workbench/PaperEditer.iss
 !/thesis-workbench/test_process_runtime.py
 !/thesis-workbench/collaboration.py
-!/thesis-workbench/collab_branches.py
-!/thesis-workbench/test_collab_branches.py
 !/thesis-workbench/test_collaboration.py
 !/thesis-workbench/test_collaboration_ui.cjs
 !/thesis-workbench/test_share_ui.cjs
@@ -110,7 +110,6 @@
 
 !/thesis-workbench/replica_history.py
 !/thesis-workbench/replica_versions.py
-!/thesis-workbench/test_replica_history.py
 
 !/thesis-workbench/tex_document.py
 !/thesis-workbench/pe_tex_parser.py
@@ -134,7 +133,6 @@
 
 !/thesis-workbench/native_replica_archive.py
 
-!/thesis-workbench/native_collab.py
 
 !/thesis-workbench/native_public.py
 

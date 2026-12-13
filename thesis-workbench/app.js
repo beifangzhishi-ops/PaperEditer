@@ -520,7 +520,15 @@ const label=n=>[numbers.get(n.id)||'',spaceOf(n.id)==='blocks'?blockLabel(n.body
 const ancestors=n=>{const a=[];let p=n;while(p&&p.parent){p=find(p.parent);if(!p||a.includes(p.id))break;a.unshift(p.id)}return a};
 const descendants=(space,id)=>{let out=[];for(const n of children(space,id)){out.push(n,...descendants(space,n.id))}return out};
 const flat=space=>descendants(space,null);
-const objectList=n=>[...n.body.matchAll(objectPattern())].map(m=>({kind:m[1],id:m[2],flags:m[3]||'',body:m[4],owner:n.id,raw:m[0]}));
+const ownerProjectionCache=new WeakMap();
+function ownerProjection(n){
+    const prior=ownerProjectionCache.get(n);
+    if(prior?.body===n.body&&prior.id===n.id)return prior;
+    const objects=[...n.body.matchAll(objectPattern())].map(m=>({kind:m[1],id:m[2],flags:m[3]||'',body:m[4],owner:n.id,raw:m[0]}));
+    const anchors=[...n.body.matchAll(refPattern())].filter(m=>m[1]==='embed'||m[1]==='endembed').map(m=>m[0]);
+    const next={id:n.id,body:n.body,objects,anchors};ownerProjectionCache.set(n,next);return next;
+}
+const objectList=n=>ownerProjection(n).objects.map(o=>({...o}));
 function objectIds(n){return objectList(n).flatMap(o=>[o.id,...(o.kind==='figure'?[...o.body.matchAll(figureImagePattern())].map((m,i)=>figureImageId(m[3],o.id,i)):[])])}
 function occupiedObjectIds(){return new Set(all().flatMap(n=>[n.id,...objectIds(n)]))}
 function sectionNumbered(n){return n.numbered??!/^(abstract|front|back)-/.test(n.id)}
@@ -573,8 +581,18 @@ function documentIndex(doc){
     }
     return {targets,numbers,aliases};
 }
-let reviewModelEpoch=0;
-function reindex(){deletedAnnotationTargets=deletedTargets(db);reviewModelEpoch++;({targets,numbers,aliases}=documentIndex(db))}
+let reviewModelEpoch=0,indexedOwners=new Map();
+function reindex(){
+    deletedAnnotationTargets=deletedTargets(db);reviewModelEpoch++;({targets,numbers,aliases}=documentIndex(db));
+    indexedOwners=new Map(db.thesis.map(n=>[n.id,ownerProjection(n)]));
+}
+function updateOwnerIndex(owner){
+    const n=db.thesis.find(n=>n.id===owner),prior=indexedOwners.get(owner);
+    if(!n||!prior)return false;
+    const next=ownerProjection(n);
+    if(!syncEqual(prior.anchors,next.anchors)||!syncEqual(prior.objects,next.objects))return false;
+    indexedOwners.set(owner,next);reviewModelEpoch++;return true;
+}
 const resolve=id=>targets.get(id)||aliases.get(id);
 function referenceLabel(kind,id){
     if(kind==='cite')return '['+id+']';
@@ -649,7 +667,7 @@ function showReplicaIssues(){
     d.append(el('p','small','文档仍可在两侧保存。请处理以下同步问题，以恢复内网与公网之间的更新。'));
     for(const issue of issues){
         const row=el('div','networkAddressRow');row.append(el('span','',issue.name+' · '+issue.label));
-        row.append(btn('处理',()=>['paused','interrupted'].includes(issue.status)?reviewReplica(issue.id):serviceSettingsDialog()));d.append(row);
+        row.append(btn('处理',()=>serviceSettingsDialog()));d.append(row);
     }
     d.append(btn('稍后处理',()=>dialog.close()));
 }
@@ -679,8 +697,9 @@ async function api(url,body,signal){
 function stripAnnotationTitles(state){for(const n of state.blocks||[])delete n.title;if(Object.hasOwn(state,"trash"))state.trash=[];return state}
 function snapshotContent(s){return clone({thesis:s.thesis,blocks:s.blocks,trash:[],...(s.title?{title:s.title}:{})})}
 function editableSnapshot(){return snapshotContent(db)}
-function savePayload(snapshot,extra={}){return {...snapshot,title:snapshot.title??null,revision:snapshot.revision??db.revision,restoreEpoch:db.restoreEpoch||null,collaborationProtocol:1,...extra}}
-function durableCollaboration(){return !!(currentWorkspace?.history||publicEditor)}
+function captureSubmission(snapshot=editableSnapshot(),extra={}){
+    return {...snapshot,title:snapshot.title??null,revision:db.revision,restoreEpoch:db.restoreEpoch??null,clipboardAssets:{...db.clipboardAssets},...extra};
+}
 // Three-way reconciliation. Stable node IDs, not whole-document last-writer-wins.
 function syncEqual(a,b){
     if(a===b)return true;
@@ -693,9 +712,25 @@ function openDraftDB(){
     return draftDB;
 }
 async function draftAccess(key,value,read=false){const store=await openDraftDB();return new Promise((resolve,reject)=>{const tx=store.transaction('drafts',read?'readonly':'readwrite'),s=tx.objectStore('drafts');const r=read?s.get(key):value?s.put(value,key):s.delete(key);tx.oncomplete=()=>resolve(r.result);tx.onerror=tx.onabort=()=>reject(tx.error||r.error)})}
-function persistDraft(){
+let draftProjection=null;
+function draftContent(owner=null){
+    const workspace=currentWorkspace?.id;
+    if(draftProjection?.workspace===workspace&&draftProjection.version===version)return draftProjection.state;
+    const prior=draftProjection;
+    let state;
+    if(owner&&prior?.workspace===workspace&&prior.version===version-1){
+        const i=db.thesis.findIndex(n=>n.id===owner);
+        if(i>=0&&prior.state.thesis[i]?.id===owner){
+            const thesis=prior.state.thesis.slice();thesis[i]=clone(db.thesis[i]);state={...prior.state,thesis};
+        }
+    }
+    if(!state)state=editableSnapshot();
+    draftProjection={workspace,version,state};return state;
+}
+function persistDraft(owner=null){
     if(!db||!syncBase)return;
-    const key=draftKey(),value=dirty?{base:syncBase,local:editableSnapshot(),revision:db.revision,restoreEpoch:db.restoreEpoch,clipboardAssets:db.clipboardAssets||{}}:null;
+    if(!dirty)draftProjection={workspace:currentWorkspace?.id,version,state:syncBase};
+    const key=draftKey(),value=dirty?{base:syncBase,local:draftContent(owner),revision:db.revision,restoreEpoch:db.restoreEpoch??null,clipboardAssets:{...db.clipboardAssets}}:null;
     draftPending.set(key,value);if(draftRunning)return;draftRunning=true;
     draftQueue=(async()=>{while(draftPending.size){const [key,value]=draftPending.entries().next().value;draftPending.delete(key);try{await draftAccess(key,value)}catch(e){console.warn(e);if(!draftWarning){draftWarning=true;showToast('浏览器无法保存本地草稿，请不要关闭页面。')}}}})().finally(()=>{draftRunning=false});
 }
@@ -709,7 +744,7 @@ function refreshNativeImages(versions){
         if(next!==url.pathname+url.search)img.src=next;
     }
 }
-function syncStatus(){status(workspaceChanged?'工作区已切换 · 请刷新':conflict?'保存冲突 · 点击刷新处理':reconnecting?(dirty?'等待重连 · 草稿保留':'等待重连'):dirty?(currentWorkspace?.native?'待发送':'待保存'):db?.syncStatus?(db.sourceError?'保存失败 · 内存保留':db.sourcePending?'保存中':'已保存'):db?.collaborationBranch?'已保存 · 独立版本':currentWorkspace?.native?(db?.sourceError?'落盘异常 · 内存保留':db?.sourcePending?'已接收':'\u5df2\u4fdd\u5b58'):'已同步')}
+function syncStatus(){status(workspaceChanged?'工作区已切换 · 请刷新':conflict?'保存冲突 · 点击刷新处理':reconnecting?(dirty?'等待重连 · 草稿保留':'等待重连'):dirty?(currentWorkspace?.native?'待发送':'待保存'):db?.syncStatus?(db.sourceError?'保存失败 · 内存保留':db.sourcePending?'保存中':'已保存'):currentWorkspace?.native?(db?.sourceError?'落盘异常 · 内存保留':db?.sourcePending?'已接收':'\u5df2\u4fdd\u5b58'):'已同步')}
 function waitForReconnect(){reconnecting=true;syncNeeded=true;persistDraft();syncStatus()}
 function applySynced(remote,merged,preserveEditor=false){
     const before=editableSnapshot();syncBase=clone({thesis:remote.thesis,blocks:remote.blocks,trash:[],...(remote.title?{title:remote.title}:{})});
@@ -717,7 +752,7 @@ function applySynced(remote,merged,preserveEditor=false){
     const caret=redraw&&!preserveEditor?captureSyncCaret():null;
     if(redraw&&preserveEditor){for(const space of ['thesis','blocks'])for(let i=0;i<db[space].length;i++){const n=db[space][i],next=local[space][i];if(!syncEqual(n,next)){for(const k of Object.keys(n))if(!Object.hasOwn(next,k))delete n[k];Object.assign(n,next)}}db.trash=local.trash}
     else if(redraw){Object.assign(db,local);if(!local.title)delete db.title;updateDocumentIdentity()}
-    Object.assign(db,{revision:remote.revision,restoreEpoch:remote.restoreEpoch||null,originalLabels:remote.originalLabels,importReport:remote.importReport,paragraphs:remote.paragraphs,annotationAuthors:remote.annotationAuthors||{},collaborationBranch:!!remote.collaborationBranch,historyPending:remote.historyPending||null,sourcePending:!!remote.sourcePending,sourceError:remote.sourceError||null,syncStatus:remote.syncStatus||null});
+    Object.assign(db,{revision:remote.revision,restoreEpoch:remote.restoreEpoch||null,originalLabels:remote.originalLabels,importReport:remote.importReport,paragraphs:remote.paragraphs,annotationAuthors:remote.annotationAuthors||{},historyPending:remote.historyPending||null,sourcePending:!!remote.sourcePending,sourceError:remote.sourceError||null,syncStatus:remote.syncStatus||null});
     acceptAssetPaths(remote.assetPaths);
     dirty=!syncEqual(local,syncBase);conflict=false;syncConflict=null;syncNeeded=false;version++;
     if(redraw){undoStack=[];redoStack=[];panes.forEach(p=>{if(!p.history&&p.id&&p.id!==DOCUMENT_ROOT&&(!find(p.id)||deletedAnnotation(p.id)))p.id=null});reindex();renderNav();if(preserveEditor){refreshObjectLabels();refreshObjectAnnotations();refreshFreeNotes();refreshAnnotationLists()}else{renderPanes();restoreSyncCaret(caret)}}
@@ -731,23 +766,8 @@ async function mergePlan(base,local,remote,choices={}){
 }
 async function reconcile(remote,base=syncBase,local=editableSnapshot(),respectFocus=false){
     const remoteData={thesis:remote.thesis,blocks:remote.blocks,trash:[],...(remote.title?{title:remote.title}:{})},at=version,workspace=currentWorkspace?.id;
-    // Preserve the actual submission before experimental reconciliation.
-    // A same-account conflict is still reviewed by that account.
-    if(durableCollaboration()&&!syncEqual(base,local)){
-        const snapshot={...local,revision:db.revision,clipboardAssets:{...db.clipboardAssets}};
-        try{
-            const r=await api('/api/save',savePayload(snapshot));
-            if(workspace!==currentWorkspace?.id)return;
-            acceptSaveResult(r,snapshot,at);
-            return;
-        }catch(e){
-            if(e.status!==409)throw e;
-            if(at!==version){syncNeeded=true;return}
-            if(e.detail?.recoveryCase||e.detail?.missingBase){
-                conflict=true;dirty=true;syncConflict={remote,base,local,missingBase:!!e.detail?.missingBase};persistDraft();syncStatus();
-                return;
-            }
-        }
+    if((remote.restoreEpoch??null)!==(db.restoreEpoch??null)){
+        applyRestoredState(remote);return;
     }
     const m=await mergePlan(base,local,remoteData);
     if(workspace!==currentWorkspace?.id)return;
@@ -848,11 +868,7 @@ function showSyncConflict(){
     const {remote,base}=syncConflict,local=editableSnapshot(),server={thesis:remote.thesis,blocks:remote.blocks,trash:[],...(remote.title?{title:remote.title}:{})},choices={};
     const d=showDialog('处理并发修改');d.append(el('p','small','双方草稿均保留。选择每个冲突项的版本，其他不冲突的修改会自动合并。目录或回收站冲突以完整操作为单位。'));
     const legend=el('p','conflictLegend');legend.append(el('span','conflictAdded','绿色：本地新增或修改'),el('span','conflictRemoved','红色：服务器独有或被本地替换'),el('span','small','对比方向：服务器 → 本地'));d.append(legend);
-    const backups=el('div','');backups.append(btn('导出本地草稿',()=>downloadSyncDraft('local-draft',{base,local,revision:db.revision,clipboardAssets:db.clipboardAssets||{}})),btn('导出服务器版本',()=>downloadSyncDraft('server-draft',server)));d.append(backups);
-    if(syncConflict.missingBase){
-        d.append(el('p','muted','\u670d\u52a1\u5668\u7f3a\u5c11\u8349\u7a3f\u57fa\u7ebf\uff0c\u5df2\u4fdd\u7559\u8349\u7a3f\u3002\u8bf7\u5bfc\u51fa\u8349\u7a3f\u4ea4\u7531\u7ba1\u7406\u5458\u6062\u590d\uff0c\u4e0d\u4f1a\u731c\u6d4b\u5408\u5e76\u3002'));
-        return;
-    }
+    const backups=el('div','');backups.append(btn('导出本地草稿',()=>downloadSyncDraft('local-draft',{base,local,revision:db.revision,restoreEpoch:db.restoreEpoch??null,clipboardAssets:db.clipboardAssets||{}})),btn('导出服务器版本',()=>downloadSyncDraft('server-draft',server)));d.append(backups);
     const fields=el('div');d.append(fields);let plan=null,generation=0;
     const done=btn('确认合并并保存',()=>{if(!plan||plan.conflicts.length)return;dialog.close();applySynced(remote,plan.state)});d.append(done);
     async function draw(){
@@ -925,8 +941,8 @@ async function syncNow(force=false){
         if(r.workspace?.id!==workspace){workspaceChanged=true;persistDraft();syncStatus();return}
         const wasReconnecting=reconnecting;reconnecting=false;
         refreshNativeImages(r.assetVersion);
-        if(r.restoreEpoch&&r.restoreEpoch!==db.restoreEpoch){applyRestoredState(r);showToast('文档已恢复历史版本，旧草稿已放弃');return}
-        if(r.unchanged||r.revision===db.revision){db.collaborationBranch=!!r.collaborationBranch;db.historyPending=r.historyPending||null;db.sourcePending=!!r.sourcePending;db.sourceError=r.sourceError||null;db.syncStatus=r.syncStatus||null;syncNeeded=false;syncStatus();if(!dirty)await adoptReview(r.reviewState);if(reviewWritePending&&!dirty)flushReviewWrite();return}
+        if(!r.unchanged&&(r.restoreEpoch??null)!==(db.restoreEpoch??null)){applyRestoredState(r);showToast('文档已恢复历史版本，旧草稿已放弃');return}
+        if(r.unchanged||r.revision===db.revision){db.historyPending=r.historyPending||null;db.sourcePending=!!r.sourcePending;db.sourceError=r.sourceError||null;db.syncStatus=r.syncStatus||null;syncNeeded=false;syncStatus();if(!dirty)await adoptReview(r.reviewState);if(reviewWritePending&&!dirty)flushReviewWrite();return}
         await reconcile(r,syncBase,editableSnapshot(),!force);
         if(!dirty&&db.revision===r.revision)await adoptReview(r.reviewState);
     }catch(e){if(e.temporary){waitForReconnect();return}if(e.status>=500)status('文档异常 · 草稿保留');if(force)showToast(e.message);else console.warn(e)}
@@ -996,38 +1012,28 @@ function refreshObjectLabels(){
     }
     for(const wrap of document.querySelectorAll('[data-subfigure]')){const t=resolve(wrap.dataset.subfigure);if(t&&wrap.title!=='子图 '+t.number)wrap.title='子图 '+t.number}
 }
-function change(structural=false,localTextDoc=null,annotationVisibility=false){dirty=true;version++;reindex();if(annotationVisibility)refreshSoftAnnotationTokens();reviewDocumentChanged('local',localTextDoc);syncStatus();persistDraft();if(currentWorkspace?.native){if(!timer&&!saving)timer=setTimeout(()=>{timer=null;save()},150)}else{clearTimeout(timer);timer=setTimeout(save,850)}if(structural){renderNav();renderPanes()}else{if(view==='thesis'&&search.trim())renderNav();refreshObjectLabels();refreshObjectAnnotations();refreshFreeNotes();refreshAnnotationLists();refreshHistoryDiff()}scheduleToolbarUpdate()}
+function change(structural=false,localTextDoc=null,annotationVisibility=false){dirty=true;version++;const owner=localTextDoc?._owner;const localOnly=!structural&&!annotationVisibility&&owner&&updateOwnerIndex(owner);if(!localOnly)reindex();if(annotationVisibility)refreshSoftAnnotationTokens();reviewDocumentChanged('local',localTextDoc);syncStatus();persistDraft(localOnly?owner:null);if(currentWorkspace?.native){if(!timer&&!saving)timer=setTimeout(()=>{timer=null;save()},150)}else{clearTimeout(timer);timer=setTimeout(save,850)}if(structural){renderNav();renderPanes()}else{if(view==='thesis'&&search.trim())renderNav();refreshObjectLabels();refreshObjectAnnotations();refreshFreeNotes();refreshAnnotationLists();refreshHistoryDiff()}scheduleToolbarUpdate()}
 function acceptSaveResult(r,snapshot,v){
-    if(r.savedState&&v===version){
-        const merged=snapshotContent(r.savedState),local=snapshotContent(snapshot);
-        const preserve=syncCanPreserve(local,merged);
-        if(preserve||syncCanApply()){
-            applySynced(r.savedState,merged,preserve);
-            return;
-        }
-    }
     acceptAssetPaths(r.assetPaths);
-    db.collaborationBranch=!!r.collaborationBranch;
     db.historyPending=r.historyPending||null;db.sourcePending=!!r.sourcePending;db.sourceError=r.sourceError||null;db.syncStatus=r.syncStatus||db.syncStatus||null;
-    db.revision=r.savedState?r.submittedRevision:r.revision;
-    const paragraphs=r.savedState?r.submittedParagraphs:r.paragraphs;
+    db.revision=r.revision;db.restoreEpoch=r.restoreEpoch??snapshot.restoreEpoch??null;
+    const paragraphs=r.paragraphs;
     if(paragraphs)db.paragraphs=paragraphs;
     if(r.annotationAuthors)db.annotationAuthors=r.annotationAuthors;
     syncBase=snapshotContent(snapshot);
     if(view==='blocks'||r.annotationAuthors)refreshAnnotationLists();
     dirty=v!==version;
-    if(r.savedState&&db.revision!==r.revision){syncNeeded=true;scheduleSyncRetry()}
     persistDraft();
-    if(!currentWorkspace?.native&&!dirty&&!db.collaborationBranch&&!syncNeeded)status('\u5df2\u4fdd\u5b58');else syncStatus();
+    if(!currentWorkspace?.native&&!dirty&&!syncNeeded)status('\u5df2\u4fdd\u5b58');else syncStatus();
 }
 async function save(){
     clearTimeout(timer);timer=null;
     if(!dirty||saving||conflict||workspaceChanged||syncLoading||syncBusy)return;
     if(syncNeeded){await syncNow();return}
-    saving=true;const v=version, snapshot={...editableSnapshot(),revision:db.revision,clipboardAssets:{...db.clipboardAssets}};
+    saving=true;const v=version, snapshot=captureSubmission(draftContent());
     status(currentWorkspace?.native?'发送中':'保存中');
     try{
-        const r=await api('/api/save',savePayload(snapshot));
+        const r=await api('/api/save',snapshot);
         acceptSaveResult(r,snapshot,v);
     }catch(e){if(e.temporary){waitForReconnect()}else if(e.status===409){syncNeeded=true;status('等待同步 · 请结束当前输入');persistDraft()}else{status('保存失败 · 草稿保留');showToast(e.message);console.warn(e)}}
     finally{saving=false;if(!dirty&&reviewWritePending)flushReviewWrite();if(reconnecting)return;if(syncNeeded||syncSignalPending)syncNow();else if(dirty&&!conflict&&v!==version){clearTimeout(timer);timer=setTimeout(save,currentWorkspace?.native?150:850)}}
@@ -2335,7 +2341,7 @@ async function load(force=false){
         stripAnnotationTitles(result);db=clone(result);updateDocumentIdentity();db.trash=[];dirty=false;conflict=false;undoStack=[];redoStack=[];
         updateHistoryControls();
         bootstrapExports(nextWorkspace,initialExports);
-        syncBase=editableSnapshot();syncConflict=null;syncNeeded=false;workspaceChanged=false;reconnecting=false;
+        syncBase=editableSnapshot();draftProjection=null;syncConflict=null;syncNeeded=false;workspaceChanged=false;reconnecting=false;
         reindex();
         const r=result.readingPosition||readPosition();
         // Issue all distinct immutable snapshot requests concurrently. The
@@ -2384,10 +2390,10 @@ async function load(force=false){
         detachHistoryRender();historyRenderCache.clear();
         paneBox.replaceChildren();
         for(const id of ['treeTab','blockTab','dual','newNode','search'])$(id).disabled=false;
-        if(db.collaborationBranch||currentWorkspace?.native)syncStatus();else status('已加载');renderNav();renderPanes(false,false,initialOpen);readingReady=true;
+        if(currentWorkspace?.native)syncStatus();else status('已加载');renderNav();renderPanes(false,false,initialOpen);readingReady=true;
         // Migrate a previously stored local position only if the server has none.
         if(!result.readingPosition&&r){readingInteracted=true;rememberPosition();readingInteracted=false}
-        try{const draft=await draftAccess(draftKey(),null,true);if(draft?.base&&draft?.local){if(result.restoreEpoch&&result.restoreEpoch!==draft.restoreEpoch){await draftAccess(draftKey(),null);showToast('历史恢复前的旧草稿已放弃')}else{stripAnnotationTitles(draft.base);stripAnnotationTitles(draft.local);Object.assign(db,clone(draft.local),{revision:draft.revision,clipboardAssets:draft.clipboardAssets||{}});if(!draft.local.title)delete db.title;updateDocumentIdentity();syncBase=draft.base;dirty=true;reindex();renderNav();renderPanes();await reconcile(result,draft.base,draft.local);if(conflict)showSyncConflict();else showToast('已恢复本地未保存草稿。')}}}catch(e){console.warn(e);showToast('无法读取本地草稿。')}
+        try{const draft=await draftAccess(draftKey(),null,true);if(draft?.base&&draft?.local){if((result.restoreEpoch??null)!==(draft.restoreEpoch??null)){await draftAccess(draftKey(),null);showToast('历史恢复前的旧草稿已放弃')}else{stripAnnotationTitles(draft.base);stripAnnotationTitles(draft.local);Object.assign(db,clone(draft.local),{revision:draft.revision,restoreEpoch:draft.restoreEpoch??null,clipboardAssets:draft.clipboardAssets||{}});if(!draft.local.title)delete db.title;updateDocumentIdentity();syncBase=draft.base;dirty=true;reindex();renderNav();renderPanes();await reconcile(result,draft.base,draft.local);if(conflict)showSyncConflict();else showToast('已恢复本地未保存草稿。')}}}catch(e){console.warn(e);showToast('无法读取本地草稿。')}
     }catch(e){detachHistoryRender();historyRenderCache.clear();readingReady=false;db=null;currentWorkspace=null;resetNavigationHistory();updateHistoryControls();bootstrapExports(null,null);readingRestored=false;nav.replaceChildren();$('sideTools').replaceChildren();$('workspaceName').textContent='PaperEditer';for(const id of ['treeTab','blockTab','dual','newNode','search'])$(id).disabled=true;status('未打开文件');paneBox.replaceChildren(el('p','empty',e.message));console.error(e)}
     finally{paneBox.inert=false;syncSidebarLayout();revealInitialHeader();syncLoading=false;if(dirty&&!conflict&&!workspaceChanged){clearTimeout(timer);timer=setTimeout(save,100)}}
 }
@@ -5216,76 +5222,6 @@ async function collaborationDialog(){
     }
     await run(async()=>{const status=await api('/api/collaboration'),credentials=await api('/api/collaboration/credentials');result={...status,...credentials};render()});if(!result)content.append(error)
 }
-async function reviewReplica(id){
-    const call=payload=>api('/api/collaboration',payload);
-    try{
-        const preview=await call({action:'sync-review',id});
-        if(!preview.conflicts.length&&preview.status==='paused'){
-            await call({action:'sync-review',id,versions:preview.versions,choices:{}});
-            pollReplicaStatus();return;
-        }
-        const d=showDialog('处理公网副本冲突'),choices={},rows=el('div'),msg=el('p','small','请选择保留哪一侧的修改。无冲突修改将自动合并。');
-        if(preview.status==='interrupted'&&!preview.conflicts.length)msg.textContent='上次写入结果无法确认，请核对文档后确认恢复同步。';
-        d.append(msg,rows);
-        const save=btn('应用合并',async()=>{
-            save.disabled=true;
-            try{const result=await call({action:'sync-review',id,versions:preview.versions,choices});
-                if(result.status!=='synced'){msg.textContent='仍有冲突或新修改，请重新检查。';return}
-                dialog.close();showToast('文档同步已恢复');pollReplicaStatus();
-            }catch(e){msg.textContent=e.message}finally{save.disabled=false}
-        });
-        d.append(save);
-        for(const c of preview.conflicts){
-            const item=el('div','conflictItem'),diff=conflictDiff(c);
-            item.append(el('h4','',c.label||c.key),diff.grid);
-            const select=el('select');select.append(new Option('请选择',''),new Option('保留内网','local'),new Option('保留公网','remote'));
-            diff.views.local.panel.querySelector('h4').textContent='内网本体';diff.views.remote.panel.querySelector('h4').textContent='公网副本';
-            select.onchange=()=>{choices[c.key]=select.value;save.disabled=preview.conflicts.some(c=>!choices[c.key])};item.append(select);rows.append(item);
-        }
-        save.disabled=preview.conflicts.length>0;
-    }catch(e){showToast(e.message)}
-}
-async function recoveryBranchDialog(item){
-    const d=showDialog('\u7528\u6237\u72ec\u7acb\u7248\u672c'),body=el('div'),msg=el('p','small');d.append(msg,body);
-    const request=(action,extra={})=>api('/api/collaboration',{action,side:item.side,id:item.document,key:item.key,...extra});
-    const active=()=>d.isConnected&&dialog.open;
-    const describe=el('p','small',item.name+' \u00b7 '+item.actor.name+' \u00b7 '+(item.side==='public'?'\u516c\u7f51':'\u5185\u7f51'));
-    d.prepend(describe);
-    const cases=el('div');d.append(el('h4','','\u539f\u59cb\u63d0\u4ea4\u4e0e\u5f02\u5e38\u8bb0\u5f55'),cases);
-    try{
-        const records=await request('branch-cases');if(!active())return;
-        for(const record of records.items){
-            const row=el('div','networkAddressRow'),download=btn('\u5bfc\u51fa\u590d\u73b0\u8d44\u6599',async()=>{
-                download.disabled=true;try{const data=await request('branch-case',{case:record.id});downloadSyncDraft('recovery-'+record.id,data)}
-                catch(e){msg.textContent=e.message}finally{download.disabled=false}
-            });
-            row.append(el('span','small',record.time+' \u00b7 '+record.status),download);cases.append(row);
-        }
-        if(!item.active){msg.textContent='\u5df2\u5f52\u6863\uff0c\u539f\u59cb\u63d0\u4ea4\u4ecd\u7136\u4fdd\u7559\u3002';return}
-        const preview=await request('branch-review');if(!active())return;
-        if(preview.error){msg.textContent='\u5408\u5e76\u7a0b\u5e8f\u5f02\u5e38\uff0c\u72ec\u7acb\u7248\u672c\u4ecd\u53ef\u4fdd\u5b58\u3002';return}
-        msg.textContent='\u53ef\u9009\u62e9\u51b2\u7a81\u9879\u5408\u5e76\u3002\u539f\u59cb\u7248\u672c\u548c\u8bb0\u5f55\u4e0d\u4f1a\u88ab\u5220\u9664\u3002';
-        const choices={},save=btn('\u786e\u8ba4\u5408\u5e76',async()=>{
-            save.disabled=true;
-            try{
-                const r=await request('branch-review',{versions:preview.versions,choices});
-                if(r.status==='merged'){showToast('\u72ec\u7acb\u7248\u672c\u5df2\u5408\u5e76');dialog.close();return}
-                msg.textContent='\u6709\u65b0\u4fee\u6539\u6216\u5c1a\u6709\u51b2\u7a81\uff0c\u8bf7\u91cd\u65b0\u9884\u89c8\u3002';
-                body.append(btn('\u91cd\u65b0\u9884\u89c8',()=>recoveryBranchDialog(item)));
-            }catch(e){msg.textContent=e.message}finally{save.disabled=false}
-        });
-        for(const c of preview.conflicts){
-            const row=el('div','conflictItem'),diff=conflictDiff(c);
-            diff.views.local.panel.querySelector('h4').textContent='\u7528\u6237\u72ec\u7acb\u7248\u672c';
-            diff.views.remote.panel.querySelector('h4').textContent='\u5171\u4eab\u7248\u672c';
-            const select=el('select');
-            select.append(new Option('\u8bf7\u9009\u62e9',''),new Option('\u4fdd\u7559\u7528\u6237\u7248\u672c','local'),new Option('\u4fdd\u7559\u5171\u4eab\u7248\u672c','remote'));
-            select.onchange=()=>{choices[c.key]=select.value;save.disabled=preview.conflicts.some(c=>!choices[c.key])};
-            row.append(el('h4','',c.label||c.key),diff.grid,select);body.append(row);
-        }
-        save.disabled=preview.conflicts.length>0;body.append(save);
-    }catch(e){msg.textContent=e.message}
-}
 
 function renderedAccountConflict(c){
     if(!c.rendered)return conflictDiff(c);
@@ -5391,23 +5327,6 @@ function accountSyncPanel(){
     };
     panel.append(el('h3','','账户副本同步'),el('p','small','各账户独立保存，无冲突自动同步；冲突由管理员处理。'),btn('刷新',refresh),msg,list);refresh();return panel;
 }
-function recoveryBranchesPanel(){
-    const panel=el('section','networkSettingsSection'),list=el('div'),msg=el('p','small');
-    const refresh=async()=>{
-        try{
-            const r=await api('/api/collaboration',{action:'branch-list'});if(!list.isConnected)return;
-            list.replaceChildren();msg.textContent=r.publicUnavailable?'\u516c\u7f51\u5206\u652f\u5217\u8868\u6682\u4e0d\u53ef\u7528\u3002':'';
-            for(const item of r.items){
-                const row=el('div','networkAddressRow'),where=item.side==='public'?'\u516c\u7f51':'\u5185\u7f51';
-                row.append(el('span','small',item.name+' \u00b7 '+item.actor.name+' \u00b7 '+where+' \u00b7 '+(item.active?'\u5f85\u5408\u5e76':'\u5df2\u5f52\u6863')+' ('+item.cases+')'),btn(item.active?'\u5904\u7406':'\u67e5\u770b',()=>recoveryBranchDialog(item)));
-                list.append(row);
-            }
-            if(!r.items.length)list.append(el('p','small','\u6682\u65e0\u72ec\u7acb\u7248\u672c\u6216\u5f02\u5e38\u8bb0\u5f55\u3002'));
-        }catch(e){msg.textContent=e.message}
-    };
-    panel.append(el('h3','','\u7528\u6237\u72ec\u7acb\u7248\u672c'),el('p','small','\u5404\u8d26\u53f7\u72ec\u7acb\u7f16\u8f91\uff0c\u4e0d\u81ea\u52a8\u5408\u5165\u5171\u4eab\u7248\u672c\u3002\u7531\u7ba1\u7406\u5458\u786e\u8ba4\u53d1\u5e03\u3002'),btn('\u5237\u65b0',refresh),msg,list);
-    refresh();return panel;
-}
 async function serviceSettingsDialog(){
     const d=showDialog('设置');
     settingsTabs(d,'service');
@@ -5446,7 +5365,7 @@ async function serviceSettingsDialog(){
         const address='http://127.0.0.1:'+data.port,locationRow=el('div','networkAddressRow');locationRow.append(el('span','small','当前监听：'+address),btn('复制地址',()=>copy(address)));
         local.append(el('p','small','完整管理权限，无需登录。仅监听回环地址，外部访问由独立转发工具控制；不要公开此端口。'),controls,locationRow);
         const localActions=el('div','networkActions');localActions.append(save,msg);local.append(localActions);panel.append(local);
-        if(nativeProfile)panel.append(accountSyncPanel());
+        panel.append(accountSyncPanel());
         if(!collaborationAvailable){const process=el('section','networkSettingsSection');process.append(exit);panel.append(process);return}
         const remote=await api('/api/collaboration');if(!valid())return;
         const cfg=remote.config,section=el('section','networkSettingsSection');section.append(el('h3','','协作服务'));
@@ -5483,13 +5402,11 @@ async function serviceSettingsDialog(){
                     const row=el('div','networkAddressRow');
                     const h=state?.history,history=h&&!h.done?' · 历史同步中'+(Number.isInteger(h.remaining)&&h.total?'（'+(h.total-h.remaining)+'/'+h.total+'）':''):'';
                     row.append(el('span','small',doc.name+(doc.shared===false?' · 未共享':'')+' · '+(labels[state?.status]||'等待同步')+history));
-                    if(['paused','interrupted'].includes(state?.status))row.append(btn('处理',()=>reviewReplica(doc.id)));
                     info.append(row);
                 }
             }
             draw();
         }
-        if(!nativeProfile)panel.append(recoveryBranchesPanel());
         const process=el('section','networkSettingsSection');process.append(exit);panel.append(process);
     }catch(e){message.textContent=e.message||'无法读取服务设置。'}
 }
