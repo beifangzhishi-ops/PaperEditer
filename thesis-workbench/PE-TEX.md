@@ -128,11 +128,21 @@ Article 模板使用 `\section*`。条目之间保留空行；符号与释义各
 这里需要补充数据来源。
 ```
 
-对应章节中使用 `\PEanchor{note-example}被批注的文字\PEendanchor{note-example}`；位置批注只用 `\PEanchor`。移动带批注的正文要一起维护锚点和所有者。修改批注正文只编辑 `\PEbody{}` 之后的内容，保留原身份、归属、偏移和作者信息。其他已有批注头部宏：
+对应章节或批注正文中使用 `\PEanchor{note-example}被批注的文字\PEendanchor{note-example}`；位置批注只用 `\PEanchor`。移动带批注的正文要一起维护锚点和所有者。修改批注正文只编辑 `\PEbody{}` 之后的内容，保留原身份、归属、偏移和作者信息。
+
+### 批注定位与章节归属
+
+批注文件独立于章节文件，通过稳定 ID 与正文建立关联。`\PEannotation` 的父批注 ID、顺序和级别描述批注树；正文归属由实际放置位置确定。每条批注最多有一个实际放置位置，也可以尚未放置。三种放置方式为：
+
+- 文字绑定：`\PEtextplacement{所有者ID}{偏移X}{偏移Y}` 记录文字所在章节或批注的 ID 及偏移；实际文字范围或位置由所有者正文中的 `\PEanchor{批注ID}` 和可选的 `\PEendanchor{批注ID}` 确定。
+- 对象绑定：`\PEobjectplacement{对象ID}{偏移X}{偏移Y}` 的首参数为被绑定对象的稳定 ID。目标可以是章节、图、子图、独立公式或表等对象。对象所属章节由其在章节源码中的位置确定；对象 ID 来自对应的 `\label`、`\PEid`，子图还保存在 `\PEimage` 的布局元数据 `wb-id:子图ID` 中。
+- 自由位置绑定：`\PEfreeplacement{放置ID}{页面ID}{X}{Y}{偏移X}{偏移Y}` 的第二个参数为所属页面（章节或批注）的 ID，首参数为放置记录自身的 ID。
+
+指定章节及其下级章节的关联批注集合，包括这些章节正文中的文字锚点所指批注、绑定这些章节自身或其内部对象 ID 的批注，以及页面 ID 指向这些章节的自由位置批注。批注正文也可以包含文字锚点、对象及自由位置关联；其内部关联按相同机制解析。父批注关系本身不是放置记录。文件首行带 `\PEdeleted` 的批注属于回收站，不计入当前有效批注集合。
+
+其他批注头部宏：
 
 - `\PEauthor{created或modified}{账号ID}{姓名}`：创建和修改归属；两种记录成对保留。
-- `\PEobjectplacement{对象ID}{偏移X}{偏移Y}`：对象绑定。
-- `\PEfreeplacement{放置ID}{页面ID}{X}{Y}{偏移X}{偏移Y}`：自由位置绑定。
 - `\PEfloatsize{宽度}{高度}`：批注浮窗尺寸，正整数 CSS 像素。
 - `\PEdeleted{时间戳}`：放在文件首行，软删除标记；恢复时移除该行。保留原锚点和对象。
 - `\PEemptyplacement{objectBindings或freePlacements}`：保留明确的空放置集合；`\PElegacyfield{file}{blocks/note-example.md}`：批注的唯一 GUI 逻辑路径，不创建实际 Markdown 文件；其他已有来源元数据保留。
