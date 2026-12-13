@@ -30,7 +30,7 @@ history_core.py owns Git history query, index and tag operations, while
 tex_history.py handles native source-tree history. Whole-document restore
 fences previous browser submissions with a token persisted in the project's
 private Git directory. Ordinary prose editing reuses unchanged owner
-projections and immutable draft snapshots.
+projections and immutable draft snapshots. Portable imported versions use only native TeX Git trees; the obsolete JSON archive and SQLite snapshot store are no longer supported. Browser draft persistence, history UI and account administration have separate source modules, delivered in the same workbench bundle.
 
 
 The local account background scheduler probes Git state without loading a clean

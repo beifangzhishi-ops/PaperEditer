@@ -201,11 +201,6 @@ class IsolatedNativeHistoryTests(unittest.TestCase):
                 value = endpoint.history_get([first])[0]
                 value["id"] = archive_id
                 endpoint.history_put([value], lambda _, digest: endpoint.history_image(first, digest))
-                legacy_id="c"*40
-                legacy_value={**value,"id":legacy_id}
-                endpoint.history_put([legacy_value],lambda _,digest:endpoint.history_image(first,digest),legacy=True)
-                self.assertEqual(endpoint.history_get([legacy_id]),[legacy_value])
-                self.assertEqual(endpoint.history_legacy_ids([archive_id,legacy_id]),[legacy_id])
                 self.assertEqual(endpoint.history_get([archive_id]), [value])
                 with self.assertRaises(ValueError):
                     doc.history.item(archive_id)

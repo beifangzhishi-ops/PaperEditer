@@ -360,9 +360,7 @@ class ControlHandler(BaseHTTPRequestHandler):
                     if not target.is_file() and not (ROOT/ident/'incoming'/digest).is_file():missing.append(digest)
                 return missing
             if action=='history-put':
-                legacy=payload.get('legacy',False)
-                if type(legacy) is not bool:raise ValueError('Invalid archive format')
-                endpoint.history_put(unpacked(payload['page']),lambda version,digest:cached_image(ident,digest,account),legacy=legacy)
+                endpoint.history_put(unpacked(payload['page']),lambda version,digest:cached_image(ident,digest,account))
                 return {'ok':True}
             if action=='history-publish':
                 endpoint.history_publish(payload['expected'],unpacked(payload['entries']))

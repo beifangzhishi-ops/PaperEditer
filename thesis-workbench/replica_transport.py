@@ -100,7 +100,7 @@ class RemoteEndpoint:
         if not OID.fullmatch(ident) or not HASH.fullmatch(digest):raise ValueError('Invalid history image')
         return self.control.call('history-image',id=self.ident,version=ident,digest=digest,binary=True,missing=True)
 
-    def history_put(self, values, image, *, legacy=False):
+    def history_put(self, values, image):
         from replica_versions import packed
         from replica_sync import image_bytes
         resources={h:(v['id'],name) for v in values for name,h in v['snapshot']['images'].items()}
@@ -110,7 +110,7 @@ class RemoteEndpoint:
             ident,name=resources[h]
             data=image_bytes(image(ident,h),h,name)
             self.control.call('put-image',id=self.ident,name=name,digest=h,data=base64.b64encode(data).decode('ascii'))
-        self.control.call('history-put',id=self.ident,page=packed(values),timeout=180,**({'legacy':True} if legacy else {}))
+        self.control.call('history-put',id=self.ident,page=packed(values),timeout=180)
 
     def history_publish(self, expected, entries):
         from replica_versions import packed

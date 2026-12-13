@@ -9,7 +9,6 @@ import datetime
 import hashlib
 import json
 import re
-import sqlite3
 import uuid
 import zlib
 from pathlib import Path
@@ -111,108 +110,11 @@ def checked_entries(values, *, public=False):
     return result
 
 
-class Archive:
-    """Deduplicate unchanged sections, paragraph indexes and resource maps.
-
-    Thousands of versions of a long thesis need not duplicate every body.
-    Only the receiving endpoint writes its own trusted database.
-    """
-    def __init__(self, path):
-        self.path = path / "paperediter-mirror.sqlite3"
-
-    def connect(self, create=False):
-        if not create and not self.path.is_file():
-            return None
-        db = sqlite3.connect(self.path, timeout=30)
-        if create:
-            db.execute("CREATE TABLE IF NOT EXISTS chunks (id TEXT PRIMARY KEY, data BLOB NOT NULL)")
-            db.execute("CREATE TABLE IF NOT EXISTS versions (id TEXT PRIMARY KEY, data BLOB NOT NULL)")
-        return db
-
-    def contains(self, ids):
-        db = self.connect()
-        if db is None:
-            return set()
-        try:
-            found = set()
-            ids = list(ids)
-            for i in range(0, len(ids), 500):
-                part = ids[i:i+500]
-                if part:
-                    found.update(row[0] for row in db.execute("SELECT id FROM versions WHERE id IN (" + ",".join("?" for _ in part) + ")", part))
-            return found
-        finally:
-            db.close()
-
-    def put(self, documents):
-        db = self.connect(True)
-        try:
-            with db:
-                chunks = {}
-                manifests = []
-                def chunk(value):
-                    raw = encoded(value)
-                    key = hashlib.sha256(raw).hexdigest()
-                    chunks.setdefault(key, raw)
-                    return key
-                for ident, doc in documents.items():
-                    if not OID.fullmatch(ident):
-                        raise ValueError("Invalid history version ID")
-                    data = dict(doc)
-                    for field in ("thesis", "blocks"):
-                        data[field] = [chunk(n) for n in doc[field]]
-                    data["paragraphs"] = {k: chunk(v) for k, v in doc["paragraphs"].items()}
-                    for field in ("assets", "assetHashes", "annotationAuthors", "originalLabels", "importReport", "sources", "trash"):
-                        if field in doc:
-                            data[field] = chunk(doc[field])
-                    manifests.append((ident, zlib.compress(encoded(data), 3)))
-                # Avoid compressing all already stored chunks on each page.
-                keys = list(chunks)
-                known = set()
-                for i in range(0, len(keys), 500):
-                    part = keys[i:i+500]
-                    if part:
-                        known.update(r[0] for r in db.execute("SELECT id FROM chunks WHERE id IN (" + ",".join("?" for _ in part) + ")", part))
-                db.executemany("INSERT OR IGNORE INTO chunks VALUES (?,?)", ((k,zlib.compress(v,3)) for k,v in chunks.items() if k not in known))
-                db.executemany("INSERT OR IGNORE INTO versions VALUES (?,?)", manifests)
-        finally:
-            db.close()
-
-    def read_many(self, ids):
-        db = self.connect()
-        if db is None:
-            return {}
-        try:
-            result, cache = {}, {}
-            def chunk(key):
-                if key not in cache:
-                    row = db.execute("SELECT data FROM chunks WHERE id=?", (key,)).fetchone()
-                    if row is None:
-                        raise ValueError("Missing mirrored history chunk")
-                    cache[key] = json.loads(zlib.decompress(row[0]))
-                return copy.deepcopy(cache[key])
-            for ident in ids:
-                row = db.execute("SELECT data FROM versions WHERE id=?", (ident,)).fetchone()
-                if row is None:
-                    continue
-                doc = json.loads(zlib.decompress(row[0]))
-                for field in ("thesis", "blocks"):
-                    doc[field] = [chunk(k) for k in doc[field]]
-                doc["paragraphs"] = {k: chunk(v) for k,v in doc["paragraphs"].items()}
-                for field in ("assets", "assetHashes", "annotationAuthors", "originalLabels", "importReport", "sources", "trash"):
-                    if field in doc:
-                        doc[field] = chunk(doc[field])
-                result[ident] = doc
-            return result
-        finally:
-            db.close()
-
-
 class Mirror:
     def __init__(self, history):
         self.history = history
         self.path = history.path / "paperediter-mirror.json"
-        self.archive = history.replica_archive() if hasattr(history, "replica_archive") else Archive(history.path)
+        self.archive = history.replica_archive()
         self.start_path = history.path / 'paperediter-shared-start.json'
 
     def mark_start(self):
@@ -375,10 +277,7 @@ def synchronize(local, remote, base, *, trusted=False):
     need = local.history_missing([e["id"] for e in incoming])
     if need:
         ids = need[:BATCH]
-        legacy=remote.history_legacy_ids(ids) if trusted and hasattr(remote,"history_legacy_ids") else []
-        native=[i for i in ids if i not in legacy]
-        if legacy:local.history_put(remote.history_get(legacy),remote.history_image,legacy=True)
-        if native:local.history_put(remote.history_get(native),remote.history_image)
+        local.history_put(remote.history_get(ids),remote.history_image)
         if len(need) > BATCH:
             return {"done": False, "incoming": len(need)-len(ids), "remaining": None}
     entries = [merge_metadata(e, remote_meta.get(e["id"])) for e in existing]
@@ -422,10 +321,7 @@ def synchronize(local, remote, base, *, trusted=False):
     missing = remote.history_missing(ids)
     if missing:
         batch = missing[:BATCH]
-        legacy=local.history_legacy_ids(batch) if hasattr(local,"history_legacy_ids") else []
-        native=[i for i in batch if i not in legacy]
-        if legacy:remote.history_put(local.history_get(legacy),local.history_image,legacy=True)
-        if native:remote.history_put(local.history_get(native),local.history_image)
+        remote.history_put(local.history_get(batch),local.history_image)
         if len(missing) > BATCH:
             return {"done": False, "incoming": 0, "remaining": len(missing)-len(batch), "total": len(ids)}
     remote.history_publish(b["stamp"], entries)

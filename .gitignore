@@ -17,6 +17,9 @@
 !/thesis-workbench/README.md
 !/thesis-workbench/AGENTS.md
 !/thesis-workbench/app.js
+!/thesis-workbench/drafts.js
+!/thesis-workbench/history-ui.js
+!/thesis-workbench/collaboration-ui.js
 !/thesis-workbench/visual.js
 !/thesis-workbench/review.js
 !/thesis-workbench/index.html

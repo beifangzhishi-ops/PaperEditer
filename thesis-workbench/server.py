@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.cookies import SimpleCookie
 ROOT=Path(__file__).resolve().parent
 VENDOR_ROOT=Path(os.environ.get('PAPEREDITER_VENDOR_DIR',str(ROOT/'node_modules'))).resolve()
-WORKBENCH_SOURCES=tuple(ROOT/name for name in ('app.js','visual.js','table.js','review.js'))
+WORKBENCH_SOURCES=tuple(ROOT/name for name in ('app.js','drafts.js','history-ui.js','collaboration-ui.js','visual.js','table.js','review.js'))
 _STATIC_CACHE={}
 _STATIC_LOCK=threading.RLock()
 

@@ -190,7 +190,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
         if(name.startsWith('/assets/')&&shared?.sectionCopy)(shared.assetReads??=[]).push({name,doc:u.searchParams.get('doc')});
         if(name==='/assets/demo.png'||name==='/assets/pe-copy-test--demo.png'||(shared?.sectionCopy&&currentState().assetPaths?.[name.slice('/assets/'.length)]==='C:/source/original.png'))return r.fulfill({body:Buffer.from(data.image,'base64'),contentType:'image/png'});
         if(name.startsWith('/assets/pe-copy-'))return r.fulfill({status:404,body:'Missing image'});
-        if(name==='/workbench.js')return r.fulfill({body:['app.js','visual.js','table.js','review.js'].map(n=>shared?.perfSources?.[n]||fs.readFileSync(path.join(__dirname,n),'utf8')).join('\n;\n'),contentType:'text/javascript'});
+        if(name==='/workbench.js')return r.fulfill({body:(shared?.perfSources?Object.keys(shared.perfSources):['app.js','drafts.js','history-ui.js','collaboration-ui.js','visual.js','table.js','review.js']).map(n=>shared?.perfSources?.[n]||fs.readFileSync(path.join(__dirname,n),'utf8')).join('\n;\n'),contentType:'text/javascript'});
         const vendor=name.startsWith('/vendor/'),root=vendor?path.resolve(process.env.PE_NATIVE_BROWSER_MODULES||path.join(__dirname,'node_modules')):__dirname;
         const file=name==='/'?'index.html':vendor?name.slice(8):name.slice(1);
         const resolved=path.resolve(root,file);
