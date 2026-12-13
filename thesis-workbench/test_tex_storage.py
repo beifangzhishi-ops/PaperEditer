@@ -583,7 +583,7 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(agent.edit([dict(op="update",id=other,body="Agent change.\n")],a["revision"])[0],200)
         with patch.object(doc,"replace",wraps=doc.replace) as replace:
             doc.flush_native_source()
-            self.assertIsNone(replace.call_args.kwargs.get("validated"))
+            self.assertEqual(replace.call_args.kwargs.get("validated"),replace.call_args.args[1])
         self.assertIn("GUI change.",doc.state()["thesis"][0]["body"])
         self.assertIn("Agent change.",doc.state()["thesis"][1]["body"])
         state=doc.state()
@@ -909,7 +909,7 @@ class NativeStorageTests(unittest.TestCase):
         self.assertTrue((entry.parent/"refs.bib").is_file())
         state=doc.state()
         self.assertTrue((entry.parent/section_paths(state["thesis"])[state["thesis"][0]["id"]]).read_text(encoding="utf-8").startswith(r"\section"))
-        self.assertFalse(export_jobs.listing(doc.id,str(entry))["templates"])
+        self.assertNotIn("templates",export_jobs.listing(doc.id,str(entry)))
         staging=self.root/"staged"
         export_jobs.stage_native_compile(doc,{"revision":state["revision"]},staging)
         self.assertEqual((staging/"main.tex").read_bytes(),entry.read_bytes())

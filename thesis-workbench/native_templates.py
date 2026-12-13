@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import shutil
+import time
 import uuid
 
 from tex_storage import TexStorage, LOCAL, IGNORE, ASSET_NAME
@@ -31,11 +32,15 @@ def template_root():
             marked = prefix + "% PE-headings: " + ",".join(headings) + "\n" + main[len(prefix):-len(suffix)] + tex.CUSTOM_END + suffix
             entry.write_text(marked, encoding="utf-8", newline="\n")
             shutil.rmtree(folder / ".pe-local", ignore_errors=True)
-        try:
-            os.rename(staging, root)
-        except OSError:
-            if not root.is_dir():
-                raise
+        for attempt in range(5):
+            try:
+                os.rename(staging, root)
+                break
+            except OSError as exc:
+                if root.is_dir():break
+                if os.name!="nt" or getattr(exc,"winerror",None) not in (5,32,33) or attempt==4:
+                    raise
+                time.sleep(.02*(attempt+1))
     finally:
         if staging.exists():
             shutil.rmtree(staging)
