@@ -421,38 +421,28 @@ def reorder_favorites(paths):
     return workspace_catalog()
 def register_workspace(filename,attach_from=None,new_copy=False):
     p=workspace_path(filename)
-    if p.name!="main.tex":raise ValueError("Open a PeTeX project directory or main.tex")
-    candidate=next((d for d in PUBLIC_DOCS.values() if path_key(d.filename)==path_key(p)),None) if p.suffix.lower()==".tex" and not (attach_from or new_copy) else None
-    if candidate is None:
-        candidate=open_registered_source(p,attach_from,new_copy)
-    record_workspace(candidate.filename,activate=False,previous=candidate.previous_path,rid=candidate.id)
-    if candidate._tex is not None:
-        candidate.enable_native_buffer()
-        PUBLIC_DOCS[candidate.id]=candidate
-        touch_resident(candidate)
-    if candidate._account_replica:request_account_sync(candidate.id)
-    return {'id':candidate.id,'path':str(candidate.filename),'name':workspace_name(candidate.filename),**workspace_kind(candidate.filename),'history':True}
+    candidate=open_resident_source(p,attach_from=attach_from,new_copy=new_copy,pin=True)
+    try:
+        with LOCK:
+            record_workspace(candidate.filename,activate=False,previous=candidate.previous_path,rid=candidate.id)
+        return {'id':candidate.id,'path':str(candidate.filename),'name':workspace_name(candidate.filename),**workspace_kind(candidate.filename),'history':True}
+    finally:
+        with LOCK:candidate._resident_users-=1
+
 def open_workspace(filename,remember=True,attach_from=None,new_copy=False):
     global PACKAGE,WORKSPACE_ERROR
     p=workspace_path(filename)
-    if p.name!="main.tex":raise ValueError("Open a PeTeX project directory or main.tex")
-    candidate=next((d for d in PUBLIC_DOCS.values() if path_key(d.filename)==path_key(p)),None) if p.suffix.lower()==".tex" and not (attach_from or new_copy) else None
-    if candidate is None:candidate=open_registered_source(p,attach_from,new_copy)
-    if candidate._tex is not None:
-        candidate.enable_native_buffer()
-        PUBLIC_DOCS[candidate.id]=candidate
-        touch_resident(candidate)
-    previous,previous_error=PACKAGE,WORKSPACE_ERROR
+    candidate=open_resident_source(p,attach_from=attach_from,new_copy=new_copy,pin=True)
     try:
-        PACKAGE=candidate
-        state()
-        record_workspace(p,remember,previous=candidate.previous_path,rid=candidate.id)
-        WORKSPACE_ERROR=None
-    except BaseException:
-        PACKAGE,WORKSPACE_ERROR=previous,previous_error
-        raise
-    if candidate._account_replica:request_account_sync(candidate.id)
-    return workspace_info()
+        candidate.state()
+        with LOCK:
+            record_workspace(p,remember,previous=candidate.previous_path,rid=candidate.id)
+            PACKAGE=candidate
+            WORKSPACE_ERROR=None
+            return workspace_info()
+    finally:
+        with LOCK:candidate._resident_users-=1
+
 def example_content():
     # Read the tracked fixture without modifying it. Each new document has
     # its own identity and history at the requested path.
@@ -478,7 +468,7 @@ def create_workspace(filename,template=None):
 def new_workspace(filename,activate=True,template=None):
     doc=create_workspace(filename,template)
     if activate:return open_workspace(str(doc.filename))
-    record_workspace(doc.filename,activate=False,rid=doc.id)
+    with LOCK:record_workspace(doc.filename,activate=False,rid=doc.id)
     return {'id':doc.id,'path':str(doc.filename),'name':workspace_name(doc.filename),**workspace_kind(doc.filename),'history':True}
 
 def reading_position():
@@ -984,17 +974,15 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/api/shortcuts':
                 code,result=save_shortcuts(payload);return self.respond(code,result)
             if self.path=='/api/workspaces/open':
-                with LOCK:
-                    op=register_workspace if payload.get('browser') else open_workspace
-                    result=op(payload['path'],attach_from=payload.get('attachFrom'),new_copy=payload.get('newCopy',False))
-                    if not payload.get('browser'):notify_change()
+                op=register_workspace if payload.get('browser') else open_workspace
+                result=op(payload['path'],attach_from=payload.get('attachFrom'),new_copy=payload.get('newCopy',False))
+                if not payload.get('browser'):notify_change()
                 return self.respond(200,result)
             if self.path=='/api/workspaces/remember':
                 with LOCK:return self.respond(200,remember_document(payload))
             if self.path=='/api/workspaces/new':
-                with LOCK:
-                    result=new_workspace(payload['path'],activate=not (payload.get('background',False) or payload.get('browser')),template=payload.get('template'))
-                    if not (payload.get('background',False) or payload.get('browser')):notify_change()
+                result=new_workspace(payload['path'],activate=not (payload.get('background',False) or payload.get('browser')),template=payload.get('template'))
+                if not (payload.get('background',False) or payload.get('browser')):notify_change()
                 return self.respond(200,result)
             if self.path=='/api/workspaces/favorite':
                 with LOCK:return self.respond(200,favorite_workspace(payload['path'],payload['favorite']))
@@ -1097,46 +1085,55 @@ def open_registered_source(entry,attach_from=None,new_copy=False):
     return Document(entry,validate_document_state,attach_from,new_copy,background_history=True)
 
 
-def registered_document(ident,local=False,*,activity=True,pin=False):
-    # Serialize cold construction only for this document. The registry
-    # lock protects identity and leases, not source decoding or Git I/O.
-    filename=(registered_history_paths() if local else registered_documents()).get(ident)
-    open_mark("registry_lookup")
-    if not filename:raise ValueError('Unknown registered document')
-    if Path(filename).name!="main.tex":raise ValueError("Open a PeTeX project directory or main.tex")
-    with LOCK:gate=DOCUMENT_OPEN_LOCKS.setdefault(ident,threading.RLock())
+def open_resident_source(entry, *, ident=None, attach_from=None, new_copy=False, activity=True, pin=False):
+    """All source entry points serialize construction by canonical project path."""
+    entry=workspace_path(str(entry))
+    if entry.name!="main.tex":raise ValueError("Open a PeTeX project directory or main.tex")
+    key=path_key(entry)
+    with LOCK:gate=DOCUMENT_OPEN_LOCKS.setdefault(("source",key),threading.RLock())
     with gate:
         with LOCK:
-            doc=PUBLIC_DOCS.get(ident)
-            if doc is None and isinstance(PACKAGE,Document) and path_key(PACKAGE.filename)==path_key(filename) and PACKAGE.id==ident:
-                doc=PUBLIC_DOCS[ident]=PACKAGE
-            cold=doc is None or path_key(doc.filename)!=path_key(filename)
+            doc=next((d for d in PUBLIC_DOCS.values() if path_key(d.filename)==key),None)
+            if doc is None and isinstance(PACKAGE,Document) and path_key(PACKAGE.filename)==key:
+                doc=PUBLIC_DOCS[PACKAGE.id]=PACKAGE
+            cold=doc is None
+            if not cold:
+                if new_copy or attach_from:raise ValueError("Native project already registered")
+                if ident is not None and doc.id!=ident:raise ValueError("Document registration changed")
+                doc._resident_users=getattr(doc,"_resident_users",0)+1
             trace=OPEN_TIMING.get()
             if trace is not None:trace["cache"]="cold" if cold else "resident"
-            if not cold:
-                # Pin the resident before releasing the registry.
-                doc._resident_users=getattr(doc,"_resident_users",0)+1
         try:
             if cold:
-                entry=workspace_path(filename)
                 open_mark("workspace_path")
-                doc=open_registered_source(entry) if local else Document(entry,validate_document_state)
-                if doc.id!=ident:raise ValueError('Document registration changed')
-            if local and doc._tex is not None:doc.enable_native_buffer()
+                doc=open_registered_source(entry,attach_from,new_copy)
+                if ident is not None and doc.id!=ident:raise ValueError("Document registration changed")
+            # Native management and in-process document access share one
+            # projection. Public account instances remain separate.
+            if doc._tex is not None:doc.enable_native_buffer()
         except BaseException:
             if not cold:
                 with LOCK:doc._resident_users-=1
             raise
         with LOCK:
             if cold:
-                PUBLIC_DOCS[ident]=doc
-                if doc._account_replica and activity:request_account_sync(ident)
-            elif not pin:
-                doc._resident_users-=1
-            if cold and pin:doc._resident_users=getattr(doc,"_resident_users",0)+1
-            if local and doc._tex is not None:touch_resident(doc,activity=activity)
+                existing=PUBLIC_DOCS.get(doc.id)
+                if existing is not None and path_key(existing.filename)!=key:
+                    raise ValueError("Document registration changed")
+                PUBLIC_DOCS[doc.id]=doc
+                if pin:doc._resident_users=getattr(doc,"_resident_users",0)+1
+                if doc._account_replica and activity:request_account_sync(doc.id)
+            elif not pin:doc._resident_users-=1
+            touch_resident(doc,activity=activity)
         open_mark("resident_setup")
         return doc
+
+
+def registered_document(ident,local=False,*,activity=True,pin=False):
+    filename=(registered_history_paths() if local else registered_documents()).get(ident)
+    open_mark("registry_lookup")
+    if not filename:raise ValueError('Unknown registered document')
+    return open_resident_source(filename,ident=ident,activity=activity,pin=pin)
 
 
 def public_documents():
@@ -1608,7 +1605,7 @@ def sync_account_document(ident, *, periodic=False):
     from account_replicas import account_folder,public_accounts,sync_local,sync_public,local_sync_probe
     from replica_sync import StaleReplica
     if SERVICE_EXIT.is_set() or STOPPING:return
-    with LOCK:filename=(registered_history_paths() if NATIVE_LOCAL_ONLY else registered_documents()).get(ident)
+    filename=(registered_history_paths() if NATIVE_LOCAL_ONLY else registered_documents()).get(ident)
     if not filename or Path(filename).name!="main.tex":return
 
     def attempt(doc, operation):

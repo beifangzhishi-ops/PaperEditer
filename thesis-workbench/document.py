@@ -1539,7 +1539,32 @@ class Document:
             check_document(result,self.validator)
         return result,conflicts
 
+    def _resolve_save_assets(self,payload,resolver):
+        # The resolver can open or lock another document. Never call it
+        # from a target document's acceptance or disk transaction.
+        names=set()
+        for space in SPACES:
+            nodes=payload.get(space,[])
+            if isinstance(nodes,list):
+                for node in nodes:
+                    if isinstance(node,dict) and isinstance(node.get("body"),str):
+                        names.update(COPY_REF.findall(node["body"]))
+        if self._native_buffer:
+            with self._native_live_lock:
+                current=self._native_live
+            names-=copied_asset_names(current)|current["assets"].keys()
+        clipboard=payload.get("clipboardAssets",{})
+        if not isinstance(clipboard,dict):raise ValueError("Invalid clipboard resources")
+        resolved={}
+        for name in sorted(names):
+            path=clipboard.get(name)
+            if collaboration.ACTOR.get() is None and isinstance(path,str) and len(path)<=4096 and "\x00" not in path and Path(path).is_absolute() and Path(path).suffix.lower() in IMAGE_TYPES:
+                continue
+            resolved[name]=resolver(name)
+        return resolved.get
+
     def save(self,payload,message="Automatic save",source="editor",asset_resolver=None,defer_history=False):
+        if asset_resolver:asset_resolver=self._resolve_save_assets(payload,asset_resolver)
         if self._native_buffer and defer_history:
             return self._accept_native(payload,message,source,asset_resolver)
         with self.transaction(True) as doc:
@@ -1591,6 +1616,15 @@ class Document:
         self.replace(self._tex_raw,next_doc,asset_updates=updates,restore_epoch=epoch)
         return next_doc
 
+    def _adopt_restored_source(self,doc,data):
+        # The history writer validated this exact projection before committing.
+        # No fallible filesystem read belongs between commit and publication.
+        self._tex_data=data
+        self._tex_doc=copy.deepcopy(doc)
+        self._tex_raw=object()
+        self._cached_raw=self._tex_raw
+        self._cached_doc=copy.deepcopy(doc)
+
     def _restore_resident(self,oid,expected):
         # Restore is deliberately NOT a transaction() barrier: pending edits
         # are discarded, not encoded or committed. Keep the disk and live
@@ -1609,11 +1643,10 @@ class Document:
             if self.history.imported_commit(oid):
                 self._restore_portable(self._tex_doc,past,oid,epoch)
             else:
-                restored=self.history.restore_files(oid,self._tex_data,restore_epoch=epoch)
-                if restored!=past:raise RuntimeError("Historical projection changed")
-            self._native_restore_epoch=epoch
-            self._primary_read()
+                restored,data=self.history.restore_files(oid,self._tex_data,restore_epoch=epoch,expected_projection=past)
+                self._adopt_restored_source(restored,data)
             self._native_live=self._native_base=copy.deepcopy(self._tex_doc)
+            self._native_restore_epoch=epoch
             self._native_first=None
             self._native_due=0
             self._native_validated_target=None
@@ -1655,9 +1688,9 @@ class Document:
                 if not paragraph_index_valid(past):
                     raise ValueError("Invalid historical paragraph index")
                 epoch=uuid.uuid4().hex
-                restored=self.history.restore_files(oid,self._tex_data,restore_epoch=epoch)
+                restored,data=self.history.restore_files(oid,self._tex_data,restore_epoch=epoch,expected_projection=past)
+                self._adopt_restored_source(restored,data)
                 self._native_restore_epoch=epoch
-                if restored!=past:raise RuntimeError("Historical projection changed")
                 self.record(restored,"Restore native project "+oid[:12],"restore")
                 return 200,self._save_result(restored,source="restore")
             if object_id:

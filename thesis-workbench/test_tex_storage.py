@@ -466,6 +466,99 @@ class NativeStorageTests(unittest.TestCase):
                 self.assertNotIn(str(self.root),json.dumps(traces))
             finally:http.shutdown();th.join(timeout=5)
 
+    def test_cross_document_image_resolution_outside_write_lock(self):
+        from concurrent.futures import ThreadPoolExecutor
+        a=self.new_example(str(self.root/"cross-a"/"main.tex"))
+        b=self.new_example(str(self.root/"cross-b"/"main.tex"))
+        da=server.registered_document(a["id"],local=True)
+        db=server.registered_document(b["id"],local=True)
+        barrier=threading.Barrier(2)
+        def submit(target,source):
+            payload=target.state()
+            name=f"pe-copy-{source.id}--{EXAMPLE_IMAGE}"
+            payload["thesis"][0]["body"]+=f"\n\n![Cross image](/assets/{name})\n"
+            def resolve(alias):
+                self.assertFalse(target._native_live_lock._is_owned())
+                self.assertFalse(target.lock._is_owned())
+                barrier.wait(5)
+                return server.copied_asset_registration(alias)
+            code,result=target.save(payload,asset_resolver=resolve,defer_history=True)
+            self.assertEqual(code,200,result)
+            self.assertIn(name,result["assetPaths"])
+        with ThreadPoolExecutor(2) as pool:
+            jobs=[pool.submit(submit,da,db),pool.submit(submit,db,da)]
+            for job in jobs:job.result(15)
+
+    def test_path_and_id_open_share_instance_without_global_block(self):
+        from concurrent.futures import ThreadPoolExecutor
+        first=self.new_example(str(self.root/"resident-a"/"main.tex"))
+        old=server.PACKAGE
+        entry=self.root/"resident-b"/"main.tex"
+        created=create_document(entry,server.validate_document_state,server.example_content())
+        entered=threading.Event()
+        release=threading.Event()
+        original=server.open_registered_source
+        calls=[]
+        def slow(path,*args,**kwargs):
+            calls.append(path)
+            if Path(path)==entry:
+                entered.set()
+                if not release.wait(10):raise RuntimeError("test release timed out")
+            return original(path,*args,**kwargs)
+        with patch.object(server,"open_registered_source",side_effect=slow),ThreadPoolExecutor(3) as pool:
+            opening=pool.submit(server.register_workspace,str(entry))
+            try:
+                self.assertTrue(entered.wait(5))
+                by_id=pool.submit(server.registered_document,created.id,True)
+                other=pool.submit(server.registered_document,first["id"],True)
+                self.assertIs(other.result(3),old)
+                self.assertFalse(by_id.done())
+            finally:release.set()
+            info=opening.result(15)
+            doc=by_id.result(15)
+        self.assertEqual(len(calls),1)
+        self.assertIs(server.PUBLIC_DOCS[info["id"]],doc)
+        payload=doc.state()
+        payload["thesis"][0]["body"]+="\n\nSame instance."
+        self.assertEqual(doc.save(payload,defer_history=True)[0],200)
+        server.open_workspace(str(entry))
+        self.assertIs(server.PACKAGE,doc)
+        self.assertIn("Same instance.",server.PACKAGE.state()["thesis"][0]["body"])
+
+    def test_restore_publishes_committed_projection_without_reread(self):
+        self.new_example(str(self.root/"restore-publish"/"main.tex"))
+        doc=server.PACKAGE
+        first=doc.history.head()
+        original=doc.state()
+        changed=doc.state()
+        changed["thesis"][0]["body"]+="\n\nNew committed content."
+        self.assertEqual(doc.save(changed,defer_history=True)[0],200)
+        doc.flush_native_source()
+        with doc.transaction() as saved:doc.flush_native_history(saved,force=True)
+        draft=doc.state()
+        draft["thesis"][0]["body"]+="\n\nDiscard only on successful restore."
+        self.assertEqual(doc.save(draft,defer_history=True)[0],200)
+        read=doc._primary_read
+        restored=False
+        commit=doc.history.restore_files
+        def restore(*args,**kwargs):
+            nonlocal restored
+            result=commit(*args,**kwargs)
+            restored=True
+            return result
+        def read_before_commit_only():
+            if restored:raise OSError("post-commit read failed")
+            return read()
+        with patch.object(doc.history,"restore_files",side_effect=restore),patch.object(doc,"_primary_read",side_effect=read_before_commit_only):
+            code,result=doc.restore(first,doc.state()["revision"])
+            self.assertEqual(code,200,result)
+            live=doc.state()
+            self.assertEqual(live["thesis"],original["thesis"])
+            self.assertEqual(live["restoreEpoch"],result["restoredState"]["restoreEpoch"])
+            self.assertFalse(live["sourcePending"])
+        self.assertEqual(doc._tex.project_doc(doc._tex.text_map())["thesis"],original["thesis"])
+        self.assertEqual(doc._restore_epoch_path.read_text(encoding="ascii"),live["restoreEpoch"])
+
     def test_buffer_accepts_during_disk_write_and_reopens(self):
         entry=self.root/"buffer"/"main.tex"
         info=self.new_example(str(entry))
