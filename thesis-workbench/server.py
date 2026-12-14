@@ -70,6 +70,7 @@ COLD_ACCOUNT_SYNC={}
 ACCOUNT_SYNC_WAKE=threading.Condition()
 ACCOUNT_SYNC_PENDING=set()
 ACCOUNT_SYNC_ACTIVE=set()
+ACCOUNT_SYNC_REVIEW_WAITERS={}
 ACCOUNT_SYNC_GENERATION=0
 ACCOUNT_SYNC_EVENTS={}
 NATIVE_JOBS_WAKE=threading.Event()
@@ -92,6 +93,30 @@ def account_sync_events(cursor):
             ACCOUNT_SYNC_WAKE.wait_for(lambda:ACCOUNT_SYNC_GENERATION!=cursor or STOPPING,timeout=5)
         ids=sorted(i for i,g in ACCOUNT_SYNC_EVENTS.items() if g>cursor or cursor>ACCOUNT_SYNC_GENERATION)
         return {"cursor":ACCOUNT_SYNC_GENERATION,"documents":ids}
+
+
+@contextlib.contextmanager
+def account_sync_review_slot(ident):
+    """Reserve the same document slot as automatic synchronization."""
+    with ACCOUNT_SYNC_WAKE:
+        ACCOUNT_SYNC_REVIEW_WAITERS[ident]=ACCOUNT_SYNC_REVIEW_WAITERS.get(ident,0)+1
+        ACCOUNT_SYNC_WAKE.notify_all()
+        try:
+            ACCOUNT_SYNC_WAKE.wait_for(lambda:STOPPING or SERVICE_EXIT.is_set() or
+                                      (ident not in ACCOUNT_SYNC_ACTIVE and len(ACCOUNT_SYNC_ACTIVE)<3))
+            if STOPPING or SERVICE_EXIT.is_set():raise RuntimeError("Service is stopping")
+            ACCOUNT_SYNC_ACTIVE.add(ident)
+        finally:
+            count=ACCOUNT_SYNC_REVIEW_WAITERS[ident]-1
+            if count:ACCOUNT_SYNC_REVIEW_WAITERS[ident]=count
+            else:ACCOUNT_SYNC_REVIEW_WAITERS.pop(ident)
+            ACCOUNT_SYNC_WAKE.notify_all()
+    try:
+        yield
+    finally:
+        with ACCOUNT_SYNC_WAKE:
+            ACCOUNT_SYNC_ACTIVE.discard(ident)
+            ACCOUNT_SYNC_WAKE.notify_all()
 
 
 def resident_documents():
@@ -1590,13 +1615,17 @@ def manage_account_sync(payload):
         return {"items":rows}
     if action!="review":raise ValueError("Invalid synchronization action")
     side=payload.get("side")
-    if side=="local":return account_sync_review(payload)
+    if side=="local":
+        ident=payload.get("id")
+        if not isinstance(ident,str) or ident not in registered_history_paths():raise ValueError("Unknown document")
+        with account_sync_review_slot(ident):return account_sync_review(payload)
     if side!="public" or manager is None or not manager.supervisor.running():
         raise ValueError("Unknown account synchronization side")
     if payload.get("id") not in registered_history_paths():raise ValueError("Unknown document")
     fields={k:payload[k] for k in ("id","key","choices","versions") if k in payload}
     fields["id"]=public_identity(fields["id"])
-    return manager.review_native_account(fields["id"],fields["key"],fields.get("choices"),fields.get("versions"))
+    with account_sync_review_slot(payload["id"]):
+        return manager.review_native_account(fields["id"],fields["key"],fields.get("choices"),fields.get("versions"))
 
 
 def sync_account_document(ident, *, periodic=False):
@@ -1677,7 +1706,7 @@ def sync_account_workspaces():
         finally:
             with ACCOUNT_SYNC_WAKE:
                 active.discard(ident)
-                ACCOUNT_SYNC_WAKE.notify()
+                ACCOUNT_SYNC_WAKE.notify_all()
 
     with ThreadPoolExecutor(max_workers=3,thread_name_prefix="account-sync") as pool:
         while not SERVICE_EXIT.is_set():
@@ -1695,9 +1724,11 @@ def sync_account_workspaces():
                 next_scan=now+5
             with ACCOUNT_SYNC_WAKE:
                 if not STOPPING:
-                    events=ACCOUNT_SYNC_PENDING-active
-                    candidates=list(events)+list(probes-active-events)
-                    for ident in candidates[:max(0,3-len(active))]:
+                    reserved=active|ACCOUNT_SYNC_REVIEW_WAITERS.keys()
+                    events=ACCOUNT_SYNC_PENDING-reserved
+                    candidates=list(events)+list(probes-reserved-events)
+                    capacity=max(0,3-len(active)-len(ACCOUNT_SYNC_REVIEW_WAITERS.keys()-active))
+                    for ident in candidates[:capacity]:
                         periodic=ident not in events
                         ACCOUNT_SYNC_PENDING.discard(ident)
                         probes.discard(ident)

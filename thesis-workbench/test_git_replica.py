@@ -236,6 +236,27 @@ class GitReplicaTests(unittest.TestCase):
         self.assertEqual(coordinator.sync(self.master,self.replica,choices={path:"remote"},expected=changed["versions"])["status"],"synced")
         self.assertEqual(tex.decode_section((self.master.root/path).read_text(encoding="utf-8")).body,"Revised account.\n")
 
+    def test_resource_conflict_renders_registrations(self):
+        from tex_storage import resource_records
+        path="metadata/resources.tex"
+        for repo in (self.master,self.replica):
+            (repo.root/"metadata").mkdir()
+        def resources(repo,names):
+            self.write(repo,path,resource_records(dict.fromkeys(names)).decode("utf-8"))
+        resources(self.master,["common.png"])
+        self.commit(self.master,"Base resources","Agent")
+        self.assertEqual(self.coordinator.sync(self.master,self.replica)["status"],"synced")
+        resources(self.master,["common.png","shared.png"])
+        self.commit(self.master,"Shared resources","Agent")
+        resources(self.replica,["common.png","user.png"])
+        self.commit(self.replica,"Account resources","Human")
+        result=self.coordinator.sync(self.master,self.replica)
+        self.assertEqual(result["status"],"conflict")
+        conflict=result["conflicts"][0]
+        self.assertEqual(conflict["label"],"图片资源登记")
+        for side,names in (("local",["common.png","shared.png"]),("remote",["common.png","user.png"]),("base",["common.png"])):
+            self.assertEqual(conflict["rendered"][side]["entries"],[{"name":name,"path":"figures/"+name} for name in names])
+
 
 if __name__ == "__main__":
     unittest.main()

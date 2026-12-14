@@ -77,8 +77,52 @@ async function collaborationDialog(){
     await run(async()=>{const status=await api('/api/collaboration'),credentials=await api('/api/collaboration/credentials');result={...status,...credentials};render()});if(!result)content.append(error)
 }
 
+function accountConflictSource(c){
+    const details=el('details','renderedConflictSource'),summary=el('summary','','查看原始文件（高级）');
+    details.append(summary);
+    details.addEventListener('toggle',()=>{if(details.open&&details.children.length===1){
+        const raw=conflictDiff(c);
+        raw.views.local.panel.querySelector('h4').textContent='共享版本';
+        raw.views.remote.panel.querySelector('h4').textContent='账户副本';
+        details.append(raw.grid);
+    }});
+    return details;
+}
+function accountConflictPanels(){
+    const grid=el('div','conflictDiffGrid renderedConflictGrid'),views={};
+    for(const side of ['local','remote']){
+        const panel=el('div','conflictDiffPanel'),pre=el('div','renderedConflictBody');
+        panel.append(el('h4'),pre);grid.append(panel);views[side]={panel,pre};
+    }
+    return {grid,views,controls:el('div','renderedConflictControls')};
+}
+function resourceAccountConflict(c){
+    const result=accountConflictPanels(),{views,controls}=result;
+    const entries=side=>new Map((c.rendered[side]?.entries||[]).map(entry=>[entry.name,entry]));
+    const a=entries('local'),b=entries('remote');
+    const names=[...new Set([...a.keys(),...b.keys()])].sort();
+    const changed=names.filter(name=>JSON.stringify(a.get(name))!==JSON.stringify(b.get(name)));
+    for(const [side,items] of [['local',a],['remote',b]]){
+        const pre=views[side].pre;
+        pre.append(el('p','small',`图片资源 ${items.size} 项 · 相同登记 ${names.length-changed.length} 项`));
+        for(const name of changed){
+            const item=items.get(name),row=el('div','renderedConflictChanged');
+            row.append(el('p','',name));
+            row.append(el('p','small',item?(item.path||'已登记'):'（此版本未登记）'));
+            if(item?.hash)row.append(el('p','small','内容标识：'+item.hash));
+            pre.append(row);
+        }
+        if(!changed.length)pre.append(el('p','small','图片登记一致'));
+    }
+    controls.append(accountConflictSource(c));return result;
+}
 function renderedAccountConflict(c){
-    if(!c.rendered)return conflictDiff(c);
+    if(!c.rendered){
+        const result=accountConflictPanels();
+        for(const side of ['local','remote'])result.views[side].pre.append(el('p','small',c[side]===null?'（此版本不存在）':'此文件不是可排版的正文或批注，请展开原始文件比较。'));
+        result.controls.append(accountConflictSource(c));return result;
+    }
+    if(c.rendered.local?.entries||c.rendered.remote?.entries)return resourceAccountConflict(c);
     const a=c.rendered.local,b=c.rendered.remote;
     const grid=el('div','conflictDiffGrid renderedConflictGrid'),views={};
     for(const [side,value] of [['local',a],['remote',b]]){
@@ -136,39 +180,39 @@ function renderedAccountConflict(c){
     }
     if(!changed.some(Boolean)&&a?.title===b?.title&&a?.deleted===b?.deleted)
         controls.append(el('p','small','正文渲染一致；文件可能存在批注属性或源码结构差异。'));
-    const details=el('details','renderedConflictSource'),summary=el('summary','','查看原始文件（高级）');
-    details.append(summary);
-    details.addEventListener('toggle',()=>{if(details.open&&details.children.length===1){
-        const raw=conflictDiff(c);
-        raw.views.local.panel.querySelector('h4').textContent='共享版本';
-        raw.views.remote.panel.querySelector('h4').textContent='账户副本';
-        details.append(raw.grid);
-    }});
-    controls.append(details);
+    controls.append(accountConflictSource(c));
     return {grid,views,controls};
 }
 async function reviewAccountSync(item){
     const d=showDialog('账户同步冲突'),body=el('div'),msg=el('p','small');d.append(msg,body);
+    msg.setAttribute('role','status');msg.textContent='正在读取冲突…';
+    const valid=()=>d.isConnected&&dialog.open;
     const request=(extra={})=>api('/api/account-sync',{action:'review',side:item.side,id:item.document,key:item.key,...extra});
     try{
-        const preview=await request();if(!d.isConnected)return;
+        const preview=await request();if(!valid())return;
         if(!preview.conflicts?.length){msg.textContent=preview.detail||accountSyncLabels[preview.status]||preview.status;return}
-        const choices={},save=btn('确认合并',async()=>{
-            save.disabled=true;
+        const choices={},selects=[];let busy=false;
+        const feedback=el('p','small');feedback.setAttribute('role','status');
+        const save=btn('确认合并',async()=>{
+            if(busy)return;
+            busy=true;save.disabled=true;save.textContent='正在合并…';save.setAttribute('aria-busy','true');
+            for(const select of selects)select.disabled=true;
+            feedback.textContent='已提交合并请求，正在校验版本并同步，请勿重复操作。';
             try{const result=await request({versions:preview.versions,choices});
-                if(result.status==='synced'){dialog.close();showToast('已同步');return}
-                msg.textContent=result.detail||'版本已变化或仍有冲突，请重新检查';body.append(btn('重新检查',()=>reviewAccountSync(item)));
-            }catch(e){msg.textContent=e.message}finally{save.disabled=false}
+                if(result.status==='synced'){if(valid())dialog.close();showToast('合并完成');return}
+                if(valid()){feedback.textContent=result.detail||'版本已变化或仍有冲突，请重新检查';body.append(btn('重新检查',()=>reviewAccountSync(item)));}
+            }catch(e){if(valid()){feedback.textContent='合并未确认：'+e.message;body.append(btn('重新检查',()=>reviewAccountSync(item)));}}
+            finally{save.removeAttribute('aria-busy');save.textContent='确认合并';}
         });
         msg.textContent=item.name+' · '+item.actor.name+' · 请选择每个冲突文件要保留的版本（高亮为不同内容，相同段落默认折叠）';
         for(const c of preview.conflicts){
             const row=el('div','conflictItem'),diff=renderedAccountConflict(c),select=el('select');
             diff.views.local.panel.querySelector('h4').textContent='共享版本';diff.views.remote.panel.querySelector('h4').textContent='账户副本';
             select.append(new Option('请选择',''),new Option('保留共享版本','local'),new Option('保留账户副本','remote'));
-            select.onchange=()=>{choices[c.key]=select.value;save.disabled=preview.conflicts.some(c=>!choices[c.key])};
+            selects.push(select);select.onchange=()=>{choices[c.key]=select.value;save.disabled=busy||preview.conflicts.some(c=>!choices[c.key])};
             row.append(el('h4','',c.label||c.key),diff.grid);if(diff.controls)row.append(diff.controls);row.append(select);body.append(row);
         }
-        save.disabled=true;body.append(save);
+        save.disabled=true;body.append(save,feedback);
     }catch(e){msg.textContent=e.message}
 }
 function accountSyncPanel(){

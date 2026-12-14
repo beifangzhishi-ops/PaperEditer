@@ -285,9 +285,29 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             await row.getByRole('button',{name:'展开相同段落'}).click();
             assert.match(await row.locator('.renderedConflictBody').first().textContent(),/Unchanged paragraph 0/);
             await row.getByRole('button',{name:'仅显示差异'}).click();
+            const resource=await page.evaluate(()=>{
+                const common={name:'common.png',path:'figures/common.png'};
+                const c={local:'raw left',remote:'raw right',rendered:{local:{entries:[common,{name:'shared.png',path:'figures/shared.png'}]},remote:{entries:[common,{name:'account.png',path:'figures/account.png'}]}}};
+                const preview=renderedAccountConflict(c);
+                return {text:preview.grid.textContent,raw:preview.controls.querySelector('pre')!==null};
+            });
+            assert.match(resource.text,/shared\.png/);assert.match(resource.text,/account\.png/);
+            assert.doesNotMatch(resource.text,/common\.png|raw left|raw right/);assert.equal(resource.raw,false);
             const choices=page.locator('.conflictItem select');
             for(let i=0;i<await choices.count();i++)await choices.nth(i).selectOption('remote');
-            await page.getByRole('button',{name:'确认合并',exact:true}).click();
+            let release;
+            const gate=new Promise(resolve=>{release=resolve});
+            await page.route('**/api/account-sync',async route=>{
+                if(route.request().method()==='POST'&&route.request().postDataJSON()?.choices)await gate;
+                await route.continue();
+            });
+            try{
+                await page.getByRole('button',{name:'确认合并',exact:true}).click();
+                const busy=page.getByRole('button',{name:'正在合并…',exact:true});
+                assert(await busy.isDisabled());assert.equal(await busy.getAttribute('aria-busy'),'true');
+                assert(await choices.first().isDisabled());
+                assert.match(await page.getByRole('status').filter({hasText:'已提交合并请求'}).textContent(),/正在校验版本并同步/);
+            }finally{release()}
             await page.waitForFunction(()=>!dialog.open);
             assert.deepEqual(errors,[]);
             console.log('PASS: rendered account conflict, collapsed context and real Git resolution');

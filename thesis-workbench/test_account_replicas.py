@@ -34,6 +34,35 @@ class AccountReplicaTests(unittest.TestCase):
     def create(self):
         return document.create_document(self.root/"master"/"main.tex",self.validator,server.example_content())
 
+    def test_manual_review_reserves_background_document_slot(self):
+        active={"document"};waiters={};condition=threading.Condition()
+        entered=threading.Event();release=threading.Event()
+        def review():
+            with server.account_sync_review_slot("document"):
+                entered.set()
+                release.wait(5)
+        with patch.multiple(server,ACCOUNT_SYNC_ACTIVE=active,ACCOUNT_SYNC_REVIEW_WAITERS=waiters,
+                            ACCOUNT_SYNC_WAKE=condition,STOPPING=False,SERVICE_EXIT=threading.Event()):
+            worker=threading.Thread(target=review)
+            worker.start()
+            try:
+                with condition:
+                    self.assertTrue(condition.wait_for(lambda:bool(waiters),timeout=5))
+                    self.assertFalse(entered.is_set())
+                    active.discard("document");condition.notify_all()
+                self.assertTrue(entered.wait(5))
+                with condition:
+                    self.assertEqual(active,{"document"})
+                    self.assertFalse(waiters)
+            finally:
+                release.set();worker.join(5)
+            self.assertFalse(worker.is_alive())
+            self.assertFalse(active)
+            with self.assertRaisesRegex(ValueError,"review failure"):
+                with server.account_sync_review_slot("document"):
+                    raise ValueError("review failure")
+            self.assertFalse(active)
+
     def edit(self,doc,section,paragraph,actor=None):
         with collaboration.as_actor(actor):
             state=doc.state()

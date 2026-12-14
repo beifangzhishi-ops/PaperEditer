@@ -390,6 +390,25 @@ class Coordinator:
         Choices still refer to the original file, not a re-encoded preview.
         """
         import tex_document as tex
+        if path == "metadata/resources.tex":
+            from tex_storage import portable_records
+            from tex_snapshot import records
+            rendered={}
+            try:
+                for side,value in values.items():
+                    if value is None:
+                        rendered[side]=None
+                        continue
+                    entries={}
+                    for macro,args in records(portable_records(value)):
+                        if macro in ("PEasset","PEassethash"):
+                            name,data=args
+                            entry=entries.setdefault(name,{"name":name})
+                            entry["path" if macro=="PEasset" else "hash"]=data
+                    rendered[side]={"title":"图片资源登记","entries":[entries[name] for name in sorted(entries)]}
+                return rendered
+            except (ValueError,TypeError,KeyError,IndexError,RuntimeError,StopIteration,OverflowError):
+                return None
         if not (tex.section_file(path) or path.startswith("annotations/") and path.endswith(".tex")):
             return None
         rendered={}
