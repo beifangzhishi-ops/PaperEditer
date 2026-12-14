@@ -320,7 +320,10 @@ const {chromium}=require(path.join(modules,'playwright-core'));
                 if(!item)throw new Error('Missing account conflict');
                 await reviewAccountSync(item);
             });
-            const row=page.locator('.conflictItem').filter({has:page.locator('.renderedConflictGrid')});
+            const allRows=page.locator('.conflictItem');
+            // Non-body metadata also has a collapsed preview. Find the
+            // actual prose conflict rather than assuming only one panel.
+            const row=allRows.filter({has:page.locator('.renderedConflictBody').filter({hasText:'Shared change'})});
             await row.first().waitFor();
             assert.equal(await row.count(),1);
             assert.match(await row.locator('.renderedConflictBody').first().textContent(),/Shared change/);
@@ -328,6 +331,7 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             assert.equal(await row.locator('.renderedConflictBody .historicalMath').count(),2);
             assert.equal(await row.locator('.renderedConflictBody .conflictOmitted').count(),2);
             assert.equal(await row.locator('pre').count(),0);
+            assert.equal(await allRows.locator('pre').count(),0);
             await row.getByRole('button',{name:'展开相同段落'}).click();
             assert.match(await row.locator('.renderedConflictBody').first().textContent(),/Unchanged paragraph 0/);
             await row.getByRole('button',{name:'仅显示差异'}).click();
