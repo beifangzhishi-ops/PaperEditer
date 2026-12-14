@@ -52,6 +52,21 @@ class GitReplicaTests(unittest.TestCase):
         self.assertEqual(self.master.version().commit, second)
         self.assertEqual(self.coordinator.sync(self.master, self.replica)["status"], "synced")
 
+    def test_independent_image_changes_need_no_registry_merge(self):
+        folder=self.master.root/"figures"
+        folder.mkdir()
+        (folder/"q2.png").write_bytes(b"q2")
+        self.commit(self.master,"Base image","Agent")
+        self.assertEqual(self.coordinator.sync(self.master,self.replica)["status"],"synced")
+        (folder/"q2.png").unlink()
+        (folder/"q1.png").write_bytes(b"q1")
+        self.commit(self.master,"Replace image","Agent")
+        (self.replica.root/"figures"/"new.png").write_bytes(b"new")
+        self.commit(self.replica,"Add independent image","Human")
+        self.assertEqual(self.coordinator.sync(self.master,self.replica)["status"],"synced")
+        self.assertEqual(sorted(p.name for p in folder.iterdir()),["new.png","q1.png"])
+        self.assertFalse((self.master.root/"metadata/resources.tex").exists())
+
     def test_dirty_master_never_staged_or_committed(self):
         self.write(self.master, "main.tex", "AI uncommitted")
         self.write(self.replica, "other.tex", "human")

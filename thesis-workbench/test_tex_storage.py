@@ -1132,15 +1132,15 @@ class NativeStorageTests(unittest.TestCase):
         entry=self.root/"origin"/"main.tex"
         doc=create_document(entry,server.validate_document_state,server.example_content(),template="article")
         original=doc.state()
-        self.assertTrue((entry.parent/RESOURCES).is_file())
+        self.assertFalse((entry.parent/RESOURCES).exists())
         copied=self.root/"copy"
         shutil.copytree(entry.parent,copied,ignore=shutil.ignore_patterns(".git",".pe-local","*.lock"))
-        # Old PE project copied without its ignored local registry.
-        (copied/RESOURCES).unlink()
+        # Simulate an old project with a stale derived registry.
+        (copied/RESOURCES).write_text("obsolete registry\n",encoding="utf-8")
         opened=Document(copied/"main.tex",server.validate_document_state)
         self.assertEqual(opened.state()["thesis"],original["thesis"])
         self.assertEqual(opened.asset(EXAMPLE_IMAGE),EXAMPLE_IMAGE_PATH.read_bytes())
-        self.assertTrue((copied/RESOURCES).is_file())
+        self.assertFalse((copied/RESOURCES).exists())
         first=opened.history.head()
         state=opened.state()
         state["thesis"][0]["body"]+="\n\nPortable edit.\n"

@@ -20,7 +20,7 @@ import collaboration
 import tex_document as tex
 from history_core import History
 from document import OID, revision, json_bytes
-from tex_storage import TexStorage, TEXT_NAME, LOCAL, ASSET_NAME, RESOURCES, resource_names, resource_records, local_records
+from tex_storage import TexStorage, TEXT_NAME, LOCAL, ASSET_NAME, RESOURCES, RESOURCE_VIEW, resource_names, resource_records, local_records
 from workspace import replace_bytes
 
 
@@ -78,7 +78,7 @@ class NativeHistory(History):
 
     def _text_files(self,oid,*,projection=False):
         tree=self._tree(oid)
-        names=[n for n in tree if TEXT_NAME.fullmatch(n)]
+        names=[n for n in tree if TEXT_NAME.fullmatch(n) and n!=RESOURCES]
         # Use one batch read instead of one subprocess per source file.
         raw=self.run("cat-file","--batch",data="".join(tree[n]+"\n" for n in names).encode("ascii"))
         files={};at=0
@@ -93,8 +93,7 @@ class NativeHistory(History):
             files[LOCAL]=sidecar.read_bytes()
         # Old commits without the optional PE sidecar still have their
         # image blobs. No history reconstruction or rewriting is required.
-        if projection or RESOURCES not in files and LOCAL not in files:
-            files[RESOURCES]=resource_records(resource_names(tree))
+        files[RESOURCE_VIEW]=resource_records(resource_names(tree))
         return files
 
     def _snapshot(self,oid):
@@ -313,7 +312,7 @@ class NativeHistory(History):
         if past!=expected_projection:raise RuntimeError("Historical projection changed")
         if self.storage.text_map()!=expected:
             raise ValueError("Native project changed before restore")
-        changes={n:target.get(n) for n in set(expected)|set(target) if expected.get(n)!=target.get(n)}
+        changes={n:target.get(n) for n in set(expected)|set(target) if n!=RESOURCE_VIEW and expected.get(n)!=target.get(n)}
         before={n:expected.get(n) for n in changes}
         tree=self._tree(oid)
         current=self.storage.project_doc(expected)
@@ -448,7 +447,7 @@ class NativeHistory(History):
     @staticmethod
     def _verify_staged(blobs,files,doc):
         for name,value in files.items():
-            if name==LOCAL:continue
+            if name in (LOCAL,RESOURCE_VIEW):continue
             blob=blobs.get(name,"")
             h=hashlib.sha256() if len(blob)==64 else hashlib.sha1()
             h.update(("blob "+str(len(value))+"\0").encode("ascii"))

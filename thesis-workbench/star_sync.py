@@ -61,10 +61,10 @@ class CanonicalProject:
             with file_lock(self.filename.with_name("main.tex.lock")):
                 version = self.ready_version()
                 data = self._tex.text_map()
-                portable, changes = self._tex.portable_candidate(data)
-                if changes:
-                    raise StaleReplica("Canonical resource metadata requires a committed update")
-                doc = check_document(self._tex.project_doc(portable), self.validator)
+                # Reading a canonical Agent project must never write it.
+                # Legacy resource registries are ignored; the Git/filesystem
+                # inventory is sufficient even before a migration commit.
+                doc = check_document(self._tex.project_doc(data), self.validator)
                 self.history.remember_projection(data,doc)
                 self.local.doc, self.local.raw, self.local.data = doc, json_bytes(doc), data
                 try:
