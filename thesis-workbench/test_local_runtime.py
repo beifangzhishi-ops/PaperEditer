@@ -32,17 +32,19 @@ $acl.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;F
 [IO.Directory]::SetAccessControl($env:ACL_TEST_OLD,$acl)
 ''')
             (old / 'settings.json').write_bytes(b'{"synthetic":true}')
-            rt.prepare_profile(old)
-            rt.prepare_profile(new)
-            (new / 'settings.json').write_bytes(b'{"synthetic":true}')
-            rt.prepare_profile(old)
-            rt.prepare_profile(new)
+            # PowerShell 7 can pass an incompatible module search path to Windows PowerShell.
+            with patch.dict(os.environ, {'PSModulePath': str(root / 'unavailable-modules')}):
+                rt.prepare_profile(old)
+                rt.prepare_profile(new)
+                (new / 'settings.json').write_bytes(b'{"synthetic":true}')
+                rt.prepare_profile(old)
+                rt.prepare_profile(new)
             run(r'''
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $expected = @($sid,'S-1-5-18','S-1-5-32-544') | Sort-Object
 foreach ($directory in @($env:ACL_TEST_OLD,$env:ACL_TEST_NEW)) {
     foreach ($path in @($directory,(Join-Path $directory 'settings.json'))) {
-        $acl = Get-Acl -LiteralPath $path
+        $acl = if ($path -eq $directory) { [IO.Directory]::GetAccessControl($path) } else { [IO.File]::GetAccessControl($path) }
         $rules = @($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
         $actual = @($rules | ForEach-Object {$_.IdentityReference.Value} | Sort-Object)
         if (Compare-Object $expected $actual) { throw 'Unexpected ACL principal' }

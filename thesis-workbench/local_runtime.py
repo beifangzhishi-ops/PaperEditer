@@ -49,13 +49,13 @@ def prepare_profile(directory):
     # user SID grants the same owner access with restricted Windows tokens.
     script = r'''
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $path = $env:PAPEREDITER_ACL_TARGET
-$item = Get-Item -LiteralPath $path -Force
-if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Profile must not be a reparse point' }
-$acl = Get-Acl -LiteralPath $path
+if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw 'Profile must not be a reparse point' }
+$acl = [IO.Directory]::GetAccessControl($path)
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier])
-$rules = @($acl.GetAccessRules($true,$false,[Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -eq 'S-1-3-4' })
+$rules = @(foreach ($rule in $acl.GetAccessRules($true,$false,[Security.Principal.SecurityIdentifier])) { if ($rule.IdentityReference.Value -eq 'S-1-3-4') { $rule } })
 function Save-Access($sddl) {
     $access = [Security.AccessControl.DirectorySecurity]::new()
     $access.SetSecurityDescriptorSddlForm($sddl, [Security.AccessControl.AccessControlSections]::Access)
