@@ -63,38 +63,144 @@ class CanonicalEndpointTests(unittest.TestCase):
 
 
 class StarCoordinatorTests(unittest.TestCase):
+    def setUp(self):
+        from test_replica_sync import MemoryEndpoint
+        tmp=tempfile.TemporaryDirectory(prefix="pe-star-git-test-")
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)
+        env=patch.dict(os.environ,{"PAPEREDITER_USER_DIR":str(self.root/"profile"),
+                                   "PAPEREDITER_HISTORY_DIR":str(self.root/"history")})
+        env.start();self.addCleanup(env.stop)
+        self.doc=document.create_document(self.root/"master"/"main.tex",
+                                          server.validate_document_state,server.example_content())
+        self.master=CanonicalEndpoint(self.doc.id,self.doc.filename,self.root/"resources",server.validate_document_state)
+        self.ident=self.doc.id
+        self.key="1"*64
+        self.remote=MemoryEndpoint()
+        self.events=[]
+        self.coord=StarCoordinator(self.root/"journal",server.validate_document_state,
+                                   changed=lambda ident,key:self.events.append((ident,key)))
+        self.repo=self.master.document.repo
+        self.base=self.master.read()
+        self.initial=self.repo.version().commit
+
+    def sync(self, **kwargs):
+        return self.coord.sync(self.ident,self.key,self.master,self.remote,include_history=False,**kwargs)
+
+    def edit(self, snapshot, section, suffix):
+        value=copy.deepcopy(snapshot)
+        value["state"]["thesis"][section]["body"]+="\n\n"+suffix+"\n"
+        value["paragraphs"]=rebuild(snapshot["state"]|{"paragraphs":snapshot["paragraphs"]},value["state"])
+        return value
+
+    def agent_edit(self, section, suffix):
+        value=self.master.read()
+        self.master.compare_and_swap(token(value),self.edit(value,section,suffix),self.master.image)
+        return self.repo.version().commit
+
     def test_two_accounts_merge_directly_into_one_canonical(self):
-        from test_replica_sync import MemoryEndpoint, snapshot, change
-        with tempfile.TemporaryDirectory(prefix="pe-star-coord-") as tmp:
-            events=[]
-            coord=StarCoordinator(Path(tmp),server.validate_document_state,
-                                  changed=lambda ident,key:events.append((ident,key)))
-            ident="a"*32
-            a,b="1"*64,"2"*64
-            base=snapshot()
-            master,alice,bob=(MemoryEndpoint(base) for _ in range(3))
-            coord.establish(ident,a,master,alice,base)
-            coord.establish(ident,b,master,bob,base)
-            change(alice,"Alice.\n\nSecond.\n")
-            change(bob,"First.\n\nBob.\n")
-            self.assertEqual(coord.sync(ident,a,master,alice)["status"],"synced")
-            self.assertEqual(coord.sync(ident,b,master,bob)["status"],"synced")
-            self.assertEqual(master.value["state"]["thesis"][0]["body"],"Alice.\n\nBob.\n")
-            self.assertEqual(coord.sync(ident,a,master,alice)["status"],"synced")
-            self.assertEqual(alice.value,master.value)
-            self.assertEqual(bob.value,master.value)
-            self.assertEqual(events,[(ident,a),(ident,b)])
+        from test_replica_sync import MemoryEndpoint
+        bob=MemoryEndpoint()
+        bkey="2"*64
+        def sync_b():return self.coord.sync(self.ident,bkey,self.master,bob,include_history=False)
+        # No semantic fallback is allowed, even for initial synchronization.
+        with patch("replica_sync.reconcile",side_effect=AssertionError("semantic merge")):
+            self.assertEqual(self.sync()["status"],"synced")
+            self.assertEqual(sync_b()["status"],"synced")
+            self.remote.value=self.edit(self.remote.read(),0,"Alice direct change.")
+            bob.value=self.edit(bob.read(),1,"Bob direct change.")
+            self.assertEqual(self.sync()["status"],"synced")
+            first=self.repo.version().commit
+            self.assertEqual(sync_b()["status"],"synced")
+            parents=self.repo.output("show","-s","--format=%P","HEAD").split()
+            self.assertEqual(len(parents),2)
+            self.assertEqual(parents[0],first)
+            self.assertEqual(self.repo.output("merge-base",*parents),self.initial)
+            self.assertEqual(self.sync()["status"],"synced")
+        value=self.master.read()
+        self.assertIn("Alice direct change.",value["state"]["thesis"][0]["body"])
+        self.assertIn("Bob direct change.",value["state"]["thesis"][1]["body"])
+        self.assertEqual(self.remote.value,value)
+        self.assertEqual(bob.value,value)
+        self.assertEqual(self.events,[(self.ident,self.key),(self.ident,bkey)])
 
     def test_unknown_baseline_is_not_guessed(self):
-        from test_replica_sync import MemoryEndpoint, snapshot
-        with tempfile.TemporaryDirectory(prefix="pe-star-coord-") as tmp:
-            coord=StarCoordinator(Path(tmp),server.validate_document_state)
-            master=MemoryEndpoint(snapshot())
-            peer=MemoryEndpoint(snapshot("Edited."))
-            with self.assertRaises(StaleReplica):
-                coord.sync("a"*32,"1"*64,master,peer)
-            self.assertEqual(master.writes,0)
-            self.assertEqual(peer.writes,0)
+        self.remote.value=self.edit(self.base,0,"Unknown edit.")
+        with self.assertRaises(StaleReplica):self.sync()
+        self.assertEqual(self.repo.version().commit,self.initial)
+        self.assertEqual(self.remote.writes,0)
+
+    def test_git_conflict_preview_and_stale_choice(self):
+        self.assertEqual(self.sync()["status"],"synced")
+        original=self.remote.read()
+        left=self.agent_edit(0,"Local conflicting paragraph.")
+        self.remote.value=self.edit(original,0,"Public conflicting paragraph.")
+        before=token(self.remote.read())
+        result=self.sync()
+        self.assertEqual(result["status"],"conflict")
+        self.assertTrue(result["conflicts"])
+        view=self.sync(preview=True)
+        self.assertTrue(any("Public conflicting paragraph." in str(c["rendered"]["remote"]) for c in view["conflicts"]))
+        choices={c["key"]:"remote" for c in view["conflicts"]}
+        checked=self.sync(choices=choices,expected=view["versions"],preview=True)
+        self.assertEqual(checked["status"],"ready",checked.get("detail"))
+        self.assertEqual(self.repo.version().commit,left)
+        self.assertEqual(token(self.remote.read()),before)
+        self.remote.value=self.edit(original,0,"Revised public paragraph.")
+        self.assertEqual(self.sync(choices=choices,expected=view["versions"])["status"],"waiting")
+        latest=self.sync(preview=True)
+        resolved=self.sync(choices={c["key"]:"remote" for c in latest["conflicts"]},expected=latest["versions"])
+        self.assertEqual(resolved["status"],"synced",resolved.get("detail"))
+        self.assertIn("Revised public paragraph.",self.master.read()["state"]["thesis"][0]["body"])
+        self.assertEqual(self.master.read(),self.remote.read())
+        self.assertEqual(self.repo.output("show","-s","--format=%P","HEAD").split()[0],left)
+
+    def test_legacy_baseline_migration_uses_actual_ancestor(self):
+        self.assertEqual(self.sync()["status"],"synced")
+        journal,peer=self.coord._peer(self.ident,self.key)
+        journal.save(peer,{"status":"synced","base":self.base})
+        local=self.agent_edit(0,"Agent after legacy baseline.")
+        self.remote.value=self.edit(self.base,1,"Public after legacy baseline.")
+        result=self.sync()
+        self.assertEqual(result["status"],"synced",result.get("detail"))
+        parents=self.repo.output("show","-s","--format=%P","HEAD").split()
+        self.assertEqual(parents[0],local)
+        self.assertEqual(self.repo.output("merge-base",*parents),self.initial)
+        self.assertEqual(result["baseCommit"],self.repo.version().commit)
+
+    def test_remote_edit_during_cas_reuses_imported_parent(self):
+        self.assertEqual(self.sync()["status"],"synced")
+        self.agent_edit(0,"Agent change.")
+        self.remote.value=self.edit(self.base,1,"Public first change.")
+        def race():
+            self.remote.value=self.edit(self.remote.read(),1,"Public racing change.")
+        self.remote.fail=race
+        result=self.sync()
+        self.assertEqual(result["status"],"retrying")
+        self.assertTrue(self.repo.ancestor(result["baseCommit"],self.repo.version().commit))
+        self.assertEqual(self.sync()["status"],"synced")
+        value=self.master.read()
+        self.assertIn("Agent change.",value["state"]["thesis"][0]["body"])
+        self.assertIn("Public first change.",value["state"]["thesis"][1]["body"])
+        self.assertIn("Public racing change.",value["state"]["thesis"][1]["body"])
+        self.assertEqual(self.remote.read(),value)
+
+    def test_lost_response_preserves_pending_and_recovers(self):
+        self.assertEqual(self.sync()["status"],"synced")
+        self.agent_edit(0,"Agent update for lost response.")
+        self.remote.value=self.edit(self.base,1,"Public update for lost response.")
+        apply=self.remote.compare_and_swap
+        def lost(*args):
+            apply(*args)
+            raise OSError("Lost acknowledgement")
+        with patch.object(self.remote,"compare_and_swap",side_effect=lost):
+            with self.assertRaises(OSError):self.sync()
+        head=self.repo.version().commit
+        self.assertTrue(self.coord.status(self.ident,self.key)["gitPending"]["inflight"])
+        result=self.sync()
+        self.assertEqual(result["status"],"synced")
+        self.assertEqual(result["baseCommit"],head)
+        self.assertEqual(self.remote.read(),self.master.read())
 
     def test_rpc_is_bound_to_account(self):
         from replica_transport import RemoteEndpoint

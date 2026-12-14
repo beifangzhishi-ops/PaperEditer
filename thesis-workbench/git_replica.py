@@ -1,8 +1,9 @@
-"""Native Git synchronization of independently saved, trusted local replicas.
+"""Native Git synchronization of independently saved, trusted replicas.
 
 Only committed versions cross the boundary. The main worktree is never staged
-or committed by this coordinator. Public transport must use validated portable
-data rather than this local Git object transport.
+or committed by this coordinator. Public transport reconstructs a trusted
+input commit from validated portable data, then uses the same merge engine;
+Git object transfer remains confined to trusted local repositories.
 """
 from contextlib import nullcontext
 from contextvars import ContextVar
@@ -448,6 +449,50 @@ class Coordinator:
                     repo.command("update-index", "--add", "--cacheinfo", mode, oid, path, env=env)
             return repo.command("write-tree", env=env).stdout.decode("ascii").strip()
 
+    def prepare_merge(self, repo, a, b, choices=None):
+        """Both inputs are trusted Git commits already in repo.
+
+        This is the shared merge algorithm. It never advances a ref or
+        touches a worktree; public transport builds its input commit on the
+        trusted host before calling it.
+        """
+        paths=[]
+        base=None
+        if a==b or repo.recent_ancestor(a,b):
+            candidate=b
+        elif repo.recent_ancestor(b,a):
+            candidate=a
+        elif repo.native_ancestor(a,b):
+            candidate=b
+        elif repo.native_ancestor(b,a):
+            candidate=a
+        else:
+            merged=repo.command("merge-tree","--write-tree","--name-only","-z",a,b,allowed=(0,1))
+            fields=merged.stdout.split(b"\0")
+            tree=fields[0].decode("ascii").strip()
+            if merged.returncode:
+                for field in fields[1:]:
+                    if not field:break
+                    paths.append(field.decode("utf-8"))
+                paths=list(dict.fromkeys(paths))
+                if not paths:
+                    return {"status":"conflict","detail":merged.stdout.decode("utf-8","replace"),"conflicts":[]}
+                bases=repo.output("merge-base","--all",a,b).splitlines()
+                base=bases[0] if len(bases)==1 else None
+                if choices is None or set(choices)!=set(paths) or any(v not in ("local","remote") for v in choices.values()):
+                    return {"status":"conflict","conflicts":self._conflicts(repo,paths,a,b,base)}
+                tree=self._resolve_tree(repo,tree,paths,a,b,base,choices)
+            candidate=repo.output("commit-tree",tree,"-p",a,"-p",b,
+                                  "-m","Synchronize PaperEditer replica","-m","PaperEditer-Source: replica-sync")
+        return {"status":"ready","head":candidate,"paths":paths,"base":base}
+
+    def render_candidate(self, repo, a, b, prepared):
+        from conflict_preview import GitConflictPreview
+        candidate=prepared["head"]
+        projector=GitConflictPreview(repo,{"local":a,"remote":b,"base":prepared["base"],"candidate":candidate})
+        return {path:projector.project(path,"candidate",self._conflict_value(repo,candidate,path))
+                for path in prepared["paths"]}
+
     def sync(self, master, replica, *, ready=lambda: True, guard=nullcontext,
              applied=lambda: None, needs_adopt=lambda head: False, choices=None, expected=None, preview=False, document_id=None):
         timing = SyncTiming(document_id)
@@ -501,40 +546,14 @@ class Coordinator:
             timing.mark("fetch_from_master")
             replica.fetch(master, a)
             timing.mark("prepare_merge")
-            paths=[]
-            base=None
-            if replica.recent_ancestor(a.commit,b.commit):
-                candidate = b.commit
-            elif replica.recent_ancestor(b.commit,a.commit):
-                candidate = a.commit
-            elif replica.native_ancestor(a.commit,b.commit):
-                candidate = b.commit
-            elif replica.native_ancestor(b.commit,a.commit):
-                candidate = a.commit
-            else:
+            prepared=self.prepare_merge(replica,a.commit,b.commit,choices)
+            if prepared["status"]=="conflict":
                 if not unchanged():return result("waiting")
-                merged = replica.command("merge-tree", "--write-tree", "--name-only", "-z",
-                                         a.commit, b.commit, allowed=(0, 1))
-                fields = merged.stdout.split(b"\0")
-                tree = fields[0].decode("ascii").strip()
-                if merged.returncode:
-                    for field in fields[1:]:
-                        if not field:break
-                        paths.append(field.decode("utf-8"))
-                    paths=list(dict.fromkeys(paths))
-                    if not paths:
-                        return result("conflict", detail=merged.stdout.decode("utf-8", "replace"), conflicts=[])
-                    bases=replica.output("merge-base","--all",a.commit,b.commit).splitlines()
-                    base=bases[0] if len(bases)==1 else None
-                    if choices is None or set(choices)!=set(paths) or any(v not in ("local","remote") for v in choices.values()):
-                        conflicts=self._conflicts(replica,paths,a.commit,b.commit,base)
-                        response=result("conflict", conflicts=conflicts)
-                        if choices is None and self.conflict_cache is not None:
-                            self.conflict_cache["result"]=response
-                        return response
-                    tree=self._resolve_tree(replica,tree,paths,a.commit,b.commit,base,choices)
-                candidate = replica.output("commit-tree", tree, "-p", a.commit, "-p", b.commit,
-                                           "-m", "Synchronize PaperEditer replica", "-m", "PaperEditer-Source: replica-sync")
+                response={"versions":versions,**prepared}
+                if choices is None and self.conflict_cache is not None:
+                    self.conflict_cache["result"]=response
+                return response
+            candidate=prepared["head"]
             try:
                 timing.mark("candidate_checkout")
                 self._validate(replica, candidate)
@@ -544,12 +563,7 @@ class Coordinator:
             if preview:
                 if not unchanged():return result("waiting")
                 if choices is not None:
-                    from conflict_preview import GitConflictPreview
-                    projector=GitConflictPreview(replica,{"local":a.commit,"remote":b.commit,"base":base,"candidate":candidate})
-                    final={}
-                    for path in paths:
-                        value=self._conflict_value(replica,candidate,path)
-                        final[path]=projector.project(path,"candidate",value)
+                    final=self.render_candidate(replica,a.commit,b.commit,prepared)
                     return result("ready",conflicts=[],resolved=final)
                 return result("ready", conflicts=[])
             timing.mark("recheck_before_transfer")

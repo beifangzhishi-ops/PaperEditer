@@ -39,7 +39,7 @@
 
 ## PeTeX 文档后端
 
-- Keep PeTeX as the sole supported document architecture. Remove obsolete format compatibility rather than extending it; preserve user documents and Git history. Share validation and semantic merge across CLI, server and browser. Background work must not extend browser residency or hold the global registry lock during document I/O.
+- Keep PeTeX as the sole supported document architecture. Remove obsolete format compatibility rather than extending it; preserve user documents and Git history. Share validation across CLI, server and browser. Account synchronization uses the same trusted Git merge engine for local and public peers; portable public data is encoded on a proven common Git commit, never merged as editor JSON. Semantic merge for concurrent in-memory source saves is a separate operation. Background work must not extend browser residency or hold the global registry lock during document I/O.
 
 - PE TeX projects use a project-local Git repository; TeX source is authoritative. Store only necessary document semantics as native TeX extensions; do not create a parallel JSON document. Preserve unsupported source or reject explicitly rather than lose information.
 
