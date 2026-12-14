@@ -283,10 +283,10 @@ async function reviewAccountSync(item){
     try{
         const preview=await request();if(!valid())return;
         if(!preview.conflicts?.length){msg.textContent=preview.detail||accountSyncLabels[preview.status]||preview.status;return}
-        const choices={},selects=[],rows=[];let busy=false,checked=false;
+        const choices={},radios=[],rows=[];let busy=false,checked=false;
         const feedback=el('p','small');feedback.setAttribute('role','status');
         const complete=()=>preview.conflicts.every(c=>choices[c.key]);
-        const state=()=>{inspect.disabled=busy||!complete();save.disabled=busy||!checked;for(const select of selects)select.disabled=busy};
+        const state=()=>{inspect.disabled=busy||!complete();save.disabled=busy||!checked;for(const radio of radios)radio.disabled=busy};
         const inspect=btn('预览合并',async()=>{
             if(busy||!complete())return;
             busy=true;checked=false;state();inspect.textContent='正在校验预览…';feedback.textContent='正在生成完整合并结果并检查文档。';
@@ -314,15 +314,30 @@ async function reviewAccountSync(item){
         });
         msg.textContent=item.name+' · '+item.actor.name+' · 双方分别与共同基线比较；红色表示删除，绿色表示新增。';
         for(const c of preview.conflicts){
-            const row=el('div','conflictItem'),diff=renderedAccountConflict(c),select=el('select'),outcome=el('div','conflictOutcome');
-            diff.views.local.panel.querySelector('h4').textContent='共享版本的修改';
-            diff.views.remote.panel.querySelector('h4').textContent='账户副本的修改';
+            const row=el('div','conflictItem'),diff=renderedAccountConflict(c),outcome=el('div','conflictOutcome');
             const scope=c.resolutionMode==='hunks'?'（非冲突修改自动保留）':c.resolutionMode==='fragment'?'（仅此冲突片段）':'（整个冲突文件或对象）';
-            const prefix=c.resolutionMode==='file'?'整个文件保留':'冲突处保留';
-            select.append(new Option('请选择 '+scope,''),new Option(prefix+'共享版本','local'),new Option(prefix+'账户副本','remote'));
-            selects.push(select);rows.push([c,outcome]);
-            select.onchange=()=>{choices[c.key]=select.value;checked=false;feedback.textContent='';selectedConflictPreview(c,select.value,outcome);state()};
-            row.append(el('h4','',c.label||c.key),diff.grid,diff.controls,select,outcome);body.append(row);
+            const group='account-conflict-'+uid();
+            rows.push([c,outcome]);
+            diff.grid.setAttribute('role','group');diff.grid.setAttribute('aria-label',(c.label||c.key)+'：选择保留版本');
+            for(const [side,name] of [['local','共享版本'],['remote','账户副本']]){
+                const panel=diff.views[side].panel,heading=panel.querySelector('h4'),label=el('label','conflictVersionChoice');
+                const radio=el('input');radio.type='radio';radio.name=group;radio.value=side;
+                radio.setAttribute('aria-label','保留'+name);
+                const selected=el('span','conflictVersionSelected','已选中');selected.setAttribute('aria-hidden','true');
+                label.append(radio,el('span','','保留'+name),selected);
+                heading.replaceChildren(label);radios.push(radio);
+                radio.onchange=()=>{
+                    if(!radio.checked||busy)return;
+                    const wasChecked=checked;
+                    choices[c.key]=side;checked=false;feedback.textContent='';
+                    for(const which of ['local','remote'])diff.views[which].panel.classList.toggle('conflictVersionChosen',which===side);
+                    // A changed choice invalidates any previously checked combined result.
+                    if(wasChecked)for(const [other,host] of rows)selectedConflictPreview(other,choices[other.key],host);
+                    else selectedConflictPreview(c,side,outcome);
+                    state();
+                };
+            }
+            row.append(el('h4','',c.label||c.key),el('p','small','请选择要保留的版本'+scope),diff.grid,diff.controls,outcome);body.append(row);
         }
         body.append(inspect,save,feedback);state();
     }catch(e){msg.textContent=e.message}

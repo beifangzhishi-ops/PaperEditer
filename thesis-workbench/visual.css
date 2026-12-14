@@ -154,6 +154,13 @@
 .conflictRemoved{background:var(--pe-removed-bg,#f9e0e0);color:var(--pe-removed-text,#943131);text-decoration:line-through}
 .conflictEmpty{color:var(--pe-muted,#73818a);font-style:italic}
 .renderedConflictBody{min-height:72px;max-height:52vh;overflow:auto;overflow-wrap:anywhere;user-select:text;background:var(--pe-sidebar,#f6f8fa);border:1px solid var(--pe-border,#e1e5e9);border-radius:6px;padding:10px;font:inherit;line-height:1.65}
+.conflictVersionChoice{display:flex;align-items:center;gap:8px;min-height:40px;padding:5px 8px;border:1px solid var(--pe-border,#e1e5e9);border-radius:6px;cursor:pointer;box-sizing:border-box;color:var(--pe-text,inherit)}
+.conflictVersionChoice input{margin:0;flex:none;accent-color:var(--pe-accent,#3977b5)}
+.conflictVersionChoice:has(input:disabled){cursor:default}
+.conflictVersionChoice:has(input:focus-visible){outline:2px solid var(--pe-accent,#3977b5);outline-offset:2px}
+.conflictVersionSelected{margin-inline-start:auto;visibility:hidden;font-size:12px;font-weight:600;color:var(--pe-accent,#3977b5)}
+.conflictVersionChosen .conflictVersionChoice,.conflictVersionChosen>.renderedConflictBody{border-color:var(--pe-accent,#3977b5);box-shadow:inset 0 0 0 1px var(--pe-accent,#3977b5)}
+.conflictVersionChosen .conflictVersionSelected{visibility:visible}
 .renderedConflictBody .historyRenderedPart{margin:4px 0;padding:4px}
 .renderedConflictBody .historicalObject{max-width:100%;overflow:auto}
 .renderedConflictBody :is(.historyRenderedPart,.historicalObject,.conflictStructuredRow).historyAdded,.renderedConflictBody :is(.historyRenderedPart,.historicalObject,.conflictStructuredRow).historyRemoved{border-inline-start:3px solid currentColor;padding-inline-start:8px}
