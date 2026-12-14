@@ -151,14 +151,16 @@ to overwrite unexpected external modifications during recovery. This
 is process-interruption recovery, not a guarantee against arbitrary
 filesystem or power-loss failures or non-cooperating external writers.
 
-## Numbered section directory layout
+## Stable section paths and derived outline
 
-`tex_document.section_paths` derives the managed paths from the outline;
-`included_paths` reads the ordered list and the decoder checks the exact
-layout. The authoring contract and naming algorithm are documented in
-[PE-TEX.md](PE-TEX.md). GUI saves transactionally update paths and main.tex
-when the outline changes. Historical flat ID-based layouts remain readable.
-Annotation and metadata paths remain ID-based.
+New projects and saves use the stable ID for every section path. The
+main.tex input list and native section headings define order and hierarchy;
+the editor derives section order and numbering in memory. No order field is
+written to new section metadata. Old source trees remain readable, and
+current projects migrate transactionally on save without rewriting history.
+The read-only `petex outline` command reads headings and reports current
+editor numbers, titles and actual paths, including for pre-migration projects.
+See [PE-TEX.md](PE-TEX.md). Template preambles, classes and layout are unchanged.
 
 ## Native Git
 

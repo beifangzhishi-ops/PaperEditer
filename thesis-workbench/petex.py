@@ -574,12 +574,55 @@ def sync_command(args, parser):
     return 0
 
 
+def project_outline(entry="main.tex"):
+    """Read the entry and section headings, using the editor's numbering."""
+    import tex_document as tex
+    import tex_snapshot as snapshot
+    from tex_storage import TexStorage
+    from document import section_numbered
+    store = TexStorage(Path(entry))
+    main = store.path("main.tex").read_bytes().decode("utf-8")
+    headings = tex.native_headings(main)
+    stack, rows, seen = [], [], set()
+    root_counter = 0
+    for path in tex.included_paths(main):
+        # Heading and label occupy the first two lines; no body or images
+        # need to be parsed or loaded into the document projection.
+        with store.path(path).open(encoding="utf-8", newline="") as source:
+            header = tex.decode_header(source.readline()+source.readline(), headings)
+        if header.id in seen or header.level > len(stack)+1:
+            raise ValueError("Invalid section tree at " + path)
+        seen.add(header.id)
+        stack = stack[:header.level-1]
+        node = dict(id=header.id, numbered=header.numbered)
+        meta = store.path(snapshot.section_meta_path(header.id)).read_bytes().decode("utf-8")
+        for macro, values in snapshot.records(meta):
+            if macro=="PEsectionfield" and values==["numbered","absent"]:
+                node.pop("numbered",None)
+        number = None
+        parent = stack[-1] if stack else None
+        if section_numbered(node) and (parent is None or parent["number"]):
+            if parent is None:
+                root_counter += 1
+                number = str(root_counter)
+            else:
+                parent["children"] += 1
+                number = parent["number"] + "." + str(parent["children"])
+        rows.append(dict(number=number,title=header.title,path=path,id=header.id,
+                         level=header.level,parent=parent["id"] if parent else None))
+        stack.append(dict(id=header.id,number=number,children=0))
+    return rows
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="petex", description=__doc__,
                                      epilog="With no arguments, show help and ensure PaperEditer is running in the background.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("rules", help="Print the PeTeX authoring specification")
     commands.add_parser("template", help="Print the user template directory path")
+    outline = commands.add_parser("outline", help="List current section numbers, titles and source paths")
+    outline.add_argument("entry", nargs="?", default="main.tex", help="Path to main.tex (default: ./main.tex)")
+    outline.add_argument("--json", action="store_true", help="Include stable IDs and hierarchy as JSON")
     validate = commands.add_parser("check", help="Check a project's source without changing it")
     validate.add_argument("entry", nargs="?", default="main.tex", help="Path to main.tex (default: ./main.tex)")
     sync = commands.add_parser("sync", help="List, inspect or handle account synchronization conflicts",
@@ -626,6 +669,18 @@ def main(argv=None):
         return 0
     if args.command == "sync":
         return sync_command(args, sync)
+    if args.command == "outline":
+        try:
+            rows = project_outline(args.entry)
+        except (OSError, ValueError, KeyError, RuntimeError) as exc:
+            print(f"Outline failed: {exc}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(rows, ensure_ascii=False, indent=2))
+        else:
+            for row in rows:
+                print(f"{row['number'] or '-'}\t{row['title']}\t{row['path']}")
+        return 0
     errors = check(args.entry)
     for name, line, message in errors:
         print(f"{name}{':' + str(line) if line is not None else ''}: {message}")

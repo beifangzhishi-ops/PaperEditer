@@ -224,7 +224,7 @@ class TexStorage:
         portable["uploadDirectory"]=".pe-local/uploads"
         source=self.entry.read_bytes().decode("utf-8") if self.entry.exists() else None
         template=tex.project_template(source) if source is not None else (self.initial_template or "book")
-        if layout is None:layout=tex.project_layout(source) if source is not None else "numbered"
+        if layout is None:layout="stable"
         files,private=codec.encode_snapshot(portable,template=template,layout=layout,entry_source=source if template=="custom" else None,reuse=reuse,derived_files=True)
         result=self.encoded_files(files,private,doc)
         if template=="custom":
@@ -254,14 +254,16 @@ class TexStorage:
         previous=tex.project_template(data["main.tex"].decode("utf-8"))
         if previous==template:return False
         if previous=="custom":raise ValueError("Edit custom project templates in source")
-        _,reuse=self.source_reuse(doc,doc,data)
-        canonical=self.encode(doc,reuse=reuse)
+        layout=tex.project_layout(data["main.tex"].decode("utf-8"))
+        _,reuse=self.source_reuse(doc,doc,data,target_layout=layout)
+        canonical=self.encode(doc,layout=layout,reuse=reuse)
         if canonical!=data:raise ValueError("Unmanaged source; refusing template rewrite")
+        _,reuse=self.source_reuse(doc,doc,data)
         reuse={name:value for name,value in reuse.items() if name.startswith(("metadata/","annotations/"))}
         portable=copy.deepcopy(doc)
         portable["assets"]={name:"figures/"+name for name in doc["assets"]}
         portable["uploadDirectory"]=".pe-local/uploads"
-        files,private=codec.encode_snapshot(portable,template=template,layout=tex.project_layout(data["main.tex"].decode("utf-8")),derived_files=True,reuse=reuse)
+        files,private=codec.encode_snapshot(portable,template=template,derived_files=True,reuse=reuse)
         target=self.encoded_files(files,private,doc)
         from latex_provider import bibliography
         target["refs.bib"]=data["refs.bib"] if "refs.bib" in data else bibliography(doc).encode("utf-8")
@@ -271,14 +273,15 @@ class TexStorage:
         return True
 
     def normalize_layout(self,doc):
-        """Explicit, lossless upgrade of legacy section paths, not history."""
+        """Transactionally normalize the current source, not its Git history."""
         data=self.text_map()
         if self.project_doc(data)!=doc:raise ValueError("Document changed")
-        if tex.project_layout(data["main.tex"].decode("utf-8"))=="numbered":return False
+        layout=tex.project_layout(data["main.tex"].decode("utf-8"))
+        if layout=="stable":return False
+        _,reuse=self.source_reuse(doc,doc,data,target_layout=layout)
+        if self.encode(doc,layout=layout,reuse=reuse)!=data:raise ValueError("Unmanaged source; refusing directory migration")
         _,reuse=self.source_reuse(doc,doc,data)
-        if self.encode(doc,reuse=reuse)!=data:raise ValueError("Unmanaged source; refusing directory migration")
-        _,reuse=self.source_reuse(doc,doc,data,target_layout="numbered")
-        target=self.encode(doc,layout="numbered",reuse=reuse)
+        target=self.encode(doc,reuse=reuse)
         if self.project_doc(target)!=doc:raise ValueError("Directory migration would change content")
         changes={n:target.get(n) for n in set(data)|set(target) if n!=RESOURCE_VIEW and data.get(n)!=target.get(n)}
         self.commit(changes,{n:data.get(n) for n in changes})
@@ -440,16 +443,12 @@ class TexStorage:
         except PermissionError:pass
         save_mark("journal_cleanup")
 
-    def source_reuse(self,old,doc,data,*,target_layout=None):
-        """Map unchanged semantics to their existing source, including moves.
-
-        Section paths depend on the complete tree, but a moved section does
-        not need its body encoded again. Unknown files are not owned here.
-        """
+    def source_reuse(self,old,doc,data,*,target_layout="stable"):
+        """Reuse unchanged source; moving a section does not rename its file."""
         from latex_provider import SHARED_MATH
         layout=tex.project_layout(data["main.tex"].decode("utf-8"))
         old_paths=tex.section_paths(old["thesis"],layout)
-        new_paths=tex.section_paths(doc["thesis"],target_layout or layout)
+        new_paths=tex.section_paths(doc["thesis"],target_layout)
         owned={"main.tex","figure-layout.tex","metadata/document.tex",RESOURCES,LOCAL,*old_paths.values()}
         reuse={}
         def keep(target,source):
@@ -465,8 +464,10 @@ class TexStorage:
             keys=("id","title","level","numbered","body")
             if fields(previous,keys)==fields(n,keys) and not SHARED_MATH.get():
                 keep(new_paths[ident],old_paths[ident])
-            keys=("number","file","source","order","numbered")
-            if fields(previous,keys)==fields(n,keys) and previous_paragraphs.get(ident)==paragraphs.get(ident):
+            keys=("number","file","source","numbered")
+            if target_layout!="stable":keys+=("order",)
+            if (layout==target_layout and fields(previous,keys)==fields(n,keys)
+                    and previous_paragraphs.get(ident)==paragraphs.get(ident)):
                 meta=codec.section_meta_path(ident);keep(meta,meta)
         previous_notes={n["id"]:n for n in old["blocks"]}
         old_authors=old.get("annotationAuthors",{}); authors=doc.get("annotationAuthors",{})
@@ -478,7 +479,7 @@ class TexStorage:
             if previous==n and old_authors.get(ident)==authors.get(ident) and not SHARED_MATH.get():keep(name,name)
             if ident in previous_paragraphs and previous_paragraphs.get(ident)==paragraphs.get(ident):
                 meta=name.replace("annotations/","metadata/",1);keep(meta,meta)
-        if (target_layout is None or target_layout==layout) and old.get("title")==doc.get("title") and list(old_paths.values())==list(new_paths.values()) and not SHARED_MATH.get():keep("main.tex","main.tex")
+        if target_layout==layout and old.get("title")==doc.get("title") and list(old_paths.values())==list(new_paths.values()) and not SHARED_MATH.get():keep("main.tex","main.tex")
         keys=("format","version","id","title","originalLabels","annotationAuthors")
         if (fields(old,keys)==fields(doc,keys) and ("paragraphs" in old)==("paragraphs" in doc)
                 and previous_notes.keys()=={n["id"] for n in doc["blocks"]}):

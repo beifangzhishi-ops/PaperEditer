@@ -5,7 +5,7 @@
 ## 工作流程
 
 1. 阅读文档项目自身的 `AGENTS.md`。
-2. 以项目 `main.tex` 和它引用的章节、批注、图件、参考文献为权威源，直接读写文件。不要修改 PaperEditer 软件源码、服务配置或运行数据来编辑论文。
+2. 以项目 `main.tex` 和它引用的章节、批注、图件、参考文献为权威源，直接读写文件。用户用章节号（如 4.3.13）指代章节时，先在文档根目录运行 `petex outline`，按输出的当前编号、标题和路径定位章节；不要从文件名猜章节号。不要修改 PaperEditer 软件源码、服务配置或运行数据来编辑论文。
 3. 在文档项目根目录编辑后运行 `petex check`，修正全部报错，再检查 Git diff、受影响引用及批注。检查通过后提交自己的修改。`check` 不写文件、不修改 Git、不编译 PDF。
 4. 保留原有稳定 ID、批注与图表结构，不重写无关文件。文件编码为 UTF-8（无 BOM），原生 TeX 源使用 LF 换行，保留有意义的空行。
 5. 使用文档目录自己的 Git 仓库；暂存自己的修改后独立提交。GUI 也会自动保存和提交；已有暂存修改时暂缓 GUI 历史提交。长时间并行编辑用独立 worktree，不覆盖他人改动。
@@ -21,8 +21,8 @@
 % PE-headings: section,subsection,subsubsection,paragraph,subparagraph
 \title{Example}
 \maketitle
-% PE-layout: numbered-v1
-\input{sections/01-example.tex}
+% PE-layout: stable-v1
+\input{sections/sec-example.tex}
 % PE-end-body
 ```
 
@@ -33,7 +33,7 @@
 | 文件 | 职责 |
 | --- | --- |
 | `main.tex` | 模板入口、文档标题、按阅读顺序展开的章节 `\input` 列表 |
-| `sections/` | 每个章节一份 TeX 文件 |
+| `sections/` | 按稳定 ID 命名的扁平章节 TeX 文件，每章一份 |
 | `annotations/` | 每条批注一份独立 TeX 文件，不参与论文 PDF 正文 |
 | `metadata/document.tex` | 文档 ID、模式及全局元数据 |
 | `metadata/sec-*.tex` | 章节 ID 对应元数据，每节必须存在 |
@@ -58,21 +58,23 @@ Book 的一级标题是 `\chapter`，Article 的一级标题是 `\section`。下
 
 ID 使用 1–160 个 ASCII 字符 `[A-Za-z0-9_.:-]`，文档内唯一。既有 ID 不随标题、位置或编号改变。新章节建议用 `sec-` 加 UUID，不使用当前章节编号作为身份。
 
+章节顺序和父子关系由 `main.tex` 的输入顺序与标题级别共同决定，编号按大纲动态计算。使用 `petex outline` 查看当前编号、标题、路径；无编号章节显示 `-`，`petex outline --json` 还输出 ID、层级及父节点。两个命令均只读。
+
 新建、删除、移动和重命名章节时，同时维护：
 
-- 章节源文件的标题、标签与目录层级；
-- `main.tex` 中所有受影响的 `\input{sections/.../file.tex}` 路径及阅读顺序。路径相对项目根目录、使用 `/`、每个 `\input` 单独一行；不在章节文件内嵌套 `\input`；
-- `metadata/sec-<encoded-id>.tex`。新章节必须创建对应文件并记录 `\PEsectionfield{file}{thesis/sec-methods.md}`（用唯一的稳定文件名替换）及 `\PEsectionfield{order}{0}`（替换为全文从 0 开始的章节顺序）。`file` 是 GUI 投影使用的内部逻辑路径，不需要创建实际 Markdown 文件。已存在的段落 ID、指纹和其他元数据保留。ID 文件名编码规则：小写 ASCII 字母、数字、连字符和点原样，其余字符用下划线加两位小写十六进制 ASCII 编码。例如 `sec:c03` 对应 `metadata/sec-sec_3ac03.tex`；
+- 章节源文件的标题和稳定标签，标题命令决定层级；
+- `main.tex` 中的 `\input{sections/sec-<encoded-id>.tex}` 列表。路径相对项目根目录、使用 `/`、每个 `\input` 单独一行；不在章节文件内嵌套 `\input`；
+- `metadata/sec-<encoded-id>.tex`。新章节创建对应文件（无额外元数据时为空）；保留已存在的段落 ID、指纹和其他有效元数据。不写章节顺序 `order` 或派生 Markdown 路径 `file`。ID 文件名编码规则：小写 ASCII 字母、数字、连字符和点原样，其余字符用下划线加两位小写十六进制 ASCII 编码。例如 `sec:c03` 对应 `sections/sec-sec_3ac03.tex` 和 `metadata/sec-sec_3ac03.tex`；
 - 批注所有者、正文锚点和引用。移除有绑定的对象前先检查关联；不能遗留悬空批注父节点。删除章节移除不再使用的章节元数据；不要为了重排章节而重新生成已有 ID。
 
-有 `% PE-layout: numbered-v1` 标记的项目采用编号目录。按大纲顺序编号，从 `01` 开始，每级用两位数字、以点连接；无编号节点及其后代无编号前缀。有下级的章节用目录内 `index.tex`，叶节点用单个 `.tex` 文件。文件名后缀由标题 NFC 归一化、casefold 后保留 Unicode 字母和数字，其他字符替换为连字符并合并、去首尾连字符，最多 36 字符；空名用 `section`，Windows 保留名和 `index` 加 `section-` 前缀。同级同名冲突追加 `--` 加稳定 ID 的 SHA-256 前 12 位。保持已有目录模式不变。
+`% PE-layout: stable-v1` 标记的项目采用稳定 ID 路径。修改标题、移动章节或调整层级不改变文件路径；变更顺序只调整主文件的引用顺序。现有编号目录由 PE 在保存时迁移，迁移前使用 outline 输出的实际路径，不自行批量改名。
 
 例如：
 
 ```text
-sections/01-绪论/index.tex
-sections/01-绪论/01.01-研究背景.tex
-sections/02-实验方法.tex
+sections/sec-intro.tex
+sections/sec-background.tex
+sections/sec-methods.tex
 ```
 
 ## 正文、公式、引用

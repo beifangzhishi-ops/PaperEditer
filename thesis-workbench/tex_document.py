@@ -836,7 +836,8 @@ def project_template(main):
 def native_headings(main):
     return entry_parts(main)[1]
 
-LAYOUT_MARKER = "% PE-layout: numbered-v1\n"
+LAYOUT_MARKER = "% PE-layout: stable-v1\n"
+NUMBERED_LAYOUT_MARKER = "% PE-layout: numbered-v1\n"
 # Only portable project-relative paths. No TeX metacharacters or traversal.
 SECTION_FILE = re.compile(r"sections/(?:[\w.-]+/)*[\w.-]+\.tex",re.UNICODE)
 INCLUDE = re.compile(r"\\input\{(sections/[^{}\r\n]+\.tex)\}\n")
@@ -849,7 +850,9 @@ def section_file(name):
 
 
 def project_layout(main):
-    return "numbered" if "\n\\maketitle\n"+LAYOUT_MARKER in main else "legacy"
+    if "\n\\maketitle\n"+LAYOUT_MARKER in main:return "stable"
+    if "\n\\maketitle\n"+NUMBERED_LAYOUT_MARKER in main:return "numbered"
+    return "legacy"
 
 
 def title_slug(title):
@@ -862,8 +865,12 @@ def title_slug(title):
     return slug
 
 
-def section_paths(sections,layout="numbered"):
-    if layout=="legacy":return {n["id"]:section_path(n["id"]) for n in sections}
+def section_paths(sections,layout="stable"):
+    if layout in ("stable","legacy"):
+        paths={n["id"]:section_path(n["id"]) for n in sections}
+        if len(paths)!=len(sections):raise ValueError("Duplicate section identity")
+        return paths
+    # Previous snapshots retain their historical paths. New saves use IDs.
     if layout!="numbered":raise ValueError("Unknown section layout")
     children={}
     for n in sections:children.setdefault(n.get("parent"),[]).append(n)
@@ -913,7 +920,7 @@ def paths_by_id(files):
     return result
 
 
-def project_sources(title, sections, *, annotations=(), authors=None, template='legacy-book', layout='numbered', entry_source=None, reuse=None):
+def project_sources(title, sections, *, annotations=(), authors=None, template='legacy-book', layout='stable', entry_source=None, reuse=None):
     reuse=reuse or {}
     prefix,headings,suffix=entry_parts(entry_source) if entry_source is not None else TEMPLATES[template]
     paths, files, stack = [], {}, []
@@ -931,7 +938,8 @@ def project_sources(title, sections, *, annotations=(), authors=None, template='
         paths.append(path)
         files[path] = reuse[path] if path in reuse else encode_section(node,headings)
     main = prefix + "\\title{" + encode_title(title) + "}\n\\maketitle\n"
-    if layout=="numbered":main+=LAYOUT_MARKER
+    if layout=="stable":main+=LAYOUT_MARKER
+    elif layout=="numbered":main+=NUMBERED_LAYOUT_MARKER
     main += "".join("\\input{" + path + "}\n" for path in paths) + suffix
     authors=authors or {}
     notes=[]
@@ -961,7 +969,8 @@ def decode_entry(main):
         raise ValueError("Invalid document entry")
     rest = rest[len("\n\\maketitle\n"):]
     layout=project_layout(main)
-    if layout=="numbered":rest=rest[len(LAYOUT_MARKER):]
+    if layout=="stable":rest=rest[len(LAYOUT_MARKER):]
+    elif layout=="numbered":rest=rest[len(NUMBERED_LAYOUT_MARKER):]
     paths, seen, at = [], set(), 0
     for match in INCLUDE.finditer(rest):
         if match.start() != at or match[1].casefold() in seen or not section_file(match[1]):
