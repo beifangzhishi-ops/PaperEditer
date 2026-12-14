@@ -188,7 +188,7 @@ function restoreSyncCaret(info){
     focusEditorControl(area,{preventScroll:true});const s=getSelection();s.removeAllRanges();s.addRange(r);
 }
 function syncCanApply(){
-    if(dialog.open||dragging||!$('menu').hidden||imageUploads||editorComposing||editorPointer||touchRangeDragging()||mobileRangeGesture(document))return false;
+    if(dialog.open||dragging||!$('menu').hidden||editorComposing||editorPointer||touchRangeDragging()||mobileRangeGesture(document))return false;
     const focus=document.activeElement;
     if(!focus?.closest('.richText,.editableTitle,math-field,textarea')||!canEditControl(focus))return true;
     const s=getSelection();if(s&&!s.isCollapsed&&focus.contains(s.anchorNode))return false;
@@ -196,7 +196,7 @@ function syncCanApply(){
 }
 function syncCanPreserve(local,merged){
     if(syncEqual(local,merged))return true;
-    if(dialog.open||dragging||!$('menu').hidden||imageUploads||touchRangeDragging())return false;
+    if(dialog.open||dragging||!$('menu').hidden||touchRangeDragging())return false;
     // Keep the live editor DOM and node references intact for changes in
     // unrelated, non-rendered chapters. Structural/knowledge changes may
     // affect visible references and are deferred until the editor loses focus.

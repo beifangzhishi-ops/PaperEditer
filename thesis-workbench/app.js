@@ -147,7 +147,7 @@ function subfigureCaptionLine(index,value){
 let db, view='thesis', panes=[makePane({id:null,edit:false})], active=0, homeLayout=null, open=new Set(), targets=new Map(), numbers=new Map(), aliases=new Map(), search='', dragging=null, timer, saving=false, dirty=false, conflict=false, version=0, toastTimer, longTimer;
 let undoStack=[], redoStack=[];
 let syncBase=null,syncBusy=false,syncNeeded=false,syncConflict=null,syncLoading=false,workspaceChanged=false,reconnecting=false;
-let syncSignalPending=false,syncRetryTimer=null,lastEditorInput=0,editorComposing=false,editorPointer=false,imageUploads=0;
+let syncSignalPending=false,syncRetryTimer=null,lastEditorInput=0,editorComposing=false,editorPointer=false;
 const SYNC_IDLE_MS=650;
 const paneBox=$('panes'), nav=$('nav'), dialog=$('dialog');
 // The separators live beside (not inside) the scroll panes, preserving

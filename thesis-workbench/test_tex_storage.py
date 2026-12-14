@@ -1603,6 +1603,28 @@ class NativeStorageTests(unittest.TestCase):
                 stop.set();scanner.join(timeout=5);http.shutdown();thread.join(timeout=5)
         self.assertEqual(head,doc.history.head())
 
+    @unittest.skipUnless(os.environ.get("PE_NATIVE_BROWSER_MODULES"),"Optional browser test needs installed node modules")
+    def test_nonblocking_image_insertion_browser(self):
+        entry=self.root/"nonblocking-image"/"main.tex"
+        info=self.new_example(str(entry))
+        script=Path(__file__).with_name("test_tex_browser.cjs")
+        with patch.object(server,"VENDOR_ROOT",Path(os.environ["PE_NATIVE_BROWSER_MODULES"]).resolve()), server.WorkbenchServer(("127.0.0.1",0),server.Handler) as http:
+            thread=threading.Thread(target=http.serve_forever,daemon=True)
+            thread.start()
+            try:
+                subprocess.run(["node",str(script),f"http://127.0.0.1:{http.server_port}",info["id"],"--nonblocking-image",str(EXAMPLE_IMAGE_PATH)],check=True,timeout=90)
+            finally:
+                http.shutdown();thread.join(timeout=5)
+        doc=server.PACKAGE
+        doc.flush_native_source()
+        body=Document(entry,server.validate_document_state).state()["thesis"][0]["body"]
+        names=re.findall(r"/assets/(upload-[0-9a-f]{32}\.png)",body)
+        self.assertEqual(len(names),2)
+        paths=[entry.parent/"figures"/name for name in names]
+        self.assertEqual(sum(path.exists() for path in paths),1)
+        self.assertEqual(next(path for path in paths if path.exists()).read_bytes(),EXAMPLE_IMAGE_PATH.read_bytes())
+        self.assertIn("Editing during upload.",body)
+
     def test_native_log_cache_reuses_head_and_reads_only_new_commits(self):
         from tex_history import NativeHistory
         entry=self.root/"cached-history"/"main.tex"

@@ -61,6 +61,52 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             return;
         }
         const page=await openDocument('cold');
+        if(process.argv.includes('--nonblocking-image')){
+            const bytes=fs.readFileSync(process.argv[process.argv.indexOf('--nonblocking-image')+1]).toString('base64');
+            await page.evaluate(()=>{select(db.thesis[0].id);if(!editingEnabled)toggleEditMode()});
+            const editor=page.locator('.pane.activepane .visualDocument .part-text .richText').first();
+            await editor.waitFor();
+            let release,started;
+            const gate=new Promise(resolve=>release=resolve),request=new Promise(resolve=>started=resolve);
+            await page.route('**/api/upload',async route=>{
+                started(route.request().headers()['x-paperediter-asset']);
+                await gate;await route.continue()
+            });
+            const paste=()=>editor.evaluate((e,b64)=>{
+                window.testUploadEditor=e;e.focus();const range=document.createRange();range.selectNodeContents(e);range.collapse(false);getSelection().removeAllRanges();getSelection().addRange(range);
+                const d=new DataTransfer();d.items.add(new File([Uint8Array.from(atob(b64),x=>x.charCodeAt(0))],'pending.png',{type:'image/png'}));
+                e.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:d}))
+            },bytes);
+            await paste();const name=await request;
+            assert.match(name,/^upload-[0-9a-f]{32}\.png$/);
+            const selector='img[src*="/assets/'+name+'"]';
+            await page.locator(selector).first().waitFor();
+            assert(await editor.evaluate(e=>e===testUploadEditor),'Image insertion rebuilt the existing prose DOM');
+            await page.evaluate(sel=>{window.testUploadImg=document.querySelector(sel)},selector);
+            assert(await page.evaluate(()=>flushDocument()),'An outstanding upload blocked document save');
+            const state=await page.request.get(new URL('/api/state?doc='+process.argv[3],url).href);
+            assert((await state.json()).thesis.some(n=>n.body.includes('/assets/'+name)));
+            assert.equal((await page.request.get(new URL('/assets/'+name+'?doc='+process.argv[3],url).href)).status(),404);
+            await editor.click();await page.keyboard.press('End');await page.keyboard.insertText(' Editing during upload.');
+            assert(await page.evaluate(()=>flushDocument()),'An outstanding upload blocked further edits');
+            const response=page.waitForResponse(r=>r.url().endsWith('/api/upload')&&r.request().method()==='POST');
+            release();assert.equal((await response).status(),200);
+            await page.waitForFunction(sel=>{const img=document.querySelector(sel);return img?.complete&&img.naturalWidth>0},selector);
+            assert(await page.evaluate(sel=>document.querySelector(sel)===testUploadImg,selector),'Upload completion rebuilt the image');
+            assert(await editor.evaluate(e=>e===testUploadEditor),'Upload completion rebuilt surrounding prose');
+            await page.unroute('**/api/upload');
+            let failed;
+            const failure=new Promise(resolve=>failed=resolve);
+            await page.route('**/api/upload',async route=>{failed(route.request().headers()['x-paperediter-asset']);await route.fulfill({status:500,json:{error:'Deliberate upload failure'}})});
+            await paste();const missing=await failure;
+            assert(await page.evaluate(()=>flushDocument()),'Failed upload prevented document save');
+            await page.reload();await page.waitForFunction(()=>typeof db!=='undefined'&&db&&readingReady);
+            await page.evaluate(()=>select(db.thesis[0].id));
+            await page.waitForFunction(name=>db.thesis.some(n=>n.body.includes('/assets/'+name)),missing);
+            const broken=page.locator('img[src*="/assets/'+missing+'"]');await broken.first().waitFor();
+            await page.waitForFunction(name=>{const img=document.querySelector('img[src*="/assets/'+name+'"]');return img?.complete&&img.naturalWidth===0},missing);
+            assert.deepEqual(errors,[]);console.log('PASS: immediate image reference, independent saving/editing, in-place image refresh and missing resource after reload');return;
+        }
         if(process.argv.includes('--cover-fields')){
             await page.evaluate(()=>{select(DOCUMENT_ROOT);if(!editingEnabled)toggleEditMode()});
             const field=page.locator('.pane.activepane .coverFieldInput[data-cover-key="en/title"]');
