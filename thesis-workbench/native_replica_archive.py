@@ -9,7 +9,7 @@ from pathlib import Path
 
 import tex_snapshot
 from document import OID
-from tex_storage import ASSET_NAME, TEXT_NAME, RESOURCES, resource_records
+from tex_storage import ASSET_NAME, TEXT_NAME, RESOURCE_VIEW, resource_records
 
 
 PREFIX = "refs/pe-import/"
@@ -103,13 +103,14 @@ class NativeArchive:
             portable["originalLabels"] = {}
             source, _ = tex_snapshot.encode_snapshot(portable, template="book")
             files = {name: body.encode("utf-8") for name, body in source.items()}
-            files[RESOURCES] = resource_records(portable["assets"])
+            files[RESOURCE_VIEW] = resource_records(portable["assets"])
             files["refs.bib"] = b"\n"
             restored = self.history.storage.project_doc(files)
             if (project(restored) != project(original) or restored["paragraphs"] != original["paragraphs"]
                     or restored.get("annotationAuthors", {}) != original.get("annotationAuthors", {})
                     or set(restored["assets"]) != set(original["assets"])):
                 raise ValueError("Imported native history is not lossless")
+            files.pop(RESOURCE_VIEW)
             tree = self.tree({**files, **images})
             message = ("Import shared version " + ident + "\n").encode("ascii")
             commit = self.history.run("commit-tree", tree, data=message).decode("ascii").strip()

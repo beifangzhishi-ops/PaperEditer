@@ -103,11 +103,11 @@ def _portable_key(blobs, names):
 
 
 def _portable_source_key(data, names):
-    from tex_storage import LOCAL
+    from tex_storage import LOCAL, RESOURCE_VIEW
     # The standard Git blob identity lets an Agent check before committing
     # and lets synchronization recognize the result without a checkout.
     blobs = {name: hashlib.sha1(b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw).hexdigest()
-             for name, raw in data.items() if name != LOCAL}
+             for name, raw in data.items() if name not in (LOCAL, RESOURCE_VIEW)}
     return _portable_key(blobs, names)
 
 
@@ -119,6 +119,15 @@ def _valid_metadata(raw):
     return True
 
 
+def _check_image_references(doc):
+    """Validate actual body image references, not a redundant registry."""
+    from workspace import IMAGE
+    missing={m[2][len("/assets/"):] for node in doc["thesis"]
+             for m in IMAGE.finditer(node["body"])}-doc["assets"].keys()
+    if missing:
+        raise ValueError("Missing figure file: "+", ".join(sorted(missing)))
+
+
 def remember_saved_projection(data, doc, generated):
     """Certify validated editor input after its successful TeX write.
 
@@ -126,15 +135,16 @@ def remember_saved_projection(data, doc, generated):
     Only raw-source constraints not covered
     by the projection remain; do not parse the document a second time.
     """
-    from tex_storage import LOCAL, RESOURCES, resource_records
+    from tex_storage import LOCAL, RESOURCES, RESOURCE_VIEW, resource_records
     try:
+        _check_image_references(doc)
         names = sorted(doc["assets"])
-        if data.get(RESOURCES) != resource_records(names):
+        if data.get(RESOURCE_VIEW) != resource_records(names):
             return
         if not {"main.tex", "figure-layout.tex", "metadata/document.tex"} <= data.keys():
             return
         for name, raw in data.items():
-            if name == LOCAL:
+            if name in (LOCAL, RESOURCES, RESOURCE_VIEW):
                 continue
             if name.endswith(".tex") and b"\r" in raw:
                 return
@@ -148,7 +158,7 @@ def remember_saved_projection(data, doc, generated):
         # check can also reuse the result when its raw constraints hold.
         local = data.get(LOCAL, b"")
         if b"\r" not in local:
-            _remember_check(_check_key(data, data[RESOURCES]), portable=portable, deferred=True)
+            _remember_check(_check_key(data, data[RESOURCE_VIEW]), portable=portable, deferred=True)
         else:
             _remember_check(portable, deferred=True)
     except (OSError, ValueError, RuntimeError, KeyError, TypeError):
@@ -235,30 +245,15 @@ def verified_git_content(root, commit):
 
 def _check_inputs(entry):
     """Read exactly the inputs the checker consumes, including filesystem safety."""
-    from tex_storage import TexStorage, ASSET_NAME, resource_records
+    from tex_storage import TexStorage, RESOURCE_VIEW
     store = TexStorage(entry)
     if store.pending.exists():
         return None
     data = store.text_map()
-    folder = store.root / "figures"
-    if folder.resolve() != folder:
-        return None
-    names = []
-    if folder.exists():
-        with os.scandir(folder) as entries:
-            for item in entries:
-                if not ASSET_NAME.fullmatch(item.name):
-                    continue
-                info = item.stat(follow_symlinks=False)
-                if stat.S_ISREG(info.st_mode) and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                    names.append(item.name)
-                elif item.is_file():
-                    store.path("figures/" + item.name)
-                    names.append(item.name)
     uploads = store.root / ".pe-local" / "uploads"
     if uploads.resolve() != uploads or store.pending.exists():
         return None
-    resources = resource_records(names)
+    resources = data[RESOURCE_VIEW]
     return store, data, resources, _check_key(data, resources)
 
 
@@ -370,7 +365,7 @@ def _check_uncached(entry, validated, inputs=None):
     """Report independent source errors, then validate the complete GUI projection."""
     import tex_document as tex
     import tex_snapshot as snapshot
-    from tex_storage import TexStorage, LOCAL, RESOURCES
+    from tex_storage import TexStorage, LOCAL, RESOURCES, RESOURCE_VIEW
     from document import check_document
     from document_core import validate_document_state
 
@@ -380,11 +375,13 @@ def _check_uncached(entry, validated, inputs=None):
         store, data, resources, key = inputs
         try:
             for name, raw in data.items():
+                if name in (RESOURCES, RESOURCE_VIEW):continue
                 if name.endswith(".tex") and b"\r" in raw:
                     raise ValueError("Use LF line endings")
                 if name == LOCAL or name.startswith("metadata/"):
                     _valid_metadata(raw)
-            doc = check_document(store.project_doc({**data, RESOURCES: resources}), validate_document_state)
+            doc = check_document(store.project_doc(data), validate_document_state)
+            _check_image_references(doc)
             validated.update(key=key, snapshot=(data, resources),
                              portable=_portable_source_key(data, doc["assets"]))
             return []
@@ -479,6 +476,10 @@ def _check_uncached(entry, validated, inputs=None):
         try:
             for path in sorted(directory.glob("*.tex")):
                 name = folder + "/" + path.name
+                if name==RESOURCES:
+                    # The obsolete registry is not a source dependency.
+                    data[name]=store.path(name).read_bytes()
+                    continue
                 source = read(name)
                 if source is None:
                     continue
@@ -507,13 +508,15 @@ def _check_uncached(entry, validated, inputs=None):
         try:
             # Same resource discovery and full validation as the GUI, without
             # opening a live Document, recovering transactions or touching Git.
-            candidate, _ = store.portable_candidate(data)
-            doc = check_document(store.project_doc(candidate), validate_document_state)
+            from tex_storage import resource_records
+            data[RESOURCE_VIEW]=resource_records(store.image_names())
+            doc = check_document(store.project_doc(data), validate_document_state)
+            _check_image_references(doc)
             if store.pending.exists() or store.text_map() != data:
                 report("main.tex", "Source changed during check; retry")
             else:
-                validated["key"] = _check_key(data, candidate[RESOURCES])
-                validated["snapshot"] = (data, candidate[RESOURCES])
+                validated["key"] = _check_key(data, data[RESOURCE_VIEW])
+                validated["snapshot"] = (data, data[RESOURCE_VIEW])
                 validated["portable"] = _portable_source_key(data, doc["assets"])
         except (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError, RuntimeError, StopIteration) as exc:
             report("main.tex", exc)

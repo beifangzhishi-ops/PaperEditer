@@ -23,7 +23,8 @@ TEXT_NAME = re.compile(r"(?:main\.tex|figure-layout\.tex|refs\.bib|(?:annotation
 ASSET_NAME = re.compile(r"[\w.-]+\.(?:png|jpg|jpeg|gif|webp)",re.I)
 LOCAL = ".pe-local/local.tex"
 RESTORE_EPOCH = ".git/paperediter-restore-epoch"
-RESOURCES = "metadata/resources.tex"
+RESOURCES = "metadata/resources.tex"  # retired on-disk registry
+RESOURCE_VIEW = "@figures"  # transient source snapshot inventory; never a file
 IGNORE = b"/.pe-local/\n/main.tex.lock\n/main.aux\n/main.log\n/main.out\n/main.toc\n/main.pdf\n/main.xdv\n/main.fls\n/main.fdb_latexmk\n/main.synctex.gz\n"
 
 
@@ -53,6 +54,7 @@ def local_records(source):
 
 
 def portable_records(source):
+    """Decode only a legacy registry for conflict inspection."""
     for macro,values in codec.records(source):
         if macro not in ("PEasset","PEassethash","PEresourcegroup") or (macro=="PEresourcegroup" and values[0] not in ("assets","assetHashes")):
             raise ValueError("Invalid portable resource metadata")
@@ -138,16 +140,34 @@ class TexStorage:
                         result[name]=p.read_bytes()
                         continue
                 result[name]=self.path(name).read_bytes()
-        return {name:result[name] for name in names}
+        result[RESOURCE_VIEW]=resource_records(self.image_names())
+        return result
+
+    def image_names(self):
+        """Discover portable image files; reject linked resources."""
+        folder=self.root/"figures"
+        if folder.resolve()!=folder:raise ValueError("Linked figures directory")
+        names=[]
+        if folder.exists():
+            with os.scandir(folder) as entries:
+                for item in entries:
+                    if not ASSET_NAME.fullmatch(item.name):continue
+                    info=item.stat(follow_symlinks=False)
+                    if stat.S_ISREG(info.st_mode) and not getattr(info,"st_file_attributes",0)&getattr(stat,"FILE_ATTRIBUTE_REPARSE_POINT",0):
+                        names.append(item.name)
+                    elif item.is_file():
+                        self.path("figures/"+item.name)
+                        names.append(item.name)
+        return sorted(names)
 
     def project_doc(self, data):
-        # Legacy private data is optional. The portable resource registry
-        # overrides the old registration; absolute machine paths stay local.
-        local=data.get(LOCAL,b"").decode("utf-8")
-        if RESOURCES in data:
-            local=local_records(local).decode("utf-8")
-            local+=portable_records(data[RESOURCES].decode("utf-8"))
-        files={n:b.decode("utf-8") for n,b in data.items() if n not in (LOCAL,RESOURCES)}
+        # The inventory comes only from the actual filesystem or an immutable
+        # Git tree. Old registries and private asset paths are not authoritative.
+        local=local_records(data.get(LOCAL,b"").decode("utf-8")).decode("utf-8")
+        view=data.get(RESOURCE_VIEW)
+        if view is None:view=resource_records(self.image_names())
+        local+=view.decode("utf-8")
+        files={n:b.decode("utf-8") for n,b in data.items() if n not in (LOCAL,RESOURCES,RESOURCE_VIEW)}
         doc=codec.decode_snapshot(files,{"local.tex":local},derived_files=True,cache=self._decode_cache)
         doc.setdefault("assets",{})
         # Native image contents are versioned by Git, not a second hash registry.
@@ -165,29 +185,29 @@ class TexStorage:
 
     def portable_candidate(self, data):
         """Compute the portable resource projection without writing files."""
-        folder=self.root/"figures"
-        if folder.resolve()!=folder:raise ValueError("Linked figures directory")
-        names=sorted(p.name for p in folder.iterdir() if ASSET_NAME.fullmatch(p.name) and p.is_file()) if folder.exists() else []
-        desired=resource_records(names)
         changes={}
-        if data.get(RESOURCES)!=desired:changes[RESOURCES]=desired
+        if RESOURCES in data:changes[RESOURCES]=None
         if LOCAL in data:
             cleaned=local_records(data[LOCAL].decode("utf-8"))
             if cleaned!=data[LOCAL]:changes[LOCAL]=cleaned
-        return {**data,**changes},changes
+        candidate={**data,**changes}
+        for name,value in changes.items():
+            if value is None:candidate.pop(name)
+        if RESOURCE_VIEW not in candidate:candidate[RESOURCE_VIEW]=resource_records(self.image_names())
+        return candidate,changes
 
     def ensure_portable(self, data):
-        """Initialize portable resources under the Document lock after recovery."""
+        """Retire obsolete resource metadata under the Document lock."""
         candidate,changes=self.portable_candidate(data)
         if changes:
-            # Do not write resource metadata into an invalid PeTeX project.
+            # Do not migrate a project whose source cannot be decoded.
             self.project_doc(candidate)
             self.commit(changes,{n:data.get(n) for n in changes})
         return candidate
 
     def encoded_files(self,files,private,doc):
         result={n:s.encode("utf-8") for n,s in files.items()}
-        result[RESOURCES]=resource_records(doc["assets"])
+        result[RESOURCE_VIEW]=resource_records(doc["assets"])
         # Empty machine-local fields are implicit on a clean clone.
         extra={k:v for k,v in doc.items() if k in ("sources","sourceHashes","importReport","remoteEdited") and (v or k in ("sourceHashes","remoteEdited"))}
         if extra or self.path(LOCAL).exists():
@@ -246,7 +266,7 @@ class TexStorage:
         from latex_provider import bibliography
         target["refs.bib"]=data["refs.bib"] if "refs.bib" in data else bibliography(doc).encode("utf-8")
         if self.project_doc(target)!=doc:raise ValueError("Template conversion would change content")
-        changes={n:target.get(n) for n in set(data)|set(target) if data.get(n)!=target.get(n)}
+        changes={n:target.get(n) for n in set(data)|set(target) if n!=RESOURCE_VIEW and data.get(n)!=target.get(n)}
         self.commit(changes,{n:data.get(n) for n in changes})
         return True
 
@@ -260,7 +280,7 @@ class TexStorage:
         _,reuse=self.source_reuse(doc,doc,data,target_layout="numbered")
         target=self.encode(doc,layout="numbered",reuse=reuse)
         if self.project_doc(target)!=doc:raise ValueError("Directory migration would change content")
-        changes={n:target.get(n) for n in set(data)|set(target) if data.get(n)!=target.get(n)}
+        changes={n:target.get(n) for n in set(data)|set(target) if n!=RESOURCE_VIEW and data.get(n)!=target.get(n)}
         self.commit(changes,{n:data.get(n) for n in changes})
         self.prune_section_dirs(changes)
         return True
@@ -479,7 +499,7 @@ class TexStorage:
         save_mark("plan_source_changes")
         new=self.encode(doc,reuse=reuse)
         save_mark("encode_candidate")
-        changes={name:new.get(name) for name in owned|set(new) if data.get(name)!=new.get(name)}
+        changes={name:new.get(name) for name in owned|set(new) if name!=RESOURCE_VIEW and data.get(name)!=new.get(name)}
         expected={n:data.get(n) for n in changes}
         for name,value in assets.items():
             changes[name]=value;expected[name]=None
@@ -493,6 +513,7 @@ class TexStorage:
             if before!=after:
                 changes[path]=after;expected[path]=before
         candidate=dict(data)
+        candidate[RESOURCE_VIEW]=new[RESOURCE_VIEW]
         for name,value in changes.items():
             if name.startswith("figures/"):continue
             if value is None:candidate.pop(name,None)
@@ -517,6 +538,7 @@ class TexStorage:
         doc["trash"]=[]
         assets=store.prepare_assets(doc)
         files=store.encode(doc)
+        files.pop(RESOURCE_VIEW)
         changes={**assets,**files}
         store.commit(changes,{n:None for n in changes})
         replace_bytes(root/".gitignore",IGNORE)

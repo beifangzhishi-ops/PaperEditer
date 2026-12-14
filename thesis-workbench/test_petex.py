@@ -15,7 +15,7 @@ from urllib.error import HTTPError
 import petex
 import tex_document as tex
 import tex_snapshot as snapshot
-from tex_storage import TexStorage
+from tex_storage import TexStorage, RESOURCE_VIEW
 
 
 class PeTeXCommandTests(unittest.TestCase):
@@ -33,6 +33,7 @@ class PeTeXCommandTests(unittest.TestCase):
                    body='Check 4.81%.\n', file='blocks/note.md', annotation=dict(owner='sec:method'))], trash=[],
                    originalLabels={}, importReport={}, assets={}, sources={}, uploadDirectory=str(self.root/'uploads'))
         for name, raw in TexStorage(self.entry, template='article').encode(doc).items():
+            if name == RESOURCE_VIEW:continue
             path = self.root/name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(raw)
@@ -256,11 +257,25 @@ class PeTeXCommandTests(unittest.TestCase):
                 http.shutdown(); thread.join(timeout=5)
 
     def test_check_is_read_only_and_discovers_resources(self):
-        (self.root/'metadata/resources.tex').unlink()
+        self.assertFalse((self.root/'metadata/resources.tex').exists())
+        # A stale legacy registry must not affect the read-only check.
+        legacy=self.root/'metadata/resources.tex'
+        legacy.write_bytes(b"obsolete registry\n")
         before = self.files()
         self.assertEqual(petex.check(self.entry), [])
         self.assertEqual(self.files(), before)
         self.assertFalse((self.root/'.git').exists())
+
+    def test_check_referenced_figure_uses_actual_file(self):
+        section=self.root/tex.section_paths([self.section])['sec:method']
+        node={**self.section, "body": self.section["body"]+"\n:::figure fig\nCaption\n\n![Image](/assets/demo.png)\n:::\n"}
+        section.write_bytes(tex.encode_section(node, tex.native_headings(self.entry.read_text(encoding="utf-8"))).encode("utf-8"))
+        self.assertTrue(any("Missing figure file: demo.png" in error[2] for error in petex.check(self.entry)))
+        figures=self.root/"figures"
+        figures.mkdir(exist_ok=True)
+        (figures/"demo.png").write_bytes(b"image")
+        self.assertEqual(petex.check(self.entry), [])
+        self.assertFalse((self.root/"metadata/resources.tex").exists())
 
     def test_three_independent_errors_and_exit_status(self):
         section = self.root/tex.section_paths([self.section])['sec:method']
@@ -346,7 +361,7 @@ class PeTeXCommandTests(unittest.TestCase):
         local.parent.mkdir(exist_ok=True)
         local.write_bytes(snapshot.rec("PEremoteedited", "1").encode())
         self.assertEqual(petex.check(self.entry), [])
-        repo.command("add", "--", ".gitattributes", *[n for n in TexStorage(self.entry).text_map() if n != LOCAL])
+        repo.command("add", "--", ".gitattributes", *[n for n in TexStorage(self.entry).text_map() if n not in (LOCAL, RESOURCE_VIEW)])
         repo.command("commit", "-m", "Checked by Agent")
         self.assertTrue(petex.verified_git_content(self.root, repo.version().commit))
         # A changed private record does not alter the portable tree.

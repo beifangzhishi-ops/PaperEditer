@@ -17,7 +17,7 @@ from history_core import History
 from document import revision
 from replica_history import REF, dispatch, oid, commits
 from tex_history import NativeHistory
-from tex_storage import LOCAL
+from tex_storage import LOCAL, RESOURCE_VIEW
 from workspace import replace_bytes
 
 
@@ -147,7 +147,7 @@ class IsolatedNativeHistory(NativeHistory):
         return {"ids": [ident for _, ident in sorted(ordered)], "indexing": False}
 
     def _files(self, doc, texts):
-        result = {name: (self.storage.path(name), raw) for name, raw in texts.items() if name != LOCAL}
+        result = {name: (self.storage.path(name), raw) for name, raw in texts.items() if name not in (LOCAL, RESOURCE_VIEW)}
         for name in doc["assets"]:
             path = self.storage.path("figures/" + name)
             result["figures/" + name] = (path, path.read_bytes())

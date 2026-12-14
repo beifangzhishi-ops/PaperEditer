@@ -38,7 +38,6 @@
 | `metadata/document.tex` | 文档 ID、模式及全局元数据 |
 | `metadata/sec-*.tex` | 章节 ID 对应元数据，每节必须存在 |
 | `metadata/note-*.tex` | 批注段落元数据（存在时保留） |
-| `metadata/resources.tex` | 项目相对图件登记 |
 | `figures/` | PNG、JPEG、GIF、WebP 图片资源 |
 | `refs.bib` | BibTeX 文献库 |
 | `figure-layout.tex` | 项目模板使用的排版宏定义 |

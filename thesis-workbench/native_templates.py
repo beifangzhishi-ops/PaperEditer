@@ -71,7 +71,8 @@ def create_from_template(root, name, validator):
     data, _ = source.portable_candidate(before)
     doc = source.project_doc(data)
     check_document(doc, validator)
-    files = {n: raw for n,raw in data.items() if n != LOCAL}
+    from tex_storage import RESOURCE_VIEW
+    files = {n: raw for n,raw in data.items() if n not in (LOCAL, RESOURCE_VIEW)}
     # Project identity and private metadata belong to the new document.
     meta = files["metadata/document.tex"].decode("utf-8")
     files["metadata/document.tex"] = "".join(codec.rec(m,*v) for m,v in codec.records(meta) if m != "PEdocumentid").encode("utf-8")

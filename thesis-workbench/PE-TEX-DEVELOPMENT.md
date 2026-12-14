@@ -242,16 +242,16 @@ place. Partial object restores still use the existing semantic operation.
 ## Portable project opening
 
 A PeTeX project can be copied or cloned without ignored files or PE's
-local registry. Image registrations are stored in the tracked
-metadata/resources.tex file using project-relative paths; image content
-and changes are tracked by Git, not by a separate SHA-256 registry.
-Opening a project initializes missing registrations from supported image
-files in figures/ and creates a Git repository if one is absent. Legacy
-machine-local import diagnostics may remain in .pe-local/local.tex, but
-that file and historical .git/pe-private sidecars are optional. No old
-history is rebuilt. Normal Git commits with portable metadata can be
-read without PE-specific sidecars. For older commits lacking both a
-registry and sidecar, image names can be recovered from the Git tree.
+local registry. Supported files in figures/ are the sole image inventory.
+The live projection discovers these files and the historical projection
+reads the corresponding Git tree. Paths are derived from filenames;
+image contents and versions are tracked by Git. No persistent registry
+or separate image hash registry is required. Opening an old project
+removes the obsolete metadata/resources.tex through the ordinary
+source transaction; existing history is not rewritten. A Git repository
+is created if absent. Legacy machine-local import diagnostics may
+remain in .pe-local/local.tex, but that file and historical
+.git/pe-private sidecars are optional.
 The current checked-out Git branch is used on opening. The browser
 reuses the opened Document and displays its JSON projection before
 checking Git history. On account replicas, synchronization detects committed
@@ -323,8 +323,8 @@ settings page reads and atomically saves this file; public and legacy
 routes do not expose it. `petex check`
 collects independent file diagnostics, then uses the existing native
 codec and GUI document validation for a complete source projection.
-`TexStorage.portable_candidate` computes the same resource projection as
-GUI open without persisting it. The command does not construct a live
+Resource discovery uses the same filesystem inventory as GUI open,
+without persisting a registry or migrating old files. The command does not construct a live
 Document, recover transactions, register projects or modify Git. A pending
 transaction or changed source snapshot prevents a successful check.
 `petex` without arguments prints the command help and ensures the verified
