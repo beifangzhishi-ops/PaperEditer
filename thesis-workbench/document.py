@@ -1744,21 +1744,19 @@ class Document:
                 target = Path(doc["assets"][name])
                 if target.read_bytes() != data:
                     raise ValueError("Asset collision")
-                return
-            target = Path(doc["uploadDirectory"]) / name
-            target.parent.mkdir(parents=True, exist_ok=True)
+                return target
+            target = self._tex.path("figures/" + name)
+            before = None
             if target.exists():
                 if target.read_bytes() != data:
                     raise ValueError("Asset collision")
-            else:
-                with target.open("xb") as f:
-                    f.write(data)
-                    f.flush()
-                    os.fsync(f.fileno())
+                before = data
             next_doc = copy.deepcopy(doc)
-            next_doc["assets"][name] = str(target.resolve())
-            next_doc.setdefault("assetHashes", {})[name] = digest(data)
-            self._commit_change(doc,next_doc,message="Register image",source="editor")
+            next_doc["assets"][name] = str(target)
+            # Reuse native source CAS; no upload staging or second copy.
+            self.replace(self.local.raw,next_doc,asset_updates={name:(before,data)})
+            self.queue_native_history("Upload image","editor")
+            return target
 
     def stage_upload(self, name, data):
         """Durably stage bytes without changing the document revision.

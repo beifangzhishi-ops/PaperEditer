@@ -704,14 +704,27 @@ function crossParagraphArrow(e){
 document.addEventListener('keydown',crossParagraphArrow);
 document.addEventListener('pointerdown',()=>{verticalCaretX=null},true);
 document.addEventListener('input',()=>{verticalCaretX=null},true);
-function visualImageUpload(file,done){
-    if(!file)return Promise.resolve();
-    return (async()=>{try{
-        const r=await fetch(appURL('/api/upload'),{method:'POST',headers:{'Content-Type':'application/octet-stream',...documentHeaders()},body:file});
+function pendingImage(file){
+    const ext={'image/png':'png','image/jpeg':'jpg','image/webp':'webp','image/gif':'gif'}[file.type];
+    if(!ext)return null;
+    const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+    return {file,url:'/assets/upload-'+id+'.'+ext,name:file.name||'图片'}
+}
+async function visualImageUpload(image,workspace){
+    const name=image.url.slice('/assets/'.length);
+    try{
+        const r=await fetch(appURL('/api/upload'),{method:'POST',headers:{'Content-Type':'application/octet-stream','X-PaperEditer-Asset':name,...documentHeaders(workspace)},body:image.file});
         const result=await r.json();if(!r.ok)throw new Error(result.error||'HTTP '+r.status);
-        if(result.path&&db)(db.assetPaths??={})[result.url.slice('/assets/'.length)]=result.path;
-        done?.(result.url,file.name||'图片');return {url:result.url,name:file.name||'图片'}
-    }catch(e){showToast(e.message)}})()
+        if(workspace!==currentWorkspace?.id||!db)return;
+        if(result.path)(db.assetPaths??={})[name]=result.path;
+        if(result.version)refreshNativeImages({...db.assetVersion,[name]:result.version});
+        // The URL is stable from insertion onward. Retry only the newly
+        // available live image, never its figure or surrounding chapter.
+        for(const img of document.querySelectorAll('img[src*="/assets/"]')){
+            if(assetSource(img)!==image.url||new URL(img.src,location.href).searchParams.has('history'))continue;
+            if(img.complete&&!img.naturalWidth)img.src=nativeImageURL(image.url)
+        }
+    }catch(e){showToast(e.message)}
 }
 function visualPick(onSelect){
     const existing=dialog.open,d=existing?$('dialogBody'):showDialog('选择引用对象');
@@ -1731,7 +1744,15 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         const f=$('file');f.value='';f.multiple=true;f.onchange=()=>{const files=[...f.files];f.multiple=false;uploadImages(files,after)};f.click()
     }
     function add(p,after=selectedPart,scroll=true){
-        let i=parts.indexOf(after);parts.splice(i<0?parts.length:i+1,0,p);selectedPart=p;draw();flush();const card=[...body.children].find(e=>e._part===p);if(scroll)card?.scrollIntoView({block:'nearest'});focusEditorControl(card?.querySelector('.richText,math-field,input'),scroll?undefined:{preventScroll:true})
+        let i=parts.indexOf(after);
+        if(chapterJob&&(i<0||chapterPendingParts?.has(after)))root._finishChapterLoading?.();
+        i=i<0?parts.length:i+1;
+        const next=parts[i],before=cards().find(c=>c._part===next)||null;
+        clearMixed();clearObject();focused=null;selection=null;
+        parts.splice(i,0,p);selectedPart=p;
+        const card=drawCards([p],before).next().value;
+        refreshParagraphIndices();chapterIndicesChanged=!!chapterJob;refreshObjectAnnotations(card,false);flush();
+        if(scroll)card?.scrollIntoView({block:'nearest'});focusEditorControl(card?.querySelector('.richText,math-field,input'),scroll?undefined:{preventScroll:true})
     }
     // A pasted standalone formula ends at the start of the following prose.
     // Keep a transient empty paragraph if there is no text host there yet.
@@ -1770,16 +1791,16 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         const id='fig-'+uid(),data=images[0].name.replace(/[\r\n]/g,' ')+'\n\n'+images.map(imageMarkup).join(' ');
         add({kind:'figure',id,flags:'',body:data,raw:':::figure '+id+'\n'+data+'\n:::'},after,!pasted)
     }
-    async function uploadImages(files,after=selectedPart,pasted=false){
-        const images=[],workspace=currentWorkspace?.id,queue=files.filter(f=>f?.type?.startsWith('image/'));
-        imageUploads++;
-        try{
-            for(let i=0;i<queue.length;i+=3){
-                if(workspace!==currentWorkspace?.id||!root.isConnected)return;
-                images.push(...(await Promise.all(queue.slice(i,i+3).map(f=>visualImageUpload(f)))).filter(Boolean))
-            }
-            if(workspace===currentWorkspace?.id){addImages(images,after,pasted);if(images.length&&dirty){clearTimeout(timer);timer=setTimeout(save,0)}}
-        }finally{imageUploads--;if(syncNeeded||syncSignalPending)scheduleSyncRetry(0)}
+    function uploadImages(files,after=selectedPart,pasted=false){
+        const workspace=currentWorkspace?.id;
+        if(!workspace||!canEditControl(root)||!root.isConnected)return;
+        const queue=files.filter(f=>f?.type?.startsWith('image/')),images=queue.map(pendingImage).filter(Boolean);
+        if(images.length!==queue.length)showToast('不支持的图片格式');
+        if(!images.length)return;
+        // Insert the final resource references before starting any request.
+        // A missing file is a valid document state and does not block saving.
+        addImages(images,after,pasted);
+        for(const image of images)void visualImageUpload(image,workspace)
     }
     function pasteImage(e,after){
         const items=[...(e.clipboardData?.items||[])].filter(x=>x.kind==='file'&&x.type.startsWith('image/')).map(x=>x.getAsFile()).filter(Boolean);

@@ -815,7 +815,7 @@ class Handler(BaseHTTPRequestHandler):
         data=json.dumps({'public':public,'user':actor,'basePath':self.base_path() if public else '', 'nativeProfile':True,'collaborationAvailable':collaboration_available(),'imeProbe':bool(not public and NATIVE_LOCAL_ONLY and os.environ.get('PAPEREDITER_IME_PROBE')=='1')},ensure_ascii=True).replace('<','\\u003c')
         bootstrap=";(()=>{const id=new URLSearchParams(location.search).get('doc');if(id){const u=window.papereditSession.basePath+'/api/state?'+new URLSearchParams({bootstrap:'1',doc:id});window.papereditBootstrap={id,promise:fetch(u).then(r=>r.ok?r.json():null).catch(()=>null)}}})();"
         return self.respond(200,('window.papereditSession='+data+bootstrap).encode('utf-8'),'text/javascript; charset=utf-8')
-    def upload_image(self,data,staged=False):
+    def upload_image(self,data,staged=False,requested_name=None):
         if len(data)>20*1024*1024:raise ValueError('Image too large')
         import io
         from PIL import Image
@@ -824,10 +824,20 @@ class Handler(BaseHTTPRequestHandler):
             img.load();kind=img.format
             if kind not in ['PNG','JPEG','WEBP','GIF']:raise ValueError('Unsupported image type')
         ext={'PNG':'png','JPEG':'jpg','WEBP':'webp','GIF':'gif'}[kind]
-        name=hashlib.sha256(data).hexdigest()[:24]+'.'+ext
+        if requested_name is not None and not re.fullmatch(r'upload-[0-9a-f]{32}\.'+ext,requested_name):
+            raise ValueError('Invalid image resource name or format')
+        name=requested_name or hashlib.sha256(data).hexdigest()[:24]+'.'+ext
         doc=current_package()
         if doc is None or current_error() or self.headers.get('X-PaperEditer-Workspace')!=doc.id:
             return self.respond(409,{'error':'Workspace changed'})
+        if requested_name is not None:
+            # The editor has already inserted this exact path, even if its
+            # document save has completed before the image arrives.
+            path=doc.upload(name,data)
+            stat=Path(path).stat()
+            version='-'.join(format(n,'x') for n in (stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns,stat.st_ino))
+            notify_change()
+            return self.respond(200,{'url':'/assets/'+name,'path':str(path),'version':version})
         with doc.transaction(True):
             if staged:doc.stage_upload(name,data)
             else:doc.upload(name,data);notify_change()
@@ -875,7 +885,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(404,{'error':'Not found'})
             if self.path=='/api/upload' and ct=='application/octet-stream':
                 if not 0<n<=20*1024*1024:return self.respond(413,{'error':'Invalid request size'})
-                return self.upload_image(self.rfile.read(n),staged=True)
+                return self.upload_image(self.rfile.read(n),staged=True,requested_name=self.headers.get('X-PaperEditer-Asset'))
             if ct!='application/json':return self.respond(415,{'error':'JSON required'})
             if not 0<n<=32*1024*1024:return self.respond(413,{'error':'Invalid request size'})
             payload=json.loads(self.rfile.read(n))
