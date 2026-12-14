@@ -310,7 +310,7 @@ def create_tex_document(filename,validator,initial=None,*,record_id=None,templat
              originalLabels={},importReport={},assets={},sources={},
              uploadDirectory=str(filename.parent/".pe-local"/"uploads"))
     if initial:
-        for k in (*SPACES,"title","originalLabels","importReport","assets","sources",
+        for k in (*SPACES,"title","cover","originalLabels","importReport","assets","sources",
                   "assetHashes","sourceHashes","annotationAuthors","remoteEdited"):
             if k in initial:doc[k]=copy.deepcopy(initial[k])
     strip_annotation_titles(doc)
@@ -341,13 +341,13 @@ def revision(value):
 
 
 def content(doc):
-    return strip_annotation_titles({key: copy.deepcopy(doc[key]) for key in (*SPACES, "trash", "title") if key in doc})
+    return strip_annotation_titles({key: copy.deepcopy(doc[key]) for key in (*SPACES, "trash", "title", "cover") if key in doc})
 
 
 def validate_guest_save(old, new, actor):
     # Guest access is annotation-only. Compare the actual locked current
     # document, not an untrusted browser's claimed base or revision.
-    if old.get("title") != new.get("title"):raise ValueError("Visitors cannot change the document title")
+    if old.get("title") != new.get("title") or old.get("cover")!=new.get("cover"):raise ValueError("Visitors cannot change document properties")
     before={n['id']:n for n in old['blocks']};after={n['id']:n for n in new['blocks']}
     authors=old.get('annotationAuthors',{})
     if not before.keys()<=after.keys():raise ValueError('Visitors cannot delete annotations')
@@ -1357,6 +1357,12 @@ class Document:
         if "title" in payload:
             if payload["title"] is None:next_doc.pop("title", None)
             else:next_doc["title"]=payload["title"]
+        if "cover" in payload:
+            from tex_cover import validate
+            validate(payload["cover"])
+            if not doc.get("cover") or set(payload["cover"])-{"date"}!=set(doc["cover"])-{"date"}:
+                raise ValueError("Cover fields are defined by the template")
+            next_doc["cover"]=copy.deepcopy(payload["cover"])
         actor=collaboration.ACTOR.get()
         if actor and actor.get('guest'):
             if source!='editor' or payload.get('trash'):raise ValueError('Visitors cannot restore or delete content')
@@ -1505,6 +1511,7 @@ class Document:
         conflicts=plan["conflicts"]
         result={**remote,**plan["state"]}
         if "title" not in plan["state"]:result.pop("title",None)
+        if "cover" not in plan["state"]:result.pop("cover",None)
         missing=object()
         for field in ("assets","sources","assetHashes","sourceHashes"):
             maps=[d.get(field,{}) for d in (base,local,remote)]
@@ -1600,6 +1607,8 @@ class Document:
                         if field in prior[node["id"]]:node[field]=prior[node["id"]][field]
         if "title" in past:next_doc["title"]=past["title"]
         else:next_doc.pop("title",None)
+        if "cover" in past:next_doc["cover"]=copy.deepcopy(past["cover"])
+        else:next_doc.pop("cover",None)
         next_doc["paragraphs"]=copy.deepcopy(past["paragraphs"])
         next_doc["trash"]=[]
         if "annotationAuthors" in past:next_doc["annotationAuthors"]=copy.deepcopy(past["annotationAuthors"])

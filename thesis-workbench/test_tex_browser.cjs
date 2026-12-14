@@ -61,6 +61,32 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             return;
         }
         const page=await openDocument('cold');
+        if(process.argv.includes('--cover-fields')){
+            await page.evaluate(()=>{select(DOCUMENT_ROOT);if(!editingEnabled)toggleEditMode()});
+            const field=page.locator('.pane.activepane .coverFieldInput[data-cover-key="en/title"]');
+            await field.click();
+            assert.equal(await field.inputValue(),'Original & test');
+            await field.fill('Updated English title');
+            await page.evaluate(()=>endTypingUndo());
+            await page.evaluate(()=>undo(false));
+            assert.equal(await field.inputValue(),'Original & test');
+            await page.evaluate(()=>undo(true));
+            assert.equal(await field.inputValue(),'Updated English title');
+            await page.locator('.pane.activepane .coverProperties summary').click();
+            const author=page.locator('.pane.activepane .coverFieldInput[data-cover-key="zh/author"]');
+            await author.click();await author.fill('Updated author');
+            const date=page.locator('.pane.activepane .coverFieldInput[data-cover-key="date"]');
+            await date.click();await date.fill('2027-03');await date.press('Enter');
+            await page.waitForFunction(()=>db.cover?.date==='2027-03');
+            assert(await page.evaluate(()=>flushDocument()));
+            await page.reload();await page.waitForFunction(()=>db?.cover?.['en/title']==='Updated English title'&&readingReady);
+            await page.evaluate(()=>{select(DOCUMENT_ROOT);if(editingEnabled)toggleEditMode()});
+            assert.equal(await field.inputValue(),'Updated English title');
+            assert(await field.evaluate(e=>e.readOnly));
+            assert.equal(await page.evaluate(()=>db.cover['zh/author']),'Updated author');
+            assert.equal(await page.evaluate(()=>db.cover.date),'2027-03');
+            assert.deepEqual(errors,[]);console.log('PASS: cover editing, undo/redo, date, reload and view permissions');return;
+        }
         if(process.argv.includes('--clear-trash')){
             await page.evaluate(()=>{
                 const owner=db.thesis[0];

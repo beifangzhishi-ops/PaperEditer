@@ -50,7 +50,7 @@ round trips and rejects unsupported constructs rather than dropping them.
 `TexStorage` owns project creation, exact-byte projection and transactional
 writes; `Document` owns revision checks and the editor save lifecycle.
 Compilation products are ignored and source uses LF line endings.
-Body updates leave unrelated files untouched. No-op updates leave source
+The SJTU cover adapter in `tex_cover.py` projects recognized braced values from `template/cover.tex`. Cover values participate in document revisions, field-wise three-way merge, account projections, history and undo; private template commands are not part of the portable state. The editable English title and properties reuse the native editor save path. A missing date uses the class default. Body updates leave unrelated files untouched. No-op updates leave source
 bytes untouched.
 
 ## Incremental conversion

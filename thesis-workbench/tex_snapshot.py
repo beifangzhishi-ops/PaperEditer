@@ -79,7 +79,7 @@ def unmark_deleted(source):
 
 def encode_snapshot(doc, *, template='legacy-book', layout='numbered', entry_source=None, reuse=None, derived_files=False):
     """Return portable TeX sources and private local TeX metadata separately."""
-    allowed={"format","version","id","title","thesis","blocks","trash","originalLabels",
+    allowed={"format","version","id","title","cover","thesis","blocks","trash","originalLabels",
              "importReport","assets","sources","assetHashes","sourceHashes","uploadDirectory",
              "paragraphs","annotationAuthors","remoteEdited"}
     if set(doc)-allowed:raise ValueError("Unknown document fields: "+str(set(doc)-allowed))
@@ -91,6 +91,9 @@ def encode_snapshot(doc, *, template='legacy-book', layout='numbered', entry_sou
     if derived_files:
         annotations=[{k:v for k,v in n.items() if k!="file" or v!=virtual_file("blocks",n["id"])} for n in annotations]
     files=t.project_sources(doc.get("title","PaperEditer"),doc["thesis"],annotations=annotations,authors=authors,template=template,layout=layout,entry_source=entry_source,reuse=reuse)
+    if "cover" in doc:
+        import tex_cover
+        files[tex_cover.PATH]=tex_cover.render(doc["cover"])
     meta=rec("PEschema",doc["format"],doc["version"])
     if "id" in doc:meta+=rec("PEdocumentid",doc["id"])
     if "title" not in doc:meta+=rec("PEtitleabsent")
@@ -170,6 +173,10 @@ def decode_snapshot(files,private,*,derived_files=False,cache=None):
     def metadata(name,source):
         return parsed(("metadata",name),source,lambda:tuple(records(source)))
     doc=dict(title=title,thesis=[],blocks=[],trash=[])
+    import tex_cover
+    if tex_cover.PATH in files:
+        values=parsed(("cover",),files[tex_cover.PATH],lambda:tex_cover.read(files[tex_cover.PATH]))
+        if values:doc["cover"]=copy.deepcopy(values)
     stack=[];seen=set();notes=[];authors={};paragraphs={}
     for name in paths:
         source=files[name]

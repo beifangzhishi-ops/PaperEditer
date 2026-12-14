@@ -1,5 +1,5 @@
 function stripAnnotationTitles(state){for(const n of state.blocks||[])delete n.title;if(Object.hasOwn(state,"trash"))state.trash=[];return state}
-function snapshotContent(s){return clone({thesis:s.thesis,blocks:s.blocks,trash:[],...(s.title?{title:s.title}:{})})}
+function snapshotContent(s){return clone({thesis:s.thesis,blocks:s.blocks,trash:[],...(s.title?{title:s.title}:{}),...(s.cover?{cover:s.cover}:{})})}
 function editableSnapshot(){return snapshotContent(db)}
 function captureSubmission(snapshot=editableSnapshot(),extra={}){
     return {...snapshot,title:snapshot.title??null,revision:db.revision,restoreEpoch:db.restoreEpoch??null,clipboardAssets:{...db.clipboardAssets},...extra};
@@ -23,11 +23,11 @@ function refreshNativeImages(versions){
 function syncStatus(){status(workspaceChanged?'工作区已切换 · 请刷新':conflict?'保存冲突 · 点击刷新处理':reconnecting?(dirty?'等待重连 · 草稿保留':'等待重连'):dirty?(currentWorkspace?.native?'待发送':'待保存'):db?.syncStatus?(db.sourceError?'保存失败 · 内存保留':db.sourcePending?'保存中':'已保存'):currentWorkspace?.native?(db?.sourceError?'落盘异常 · 内存保留':db?.sourcePending?'已接收':'\u5df2\u4fdd\u5b58'):'已同步')}
 function waitForReconnect(){reconnecting=true;syncNeeded=true;persistDraft();syncStatus()}
 function applySynced(remote,merged,preserveEditor=false){
-    const before=editableSnapshot();syncBase=clone({thesis:remote.thesis,blocks:remote.blocks,trash:[],...(remote.title?{title:remote.title}:{})});
+    const before=editableSnapshot();syncBase=snapshotContent(remote);
     const local=clone(merged),redraw=!syncEqual(before,local);
     const caret=redraw&&!preserveEditor?captureSyncCaret():null;
     if(redraw&&preserveEditor){for(const space of ['thesis','blocks'])for(let i=0;i<db[space].length;i++){const n=db[space][i],next=local[space][i];if(!syncEqual(n,next)){for(const k of Object.keys(n))if(!Object.hasOwn(next,k))delete n[k];Object.assign(n,next)}}db.trash=local.trash}
-    else if(redraw){Object.assign(db,local);if(!local.title)delete db.title;updateDocumentIdentity()}
+    else if(redraw){Object.assign(db,local);if(!local.title)delete db.title;if(!local.cover)delete db.cover;updateDocumentIdentity()}
     Object.assign(db,{revision:remote.revision,restoreEpoch:remote.restoreEpoch||null,originalLabels:remote.originalLabels,importReport:remote.importReport,paragraphs:remote.paragraphs,annotationAuthors:remote.annotationAuthors||{},historyPending:remote.historyPending||null,sourcePending:!!remote.sourcePending,sourceError:remote.sourceError||null,syncStatus:remote.syncStatus||null});
     acceptAssetPaths(remote.assetPaths);
     dirty=!syncEqual(local,syncBase);conflict=false;syncConflict=null;syncNeeded=false;version++;
@@ -41,7 +41,7 @@ async function mergePlan(base,local,remote,choices={}){
     return api('/api/merge',{base,local,remote,choices});
 }
 async function reconcile(remote,base=syncBase,local=editableSnapshot(),respectFocus=false){
-    const remoteData={thesis:remote.thesis,blocks:remote.blocks,trash:[],...(remote.title?{title:remote.title}:{})},at=version,workspace=currentWorkspace?.id;
+    const remoteData=snapshotContent(remote),at=version,workspace=currentWorkspace?.id;
     if((remote.restoreEpoch??null)!==(db.restoreEpoch??null)){
         applyRestoredState(remote);return;
     }
@@ -141,7 +141,7 @@ async function showNativeSourceReview(){
 }
 function showSyncConflict(){
     if(!syncConflict)return;
-    const {remote,base}=syncConflict,local=editableSnapshot(),server={thesis:remote.thesis,blocks:remote.blocks,trash:[],...(remote.title?{title:remote.title}:{})},choices={};
+    const {remote,base}=syncConflict,local=editableSnapshot(),server=snapshotContent(remote),choices={};
     const d=showDialog('处理并发修改');d.append(el('p','small','双方草稿均保留。选择每个冲突项的版本，其他不冲突的修改会自动合并。目录或回收站冲突以完整操作为单位。'));
     const legend=el('p','conflictLegend');legend.append(el('span','conflictAdded','绿色：本地新增或修改'),el('span','conflictRemoved','红色：服务器独有或被本地替换'),el('span','small','对比方向：服务器 → 本地'));d.append(legend);
     const backups=el('div','');backups.append(btn('导出本地草稿',()=>downloadSyncDraft('local-draft',{base,local,revision:db.revision,restoreEpoch:db.restoreEpoch??null,clipboardAssets:db.clipboardAssets||{}})),btn('导出服务器版本',()=>downloadSyncDraft('server-draft',server)));d.append(backups);
@@ -200,7 +200,7 @@ function syncCanPreserve(local,merged){
     // Keep the live editor DOM and node references intact for changes in
     // unrelated, non-rendered chapters. Structural/knowledge changes may
     // affect visible references and are deferred until the editor loses focus.
-    if(local.title!==merged.title||!syncEqual(local.blocks,merged.blocks)||!syncEqual(local.trash,merged.trash))return false;
+    if(local.title!==merged.title||!syncEqual(local.cover,merged.cover)||!syncEqual(local.blocks,merged.blocks)||!syncEqual(local.trash,merged.trash))return false;
     const visible=new Set([...paneBox.querySelectorAll('.visualDocument')].map(d=>d._owner));
     for(const p of panes){if(!p.history&&p.id){if(p.id===DOCUMENT_ROOT){for(const n of db.thesis)visible.add(n.id)}else{visible.add(p.id);for(const n of descendants(spaceOf(p.id),p.id))visible.add(n.id)}}}
     if(local.thesis.length!==merged.thesis.length)return false;

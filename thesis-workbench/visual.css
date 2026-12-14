@@ -445,3 +445,5 @@ header>#workspaceName{min-width:0;overflow:hidden;text-overflow:ellipsis}
     header button{font-size:13px;padding-inline:6px}
     header>#status{max-width:95px}
 }
+
+.coverProperties{margin:12px 0 20px;padding:8px 0;border-bottom:1px solid var(--pe-border,#d5d9df)}.coverProperties>summary{cursor:pointer;font-size:14px}.coverField,.coverHistoryField{display:flex;align-items:baseline;gap:12px;margin:6px 0;min-width:0}.coverFieldLabel{font-size:13px;flex:0 0 7em;opacity:.75}.coverField .editableTitle{flex:1;min-width:0;font-size:15px;font-weight:400}.coverEnglishTitle{display:block;margin:6px 0 12px}.coverEnglishTitle .editableTitle{display:block;width:100%;font-size:22px;font-weight:600}.coverEnglishTitle .coverFieldLabel{display:block}.coverHistoryValue{flex:1;min-width:0;overflow-wrap:anywhere}

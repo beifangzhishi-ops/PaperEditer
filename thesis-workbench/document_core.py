@@ -91,6 +91,9 @@ def check_nodes(nodes,space):
             seen.add(par);par=byid[par].get('parent')
     return ids
 def validate_document_state(payload):
+    if "cover" in payload:
+        from tex_cover import validate
+        validate(payload["cover"])
     title=payload.get("title")
     if title is not None and (not isinstance(title,str) or not title.strip() or len(title)>1000 or any(c in title for c in "\r\n")):raise ValueError("Invalid document title")
     active_ids=check_nodes(payload['thesis'],'thesis');block_ids=check_nodes(payload['blocks'],'blocks')

@@ -1067,7 +1067,7 @@ function renderHistoryDiff(host,h,pane=host.closest('.pane')){
     const basis=h.comparison?(h.comparison.entry?.id.slice(0,8)||'初始空版本')+' → '+h.entry.id.slice(0,8)+' · 行号以选中版本为准':'历史版本 → 当前版本 · 行号以当前版本为准';
     if(id!==DOCUMENT_ROOT)host.append(el('p','small','当前章节：'+((newDoc.blocks.some(n=>n.id===id)||oldDoc.blocks.some(n=>n.id===id)?blockLabel((newNodes[0]||oldNodes[0])?.body||''):newNodes[0]?.title||oldNodes[0]?.title)||id)+' · '+basis));
     let changes=false;
-    if(id===DOCUMENT_ROOT){const root=el('section','historyDiffSection documentTitleHistory'),heading=el('h3','historyDiffHeading documentTitleHeading');root._viewportOwner=DOCUMENT_ROOT;root._historySectionKey=DOCUMENT_ROOT;changes=historyDiffText(documentTitle(oldDoc),documentTitle(newDoc),heading);root.append(heading);host.append(root)}
+    if(id===DOCUMENT_ROOT){const root=el('section','historyDiffSection documentTitleHistory'),heading=el('h3','historyDiffHeading documentTitleHeading');root._viewportOwner=DOCUMENT_ROOT;root._historySectionKey=DOCUMENT_ROOT;changes=historyDiffText(documentTitle(oldDoc),documentTitle(newDoc),heading);root.append(heading);for(const [key,label] of Object.entries(COVER_LABELS)){if(!Object.hasOwn(oldDoc.cover||{},key)&&!Object.hasOwn(newDoc.cover||{},key))continue;const row=el('div','coverHistoryField'),value=el('span','coverHistoryValue');row.dataset.coverKey=key;row.append(el('span','coverFieldLabel',label),value);changes=historyDiffText(oldDoc.cover?.[key]??'',newDoc.cover?.[key]??'',value)||changes;root.append(row)}host.append(root)}
     const noteSections=new Map();
     function* sections(oldList,newList,notes=false){
         const before=new Map(oldList.map(n=>[n.id,n])),after=new Map(newList.map(n=>[n.id,n]));
@@ -1651,7 +1651,7 @@ async function load(force=false){
         if(currentWorkspace?.native)syncStatus();else status('已加载');renderNav();renderPanes(false,false,initialOpen);readingReady=true;
         // Migrate a previously stored local position only if the server has none.
         if(!result.readingPosition&&r){readingInteracted=true;rememberPosition();readingInteracted=false}
-        try{const draft=await draftAccess(draftKey(),null,true);if(draft?.base&&draft?.local){if((result.restoreEpoch??null)!==(draft.restoreEpoch??null)){await draftAccess(draftKey(),null);showToast('历史恢复前的旧草稿已放弃')}else{stripAnnotationTitles(draft.base);stripAnnotationTitles(draft.local);Object.assign(db,clone(draft.local),{revision:draft.revision,restoreEpoch:draft.restoreEpoch??null,clipboardAssets:draft.clipboardAssets||{}});if(!draft.local.title)delete db.title;updateDocumentIdentity();syncBase=draft.base;dirty=true;reindex();renderNav();renderPanes();await reconcile(result,draft.base,draft.local);if(conflict)showSyncConflict();else showToast('已恢复本地未保存草稿。')}}}catch(e){console.warn(e);showToast('无法读取本地草稿。')}
+        try{const draft=await draftAccess(draftKey(),null,true);if(draft?.base&&draft?.local){if((result.restoreEpoch??null)!==(draft.restoreEpoch??null)){await draftAccess(draftKey(),null);showToast('历史恢复前的旧草稿已放弃')}else{stripAnnotationTitles(draft.base);stripAnnotationTitles(draft.local);Object.assign(db,clone(draft.local),{revision:draft.revision,restoreEpoch:draft.restoreEpoch??null,clipboardAssets:draft.clipboardAssets||{}});if(!draft.local.title)delete db.title;if(!draft.local.cover)delete db.cover;updateDocumentIdentity();syncBase=draft.base;dirty=true;reindex();renderNav();renderPanes();await reconcile(result,draft.base,draft.local);if(conflict)showSyncConflict();else showToast('已恢复本地未保存草稿。')}}}catch(e){console.warn(e);showToast('无法读取本地草稿。')}
     }catch(e){detachHistoryRender();historyRenderCache.clear();readingReady=false;db=null;currentWorkspace=null;resetNavigationHistory();updateHistoryControls();bootstrapExports(null,null);readingRestored=false;nav.replaceChildren();$('sideTools').replaceChildren();$('workspaceName').textContent='PaperEditer';for(const id of ['treeTab','blockTab','dual','newNode','search'])$(id).disabled=true;status('未打开文件');paneBox.replaceChildren(el('p','empty',e.message));console.error(e)}
     finally{paneBox.inert=false;syncSidebarLayout();revealInitialHeader();syncLoading=false;if(dirty&&!conflict&&!workspaceChanged){clearTimeout(timer);timer=setTimeout(save,100)}}
 }
@@ -3298,7 +3298,7 @@ function undoLocation(before,after,origin){
     const oldById=new Map(old.map(n=>[n.id,n])),nowById=new Map(now.map(n=>[n.id,n]));
     const changed=now.filter(n=>!syncEqual(n,oldById.get(n.id))),removed=old.filter(n=>!nowById.has(n.id));
     const preferred=changed.find(n=>n.id===origin?.owner)||removed.find(n=>n.id===origin?.owner);
-    if(origin?.owner===DOCUMENT_ROOT&&before.title!==after.title)return {owner:DOCUMENT_ROOT,pane:origin?.pane,title:true};
+    if(origin?.owner===DOCUMENT_ROOT&&(before.title!==after.title||!syncEqual(before.cover,after.cover)))return {owner:DOCUMENT_ROOT,pane:origin?.pane,title:true,coverKey:Object.keys({...before.cover,...after.cover}).find(k=>before.cover?.[k]!==after.cover?.[k])};
     const n=preferred||changed.find(n=>!oldById.has(n.id))||removed[0]||changed.find(n=>n.body!==oldById.get(n.id)?.body)||changed[0];
     if(!n)return before.title!==after.title?{owner:DOCUMENT_ROOT,pane:origin?.pane,title:true}:null;
     const note=(after.blocks.some(x=>x.id===n.id)||before.blocks.some(x=>x.id===n.id));
@@ -3419,7 +3419,7 @@ function focusUndoLocation(location,viewports){
         rememberPosition();scheduleToolbarUpdate();return
     }
     const {owner,overview}=location;
-    if(owner===DOCUMENT_ROOT){const pi=livePaneIndex(location.pane);if(pi<0)return;if(panes[pi].id!==DOCUMENT_ROOT)select(DOCUMENT_ROOT,pi);const pane=paneBox.children[pi],title=pane?.querySelector('.documentTitleInput');if(title){restoreUndoViewport(pane,viewports);focusEditorControl(title,{preventScroll:true});revealUndoRect(pane,title.getBoundingClientRect())}return}
+    if(owner===DOCUMENT_ROOT){const pi=livePaneIndex(location.pane);if(pi<0)return;if(panes[pi].id!==DOCUMENT_ROOT)select(DOCUMENT_ROOT,pi);const pane=paneBox.children[pi],title=location.coverKey?[...pane?.querySelectorAll('.coverFieldInput')||[]].find(x=>x.dataset.coverKey===location.coverKey):pane?.querySelector('.documentTitleInput');if(title){if(title.closest('details'))title.closest('details').open=true;restoreUndoViewport(pane,viewports);focusEditorControl(title,{preventScroll:true});revealUndoRect(pane,title.getBoundingClientRect())}return}
     if(overview){
         if(view!=='blocks'||panes[active]?.id)setView('blocks');
         const row=[...paneBox.querySelectorAll('.annotationRow')].find(r=>r.dataset.noteId===owner);
@@ -3463,7 +3463,7 @@ function restoreLocalUndoBody(current,snapshot,location){
     // Only a single body change qualifies. Node identity must be retained
     // because mounted editors close over the live node object.
     const patched=current.thesis.map(n=>n.id===before.id?{...n,body:after.body}:n);
-    if(!syncEqual(patched,snapshot.thesis)||!syncEqual(current.blocks,snapshot.blocks)||!syncEqual(current.trash,snapshot.trash)||current.title!==snapshot.title)return false;
+    if(!syncEqual(patched,snapshot.thesis)||!syncEqual(current.blocks,snapshot.blocks)||!syncEqual(current.trash,snapshot.trash)||current.title!==snapshot.title||!syncEqual(current.cover,snapshot.cover))return false;
     const docs=[...paneBox.querySelectorAll('.pane:not(.historicalPane) .visualDocument')].filter(d=>d._owner===node.id);
     if(!docs.length)return false;
     const plans=docs.map(d=>d._planUndoBody?.(after.body));if(plans.some(p=>!p))return false;
@@ -3475,7 +3475,7 @@ function restoreLocalUndoBody(current,snapshot,location){
     return true
 }
 function restoreSoftAnnotationUndo(current,snapshot){
-    if(!syncEqual(current.thesis,snapshot.thesis)||!syncEqual(current.trash,snapshot.trash)||current.title!==snapshot.title||current.blocks.length!==snapshot.blocks.length)return false;
+    if(!syncEqual(current.thesis,snapshot.thesis)||!syncEqual(current.trash,snapshot.trash)||current.title!==snapshot.title||!syncEqual(current.cover,snapshot.cover)||current.blocks.length!==snapshot.blocks.length)return false;
     const edits=[];
     for(let i=0;i<current.blocks.length;i++){
         const {deletedAt:before,...a}=current.blocks[i],{deletedAt:after,...b}=snapshot.blocks[i];
@@ -3496,7 +3496,7 @@ function undo(redo){
     if(only){refreshReviewUI();const u=currentReviewUnits().find(u=>u.key===reviewSelected);if(u)jumpReview(u);scheduleToolbarUpdate();return}
     if(restoreSoftAnnotationUndo(current,s))return;
     if(restoreLocalUndoBody(current,s,location)){focusUndoLocation(location,viewports);return}
-    db.thesis=s.thesis;db.blocks=s.blocks;db.trash=s.trash;if(s.title)db.title=s.title;else delete db.title;updateDocumentIdentity();panes.forEach(p=>{if(!p.history&&p.id!==DOCUMENT_ROOT&&(!find(p.id)||deletedAnnotation(p.id)))p.id=null});change(true);for(const pane of paneBox.children)restoreUndoViewport(pane,viewports);focusUndoLocation(location,viewports);if(dialog.open&&dialog._trashView===true)showTrash()
+    db.thesis=s.thesis;db.blocks=s.blocks;db.trash=s.trash;if(s.title)db.title=s.title;else delete db.title;if(s.cover)db.cover=s.cover;else delete db.cover;updateDocumentIdentity();panes.forEach(p=>{if(!p.history&&p.id!==DOCUMENT_ROOT&&(!find(p.id)||deletedAnnotation(p.id)))p.id=null});change(true);for(const pane of paneBox.children)restoreUndoViewport(pane,viewports);focusUndoLocation(location,viewports);if(dialog.open&&dialog._trashView===true)showTrash()
 }
 function math(e,tex,display=false){
     try{katex.render(tex,e,{displayMode:display,throwOnError:false,strict:'ignore',trust:false,macros:{'\\textmu':'\\mu'}})}
@@ -3937,11 +3937,45 @@ function scrollFullDocumentTarget(pi,id,object=null){
     else{const doc=ensureChapterOwner(pane,id);target=object?[...doc?.querySelectorAll('[data-object]')||[]].find(e=>e.dataset.object===object):[...pane.querySelectorAll('.editableHeading')].find(e=>e.dataset.bindObject===id)||doc}
     if(target){target.closest('.visualCard')?._setFolded?.(false);highlightNetworkTarget(target);alignLockedPeer(pi,{owner:id,object});capturePane(pane);rememberPosition()}
 }
+const COVER_LABELS={'en/title':'\u82f1\u6587\u9898\u76ee','zh/author':'\u4f5c\u8005','en/author':'\u4f5c\u8005\uff08\u82f1\u6587\uff09','zh/supervisor':'\u5bfc\u5e08','en/supervisor':'\u5bfc\u5e08\uff08\u82f1\u6587\uff09','id':'\u5b66\u53f7','zh/major':'\u4e13\u4e1a','en/major':'\u4e13\u4e1a\uff08\u82f1\u6587\uff09','zh/department':'\u5b66\u9662','en/department':'\u5b66\u9662\uff08\u82f1\u6587\uff09','zh/degree':'\u5b66\u4f4d','en/degree':'\u5b66\u4f4d\uff08\u82f1\u6587\uff09','date':'\u65e5\u671f'};
+function renderCoverFields(page){
+    if(!db.cover)return;
+    const details=el('details','coverProperties'),summary=el('summary','','\u6587\u6863\u5c5e\u6027');details.append(summary);
+    for(const [key,label] of Object.entries(COVER_LABELS)){
+        if(key!=='date'&&!Object.hasOwn(db.cover,key))continue;
+        const row=el('label','coverField'+(key==='en/title'?' coverEnglishTitle':''));
+        const input=el('input','editableTitle coverFieldInput');input.value=db.cover[key]??'';input.maxLength=1000;input.dataset.coverKey=key;row.dataset.coverKey=key;input.setAttribute('aria-label',label);setEditorControlMode(input);
+        row.append(el('span','coverFieldLabel',label),input);
+        const commit=edit=>{
+            if(!canEditControl(input)||!db.cover)return;
+            const value=input.value.trim();
+            if(value===(db.cover[key]??''))return;
+            if(key==='date'&&value){
+                const match=/^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(value),year=Number(match?.[1]),month=Number(match?.[2]),day=Number(match?.[3]||1);
+                const leap=year%4===0&&(year%100!==0||year%400===0),days=[31,leap?29:28,31,30,31,30,31,31,30,31,30,31];
+                if(!match||year<1||month<1||month>12||day<1||day>days[month-1]){showToast('\u8bf7\u8f93\u5165 YYYY-MM \u6216 YYYY-MM-DD');input.value=db.cover[key]??'';return}
+            }
+            checkpoint(edit,DOCUMENT_ROOT);
+            if(key==='date'&&!value)delete db.cover[key];else db.cover[key]=value;
+            for(const peer of document.querySelectorAll('.coverFieldInput'))if(peer.dataset.coverKey===key&&peer!==input)peer.value=value;
+            change(false);
+        };
+        if(key==='date'){
+            input.placeholder='YYYY-MM / YYYY-MM-DD';
+            input.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();input.blur()}});
+            input.addEventListener('blur',()=>commit(null));
+        }else bindCommittedTextInput(input,commit);
+        input.addEventListener('blur',()=>{input.value=db.cover?.[key]??''});
+        (key==='en/title'?page:details).append(row);
+    }
+    if(details.childElementCount>1)page.append(details);
+}
 function renderDocumentTitle(page,pi){
     const heading=el('div','editableHeading documentTitleHeading');heading.dataset.bindObject=DOCUMENT_ROOT;
     const input=el('input','editableTitle documentTitleInput');input.value=documentTitle();input.maxLength=1000;input.setAttribute('aria-label','文档标题');setEditorControlMode(input);
     bindCommittedTextInput(input,edit=>{const title=input.value.trim();if(!title||title===documentTitle())return;checkpoint(edit,DOCUMENT_ROOT);db.title=title;updateDocumentIdentity();change(false);renderNav()});
     input.addEventListener('blur',()=>{input.value=documentTitle()});heading.append(input);page.append(heading);
+    renderCoverFields(page);
 }
 function switchPane(pi){
     if(!panes[pi]||pi===active)return;

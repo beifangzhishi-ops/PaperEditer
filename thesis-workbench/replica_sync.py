@@ -65,7 +65,7 @@ def validate(snapshot, validator, *, historical=False):
     if len(json.dumps(snapshot, ensure_ascii=False).encode()) > MAX_STATE:
         raise ValueError("Replica snapshot too large")
     state = snapshot["state"]
-    if not isinstance(state, dict) or set(state) != {"thesis", "blocks", "trash", "title"} or state["trash"] != [] or not isinstance(state["title"], str):
+    if not isinstance(state, dict) or not {"thesis", "blocks", "trash", "title"} <= set(state) or set(state)-{"thesis", "blocks", "trash", "title", "cover"} or state["trash"] != [] or not isinstance(state["title"], str):
         raise ValueError("Invalid replica state")
     for space in ("thesis", "blocks"):
         if not isinstance(state[space], list):
@@ -607,6 +607,8 @@ class NativeDocumentEndpoint:
                 next_doc["title"] = state["title"]
             else:
                 next_doc.pop("title", None)
+            if "cover" in state:next_doc["cover"]=copy.deepcopy(state["cover"])
+            else:next_doc.pop("cover",None)
             next_doc["trash"] = []
             next_doc["paragraphs"] = copy.deepcopy(snapshot["paragraphs"])
             updates = {}

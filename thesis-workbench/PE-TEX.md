@@ -26,7 +26,7 @@
 % PE-end-body
 ```
 
-导言区和末尾排版源码由模板维护，编辑器只更新上述管理区内的标题和章节列表。保留 PeTeX 结构宏和 figure-layout.tex。使用已安装的 LaTeX 文档类和宏包，或将项目自有的 UTF-8 排版源码（.cls、.sty、.tex 等）放入 `template/`，在 main.tex 中使用项目相对路径引用。
+导言区和末尾排版源码由模板维护，编辑器更新上述管理区内的标题和章节列表。交大博论模板使用 `main.tex` 的 `\title{...}` 作为中文题目；`template/cover.tex` 中独立的 `\sjtusetup{info={...}}` 记录英文题目及封面属性，属性值使用单行花括号参数，支持 en/title、中英文作者、导师、专业、院系、学位、学号和 date。日期使用 YYYY-MM 或 YYYY-MM-DD，省略时由模板采用默认编译日期。GUI 直接编辑这些源码字段，保留其他模板代码。保留 PeTeX 结构宏和 figure-layout.tex。使用已安装的 LaTeX 文档类和宏包，或将项目自有的 UTF-8 排版源码（.cls、.sty、.tex 等）放入 `template/`，在 main.tex 中使用项目相对路径引用。
 
 ## 项目结构
 

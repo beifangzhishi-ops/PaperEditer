@@ -68,6 +68,10 @@ function buildReviewUnits(oldDoc,newDoc,notes,alignments){
     const add=(u,signature)=>{u.signature=reviewSignature(signature);units.push(u);return u};
     const oldNodes=oldDoc.thesis||[],newNodes=newDoc.thesis||[];
     if(documentTitle(oldDoc)!==documentTitle(newDoc))add({key:reviewKey('title',DOCUMENT_ROOT),kind:'title',owner:DOCUMENT_ROOT,old:{title:documentTitle(oldDoc),stored:oldDoc.title},now:{title:documentTitle(newDoc),stored:newDoc.title}},[oldDoc.title,newDoc.title]);
+    for(const key of Object.keys({...oldDoc.cover,...newDoc.cover})){
+        const old=oldDoc.cover?.[key],now=newDoc.cover?.[key];
+        if(old!==now)add({key:reviewKey('cover',key),kind:'title',owner:DOCUMENT_ROOT,coverKey:key,old:{title:old??'',stored:old},now:{title:now??'',stored:now}},[old,now]);
+    }
     // A subtree added/removed in one operation is one unit. Existing children
     // that move in or out of that subtree are still independent changes.
     const structural=(nodes,other,map,side)=>{
@@ -237,7 +241,7 @@ function reviewUndoSnapshot(){return {...editableSnapshot(),review:reviewUndoSta
 function reviewOnlyUndo(redo){
     const s=(redo?redoStack:undoStack).at(-1);
     return !!s&&s.review?.taskId===reviewTask?.taskId&&!!reviewTask&&
-        syncEqual({thesis:s.thesis,blocks:s.blocks,trash:s.trash,...(s.title?{title:s.title}:{})},editableSnapshot())
+        syncEqual(snapshotContent(s),editableSnapshot())
 }
 // Follow pending content through local splits, joins, and cross-owner moves.
 function reviewPendingFragments(units,old){
@@ -573,6 +577,8 @@ function reviewPositionAt(pane,target,selection=null){
         }
         return {owner:doc._owner,index:indices[Math.min(offset,indices.length-1)],exact:true}
     }
+    const cover=target.closest('.coverField');
+    if(cover?.dataset.coverKey)return {key:reviewKey('cover',cover.dataset.coverKey)};
     const heading=target.closest('.editableHeading');
     if(heading)return {owner:heading.dataset.bindObject,index:-1,exact:true};
     const owner=target.closest('.visualDocument')?._owner||target.closest('details.child')?.dataset.sectionId||pane._readingId;
@@ -666,6 +672,7 @@ function jumpReview(unit,pi=active){
     // Open folded chapters/objects before resolving the final target.
     ensureChapterOwner(dest,owner);
     reviewSelected=unit.key;reviewSelectionPane=panes[pi];
+    if(unit.coverKey){const row=[...dest.querySelectorAll('.coverField')].find(e=>e.dataset.coverKey===unit.coverKey);const details=row?.closest('details');if(details)details.open=true}
     refreshReviewProjection();const target=reviewTarget(unit,dest);
     if(target){target.closest('.visualCard')?._setFolded?.(false);dest._restoringReading=false;target.scrollIntoView({block:'center',behavior:'instant'})}
     else showToast('已定位到修改所在章节');
@@ -711,7 +718,11 @@ function reviewPutNode(nodes,n,base){
 function reviewCandidate(unit){
     const past=paneLiveComparison().past,result=editableSnapshot(),nodes=result.thesis,base=past.thesis,old=reviewNodeMap(past);
     const node=nodes.find(n=>n.id===unit.owner);
-    if(unit.kind==='title'&&unit.owner===DOCUMENT_ROOT){if(unit.old.stored)result.title=unit.old.stored;else delete result.title}
+    if(unit.kind==='title'&&unit.coverKey){
+        result.cover={...result.cover};if(unit.old.stored===undefined)delete result.cover[unit.coverKey];else result.cover[unit.coverKey]=unit.old.stored;
+        if(!Object.keys(result.cover).length)delete result.cover;
+    }
+    else if(unit.kind==='title'&&unit.owner===DOCUMENT_ROOT){if(unit.old.stored)result.title=unit.old.stored;else delete result.title}
     else if(unit.kind==='title'){node.title=unit.old.title;if('numbered' in unit.old)node.numbered=unit.old.numbered;else delete node.numbered}
     else if(unit.kind==='move'){
         nodes.splice(nodes.indexOf(node),1);node.parent=unit.old.parent;reviewPutNode(nodes,node,base)
@@ -752,7 +763,7 @@ async function rejectReview(){
         const r=await api('/api/save',captureSubmission(candidate,{reviewAction:'reject'}));
         if(workspace!==currentWorkspace?.id)return;
         endTypingUndo();pushEditHistory(undoStack,before,null,30);redoStack=[];
-        Object.assign(db,r.reviewDocument||candidate,{revision:r.revision,restoreEpoch:r.restoreEpoch??db.restoreEpoch??null,paragraphs:r.paragraphs,sourcePending:!!r.sourcePending,sourceError:r.sourceError||null,historyPending:r.historyPending||null});if(!candidate.title)delete db.title;updateDocumentIdentity();
+        Object.assign(db,r.reviewDocument||candidate,{revision:r.revision,restoreEpoch:r.restoreEpoch??db.restoreEpoch??null,paragraphs:r.paragraphs,sourcePending:!!r.sourcePending,sourceError:r.sourceError||null,historyPending:r.historyPending||null});if(!candidate.title)delete db.title;if(!candidate.cover)delete db.cover;updateDocumentIdentity();
         syncBase=editableSnapshot();dirty=false;version++;persistDraft();reindex();reviewReconcile('local');
         for(const p of panes)if(!p.history&&p.id&&p.id!==DOCUMENT_ROOT&&!find(p.id))p.id=reviewLocation(u);
         renderNav();renderPanes();syncStatus();nextReviewAfter(units,i)
@@ -1015,6 +1026,14 @@ function refreshReviewProjection(additionsOnly=false,loadedDoc=null){
         for(const u of units){
             if(u.kind==='body'){bodyUnit(u,u);continue}
             if(u.kind==='objectMove'){bodyUnit(u.destination,u);bodyUnit(u.source,u);continue}
+            if(u.kind==='title'&&u.coverKey){
+                if(loadedDoc)continue;
+                const h=heading(DOCUMENT_ROOT);if(!h)continue;
+                const row=[...pane.querySelectorAll('.coverField')].find(e=>e.dataset.coverKey===u.coverKey);
+                if(row){row.querySelector('.coverFieldInput')?.classList.add('reviewTitleAdded');if(!additionsOnly)reviewMark(row,u)}
+                if(!additionsOnly&&reviewShowsDeletions(row||h)&&u.old.stored!==undefined){const ghost=reviewGhost(u,(row||h).parentElement,row||h);ghost.append(el('span','historyRemoved',(COVER_LABELS[u.coverKey]||u.coverKey)+'：'+u.old.title));reviewMark(ghost,u)}
+                continue;
+            }
             if(u.kind==='title'){
                 const h=heading(u.owner);if(!h)continue;
                 const numberingChanged=u.owner!==DOCUMENT_ROOT&&sectionNumbered(u.old)!==sectionNumbered(u.now);
@@ -1252,17 +1271,19 @@ function historyReviewTarget(pane,u){
         const part=u.kind==='objectMove'?u.source:u;
         return [...(section?.querySelectorAll(':scope > .viewportDiffPart')||[])].find(g=>(!additions||!g.classList.contains('historyDeletedPart'))&&historyReviewGroupMatch(g,part))||section
     }
+    if(u.coverKey)return [...section?.querySelectorAll('.coverHistoryField')||[]].find(e=>e.dataset.coverKey===u.coverKey)||section;
     return section?.querySelector(':scope > .historyDiffHeading')||section
 }
 function historyPositionAt(pane,target,units){
     target=reviewElement(target);
     const section=target?.closest('.historyDiffSection');
     if(!section||!pane.contains(section))return {owner:pane._readingPane?.id,index:-3};
-    const owner=section._viewportOwner,group=target.closest('.viewportDiffPart');
+    const owner=section._viewportOwner,group=target.closest('.viewportDiffPart'),cover=target.closest('.coverHistoryField');
+    if(cover?.dataset.coverKey)return {key:reviewKey('cover',cover.dataset.coverKey)};
     const unit=units.find(u=>u.kind==='note'&&u.noteId===owner||
         u.kind==='section'&&u.ids.includes(owner)||
         group&&(u.kind==='body'&&historyReviewGroupMatch(group,u)||u.kind==='objectMove'&&(historyReviewGroupMatch(group,u.source)||historyReviewGroupMatch(group,u.destination)))||
-        !group&&u.kind==='title'&&u.owner===owner);
+        !group&&u.kind==='title'&&!u.coverKey&&u.owner===owner);
     if(unit)return {key:unit.key};
     if(group){
         const index=group._viewportIndex;

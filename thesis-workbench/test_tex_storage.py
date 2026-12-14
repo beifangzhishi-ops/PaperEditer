@@ -195,6 +195,26 @@ class NativeStorageTests(unittest.TestCase):
                 self.assertEqual(state['thesis'][0]['body'],initial['thesis'][0]['body'])
 
     @unittest.skipUnless(os.environ.get('PE_NATIVE_BROWSER_MODULES'),'Optional browser test needs installed node modules')
+    def test_cover_fields_browser(self):
+        from test_tex_cover import SOURCE
+        import tex_cover
+        entry=self.root/'cover-browser'/'main.tex'
+        create_document(entry,server.validate_document_state,server.example_content(),template='article')
+        cover=entry.parent/tex_cover.PATH
+        cover.parent.mkdir(exist_ok=True)
+        cover.write_text(SOURCE,encoding='utf-8',newline='\n')
+        info=server.open_workspace(str(entry))
+        doc=server.PACKAGE
+        with patch.object(server,'VENDOR_ROOT',Path(os.environ['PE_NATIVE_BROWSER_MODULES']).resolve()), server.WorkbenchServer(('127.0.0.1',0),server.Handler) as http:
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            try:
+                subprocess.run(['node',str(Path(__file__).with_name('test_tex_browser.cjs')),f'http://127.0.0.1:{http.server_port}',info['id'],'--cover-fields'],check=True,timeout=90)
+            finally:
+                http.shutdown();thread.join(timeout=5)
+        doc.flush_native_source()
+        self.assertEqual(tex_cover.read(cover.read_text(encoding='utf-8')),{'en/title':'Updated English title','zh/author':'Updated author','id':'123','date':'2027-03'})
+
+    @unittest.skipUnless(os.environ.get('PE_NATIVE_BROWSER_MODULES'),'Optional browser test needs installed node modules')
     def test_clear_trash_browser(self):
         entry=self.root/'clear-trash'/'main.tex'
         create_document(entry,server.validate_document_state,server.example_content(),template='article')

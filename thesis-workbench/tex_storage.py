@@ -210,7 +210,12 @@ class TexStorage:
         if template=="custom":
             result["figure-layout.tex"]=self.path("figure-layout.tex").read_bytes()
         if source is not None:
-            for name in self.template_paths():result[name]=self.path(name).read_bytes()
+            import tex_cover
+            for name in self.template_paths():
+                raw=self.path(name).read_bytes()
+                if name==tex_cover.PATH:
+                    raw=tex_cover.render(doc.get("cover",{}),raw.decode("utf-8")).encode("utf-8")
+                result[name]=raw
         if template!="legacy-book":
             bib=self.path("refs.bib")
             if bib.exists():result["refs.bib"]=bib.read_bytes()
