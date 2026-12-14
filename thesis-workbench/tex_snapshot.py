@@ -77,7 +77,7 @@ def unmark_deleted(source):
     return rest
 
 
-def encode_snapshot(doc, *, template='legacy-book', layout='numbered', entry_source=None, reuse=None, derived_files=False):
+def encode_snapshot(doc, *, template='legacy-book', layout='stable', entry_source=None, reuse=None, derived_files=False):
     """Return portable TeX sources and private local TeX metadata separately."""
     allowed={"format","version","id","title","cover","thesis","blocks","trash","originalLabels",
              "importReport","assets","sources","assetHashes","sourceHashes","uploadDirectory",
@@ -114,7 +114,7 @@ def encode_snapshot(doc, *, template='legacy-book', layout='numbered', entry_sou
         m=""
         for k in ("number","file","source"):
             if k in n and not (derived_files and k=="file" and n[k]==virtual_file("thesis",n["id"])):m+=rec("PEsectionfield",k,n[k])
-        m+=rec("PEsectionfield","order",n["order"])
+        if layout!="stable":m+=rec("PEsectionfield","order",n["order"])
         if "numbered" not in n:m+=rec("PEsectionfield","numbered","absent")
         files[name]=m
     by_id={n["id"] for n in doc["blocks"]}
@@ -192,7 +192,7 @@ def decode_snapshot(files,private,*,derived_files=False,cache=None):
             if macro=="PEsectionfield":
                 k,v=a
                 if k=="numbered" and v=="absent":n.pop("numbered",None)
-                elif k=="order":n[k]=int(v)
+                elif k=="order" and layout!="stable":n[k]=int(v)
                 elif k in ("number","file","source"):n[k]=v
                 else:raise ValueError("Unexpected section field")
             elif macro=="PEparagraphs":paragraphs[s.id]=[]

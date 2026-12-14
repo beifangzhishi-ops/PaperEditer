@@ -90,13 +90,42 @@ class PeTeXCommandTests(unittest.TestCase):
         store.save(new, old, data)
         self.assertIn(b'% custom preamble', a.read_bytes())
         self.assertIn(b'% custom suffix', a.read_bytes())
-        self.assertIn(b'\\input{sections/01-methods.tex}', a.read_bytes())
+        self.assertIn(b'\\input{sections/sec-sec-test.tex}', a.read_bytes())
         self.assertEqual(petex.check(a), [])
         self.assertEqual(b.read_bytes(), source)
         main.write_bytes(source+b'% later edit\n')
         self.assertNotEqual(main.read_bytes(), b.read_bytes())
         self.assertEqual(template_root(), root)
         self.assertEqual(main.read_bytes(), source+b'% later edit\n')
+
+    def test_outline_reads_only_headers_and_matches_editor_numbering(self):
+        store = TexStorage(self.entry)
+        old, data = store.read()
+        import copy
+        new = copy.deepcopy(old)
+        for ident, parent, level, numbered in (
+            ("unnumbered", None, 1, False),
+            ("hidden-child", "unnumbered", 2, True),
+            ("next", None, 1, True),
+            ("child", "next", 2, True),
+            ("hidden", "next", 2, False),
+            ("child-two", "next", 2, True),
+        ):
+            new["thesis"].append(dict(id=ident,title=ident,parent=parent,level=level,
+                numbered=numbered,order=len(new["thesis"]),body="Text.\n",
+                file=f"thesis/{ident}.md"))
+        store.save(new,old,data)
+        before = self.files()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(petex.main(["outline",str(self.entry),"--json"]),0)
+        rows=json.loads(out.getvalue())
+        self.assertEqual([r["number"] for r in rows],["1",None,None,"2","2.1",None,"2.2"])
+        self.assertEqual(rows[-1]["path"],tex.section_path("child-two"))
+        self.assertEqual(rows[-1]["parent"],"next")
+        self.assertEqual(self.files(),before)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(petex.main(["outline",str(self.entry)]),0)
+        self.assertIn("2.2\tchild-two\tsections/sec-child-two.tex",out.getvalue())
 
     def test_invalid_user_template_rejected_before_creation(self):
         from native_templates import template_root, create_from_template

@@ -1783,7 +1783,7 @@ class NativeStorageTests(unittest.TestCase):
 
 
 
-    def test_numbered_layout_moves_and_history(self):
+    def test_stable_layout_moves_and_history(self):
         entry=self.root/"outline"/"main.tex"
         doc=create_document(entry,server.validate_document_state)
         original=doc.state()
@@ -1801,20 +1801,16 @@ class NativeStorageTests(unittest.TestCase):
         first=doc.history.head()
         before=doc._tex.text_map()
         paths=tex.paths_by_id(before)
-        self.assertEqual(paths["abstract"],"sections/\u6458\u8981.tex")
-        self.assertEqual(paths["one"],"sections/01-\u7eea\u8bba.tex")
-        self.assertEqual(paths["two"],"sections/02-\u5b9e\u9a8c\u65b9\u6cd5/index.tex")
-        self.assertEqual(paths["child"],"sections/02-\u5b9e\u9a8c\u65b9\u6cd5/02.01-\u6d4b\u91cf\u65b9\u6cd5.tex")
-        self.assertEqual(paths["descendant"],"sections/02-\u5b9e\u9a8c\u65b9\u6cd5/other/child.tex")
+        self.assertEqual(paths,{n["id"]:tex.section_path(n["id"]) for n in initial["thesis"]})
+        self.assertFalse(any(b"\\PEsectionfield{order}" in v for k,v in before.items() if k.startswith("metadata/sec-")))
         self.assertEqual(doc.edit([dict(op="update",id="two",title="Renamed"),
                                   dict(op="move",id="one",parent="two",after="child")],
                                  initial["revision"])[0],200)
         after=doc._tex.text_map()
         updated=tex.paths_by_id(after)
-        self.assertEqual(updated["two"],"sections/01-renamed/index.tex")
-        self.assertEqual(updated["one"],"sections/01-renamed/01.02-\u7eea\u8bba.tex")
-        self.assertFalse((entry.parent/paths["two"]).exists())
-        self.assertFalse((entry.parent/paths["two"]).parent.exists())
+        self.assertEqual(updated,paths)
+        self.assertEqual({k for k in before.keys()|after.keys() if before.get(k)!=after.get(k)},
+                         {"main.tex",paths["one"],paths["two"]})
         self.assertEqual(doc.history.item(first)["thesis"],initial["thesis"])
         self.assertEqual(doc.restore(first,doc.state()["revision"])[0],200)
         self.assertEqual(tex.paths_by_id(doc._tex.text_map()),paths)
@@ -1822,7 +1818,7 @@ class NativeStorageTests(unittest.TestCase):
         # A legacy layout and its history remain readable; explicit upgrade
         # changes paths only, preserving the exact editor projection.
         with doc.transaction(True) as saved:
-            legacy=doc._tex.encode(saved,layout="legacy")
+            legacy=doc._tex.encode(saved,layout="numbered")
             current=doc._tex.text_map()
             changes={n:legacy.get(n) for n in set(current)|set(legacy) if current.get(n)!=legacy.get(n)}
             doc._tex.commit(changes,{n:current.get(n) for n in changes})

@@ -71,6 +71,15 @@ def create_from_template(root, name, validator):
     data, _ = source.portable_candidate(before)
     doc = source.project_doc(data)
     check_document(doc, validator)
+    if tex.project_layout(data["main.tex"].decode("utf-8"))!="stable":
+        # Normalize only the new project copy. The user-owned template and
+        # its preamble, class, cover and layout files stay untouched.
+        owned,reuse=source.source_reuse(doc,doc,data)
+        target=source.encode(doc,reuse=reuse)
+        data={n:raw for n,raw in data.items() if n not in owned}
+        data.update(target)
+        if source.project_doc(data)!=doc:
+            raise ValueError("Section migration would change template content")
     files = {n: raw for n,raw in data.items() if n != LOCAL}
     # Project identity and private metadata belong to the new document.
     meta = files["metadata/document.tex"].decode("utf-8")
