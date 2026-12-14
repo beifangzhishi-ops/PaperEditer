@@ -500,7 +500,8 @@ function richMarkdown(host,fragment=false){
         if(n.nodeType===Node.TEXT_NODE)return (n.textContent||'').replace(/\u00a0/g,' ');
         if(n.nodeType!==Node.ELEMENT_NODE)return '';
         if(n.tagName==='MATH-FIELD')return inlineFormulaSource(n.dataset.tex??(n._texChanged?n.value:n._texOriginal||n.value||''));
-        if(n.matches('.reviewInlineGhost'))return '';
+        if(n.matches('.historicalMath[data-tex]'))return n.tagName==='DIV'?formulaObjectSource(n.dataset.tex):inlineFormulaSource(n.dataset.tex);
+        if(n.matches('.reviewInlineGhost,.historicalAnnotation,.historicalAnnotationEnd'))return '';
         if(n.dataset.token)return n.dataset.token;
         const inner=[...n.childNodes].map(walk).join('');
         if(n.tagName==='BR')return '\n';
@@ -522,6 +523,25 @@ function richMarkdown(host,fragment=false){
         return inner;
     }
     const text=[...host.childNodes].map(walk).join('');return fragment?text.replace(/^\n+|\n+$/g,''):text.trim()
+}
+// Clip to a content host and expand endpoints inside rendered atomic objects.
+function rangeContent(range,host){
+    const bounds=document.createRange();bounds.selectNodeContents(host);
+    if(range.compareBoundaryPoints(Range.END_TO_START,bounds)>=0||range.compareBoundaryPoints(Range.START_TO_END,bounds)<=0)return null;
+    const r=bounds.cloneRange();
+    if(host.contains(range.startContainer))r.setStart(range.startContainer,range.startOffset);
+    if(host.contains(range.endContainer))r.setEnd(range.endContainer,range.endOffset);
+    const atomic=node=>(node.nodeType===1?node:node.parentElement)?.closest('.inlineMathAtom,.historicalMath[data-tex],[data-token],img');
+    const a=atomic(r.startContainer),b=atomic(r.endContainer);
+    if(a&&a!==host&&host.contains(a))r.setStartBefore(a);
+    if(b&&b!==host&&host.contains(b))r.setEndAfter(b);
+    return r.collapsed?null:r
+}
+function selectionMarkdown(range,host,additionsOnly=false){
+    const r=rangeContent(range,host);if(!r)return '';
+    const holder=el('div');holder.append(r.cloneContents());
+    if(additionsOnly)for(const n of holder.querySelectorAll('.historyRemoved'))n.remove();
+    return richMarkdown(holder,true)
 }
 // The document consists of independent editable paragraphs. Keep native
 // line movement within each one, and bridge their visual line boundaries.
@@ -821,7 +841,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             if(!serialize)return [{card,p,local}];
             const before=whole.cloneRange(),after=whole.cloneRange();before.setEnd(local.startContainer,local.startOffset);after.setStart(local.endContainer,local.endOffset);
             const md=x=>{const h=el('div');h.append(x.cloneContents());return richMarkdown(h,true)};
-            return [{card,p,local,raw:md(local),before:md(before),after:md(after)}]
+            return [{card,p,local,raw:canEditControl(root)?md(local):selectionMarkdown(local,area),before:md(before),after:md(after)}]
         })
     }
     // Store positions, not the text that happens to occupy them.
@@ -894,6 +914,20 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         const local=nativeRange(),area=localRangeArea(local);
         return local&&!local.collapsed&&area?.closest('.part-text')&&(mathAtomsInRange(local,area).some(atom=>!atom.contains(local.startContainer)||!atom.contains(local.endContainer))||[...area.querySelectorAll('.reviewInlineGhost')].some(ghost=>local.intersectsNode(ghost)))?local:null
     }
+    // Read-only native Copy events may be targeted at BODY, not this root.
+    // Resolve the content from the actual range, independently of focus.
+    root._readSelectionRange=()=>{
+        const r=activeMixed()||nativeRange()||(getSelection()?.rangeCount?getSelection().getRangeAt(0):null);
+        return r&&!r.collapsed&&root.contains(r.startContainer)&&root.contains(r.endContainer)?r:null
+    };
+    root._readSelectionClipboard=(r=root._readSelectionRange())=>{
+        if(!r)return null;
+        const area=localRangeArea(r);
+        if(area&&area.closest('.part-text')===null)return objectTransferClipboard(selectionMarkdown(r,area));
+        const local=rangeContent(r,body);
+        if(!local)return null;
+        return mixedClipboard(local,false)
+    };
     const handles=[el('span','rangeHandle rangeStart'),el('span','rangeHandle rangeEnd')];
     for(const h of handles){h.hidden=true;root.append(h);h.setAttribute('aria-hidden','true')}
     // A logical range spans separate editing hosts. Give the soft keyboard an
@@ -2309,6 +2343,14 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             const field=selectedInline.querySelector('math-field'),items=[['复制',()=>writeEditorClipboard(inline)]];
             if(field)items.push(mathMLMenuItem(field.dataset.tex??field.value));
             return items
+        }
+        if(!canEditControl(root)){
+            const r=root._readSelectionRange();
+            if(r){
+                const items=[['剪切',()=>{},true],['复制',()=>writeEditorClipboard(root._readSelectionClipboard(r))],['粘贴',()=>{},true]];
+                if(!localRangeArea(r)){const binding=root._rangeAnnotationBinding(r);if(binding)items.push(['新建批注',()=>newAnnotation(binding,e)])}
+                return items
+            }
         }
         const multi=clipboardRange();if(multi)return mixedMenu(multi,localRangeArea(multi)?null:e);
         const card=e.target.closest('.visualCard'),p=card?._part||(e.target===root&&Number.isFinite(e.clientY)?cards().filter(c=>c.getBoundingClientRect().top<=e.clientY).at(-1)?._part||parts[0]:selectedPart);

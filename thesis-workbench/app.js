@@ -591,6 +591,7 @@ function historyMarkdown(raw,host){
         else if(t.kind==='endembed'){const end=el('span','historicalAnnotationEnd');end.hidden=true;end.dataset.noteId=t.value;marker.replaceWith(end)}
         else {
             const ref=el('span','historicalRef'+(t.kind==='cite'?' citationRef':''),t.kind==='cite'?'['+t.value+']':'〔'+t.value+'〕');
+            ref.dataset.token='[['+t.kind+':'+t.value+']]';
             if(t.kind==='ref'||t.kind==='eqref'){ref.dataset.historyRef=t.value;ref.setAttribute('role','link');ref.tabIndex=0}
             marker.replaceWith(ref)
         }
@@ -1038,7 +1039,7 @@ function historyRenderHost(h){
         },true);
         context(host,e=>{
             const ref=e.target.closest('[data-history-ref]'),target=ref&&navigationReference(ref.dataset.historyRef);
-            return target?refMenu(target):historicalClipboardMenu(host.closest('.historyPreview')||host)
+            return target&&!historicalSelection(host)?refMenu(target):historicalClipboardMenu(host.closest('.historyPreview')||host)
         },null,true)
     }
     historyRenderCache.delete(key);historyRenderCache.set(key,host);
@@ -1885,12 +1886,15 @@ function selectHistoricalObject(target){
     clearHistoricalObject();selectedHistoricalObject=target;target.classList.add('selectedHistoricalObject');
     getSelection()?.removeAllRanges();target.tabIndex=-1;target.focus({preventScroll:true});scheduleToolbarUpdate()
 }
+function historicalObjectSource(node,removed=!!node.closest('.historyRemoved')){
+    const group=node.closest('.viewportDiffPart');if(!group)return null;
+    return (removed?group.dataset.historyBefore:group.dataset.historyAfter)||group.dataset.historyBefore||null
+}
 function historicalObjectClipboard(scope){
     const node=selectedHistoricalObject;
     if(!node?.isConnected||!scope.contains(node)||!node.getClientRects().length)return null;
-    if(node.matches('.historicalMath'))return formulaClipboardText(node.dataset.tex||'');
-    const group=node.closest('.viewportDiffPart');if(!group)return null;
-    const raw=(node.closest('.historyRemoved')?group.dataset.historyBefore:group.dataset.historyAfter)||group.dataset.historyBefore;
+    if(node.matches('.historicalMath[data-tex]'))return formulaClipboardText(node.dataset.tex||'');
+    const raw=historicalObjectSource(node);
     if(!raw)return null;
     if(node.matches('.historicalFigureImage')){
         const marks=[...raw.matchAll(figureImagePattern())],part=visualParts(raw)[0];
@@ -1904,10 +1908,50 @@ function historicalSelection(scope=document){
     const r=s.getRangeAt(0),node=r.startContainer,host=(node.nodeType===1?node:node.parentElement)?.closest('.historyPreview');
     return host&&scope.contains(host)&&host.contains(r.endContainer)&&host.getClientRects().length?s:null
 }
+function historicalSelectionClipboard(r,fallback=''){
+    if(!r)return null;
+    const element=n=>n.nodeType===1?n:n.parentElement;
+    const host=element(r.startContainer).closest('.historyPreview');
+    if(!host)return null;
+    const additionsOnly=!!element(r.startContainer).closest('.historyAdditionsOnly')||!!host.querySelector('.historyAdditionsOnly');
+    const visible=n=>!additionsOnly||!n.closest('.historyRemoved,.historyDeletedPart');
+    const area=element(r.startContainer).closest('.historicalMarkdown');
+    // A selection confined to a caption, cell or prose fragment is inline.
+    if(area?.contains(r.endContainer))return objectTransferClipboard(visible(area)?selectionMarkdown(r,area,additionsOnly):'');
+    const chunks=[];
+    for(const group of host.querySelectorAll('.historyDiffHeading:not(.historyNotesHeading),.viewportDiffPart')){
+        if(!visible(group)||!rangeContent(r,group))continue;
+        if(group.matches('.historyDiffHeading')){
+            const raw=selectionMarkdown(r,group,additionsOnly);if(raw)chunks.push(raw);continue
+        }
+        const objects=[...group.querySelectorAll('.historicalObject')];
+        if(objects.length){
+            for(const object of objects){
+                if(!visible(object)||!rangeContent(r,object))continue;
+                const start=element(r.startContainer).closest('.historyRemoved'),end=element(r.endContainer).closest('.historyRemoved');
+                const removed=!!object.closest('.historyRemoved')||!!(start&&start===end&&object.contains(start));
+                const raw=historicalObjectSource(object,removed);
+                if(raw)chunks.push(raw)
+            }
+        }else for(const md of group.querySelectorAll('.historicalMarkdown')){
+            if(!visible(md))continue;
+            const raw=selectionMarkdown(r,md,additionsOnly);if(raw)chunks.push(raw)
+        }
+    }
+    if(!chunks.length)return fallback;
+    const raw=chunks.join('\n\n').replace(refPattern(),(m,k)=>['embed','endembed'].includes(k)?'':m);
+    return objectTransferClipboard(remapCopiedObjects(raw,null,true))
+}
+function liveReadOnlySelectionRoot(){
+    const s=getSelection(),node=s?.anchorNode;
+    const root=node&&(node.nodeType===1?node:node.parentElement)?.closest('.visualDocument');
+    const owner=root||activeMixedDocument;
+    return owner?.isConnected&&!canEditControl(owner)&&owner._readSelectionRange?.()?owner:null
+}
 function historicalClipboardMenu(scope){
-    const selection=historicalSelection(scope),raw=historicalObjectClipboard(scope);
-    const value=selection?.toString()||objectTransferClipboard(raw);
-    const items=[['复制',()=>writeEditorClipboard(value),!value]];
+    const selection=historicalSelection(scope),range=selection?.getRangeAt(0).cloneRange(),raw=selection?null:historicalObjectClipboard(scope);
+    const fallback=selection?.toString()||'';
+    const items=[['复制',()=>writeEditorClipboard(range?historicalSelectionClipboard(range,fallback):objectTransferClipboard(raw)),!range&&!raw]];
     if(!selection&&raw){
         const node=selectedHistoricalObject,equation=formulaClipboardObject(raw);
         const tex=node.matches('.historicalMath[data-tex]')?node.dataset.tex:equation?.[4].trim();
@@ -1923,7 +1967,10 @@ document.addEventListener('paste',e=>{
 },true);
 document.addEventListener('copy',e=>{
     if(!editorEventContext(e))return;
-    const value=historicalSelection()?.toString()||objectTransferClipboard(historicalObjectClipboard(document));if(!value||!e.clipboardData)return;
+    if(!e.clipboardData||e.target.closest?.('input,textarea,select,math-field'))return;
+    const selection=historicalSelection(),live=liveReadOnlySelectionRoot();
+    const value=selection?historicalSelectionClipboard(selection.getRangeAt(0),selection.toString()):live?live._readSelectionClipboard():objectTransferClipboard(historicalObjectClipboard(document));
+    if(value==null)return;
     e.clipboardData.setData('text/plain',value);
     localClipboard=value;localClipboardPreferred=false;e.preventDefault();e.stopImmediatePropagation()
 },true);
@@ -2352,6 +2399,7 @@ function toolbarContext(){
     if(focus?.matches('.annotationRow')&&usable(focus))target=focus;
     else if(selected?.classList.contains('selectedNoteLabel')&&usable(selected))target=selected;
     else if(mixedDoc&&usable(mixedDoc))target=localRangeArea(mixedDoc._mixedRange())||mixedDoc;
+    else if(usable(rangeTarget)&&!r.collapsed&&!canEditControl(rangeTarget))target=rangeTarget;
     else if(selected&&usable(selected))target=selected;
     else if(usable(focus)&&focus.matches('.figureEmptyRow,.figureRowBreak,.figureImageGap'))target=focus;
     else if(usable(focus)&&focus.matches('math-field'))target=focus;
@@ -4411,7 +4459,7 @@ document.addEventListener('keydown',e=>{
         else {const n=find(id);if(n){if(label==='复制')copySection(n);else pasteSection(n)}}
         return
     }
-    if(label==='复制'&&(historicalSelection()||historicalObjectClipboard(document))&&matches(defaultShortcuts[label]))return;
+    if(label==='复制'&&(historicalSelection()||historicalObjectClipboard(document)||liveReadOnlySelectionRoot())&&matches(defaultShortcuts[label]))return;
     if(label==='添加公式'){
         if(e.target.closest?.('input,textarea,select,math-field')||dialog.open&&!dialog.querySelector('.visualDocument')||(!dialog.open&&panes[active]?.history))return;
         e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)toolbarAction(label);return

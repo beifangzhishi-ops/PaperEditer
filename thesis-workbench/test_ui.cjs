@@ -4486,6 +4486,93 @@ async function run(){
             }
             console.log('PASS: historical figure image replacements, side-specific copy, unchanged/added rows, themes and mobile layout');return;
         }
+
+        if(process.argv.includes('--readonly-range-copy-only')){
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                try{
+                    const inline='Alpha $a^2$ [[cite:JHTDB]] [[ref:demo-start]] Omega';
+                    await p.evaluate(inline=>{
+                        const m=newTableData(1,1);m.cells[0].text='Cell $c^2$ [[ref:demo-start]]';m.note='Note $n^2$';
+                        db.assetPaths={'demo.png':'C:/example/demo.png'};
+                        find('demo-method').body=inline+'\n\n:::equation eq-readonly\nx^2\n:::\n\n:::figure fig-readonly\nCaption $b^2$\n\n![Demo](/assets/demo.png "wb-id:subfig-readonly")\n:::\n\n:::table tab-readonly\nTable $t^2$\n\n'+tablePrefix+JSON.stringify(m)+'\n:::\n\nEnd';
+                        select('demo-method',0);if(editingEnabled)toggleEditMode();if(!floatingToolsEnabled)toggleFloatingTools()
+                    },inline);
+                    const selectRange=async(selector,contents=true)=>p.locator(selector).first().evaluate((node,contents)=>{
+                        document.activeElement?.blur();const r=document.createRange();
+                        if(contents)r.selectNodeContents(node);else r.selectNode(node);
+                        getSelection().removeAllRanges();getSelection().addRange(r)
+                    },contents);
+                    const payload=raw=>raw.replace(/\r\n/g,'\n').split('\n\n<!-- PaperEditer-object-transfer-v1:')[0];
+                    async function nativeCopy(){
+                        return p.evaluate(()=>{
+                            const d=new DataTransfer(),e=new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData:d});
+                            document.body.dispatchEvent(e);
+                            return {handled:e.defaultPrevented,raw:d.getData('text/plain')}
+                        })
+                    }
+                    const copyButton=p.locator('#floatingTools [data-tool="\u590d\u5236"]');
+                    async function copyCheck(selector,check,{contents=true,toolbar=false}={}){
+                        await selectRange(selector,contents);const result=await nativeCopy();
+                        assert.equal(result.handled,true,selector+' '+JSON.stringify(result));check(payload(result.raw),result.raw);
+                        if(!mobile){
+                            await p.evaluate(()=>navigator.clipboard.writeText('stale'));
+                            await p.keyboard.press('Control+c');const raw=await p.evaluate(()=>navigator.clipboard.readText());check(payload(raw),raw)
+                        }
+                        if(toolbar){
+                            await selectRange(selector,contents);
+                            await p.waitForFunction(()=>document.querySelector('#floatingTools [data-tool="\u590d\u5236"]').getAttribute('aria-disabled')==='false');
+                            await copyButton[mobile?'tap':'click']();const raw=await p.evaluate(()=>navigator.clipboard.readText());check(payload(raw),raw)
+                        }
+                        return result.raw
+                    }
+                    const includes=(...values)=>(text)=>{for(const value of values)assert(text.includes(value),JSON.stringify({value,text}))};
+                    const checkInline=text=>assert.equal(text,inline);
+                    const checkAll=(text,raw)=>{
+                        includes(':::equation ','x^2',':::figure ','/assets/demo.png','Caption $b^2$',':::table ','Table $t^2$','Cell $c^2$','Note $n^2$','[[cite:JHTDB]]','[[ref:demo-start]]','End')(text);
+                        assert(raw.includes('PaperEditer-object-transfer-v1'),raw)
+                    };
+                    const live='.pane:not(.historicalPane) .visualDocument';
+                    await copyCheck(live+' .part-text .richText',checkInline,{toolbar:true});
+                    await copyCheck(live+' .part-figure .richText',includes('Caption $b^2$'));
+                    await copyCheck(live+' .part-table .tableCaption',includes('Table $t^2$'));
+                    await copyCheck(live+' .part-table [data-cell] .richText',includes('Cell $c^2$','[[ref:demo-start]]'));
+                    await copyCheck(live+' .part-table .academicTableNote',includes('Note $n^2$'));
+                    await copyCheck(live+' .visualBody',checkAll);
+                    await p.evaluate(()=>{
+                        const past=structuredClone(db);past.thesis.find(n=>n.id==='demo-method').body=past.thesis.find(n=>n.id==='demo-method').body.replace('x^2','x^1');
+                        openTestHistory({id:'a'.repeat(40),time:'2026-11-26T10:00:00Z',message:'Clipboard audit'},past)
+                    });
+                    const history='.historicalPane .historyPageDiff';
+                    await copyCheck(history+' .historicalMarkdown',checkInline,{toolbar:true});
+                    // The range may begin/end inside KaTeX's rendered descendants.
+                    await p.locator(history+' .historicalMarkdown .historicalMath').first().evaluate(atom=>{
+                        const r=document.createRange(),walker=document.createTreeWalker(atom,NodeFilter.SHOW_TEXT),text=walker.nextNode();
+                        r.setStart(text,0);r.setEnd(text,text.length);getSelection().removeAllRanges();getSelection().addRange(r)
+                    });
+                    const inside=await nativeCopy();assert.equal(payload(inside.raw),'$a^2$');
+                    await copyCheck(history+' .historyRemoved .historicalObject',includes(':::equation ','x^1'),{contents:false});
+                    await copyCheck(history+' .historyAdded .historicalObject',includes(':::equation ','x^2'),{contents:false});
+                    await copyCheck(history+' .historicalObject:has(.figureImageRows) .historicalMarkdown',includes('Caption $b^2$'));
+                    await copyCheck(history+' .tableCaption .historicalMarkdown',includes('Table $t^2$'));
+                    await copyCheck(history+' [data-cell] .historicalMarkdown',includes('Cell $c^2$','[[ref:demo-start]]'));
+                    await copyCheck(history+' .academicTableNote .historicalMarkdown',includes('Note $n^2$'));
+                    const copied=await copyCheck(history+' .historyDiffSection',checkAll);
+                    await p.locator(history).evaluate(h=>h.classList.add('historyAdditionsOnly'));
+                    await copyCheck(history+' .historyDiffSection',(text,raw)=>{checkAll(text,raw);assert(!text.includes('x^1'),text)});
+                    await p.locator(history).evaluate(h=>h.classList.remove('historyAdditionsOnly'));
+                    await p.evaluate(raw=>{
+                        getSelection().removeAllRanges();select('demo-start',0);if(!editingEnabled)toggleEditMode();
+                        const a=document.querySelector('.pane:not(.historicalPane) .part-text .richText');a.focus();
+                        const r=document.createRange();r.selectNodeContents(a.querySelector('p'));r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r);
+                        const d=new DataTransfer();d.setData('text/plain',raw);a.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:d}))
+                    },copied);
+                    const pasted=await p.evaluate(()=>find('demo-start').body);checkAll(pasted,copied);
+                    assert.deepEqual(errors,[])
+                }finally{await context.close()}
+            }
+            console.log('PASS: native, keyboard and toolbar read-only range copy, historical atomic source and structured paste, desktop/mobile');return
+        }
         if(process.argv.includes('--readonly-object-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
