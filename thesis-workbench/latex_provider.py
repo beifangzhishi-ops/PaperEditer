@@ -445,10 +445,12 @@ def compile_pdf(out):
     env={**os.environ,'openin_any':'p','openout_any':'p'}
     cmd=[latexmk,'-norc','-xelatex','-latexoption=-no-shell-escape','-interaction=nonstopmode','-halt-on-error','main.tex']
     progress(35,'compiling')
-    result=subprocess.run(cmd,cwd=out,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=1200,
-                          creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    transcript=out/'latexmk.log'
+    with transcript.open('wb') as output:
+        result=subprocess.run(cmd,cwd=out,env=env,stdout=output,stderr=subprocess.STDOUT,timeout=1200,
+                              creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     if result.returncode:
-        raise RuntimeError(result.stdout.decode('utf-8',errors='replace')[-1800:])
+        raise RuntimeError(transcript.read_text(encoding='utf-8',errors='replace')[-1800:])
     require((out/'main.pdf').is_file(),'Compiler did not create PDF')
     log=(out/'main.log').read_text(encoding='utf-8',errors='replace')
     require('There were undefined citations' not in log,'LaTeX reported unresolved citations')

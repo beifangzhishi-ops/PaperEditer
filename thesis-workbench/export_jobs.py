@@ -215,7 +215,16 @@ def run(job,command,snap):
                     except OSError:pass
             try:snap.unlink(missing_ok=True)
             except OSError:pass
-            if (snap.parent/'native-source').is_dir():shutil.rmtree(snap.parent/'native-source',ignore_errors=True)
+            source=snap.parent/'native-source'
+            if source.is_dir():
+                try:
+                    for name in ('latexmk.log','main.log','main.blg'):
+                        log=source/name
+                        if log.is_file():log.replace(snap.parent/name)
+                except OSError as e:
+                    # Keep the source until the compiler diagnostics can be recovered.
+                    print('Export compiler log preservation:',e,flush=True)
+                else:shutil.rmtree(source,ignore_errors=True)
             job.update(final)
             try:write_json(snap.parent/'job.json',public(job))
             except OSError as e:print('Export metadata:',e,flush=True)
