@@ -419,7 +419,7 @@ class Manager:
             self.statuses[ident]={"status":"error","error":type(exc).__name__}
             print("Native document sync:",type(exc).__name__,str(exc),flush=True)
 
-    def review_native_account(self, ident, key, choices=None, versions=None):
+    def review_native_account(self, ident, key, choices=None, versions=None, *, preview_only=False):
         from star_sync import document_merge_lock
         if self.paused and choices is not None:raise RuntimeError("Synchronization paused")
         control=self.supervisor.control
@@ -429,8 +429,8 @@ class Manager:
                 raise ValueError("No account replica registration")
             if key not in info["keys"]:raise ValueError("Unknown account replica")
             master=self._canonical(ident)
-            result=self._native_peer(control,ident,key,master,choices=choices,expected=versions,preview=choices is None)
-        if choices is not None:self.request_sync(self.local_identity(ident))
+            result=self._native_peer(control,ident,key,master,choices=choices,expected=versions,preview=choices is None or preview_only)
+        if choices is not None and not preview_only:self.request_sync(self.local_identity(ident))
         return result
 
     def update_visibility(self):

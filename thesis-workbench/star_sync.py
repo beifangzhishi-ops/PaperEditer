@@ -203,7 +203,7 @@ class StarCoordinator:
             stamp=getattr(master,'change_stamp',None) or (lambda:token(master.read()))
             before=stamp()
             if preview:
-                return coord.preview(peer, master, remote)
+                return coord.preview(peer, master, remote, choices=choices, expected=expected)
             if coord.status(peer)["status"] == "new" and remote.read() is not None:
                 raise StaleReplica("Existing account requires a verified common baseline")
             try:

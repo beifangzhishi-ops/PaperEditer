@@ -373,7 +373,8 @@ class Coordinator:
             return None
         mode, oid = entry
         size = int(repo.output("cat-file", "-s", oid))
-        if size > 200000:
+        from tex_storage import TEXT_NAME
+        if not TEXT_NAME.fullmatch(path) and size > 200000:
             return f"Git blob {oid} ({size} bytes)"
         value = repo.command("cat-file", "blob", oid).stdout
         if b"\0" in value:
@@ -383,69 +384,63 @@ class Coordinator:
         except UnicodeDecodeError:
             return f"Git blob {oid} ({size} bytes)"
 
-    @staticmethod
-    def _render_conflict(path, values):
-        """Decode each exact Git side for the read-only editor renderer.
+    def _resolution_entries(self, repo, path, a, b, base):
+        """Use native Git's favored hunks, not a whole-file checkout.
 
-        Choices still refer to the original file, not a re-encoded preview.
+        Delete/modify, binary, mode and ambiguous-base conflicts still require
+        whole-entry choices. Preview and application use this same function.
         """
-        import tex_document as tex
-        if path == "metadata/resources.tex":
-            from tex_storage import portable_records
-            from tex_snapshot import records
-            rendered={}
-            try:
-                for side,value in values.items():
-                    if value is None:
-                        rendered[side]=None
-                        continue
-                    entries={}
-                    for macro,args in records(portable_records(value)):
-                        if macro in ("PEasset","PEassethash"):
-                            name,data=args
-                            entry=entries.setdefault(name,{"name":name})
-                            entry["path" if macro=="PEasset" else "hash"]=data
-                    rendered[side]={"title":"图片资源登记","entries":[entries[name] for name in sorted(entries)]}
-                return rendered
-            except (ValueError,TypeError,KeyError,IndexError,RuntimeError,StopIteration,OverflowError):
-                return None
-        if not (tex.section_file(path) or path.startswith("annotations/") and path.endswith(".tex")):
-            return None
-        rendered={}
+        from tex_storage import TEXT_NAME
+        left,right,original=(self._entry(repo,oid,path) if oid else None for oid in (a,b,base))
+        result={"local":left,"remote":right}
+        if not (TEXT_NAME.fullmatch(path) and left and right and original
+                and left[0]==right[0]==original[0]):
+            return result,"file"
         try:
-            for side,value in values.items():
-                if value is None:
-                    rendered[side]=None
-                elif tex.section_file(path):
-                    node=tex.decode_section(value)
-                    rendered[side]={"title":node.title,"body":node.body,"id":node.id}
-                else:
-                    node=tex.decode_annotation_header(value)
-                    rendered[side]={"title":"批注","body":tex.decode_body(node.body_tex),"id":node.id,
-                                    "deleted":bool(node.metadata.get("deletedAt"))}
-            return rendered
-        except (ValueError,TypeError,KeyError,IndexError,RuntimeError,StopIteration,OverflowError):
-            return None
+            options={}
+            for side,flag in (("local","--ours"),("remote","--theirs")):
+                data=repo.command("merge-file","--object-id",flag,"-p",
+                                  left[1],original[1],right[1]).stdout
+                # The native result is a source blob, not a regenerated TeX file.
+                data.decode("utf-8")
+                if b"\0" in data:return result,"file"
+                oid=repo.command("hash-object","-w","--stdin",data=data).stdout.decode("ascii").strip()
+                options[side]=(left[0],oid)
+            return options,"hunks"
+        except (GitFailure,UnicodeDecodeError):
+            return result,"file"
 
     def _conflicts(self, repo, paths, a, b, base):
+        from conflict_preview import GitConflictPreview
+        projector=GitConflictPreview(repo,{"local":a,"remote":b,"base":base})
         result=[]
         for path in paths:
             values={side:self._conflict_value(repo,oid,path) for side,oid in
                     (("local",a),("remote",b),("base",base))}
             item={"key":path,"label":path,**values}
-            rendered=self._render_conflict(path,values)
-            if rendered is not None:
-                item["rendered"]=rendered
-                item["label"]=next((v["title"] for v in (rendered["local"],rendered["remote"],rendered["base"]) if v is not None),path)
+            entries,mode=self._resolution_entries(repo,path,a,b,base)
+            item["resolutionMode"]=mode
+            item["rendered"]={side:projector.project(path,side,value) for side,value in values.items()}
+            item["resolutions"]={}
+            for side,entry in entries.items():
+                if entry is None:
+                    item["resolutions"][side]=None
+                elif mode=="file":
+                    item["resolutions"][side]=item["rendered"][side]
+                else:
+                    value=repo.command("cat-file","blob",entry[1]).stdout.decode("utf-8")
+                    item["resolutions"][side]=projector.project(path,side,value,candidate=True)
+            item["label"]=next((v["title"] for v in (item["rendered"]["local"],item["rendered"]["remote"],item["rendered"]["base"]) if v is not None),path)
             result.append(item)
         return result
 
-    def _resolve_tree(self, repo, tree, paths, a, b, choices):
+    def _resolve_tree(self, repo, tree, paths, a, b, base, choices):
         with tempfile.TemporaryDirectory(prefix="pe-resolve-", dir=repo.root.parent) as tmp:
             env = dict(repo.env, GIT_INDEX_FILE=str(Path(tmp) / "index"))
             repo.command("read-tree", tree, env=env)
             for path in paths:
-                entry = self._entry(repo, a if choices[path]=="local" else b, path)
+                entries,_=self._resolution_entries(repo,path,a,b,base)
+                entry=entries[choices[path]]
                 if entry is None:
                     repo.command("update-index", "--force-remove", "--", path, env=env)
                 else:
@@ -506,6 +501,8 @@ class Coordinator:
             timing.mark("fetch_from_master")
             replica.fetch(master, a)
             timing.mark("prepare_merge")
+            paths=[]
+            base=None
             if replica.recent_ancestor(a.commit,b.commit):
                 candidate = b.commit
             elif replica.recent_ancestor(b.commit,a.commit):
@@ -521,21 +518,21 @@ class Coordinator:
                 fields = merged.stdout.split(b"\0")
                 tree = fields[0].decode("ascii").strip()
                 if merged.returncode:
-                    paths=[]
                     for field in fields[1:]:
                         if not field:break
                         paths.append(field.decode("utf-8"))
                     paths=list(dict.fromkeys(paths))
                     if not paths:
                         return result("conflict", detail=merged.stdout.decode("utf-8", "replace"), conflicts=[])
+                    bases=replica.output("merge-base","--all",a.commit,b.commit).splitlines()
+                    base=bases[0] if len(bases)==1 else None
                     if choices is None or set(choices)!=set(paths) or any(v not in ("local","remote") for v in choices.values()):
-                        base=replica.output("merge-base", a.commit, b.commit)
                         conflicts=self._conflicts(replica,paths,a.commit,b.commit,base)
                         response=result("conflict", conflicts=conflicts)
                         if choices is None and self.conflict_cache is not None:
                             self.conflict_cache["result"]=response
                         return response
-                    tree=self._resolve_tree(replica,tree,paths,a.commit,b.commit,choices)
+                    tree=self._resolve_tree(replica,tree,paths,a.commit,b.commit,base,choices)
                 candidate = replica.output("commit-tree", tree, "-p", a.commit, "-p", b.commit,
                                            "-m", "Synchronize PaperEditer replica", "-m", "PaperEditer-Source: replica-sync")
             try:
@@ -546,6 +543,14 @@ class Coordinator:
                 return result("conflict", detail=str(exc), conflicts=[])
             if preview:
                 if not unchanged():return result("waiting")
+                if choices is not None:
+                    from conflict_preview import GitConflictPreview
+                    projector=GitConflictPreview(replica,{"local":a.commit,"remote":b.commit,"base":base,"candidate":candidate})
+                    final={}
+                    for path in paths:
+                        value=self._conflict_value(replica,candidate,path)
+                        final[path]=projector.project(path,"candidate",value)
+                    return result("ready",conflicts=[],resolved=final)
                 return result("ready", conflicts=[])
             timing.mark("recheck_before_transfer")
             # Object transfer is append-only; it cannot overwrite either

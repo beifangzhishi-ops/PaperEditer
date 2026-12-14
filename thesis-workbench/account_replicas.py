@@ -334,7 +334,7 @@ def sync_public(shared, account, *, choices=None, expected=None, preview=False):
         if star_registration(shared.id) is not None or not account.account_ready():
             return {"status":"waiting"}
         if preview:
-            return coordinator.preview(key, a, b)
+            return coordinator.preview(key, a, b, choices=choices, expected=expected)
         return coordinator.sync(key, a, b, choices=choices, expected=expected)
 
 

@@ -38,11 +38,16 @@ function nativeImageURL(src){
     }
     return url.pathname+url.search;
 }
-function setMarkdownHTML(host,html){
+function setMarkdownHTML(host,html,imageLookup=null){
     const template=document.createElement('template');template.innerHTML=html;
     for(const img of template.content.querySelectorAll('img')){
         const src=assetSource(img);
-        if(src.startsWith('/assets/'))img.setAttribute('src',nativeImageURL(src));
+        if(imageLookup){
+            img.dataset.conflictAsset=src;
+            const preview=imageLookup(src);
+            if(preview)img.setAttribute('src',preview);
+            else img.removeAttribute('src');
+        }else if(src.startsWith('/assets/'))img.setAttribute('src',nativeImageURL(src));
         img.removeAttribute('srcset');
     }
     host.replaceChildren(template.content);
@@ -50,13 +55,13 @@ function setMarkdownHTML(host,html){
 // Markdown code spans escape inline HTML. Recover protected tokens from both
 // actual DOM slots and escaped text before constructing editor/reference nodes.
 function inlineTokenPattern(){return /(?<!\\)\$\$([\s\S]+?)\$\$|(?<!\\)\$([^\n$]+?)\$|(?<!\\)\\\[([\s\S]+?)\\\]|(?<!\\)\\\(([\s\S]+?)\\\)|\[\[(ref|eqref|embed|endembed|cite):([^\]\n]+)\]\]/g}
-function markdownSlots(host,raw,sanitizeOptions={}){
+function markdownSlots(host,raw,sanitizeOptions={},imageLookup=null){
     const tokens=[];
     let prefix='wb-slot:';
     while(raw.includes(prefix))prefix+=':';
     const hold=(kind,value)=>'<span data-wb-token="'+prefix+(tokens.push({kind,value})-1)+'"></span>';
     const src=raw.replace(inlineTokenPattern(),(m,dm,im,bd,bi,k,id)=>dm!=null?hold('display',dm):im!=null?hold('math',im):bd!=null?hold('display',bd):bi!=null?hold('math',bi):hold(k,id));
-    setMarkdownHTML(host,DOMPurify.sanitize(proseMarkdown.parse(src,{gfm:true,breaks:false}),{...sanitizeOptions,ADD_ATTR:['data-wb-token']}));
+    setMarkdownHTML(host,DOMPurify.sanitize(proseMarkdown.parse(src,{gfm:true,breaks:false}),{...sanitizeOptions,ADD_ATTR:['data-wb-token']}),imageLookup);
     if(!tokens.length)return [];
     const walker=document.createTreeWalker(host,NodeFilter.SHOW_TEXT),escaped=[];
     while(walker.nextNode())if(walker.currentNode.data.includes(prefix))escaped.push(walker.currentNode);
@@ -582,10 +587,10 @@ function prepareLazyImage(img,src=img.getAttribute('src')){
     const remember=()=>{if(!img.naturalWidth||!img.naturalHeight)return;imageGeometry.delete(src);imageGeometry.set(src,img.naturalWidth+' / '+img.naturalHeight);if(imageGeometry.size>512)imageGeometry.delete(imageGeometry.keys().next().value)};
     if(img.complete)remember();img.addEventListener('load',remember,{once:true});
 }
-function historyMarkdown(raw,host){
+function historyMarkdown(raw,host,imageLookup=null){
     if(!raw?.trim())return;
     const fragment=el('div','historicalMarkdown');
-    for(const [marker,t] of markdownSlots(fragment,raw,{FORBID_TAGS:['input','textarea','button','select','form'],FORBID_ATTR:['contenteditable','autofocus','tabindex']})){
+    for(const [marker,t] of markdownSlots(fragment,raw,{FORBID_TAGS:['input','textarea','button','select','form'],FORBID_ATTR:['contenteditable','autofocus','tabindex']},imageLookup)){
         if(t.kind==='math'||t.kind==='display'){const span=el(t.kind==='display'?'div':'span','historicalMath');span.dataset.tex=t.value;math(span,t.value,t.kind==='display');marker.replaceWith(span)}
         else if(t.kind==='embed')marker.replaceWith(historicalAnnotation(t.value));
         else if(t.kind==='endembed'){const end=el('span','historicalAnnotationEnd');end.hidden=true;end.dataset.noteId=t.value;marker.replaceWith(end)}
@@ -802,9 +807,10 @@ function historyDiffDOM(a,b,host){
     }
     return true;
 }
-function historyRenderedPart(p){
+function historyRenderedPart(p,imageLookup=null){
     const host=el('div','historyRenderedPart');
-    if(p.kind==='text')historyMarkdown(p.raw,host);
+    const markdown=(raw,target)=>historyMarkdown(raw,target,imageLookup);
+    if(p.kind==='text')markdown(p.raw,host);
     else if(p.kind==='embed'){const line=el('p');line.append(historicalAnnotation(p.ref));host.append(line)}
     else{
         const box=el('section','historicalObject');box.append(el('div','small',({equation:'公式',figure:'图',table:'表'}[p.kind]||'')));
@@ -820,15 +826,15 @@ function historyRenderedPart(p){
                     for(const mark of marks){
                         const m=[...mark.matchAll(figureImagePattern())][0],wrap=el('div','historicalFigureImage'),img=el('img');
                         wrap.dataset.subfigure=figureImageId(m[3],p.id,index);wrap.style.width=figureRowWidthStyle(widths[row.children.length]);
-                        prepareLazyImage(img,m[2]);img.src=nativeImageURL(m[2]);img.alt=m[1];wrap.append(img);
+                        prepareLazyImage(img,m[2]);const src=imageLookup?imageLookup(m[2]):nativeImageURL(m[2]);if(imageLookup)img.dataset.conflictAsset=m[2];if(src)img.src=src;img.alt=m[1];wrap.append(img);
                         const value=subfigureCaption(m[3]);if(count>1||value!==null)wrap.append(subfigureCaptionLine(index,value));
                         index++;row.append(wrap)
                     }
                     images.append(row)
                 }
-                box.append(images);historyMarkdown(caption,box)
-            }else historyMarkdown(p.body,box)
-        }else if(p.kind!=='table'||!renderAcademicTable(p.body,box,historyMarkdown))historyMarkdown(p.body,box);
+                box.append(images);markdown(caption,box)
+            }else markdown(p.body,box)
+        }else if(p.kind!=='table'||!renderAcademicTable(p.body,box,markdown))markdown(p.body,box);
         host.append(box);
     }
     return host;

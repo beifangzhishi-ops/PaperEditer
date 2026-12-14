@@ -300,15 +300,29 @@ class Coordinator:
             record = self._save(ident, {"status": "applying", "base": base, "pending": pending})
             return self._finish(ident, record, local, remote)
 
-    def preview(self, ident, local, remote):
+    def preview(self, ident, local, remote, *, choices=None, expected=None):
         with self.lock:
             record = self.status(ident)
             if record["status"] not in ("paused", "interrupted") or not record.get("base"):
                 raise ValueError("Document has no reviewable common baseline")
             a, b = local.read(), remote.read()
-            desired, conflicts = reconcile(record["base"], a, b, self.validator, blocked_images=local.blocked_images(), native_images=getattr(local,"native_images",False))
-            return {"versions": [token(a), token(b)], "conflicts": conflicts, "automatic": desired,
-                    "status": record["status"]}
+            versions=[token(a),token(b)]
+            if choices is not None and expected!=versions:
+                raise StaleReplica("Document changed during conflict review")
+            desired, conflicts = reconcile(record["base"], a, b, self.validator, choices,
+                                           blocked_images=local.blocked_images(), native_images=getattr(local,"native_images",False))
+            from conflict_preview import replica_conflicts
+            snapshots={"local":a,"remote":b,"base":record["base"]}
+            if choices is not None and not conflicts:
+                if record.get("versions")==versions and record.get("conflicts") is not None:
+                    original=record["conflicts"]
+                else:
+                    _,original=reconcile(record["base"],a,b,self.validator,blocked_images=local.blocked_images(),
+                                         native_images=getattr(local,"native_images",False))
+                resolved=replica_conflicts(original,snapshots,(local,remote),desired=desired,choices=choices)
+                return {"versions":versions,"status":"ready","conflicts":[],"resolved":resolved}
+            rendered=replica_conflicts(conflicts,snapshots,(local,remote))
+            return {"versions":versions,"conflicts":rendered,"automatic":desired,"status":record["status"]}
 
 def image_bytes(data, digest, name):
     """Validate bytes before materializing any remote resource on the host."""

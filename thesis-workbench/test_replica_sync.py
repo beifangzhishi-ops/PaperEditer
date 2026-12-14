@@ -100,6 +100,12 @@ class ReplicaTests(unittest.TestCase):
         with self.assertRaises(rs.StaleReplica):
             self.sync(choices={c["key"]: "remote" for c in old["conflicts"]}, expected=old["versions"])
         latest = self.coordinator.preview(self.ident, self.local, self.remote)
+        self.assertTrue(any(c["rendered"]["remote"]["body"].startswith("Theirs revised.") for c in latest["conflicts"]))
+        writes=self.local.writes+self.remote.writes
+        checked=self.coordinator.preview(self.ident,self.local,self.remote,
+                                         choices={c["key"]:"remote" for c in latest["conflicts"]},expected=latest["versions"])
+        self.assertEqual(checked["status"],"ready")
+        self.assertEqual(self.local.writes+self.remote.writes,writes)
         self.assertEqual(self.sync(choices={c["key"]: "remote" for c in latest["conflicts"]}, expected=latest["versions"])["status"], "synced")
         self.assertEqual(self.local.value["state"]["thesis"][0]["body"], "Theirs revised.\n\nSecond.\n")
 

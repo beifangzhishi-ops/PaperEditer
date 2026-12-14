@@ -272,6 +272,71 @@ class GitReplicaTests(unittest.TestCase):
         for side,names in (("local",["common.png","shared.png"]),("remote",["common.png","user.png"]),("base",["common.png"])):
             self.assertEqual(conflict["rendered"][side]["entries"],[{"name":name,"path":"figures/"+name} for name in names])
 
+    def test_conflict_preview_and_resolution_preserve_independent_hunks(self):
+        import tex_document as tex
+        path="sections/sec-example.tex"
+        for repo in (self.master,self.replica):
+            (repo.root/"sections").mkdir()
+        def source(repo,start,conflict,end):
+            paragraphs=[start,*["Stable before "+str(i) for i in range(7)],conflict,
+                        *["Stable after "+str(i) for i in range(7)],end]
+            self.write(repo,path,tex.encode_section(dict(id="sec:example",title="Method",level=1,
+                                                        body="\n\n".join(paragraphs)+"\n")))
+        source(self.master,"First.","Original.","Last.")
+        self.commit(self.master,"Base","Agent")
+        self.assertEqual(self.coordinator.sync(self.master,self.replica)["status"],"synced")
+        source(self.master,"Independent shared edit.","Shared conflict $x^2$.","Last.")
+        a=self.commit(self.master,"Shared","Agent")
+        source(self.replica,"First.","Account conflict $y^2$.","Independent account edit.")
+        b=self.commit(self.replica,"Account","Human")
+        preview=self.coordinator.sync(self.master,self.replica,preview=True)
+        c=preview["conflicts"][0]
+        self.assertEqual(c["resolutionMode"],"hunks")
+        for side,expected in (("local","Shared conflict $x^2$."),("remote","Account conflict $y^2$.")):
+            body=c["resolutions"][side]["body"]
+            self.assertIn(expected,body)
+            self.assertIn("Independent shared edit.",body)
+            self.assertIn("Independent account edit.",body)
+        choices={path:"remote"}
+        checked=self.coordinator.sync(self.master,self.replica,choices=choices,expected=preview["versions"],preview=True)
+        self.assertEqual(checked["status"],"ready")
+        self.assertEqual(checked["resolved"][path]["body"],c["resolutions"]["remote"]["body"])
+        self.assertEqual([self.master.version().commit,self.replica.version().commit],[a,b])
+        applied=self.coordinator.sync(self.master,self.replica,choices=choices,expected=preview["versions"])
+        self.assertEqual(applied["status"],"synced")
+        self.assertEqual(tex.decode_section((self.master.root/path).read_text(encoding="utf-8")).body,
+                         checked["resolved"][path]["body"])
+
+    def test_binary_conflict_uses_exact_historical_image(self):
+        import base64
+        from PIL import Image
+        path="figures/test.png"
+        for repo in (self.master,self.replica):
+            (repo.root/"figures").mkdir()
+        def picture(repo,color):
+            Image.new("RGB",(24,24),color).save(repo.root/path)
+        picture(self.master,"red")
+        self.commit(self.master,"Base image","Agent")
+        self.assertEqual(self.coordinator.sync(self.master,self.replica)["status"],"synced")
+        picture(self.master,"blue")
+        self.commit(self.master,"Shared image","Agent")
+        picture(self.replica,"green")
+        self.commit(self.replica,"Account image","Human")
+        preview=self.coordinator.sync(self.master,self.replica,preview=True)
+        c=preview["conflicts"][0]
+        self.assertEqual(c["resolutionMode"],"file")
+        identities=set()
+        for side,color in (("base",(255,0,0)),("local",(0,0,255)),("remote",(0,128,0))):
+            image=c["rendered"][side]["image"]
+            identities.add(image["identity"])
+            raw=base64.b64decode(image["preview"].split(",",1)[1])
+            with Image.open(io.BytesIO(raw)) as img:
+                self.assertEqual(img.convert("RGB").getpixel((0,0)),color)
+        self.assertEqual(len(identities),3)
+        checked=self.coordinator.sync(self.master,self.replica,choices={path:"remote"},expected=preview["versions"],preview=True)
+        self.assertEqual(checked["status"],"ready")
+        self.assertEqual(checked["resolved"][path]["image"],c["rendered"]["remote"]["image"])
+
 
 if __name__ == "__main__":
     unittest.main()

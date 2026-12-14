@@ -1591,6 +1591,7 @@ def account_sync_review(payload, *, public=False):
         raise ValueError("Invalid account")
     choices=payload.get("choices")
     versions=payload.get("versions")
+    preview=choices is None or payload.get("previewOnly") is True
     if choices is not None and (not isinstance(choices,dict) or any(v not in ("local","remote") for v in choices.values())):
         raise ValueError("Invalid conflict choices")
     if public:
@@ -1598,13 +1599,13 @@ def account_sync_review(payload, *, public=False):
         actor=next((a for a in public_accounts(ident) if account_identity.account_key(a)==key),None)
         if actor is None:raise ValueError("Unknown account replica")
         doc=public_account_document(shared,actor)
-        result=sync_public(shared,doc,choices=choices,expected=versions,preview=choices is None)
+        result=sync_public(shared,doc,choices=choices,expected=versions,preview=preview)
     else:
         if key!=account_identity.account_key(collaboration.administrator()):raise ValueError("Unknown administrator replica")
         doc=registered_document(ident,local=True)
         if not doc._account_replica:raise ValueError("Not an account replica")
-        result=sync_local(doc,choices=choices,expected=versions,preview=choices is None)
-    if choices is not None:_account_status(doc,result)
+        result=sync_local(doc,choices=choices,expected=versions,preview=preview)
+    if not preview:_account_status(doc,result)
     return result
 
 
@@ -1632,10 +1633,10 @@ def manage_account_sync(payload):
     if side!="public" or manager is None or not manager.supervisor.running():
         raise ValueError("Unknown account synchronization side")
     if payload.get("id") not in registered_history_paths():raise ValueError("Unknown document")
-    fields={k:payload[k] for k in ("id","key","choices","versions") if k in payload}
+    fields={k:payload[k] for k in ("id","key","choices","versions","previewOnly") if k in payload}
     fields["id"]=public_identity(fields["id"])
     with account_sync_review_slot(payload["id"]):
-        return manager.review_native_account(fields["id"],fields["key"],fields.get("choices"),fields.get("versions"))
+        return manager.review_native_account(fields["id"],fields["key"],fields.get("choices"),fields.get("versions"),preview_only=fields.get("previewOnly") is True)
 
 
 def sync_account_document(ident, *, periodic=False):
