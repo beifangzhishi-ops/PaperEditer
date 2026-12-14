@@ -64,10 +64,10 @@ async function showHistory(){
     function clock(t){if(!clockCache.has(t))clockCache.set(t,new Date(t).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'}));return clockCache.get(t)}
     const auto=entry=>!entry.tag&&!entry.exportTags?.length&&['editor','migration','initial'].includes(entry.source);
     const sameGroup=(newer,older)=>auto(newer)&&auto(older)&&newer.authorId===older.authorId&&date(newer.time)===date(older.time)&&Math.abs(new Date(newer.time)-new Date(older.time))<=5*60*1000;
-    async function preview(entry,grouped=false,compareTarget=false){
+    async function preview(entry,grouped=false,compareTarget=false,other=false){
         const token=++viewSequence;previewing=true;
         try{
-            const pi=active,target=panes[pi]?.history;
+            const source=view==='blocks'?homeLayout?.panes[homeLayout.active]:panes[active],target=source?.history;
             if(compareTarget&&target?.comparison){
                 if(entry.id===target.entry.id){showToast('已在查看该版本，请选择其他历史版本');return}
                 const past=await historySnapshot(workspace,entry.id);
@@ -84,7 +84,8 @@ async function showHistory(){
                     }
                 }
                 const [newer,newDoc,older,oldDoc]=selectedNewer?[entry,past,target.entry,target.past]:[target.entry,target.past,entry,past];
-                openHistoricalVersion(newer,newDoc,{entry:older,doc:oldDoc},pi);return;
+                if(view==='blocks')switchView('thesis');
+                const destination=navigationDestination(false);openHistoricalVersion(newer,newDoc,{entry:older,doc:oldDoc},destination.pi);return;
             }
             let base=null;
             if(!compareTarget){
@@ -98,10 +99,11 @@ async function showHistory(){
             }
             const [past,baseDoc]=await Promise.all([historySnapshot(workspace,entry.id),base?historySnapshot(workspace,base.id):null]);
             if(!valid()||token!==viewSequence)return;
-            if(compareTarget)openLiveDiff(entry,past);
+            if(compareTarget){recordNavigation();openLiveDiff(entry,past);}
             else {
                 if(view==='blocks')switchView('thesis');
-                openHistoricalVersion(entry,past,{entry:base,doc:baseDoc||{thesis:[],blocks:[]}},historyDestination(),panes[active]?.id);
+                const sectionId=panes[active]?.id,destination=navigationDestination(other,{inherit:false});
+                openHistoricalVersion(entry,past,{entry:base,doc:baseDoc||{thesis:[],blocks:[]}},destination.pi,sectionId);finishNavigation(destination);
             }
         }catch(e){if(valid())showToast(e.message)}finally{if(token===viewSequence)previewing=false}
     }
@@ -109,7 +111,7 @@ async function showHistory(){
         if(rowCache.has(entry))return rowCache.get(entry);
         const r=el('div','historyRow'),name=el('span','historyName',entry.tag?.name||entry.exportTags?.map(t=>t.name).join(' / ')||entry.message||'自动保存'),meta=el('span','small',[clock(entry.time),entry.author,entry.id.slice(0,8)].filter(Boolean).join(' · '));r.dataset.commit=entry.id;
         const title=el('div','historyTitle');title.append(name,meta);if(entry.tag&&entry.exportTags?.length)title.append(el('span','small',entry.exportTags.map(t=>t.name).join(' / ')));r.append(title);
-        title.onclick=()=>preview(entry);
+        title.onclick=e=>preview(entry,false,false,e.ctrlKey||e.metaKey);
         async function setName(value,clear=false){
             try{const result=await api('/api/history/tag',{id:entry.id,name:value,clear});entry.tag=result.tag;rowCache.delete(entry);draw(true)}
             catch(e){showToast(e.message)}
@@ -121,7 +123,7 @@ async function showHistory(){
             input.onkeydown=e=>{e.stopPropagation();if(e.key==='Enter'){e.preventDefault();const value=input.value.trim();if(value)setName(value);else showToast('请输入版本名称')}else if(e.key==='Escape'){e.preventDefault();input.replaceWith(name)}};
             input.onblur=()=>{if(input.isConnected)input.replaceWith(name)};
         }
-        const menu=()=>[['查看差异',()=>preview(entry,false,true)],['复制版本 ID',()=>copy(entry.id)],['恢复版本',()=>restoreHistory(entry)],['设置版本名称',rename],...(entry.tag?[['清除版本名称',()=>setName(null,true)]]:[])];
+        const menu=()=>[['打开历史',()=>preview(entry)],['分屏打开',()=>preview(entry,false,false,true)],['查看差异',()=>preview(entry,false,true)],['复制版本 ID',()=>copy(entry.id)],['恢复版本',()=>restoreHistory(entry)],['设置版本名称',rename],...(entry.tag?[['清除版本名称',()=>setName(null,true)]]:[])];
         context(r,menu,null,true);
         r.append(btn('⋯',e=>menuAt(e,menu()),'historyMore'));if(entry.tag||entry.exportTags?.length)r.classList.add('named');rowCache.set(entry,r);return r;
     }
@@ -150,8 +152,8 @@ async function showHistory(){
             else{
                 if(!group||!last||!sameGroup(last,entry)){
                     group=el('details','historyGroup');group.dataset.group=entry.id;group.open=opened.has(entry.id);
-                    const summary=el('summary'),versions=group,groupTitle=btn('',e=>{e.preventDefault();e.stopPropagation();preview(entry,true)},'historyGroupTitle');summary.append(groupTitle);group.append(summary);group._summary=groupTitle;group._entries=[];group._rendered=0;group._first=entry.time;body.append(group);
-                    context(summary,()=>[[versions.open?'折叠版本组':'展开版本组',()=>{versions.open=!versions.open}],['查看差异',()=>preview(entry,true,true)]],null,true);
+                    const summary=el('summary'),versions=group,groupTitle=btn('',e=>{e.preventDefault();e.stopPropagation();preview(entry,true,false,e.ctrlKey||e.metaKey)},'historyGroupTitle');summary.append(groupTitle);group.append(summary);group._summary=groupTitle;group._entries=[];group._rendered=0;group._first=entry.time;body.append(group);
+                    context(summary,()=>[[versions.open?'折叠版本组':'展开版本组',()=>{versions.open=!versions.open}],['打开历史',()=>preview(entry,true)],['分屏打开',()=>preview(entry,true,false,true)],['查看差异',()=>preview(entry,true,true)]],null,true);
                     versions.addEventListener('toggle',()=>{renderGroup(versions);expand.textContent=[...body.querySelectorAll('details.historyGroup')].every(x=>x.open)?'全部折叠':'全部展开'});
                 }
                 group._entries.push(entry);

@@ -1579,14 +1579,14 @@ async function checkHistoryPointDiff(browser,mobile){
     const shared={workspace,state:structuredClone(data.state),reading:{},recent:[],history:entries,versions,historyPageSize:2};
     const {p,context,errors}=await fixture(browser,mobile,shared);
     const open=async()=>{await headerControl(p,'historyButton',mobile?'tap':'click');await p.locator('.historyGroup').first().waitFor()};
-    const close=()=>p.evaluate(()=>closePane(active));
+    const close=()=>p.evaluate(()=>exitHistoricalDiff(active));
     const diff=(old,now)=>p.waitForFunction(([old,now])=>{const h=panes[active]?.history;return h?.entry.message===now&&h.comparison?.entry?.message===old&&document.querySelector('.historyPageDiff')?.textContent.includes('Version')},[old,now]);
     await open();await p.locator('.historyRow.named .historyTitle').first().click();await diff('d','e');
-    assert.equal(await p.locator('#panes > .pane').count(),2);
+    assert.equal(await p.locator('#panes > .pane').count(),1);
     assert.equal(shared.historyItemRequests.length,2);
     await open();await p.locator('.historyRow.named .historyTitle').first().click();await diff('d','e');
     assert.equal(shared.historyItemRequests.length,2);
-    assert.equal(await p.locator('#panes > .pane').count(),2);
+    assert.equal(await p.locator('#panes > .pane').count(),1);
     await close();
     await open();await p.locator('.historyGroupTitle').click();await diff('a','d');
     assert.equal(shared.historyItemRequests.length,3);
@@ -1597,8 +1597,8 @@ async function checkHistoryPointDiff(browser,mobile){
     await open();await p.evaluate(()=>{document.querySelector('.historyGroup').open=true});await p.locator('.historyGroup .historyTitle').first().click();await diff('c','d');await close();
     await open();await p.evaluate(()=>{document.querySelector('.historyGroup').open=true});await p.locator('.historyGroup .historyRow').first().locator('.historyMore').click();await menu(p,'查看差异').click();
     await p.waitForFunction(()=>liveDiff?.entry.message==='d'&&liveDiff.mode==='diff'&&panes.length===1&&!reviewTask);assert.match((await p.locator('.reviewGhost').allTextContents()).join(' '),/Version D/);
-    await p.evaluate(()=>exitLiveDiff());await open();await p.getByRole('button',{name:'加载更多',exact:true}).click();await p.getByRole('button',{name:'加载更多',exact:true}).click();await p.locator('.historyRow.named .historyTitle').last().click();
-    await p.waitForFunction(()=>panes[1]?.history?.entry.message==='a'&&panes[1].history.comparison?.entry===null);assert((await p.locator('.historyPageDiff .historyAdded').allTextContents()).join('').includes('Version A'));
+    await p.evaluate(()=>exitLiveDiff());await open();await p.getByRole('button',{name:'加载更多',exact:true}).click();await p.getByRole('button',{name:'加载更多',exact:true}).click();await p.locator('.historyRow[data-commit="'+entries.at(-1).id+'"] .historyTitle').click();
+    await p.waitForFunction(()=>panes[0]?.history?.entry.message==='a'&&panes[0].history.comparison?.entry===null);assert((await p.locator('.historyPageDiff .historyAdded').allTextContents()).join('').includes('Version A'));
     assert.deepEqual(errors,[]);await context.close()
 }
 async function checkCloseSecondPane(browser,mobile){
@@ -1950,6 +1950,55 @@ async function run(){
             assert.deepEqual(errors,[]);await context.close();console.log('PASS: directory Enter, Backspace, root, title focus and view mode guard');
             if(process.argv.includes('--section-shortcuts-only'))return
         }
+        if(process.argv.includes('--split-navigation-only')){
+            for(const mobile of [false,true]){
+                const workspace={id:'split-navigation',name:'example.json',history:true},state=structuredClone(data.state);
+                const a={id:'a'.repeat(40),time:'2026-12-01T12:00:00Z',message:'Old',source:'agent',tag:{name:'Old'}},b={id:'b'.repeat(40),time:'2026-12-02T12:00:00Z',message:'New',source:'agent',tag:{name:'New'}};
+                const past=structuredClone(state);past.thesis.push({id:'history-only',title:'History only',body:'History-only chapter',parent:null,order:99,level:1});
+                past.thesis.find(n=>n.id==='demo-start').body+='\n\n[[ref:history-only]]';
+                const shared={workspace,state,reading:{},recent:[workspace],history:[b,a],versions:{[a.id]:state,[b.id]:past}};
+                const {p,context,errors}=await fixture(browser,mobile,shared);
+                const show=async(entry,split=false)=>{
+                    await headerControl(p,'historyButton',mobile?'tap':'click');
+                    const row=p.locator('.historyRow[data-commit="'+entry.id+'"]');
+                    if(split){await row.locator('.historyMore').click();await menu(p,'分屏打开').click()}
+                    else await row.locator('.historyTitle').click();
+                    await p.waitForFunction(()=>!dialog.open)
+                };
+                try{
+                    await p.evaluate(()=>select('demo-start',0));
+                    await show(b);
+                    assert(await p.evaluate(()=>panes.length===1&&active===0&&panes[0].history.entry.message==='New'));
+                    await p.evaluate(()=>stepNavigation(-1));
+                    assert(await p.evaluate(()=>panes.length===1&&paneTargetVersion(panes[0])==='live'));
+                    await show(b,true);
+                    assert(await p.evaluate(m=>panes.length===2&&active===(m?1:0)&&paneTargetVersion(panes[0])==='live'&&panes[1].history.entry.message==='New',mobile));
+                    await p.evaluate(()=>switchPane(1));
+                    await show(a);
+                    assert(await p.evaluate(()=>panes.length===2&&active===1&&paneTargetVersion(panes[0])==='live'&&panes[1].history.entry.message==='Old'));
+                    await show(b);
+                    await p.evaluate(()=>{window.sourcePane=panes[1];window.sourceDOM=paneBox.children[1]});
+                    if(mobile)await p.locator('#drawer').tap();
+                    const row=p.locator('.treeNavRow[data-node-id="history-only"]');
+                    await row.locator('button').last().click();await menu(p,'分屏打开').click();
+                    assert(await p.evaluate(m=>active===(m?0:1)&&panes[1]===sourcePane&&paneBox.children[1]===sourceDOM&&panes[0].id==='history-only'&&panes[0].history.entry.message==='New',mobile));
+                    await p.evaluate(()=>stepNavigation(-1));
+                    assert(await p.evaluate(()=>paneTargetVersion(panes[0])==='live'&&panes[1]===sourcePane));
+                    await p.evaluate(()=>stepNavigation(1));
+                    assert(await p.evaluate(()=>panes[0].id==='history-only'&&panes[0].history.entry.message==='New'&&panes[1]===sourcePane));
+                    await p.evaluate(()=>{exitHistoricalDiff(0);exitHistoricalDiff(1);select('demo-start',0);togglePageLock()});
+                    assert(await p.evaluate(()=>lockedPages()));
+                    await p.evaluate(()=>jump('demo-method',true));
+                    assert(await p.evaluate(m=>!lockedPages()&&panes[0].id==='demo-start'&&panes[1].id==='demo-method'&&active===(m?1:0),mobile));
+                    await p.evaluate(()=>{switchPane(0);openSearchHit('demo-method','cross-references',null,true)});
+                    assert(await p.evaluate(()=>panes[0].id==='demo-start'&&panes[1].id==='demo-method'));
+                    await p.evaluate(()=>{setView('blocks');const n=db.blocks.find(n=>annotationLocations(n).length);if(!n)throw Error('Missing example note');jumpAnnotation(n.id,annotationLocations(n)[0],true)});
+                    assert(await p.evaluate(()=>view==='thesis'&&panes.length===2));
+                    assert.deepEqual(errors,[])
+                }finally{await context.close()}
+            }
+            console.log('PASS: explicit split navigation, active history, versions, source preservation, lock and back/forward on desktop/mobile');return
+        }
         if(process.argv.includes('--navigation-history-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
@@ -1974,11 +2023,11 @@ async function run(){
                     if(mobile)await forward.tap();else await p.keyboard.press('Alt+ArrowRight');
                     assert.equal((await state()).id,'demo-method');
                     await back.click();await nav('demo-method');assert(await forward.isDisabled());
-                    // A cross-page jump returns to the originating page without closing the destination.
+                    // A split jump records the destination's prior state without changing the source.
                     await p.evaluate(()=>{resetNavigationHistory();select('demo-start',0);jump('demo-method',true)});
-                    assert.deepEqual((await state()).ids,['demo-start','demo-method']);assert.equal((await state()).active,1);
-                    await back.click();assert.equal((await state()).active,0);assert.deepEqual((await state()).ids,['demo-start','demo-method']);
-                    await forward.click();assert.equal((await state()).active,1);
+                    assert.deepEqual((await state()).ids,['demo-start','demo-method']);assert.equal((await state()).active,mobile?1:0);
+                    await back.click();assert.equal((await state()).active,1);assert.deepEqual((await state()).ids,['demo-start','demo-start']);
+                    await forward.click();assert.equal((await state()).active,1);assert.deepEqual((await state()).ids,['demo-start','demo-method']);
                     // Locking syncs both pages and the reading state is restored together.
                     await p.evaluate(()=>{togglePageLock();select('demo-start',0);resetNavigationHistory()});
                     await nav('demo-method');assert.deepEqual((await state()).ids,['demo-method','demo-method']);
@@ -3005,27 +3054,27 @@ async function run(){
                 const shared={workspace,state,reading:{},recent:[workspace],history:entries,versions,historyPageSize:2};
                 const {p,context,errors}=await fixture(browser,mobile,shared);
                 const pane=i=>p.locator('#panes > .pane').nth(i);
-                const history=async(x,compare=false)=>{
+                const history=async(x,compare=false,split=false)=>{
                     await headerControl(p,'historyButton',mobile?'tap':'click');
                     const row=p.locator('.historyRow[data-commit="'+x.repeat(40)+'"]');
                     await p.locator('.historyRow').first().waitFor();
                     if(!await row.count())await p.getByRole('button',{name:'加载更多',exact:true}).click();
-                    if(compare){await row.locator('.historyMore').click();await menu(p,'查看差异').click()}else await row.locator('.historyTitle').click();
+                    if(compare||split){await row.locator('.historyMore').click();await menu(p,split?'分屏打开':'查看差异').click()}else await row.locator('.historyTitle').click();
                     await p.waitForFunction(()=>!dialog.open);
                 };
                 const exit=i=>pane(i).getByRole('button',{name:'退出 Diff',exact:true}).click();
                 try{
                     await p.evaluate(()=>select('demo-start',0));
                     await p.evaluate(()=>{window.originalLivePane=panes[0];window.originalLiveDOM=paneBox.children[0]});
-                    await history('b');assert(await p.evaluate(()=>panes.length===2&&active===1&&panes[0]===originalLivePane&&paneBox.children[0]===originalLiveDOM&&paneTargetVersion(panes[0])==='live'&&panes[1].version.target.entry.message==='b'&&panes[1].version.base.entry.message==='a'));
+                    await history('b',false,true);await p.evaluate(()=>switchPane(1));assert(await p.evaluate(()=>panes.length===2&&active===1&&panes[0]===originalLivePane&&paneBox.children[0]===originalLiveDOM&&paneTargetVersion(panes[0])==='live'&&panes[1].version.target.entry.message==='b'&&panes[1].version.base.entry.message==='a'));
                     assert.equal(await pane(0).locator('.closePane').count(),1);
-                    await p.evaluate(()=>activateReviewPane(0));await history('b');assert(await p.evaluate(()=>active===1&&panes[0]===originalLivePane&&panes[1].history.entry.message==='b'));
+                    await p.evaluate(()=>activateReviewPane(0));await history('b',false,true);await p.evaluate(()=>switchPane(1));assert(await p.evaluate(()=>active===1&&panes[0]===originalLivePane&&panes[1].history.entry.message==='b'));
                     await history('c',true);assert(await p.evaluate(()=>panes.length===2&&panes[1].history.entry.message==='c'&&panes[1].history.comparison.entry.message==='b'));
                     await history('a',true);assert(await p.evaluate(()=>panes[1].history.entry.message==='c'&&panes[1].history.comparison.entry.message==='a'));
                     assert.match(await pane(1).locator('.paneVersion').textContent(),/Version c/);
                     await exit(1);assert(await p.evaluate(()=>panes.length===2&&panes.every(x=>paneTargetVersion(x)==='live'&&x.version.mode==='normal')));
-                    await history('b');assert(await p.evaluate(()=>active===0&&panes[0].history.entry.message==='b'&&!panes[1].history));
-                    await p.evaluate(()=>activateReviewPane(1));await history('c');assert(await p.evaluate(()=>active===0&&panes[0].history.entry.message==='c'&&!panes[1].history));
+                    await p.evaluate(()=>switchPane(0));await history('b');assert(await p.evaluate(()=>active===0&&panes[0].history.entry.message==='b'&&!panes[1].history));
+                    await p.evaluate(()=>activateReviewPane(1));await history('c',false,true);await p.evaluate(()=>switchPane(0));assert(await p.evaluate(()=>active===0&&panes[0].history.entry.message==='c'&&!panes[1].history));
                     await exit(0);await p.evaluate(()=>closePane(1));
                     await history('a',true);await p.evaluate(()=>$('dual').click());await history('b',true);
                     assert.deepEqual(await p.evaluate(()=>panes.map(x=>x.liveComparison.entry.message)),['a','b']);
@@ -3034,12 +3083,12 @@ async function run(){
                     await p.evaluate(async()=>{rememberPosition();await flushReading()});await p.reload();
                     await p.waitForFunction(()=>readingReady&&panes.length===2&&panes.every(x=>x.liveComparison));
                     assert.deepEqual(await p.evaluate(()=>panes.map(x=>x.liveComparison.entry.message)),['a','b']);
-                    await p.evaluate(()=>activateReviewPane(0));await history('b');await history('a',true);
+                    await p.evaluate(()=>activateReviewPane(0));await history('b',false,true);await p.evaluate(()=>switchPane(1));await history('a',true);
                     assert(await p.evaluate(()=>panes[0].liveComparison.entry.message==='a'&&panes[1].history.entry.message==='b'&&panes[1].history.comparison.entry.message==='a'));
                     assert.equal(await pane(0).locator('.closePane').count(),1);assert.equal(await pane(1).locator('.closePane').count(),1);
                     await p.evaluate(()=>selectHistoricalPage('old-only',null,1));await exit(1);
                     assert(await p.evaluate(()=>panes.length===2&&!panes[1].history&&!panes[1].liveComparison&&find(panes[1].id)&&panes[0].liveComparison.entry.message==='a'));
-                    await p.evaluate(()=>activateReviewPane(0));await history('c');await p.evaluate(()=>activateReviewPane(0));
+                    await p.evaluate(()=>activateReviewPane(0));await history('c',false,true);await p.evaluate(()=>activateReviewPane(0));
                     await pane(0).locator('.closePane').click();
                     assert(await p.evaluate(()=>panes.length===1&&panes[0].history.entry.message==='c'&&!lockedPages()));
                     assert.equal(await pane(0).locator('.closePane').count(),0);
@@ -3065,7 +3114,7 @@ async function run(){
                 try{
                     await p.evaluate(()=>{select('demo-start',0);$('dual').click();activateReviewPane(1)});
                     await headerControl(p,'historyButton',mobile?'tap':'click');
-                    await p.locator('.historyRow[data-commit="' + second.id + '"] .historyTitle').click();
+                    await p.locator('.historyRow[data-commit="' + second.id + '"] .historyMore').click();await menu(p,'分屏打开').click();await p.waitForFunction(()=>!dialog.open);await p.evaluate(()=>switchPane(0));
                     await p.waitForFunction(()=>panes[0]?.history?.entry.id==='b'.repeat(40)&&panes.length===2&&!panes[1].history);
                     assert.match(await p.locator('#panes > .pane').nth(0).locator('.paneVersion').textContent(),/Named version · bbbbbbbb/);
                     assert.equal(await p.locator('#panes > .pane').nth(1).locator('.paneVersion').textContent(),'最新版本');
@@ -5470,11 +5519,11 @@ async function run(){
             const desktop=await fixture(browser,false,shared),p=desktop.p;
             await p.evaluate(()=>{select('demo-start',0);$('dual').click();activateReviewPane(0)});
             await headerControl(p,'historyButton');
-            await p.locator('.historyRow[data-commit="'+a.id+'"] .historyTitle').click();
+            await p.locator('.historyRow[data-commit="'+a.id+'"] .historyMore').click();await menu(p,'分屏打开').click();await p.waitForFunction(()=>!dialog.open);await p.evaluate(()=>switchPane(1));
             const right=p.locator('.historicalPane');
             await right.waitFor();
-            await right.evaluate(x=>{x.scrollTop=2200});
-            await p.waitForFunction(()=>panes[1]?.history?.reading?.top>1000);
+            await right.evaluate(x=>{x.querySelector('.historyPageDiff')?._finishHistoryLoading?.();x.scrollTop=2200});
+            await p.waitForFunction(()=>panes[1]?.history?.reading?.top>1000&&panes[1].history.reading.anchor);
             await p.waitForTimeout(600);
             const saved=structuredClone(shared.reading[workspace.id]);
             assert.equal(saved.active,1);assert.equal(saved.panes.length,2);
@@ -5499,7 +5548,7 @@ async function run(){
             await p.reload();await p.waitForFunction(()=>readingReady&&panes.length===1);
             await headerControl(p,'historyButton');
             await p.locator('.historyRow[data-commit="'+a.id+'"] .historyMore').click();
-            await p.locator('#menu button').first().click();
+            await menu(p,'查看差异').click();
             await p.waitForFunction(()=>liveDiff?.mode==='diff'&&panes.length===1);
             await p.waitForTimeout(600);assert.equal(shared.reading[workspace.id].liveDiff.entry.id,a.id);
             await p.reload();await p.waitForFunction(()=>readingReady&&liveDiff?.mode==='diff'&&panes.length===1);
@@ -5507,7 +5556,7 @@ async function run(){
             const left=p.locator('#panes > .pane').first(),liveToggle=left.locator('[data-review-toggle]');
             await p.evaluate(()=>{$('dual').click();activateReviewPane(0)});
             await headerControl(p,'historyButton');
-            await p.locator('.historyRow[data-commit="'+a.id+'"] .historyTitle').click();
+            await p.locator('.historyRow[data-commit="'+a.id+'"] .historyMore').click();await menu(p,'分屏打开').click();await p.waitForFunction(()=>!dialog.open);await p.evaluate(()=>switchPane(1));
             await right.waitFor();
             const historyToggle=right.locator('[data-history-review-toggle]');
             assert.equal(await liveToggle.innerText(),'Diff');
@@ -5567,7 +5616,7 @@ async function run(){
             assert.equal(await p.locator('.historyGroup .historyRow').count(),0,'Collapsed groups must not render rows');
             const group=p.locator('.historyGroup'),summary=group.locator('summary');
             await summary.click({button:'right'});
-            assert.deepEqual(await p.locator('#menu button').allTextContents(),['展开版本组','查看差异']);
+            assert.deepEqual(await p.locator('#menu button').allTextContents(),['展开版本组','打开历史','分屏打开','查看差异']);
             await menu(p,'展开版本组').click();
             assert.equal(await group.evaluate(x=>x.open),true);
             const groupedRow=group.locator('.historyRow').first();await groupedRow.waitFor();const groupedId=await groupedRow.getAttribute('data-commit');
@@ -5627,7 +5676,7 @@ async function run(){
             assert(await menu(mobile.p,'查看差异').isEnabled());
             await menu(mobile.p,'复制版本 ID').tap();
             await mobile.p.waitForFunction(id=>localClipboard===id,mobileId);
-            await mobile.p.locator('.historyRow').filter({hasText:'Renamed'}).locator('.historyTitle').tap();
+            await mobile.p.locator('.historyRow').filter({hasText:'Renamed'}).locator('.historyMore').tap();await menu(mobile.p,'分屏打开').tap();
             await mobile.p.locator('.historicalPane.activepane').waitFor();
             assert(await mobile.p.locator('.historyPreview').isVisible());
             assert(await mobile.p.locator('.historyPageDiff').isVisible());

@@ -416,7 +416,7 @@ function visualRef(kind,id){
         const area=chip.closest('.richText');if(!area)return;
         annotationEdit(()=>{const note=find(id);if(note)clearAnnotationPlacement(note);const root=chip.closest('.visualDocument');if(root?._detachRangeAnnotation)root._detachRangeAnnotation(id);else{chip.remove();area.dispatchEvent(new Event('input',{bubbles:true}))}});
     });}
-    else {const t=resolve(id),note=db.blocks.find(n=>n.id===id);chip.textContent=kind!=='cite'&&note?blockLabel(note.body):referenceLabel(kind,id);if(note)chip.classList.add('legacyNoteRef');else if(['ref','eqref'].includes(kind)&&texTarget(t)){chip.title=t.title;context(chip,()=>refMenu(t),()=>resolve(id)||t);chip.addEventListener('click',e=>{e.stopPropagation();jump(id,e.shiftKey)})}}
+    else {const t=resolve(id),note=db.blocks.find(n=>n.id===id);chip.textContent=kind!=='cite'&&note?blockLabel(note.body):referenceLabel(kind,id);if(note)chip.classList.add('legacyNoteRef');else if(['ref','eqref'].includes(kind)&&texTarget(t)){chip.title=t.title;context(chip,()=>refMenu(t),()=>resolve(id)||t,true);chip.addEventListener('click',e=>{e.stopPropagation();jump(id,e.shiftKey||e.ctrlKey||e.metaKey)})}}
     setAnnotationTokenHidden(chip,kind!=='cite'&&deletedAnnotationTargets.has(id));
     return chip
 }

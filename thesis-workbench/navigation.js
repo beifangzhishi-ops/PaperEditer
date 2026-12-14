@@ -172,8 +172,30 @@ function recordNavigation(pi=active){
     if(!location)return;
     pushNavigation(navigationBack,location);navigationForward.length=0;updateNavigationButtons()
 }
-function navigateSection(id,pi=active){
-    if(panes[pi]?.id!==id||paneBox.children[pi]?.scrollTop>2)recordNavigation();
+// Resolve where a navigation acts independently of what it opens.
+function navigationDestination(other=false,{inherit=true,live=false}={}){
+    if(view==='blocks'&&other)switchView('thesis');
+    const source=active,pi=other?1-source:source;
+    if(other){
+        captureReading();
+        const origin=panes[source];
+        pageLocked=false;
+        if(!panes[pi])panes[pi]=makePane({id:origin.id,reading:origin.reading},origin.version);
+        recordNavigation(pi);
+        if(inherit||live){
+            const peer=panes[pi],version=live?paneVersion():origin.version;
+            panes[pi]=makePane({id:origin.id,reading:null,navigationSlot:peer.navigationSlot},version);
+        }
+    }else recordNavigation(pi);
+    return {source,pi,other}
+}
+function finishNavigation(destination){
+    // On narrow screens only one pane is visible; show the newly opened target.
+    if(destination.other&&splitDesktop.matches&&view==='thesis')switchPane(destination.source)
+}
+function navigateSection(id,pi=active,other=false){
+    if(other){const destination=navigationDestination(true);select(id,destination.pi);finishNavigation(destination);return}
+    if(panes[pi]?.id!==id||paneBox.children[pi]?.scrollTop>2)recordNavigation(pi);
     select(id,pi)
 }
 function navigationExists(location){
@@ -223,7 +245,8 @@ function stepNavigation(delta){
     const from=delta<0?navigationBack:navigationForward,to=delta<0?navigationForward:navigationBack;
     while(from.length){
         const location=from.pop();if(!navigationExists(location))continue;
-        pushNavigation(to,captureNavigation());navigationPointerCaret=null;
+        const pi=panes.findIndex(p=>p.navigationSlot===location.pane.slot);
+        pushNavigation(to,captureNavigation(pi>=0?pi:active));navigationPointerCaret=null;
         restoreNavigation(location);break
     }
     updateNavigationButtons()

@@ -589,7 +589,11 @@ function historyMarkdown(raw,host){
         if(t.kind==='math'||t.kind==='display'){const span=el(t.kind==='display'?'div':'span','historicalMath');span.dataset.tex=t.value;math(span,t.value,t.kind==='display');marker.replaceWith(span)}
         else if(t.kind==='embed')marker.replaceWith(historicalAnnotation(t.value));
         else if(t.kind==='endembed'){const end=el('span','historicalAnnotationEnd');end.hidden=true;end.dataset.noteId=t.value;marker.replaceWith(end)}
-        else marker.replaceWith(el('span','historicalRef'+(t.kind==='cite'?' citationRef':''),t.kind==='cite'?'['+t.value+']':'〔'+t.value+'〕'));
+        else {
+            const ref=el('span','historicalRef'+(t.kind==='cite'?' citationRef':''),t.kind==='cite'?'['+t.value+']':'〔'+t.value+'〕');
+            if(t.kind==='ref'||t.kind==='eqref'){ref.dataset.historyRef=t.value;ref.setAttribute('role','link');ref.tabIndex=0}
+            marker.replaceWith(ref)
+        }
     }
     if(raw.includes('\u2003'))formatSymbolRows(fragment);
     for(const a of fragment.querySelectorAll('a'))a.removeAttribute('href');
@@ -639,12 +643,6 @@ function closePane(pi){
     if(panes.length<2)return;
     captureReading();panes.splice(pi,1);active=0;pageLocked=false;readingInteracted=true;
     renderNav();renderPanes(true)
-}
-function historyDestination(){
-    if(paneTargetVersion(panes[active])!=='live')return active;
-    const historical=panes.findIndex(p=>paneTargetVersion(p)!=='live');
-    if(historical>=0)return historical;
-    return panes.length===1?1:1-active;
 }
 function openHistoricalVersion(entry,past,comparison=null,pi=active,sectionId=null){
     captureReading();
@@ -1031,7 +1029,18 @@ function historyRenderKey(h){
 function historyRenderHost(h){
     const key=historyRenderKey(h);
     let host=historyRenderCache.get(key);
-    if(!host){host=el('div','historyPageDiff');for(const type of ['click','keydown'])host.addEventListener(type,e=>{if(e.target.closest('.historicalAnnotation'))host._finishHistoryLoading?.()},true)}
+    if(!host){
+        host=el('div','historyPageDiff');
+        for(const type of ['click','keydown'])host.addEventListener(type,e=>{
+            if(e.target.closest('.historicalAnnotation'))host._finishHistoryLoading?.();
+            const ref=e.target.closest('[data-history-ref]');
+            if(ref&&(type==='click'||e.key==='Enter')){e.preventDefault();e.stopPropagation();jump(ref.dataset.historyRef,e.shiftKey||e.ctrlKey||e.metaKey)}
+        },true);
+        context(host,e=>{
+            const ref=e.target.closest('[data-history-ref]'),target=ref&&navigationReference(ref.dataset.historyRef);
+            return target?refMenu(target):historicalClipboardMenu(host.closest('.historyPreview')||host)
+        },null,true)
+    }
     historyRenderCache.delete(key);historyRenderCache.set(key,host);
     while(historyRenderCache.size>HISTORY_RENDER_LIMIT)historyRenderCache.delete(historyRenderCache.keys().next().value);
     return host;
@@ -1712,7 +1721,13 @@ document.addEventListener('keydown',e=>{
     if(dialog.open&&!dialog._commitNote)return;
     e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)stepNavigation(e.key==='ArrowLeft'?-1:1)
 },true);
-function jump(id,other=false){const t=resolve(id);if(!t){showToast('未找到引用：'+id);return}recordNavigation();if(dialog.open&&dialog._commitNote)closeWorkbenchDialog();select(t.owner,other?(active===0?1:0):active,t.kind==='node'?null:(t.actualId||t.id),false,true)}
+function navigationReference(id){
+    const h=panes[active]?.history;
+    if(!h)return resolve(id);
+    const docs=[historyTargetDoc(h),...(h.mode==='additions'?[]:[h.comparison?.doc||h.past])];
+    for(const doc of docs){const index=documentIndex(doc),target=index.targets.get(id)||index.aliases.get(id);if(target)return target}
+}
+function jump(id,other=false){const t=navigationReference(id);if(!t){showToast('未找到引用：'+id);return}const destination=navigationDestination(other);if(dialog.open&&dialog._commitNote)closeWorkbenchDialog();select(t.owner,destination.pi,t.kind==='node'?null:(t.actualId||t.id),false,true);finishNavigation(destination)}
 async function copy(s){await writeEditorClipboard(s);showToast('已复制，可直接粘贴')}
 function menuAt(e,items,anchor=null){
     items=modeMenuItems(items,e.target||toolbarContext()?.event.target);
@@ -1946,7 +1961,7 @@ let floatingToolsEnabled=(()=>{try{const stored=localStorage.getItem(FLOATING_TO
 let editingEnabled=!guestEditor&&!(matchMedia('(pointer:coarse)').matches||innerWidth<=760);
 const MODE_TOOL='切换查看/编辑模式';
 const MORE_TOOL='更多操作';
-const MORE_ACTIONS=new Set(['复制为 MathML','复制章节','粘贴章节','添加公式','添加独立公式','插入交叉引用','插入空行','删除空行','添加子图题','编辑子图题','仅显示子图编号','删除子图题']);
+const MORE_ACTIONS=new Set(['分屏打开','复制为 MathML','复制章节','粘贴章节','添加公式','添加独立公式','插入交叉引用','插入空行','删除空行','添加子图题','编辑子图题','仅显示子图编号','删除子图题']);
 const mobileMathQuery=matchMedia('(pointer:coarse), (max-width:760px)');
 // The system IME is an explicit mobile tool, not a side effect of a caret,
 // logical range, edit-mode switch or MathLive focus.
@@ -2091,7 +2106,7 @@ function toolbarMoreItems(items,context=toolbarContext()){
     if(mobileMathQuery.matches&&canEditControl(context?.event.target))result.push([mobileMathKeyboardEnabled?'关闭公式键盘':'开启公式键盘',toggleMobileMathKeyboard]);
     return result
 }
-const readOnlyActions=new Set(['复制为 MathML','复制章节','复制','复制交叉引用','复制批注','复制正文（含公式源码）','复制对象源码','复制公式','高级：复制源码','当前页定位','另一页打开','定位批注','查看原图','打开批注','展开内容','折叠内容','展开下级','折叠下级','保存','查看差异','复制版本 ID','恢复版本','展开版本组','折叠版本组','设置版本名称','清除版本名称']);
+const readOnlyActions=new Set(['复制为 MathML','复制章节','复制','复制交叉引用','复制批注','复制正文（含公式源码）','复制对象源码','复制公式','高级：复制源码','当前页定位','分屏打开','定位批注','查看原图','打开批注','展开内容','折叠内容','展开下级','折叠下级','保存','打开历史','查看差异','复制版本 ID','恢复版本','展开版本组','折叠版本组','设置版本名称','清除版本名称']);
 // Annotation editing is independent of the global thesis editing switch.
 function annotationControl(node){return !!(node?._noteEditor||node?.closest?.('.visualDocument')?._internalObjects)}
 function canEditAnnotation(id=null,target=null){
@@ -2640,7 +2655,7 @@ function newAnnotation(binding,e){
     },{floating:true,x:e.clientX,y:e.clientY,annotation:true,binding,freePlacement,anchorRect:binding?.mode==='object'?binding.anchorRect:binding?()=>binding.area.isConnected?(caretBounds(binding.range)||binding.area.getBoundingClientRect()):null:freePlacement?()=>freeNoteAnchor(freePlacement):null});
 }
 function refToken(t){return '[['+(t.kind==='equation'?'eqref':'ref')+':'+(t.actualId||t.id)+']]'}
-function refMenu(t){return [...(texTarget(t)?[['复制交叉引用',()=>copy(refToken(t))]]:[]),['当前页定位',()=>jump(t.id)],['另一页打开',()=>jump(t.id,true)]]}
+function refMenu(t){return [...(texTarget(t)?[['复制交叉引用',()=>copy(refToken(t))]]:[]),['当前页定位',()=>jump(t.id)],['分屏打开',()=>jump(t.id,true)]]}
 function nodeMenu(n){return spaceOf(n.id)==='blocks'?[...annotationLocationMenu(n),['删除批注',()=>deleteNode(n)]]:treeNodeMenu(n)}
 function createEmptyThesis(parent=null,after=null){
     if(!requireEditMode())return;
@@ -2747,8 +2762,8 @@ async function pasteSection(after,text){
     finally{sectionPasting=false}
 }
 function setSectionNumbered(n,value){if(!requireEditMode()||spaceOf(n.id)!=='thesis'||sectionNumbered(n)===value)return false;endTypingUndo();checkpoint(null,n.id);n.numbered=value;change(false);renderNav();return true}
-function treeNodeMenu(n){const t=resolve(n.id),inherited=!!n.parent&&!numbers.get(n.parent);return [...(texTarget(t)?[['复制交叉引用',()=>copy(refToken(t))]]:[]),['复制章节',()=>copySection(n)],['粘贴章节',()=>pasteSection(n)],['自动编号',()=>setSectionNumbered(n,!sectionNumbered(n)),inherited,!!numbers.get(n.id)],['新建同级目录',()=>createEmptyThesis(n.parent||null,n.id)],['新建子目录',()=>createEmptyThesis(n.id)],['删除',()=>deleteNode(n)]]}
-function historicalSectionMenu(n,doc){return [['复制章节',()=>copySection(n,doc)]]}
+function treeNodeMenu(n){const t=resolve(n.id),inherited=!!n.parent&&!numbers.get(n.parent);return [['分屏打开',()=>navigateSection(n.id,active,true)],...(texTarget(t)?[['复制交叉引用',()=>copy(refToken(t))]]:[]),['复制章节',()=>copySection(n)],['粘贴章节',()=>pasteSection(n)],['自动编号',()=>setSectionNumbered(n,!sectionNumbered(n)),inherited,!!numbers.get(n.id)],['新建同级目录',()=>createEmptyThesis(n.parent||null,n.id)],['新建子目录',()=>createEmptyThesis(n.id)],['删除',()=>deleteNode(n)]]}
+function historicalSectionMenu(n,doc){return [['分屏打开',()=>navigateSection(n.id,active,true)],['复制章节',()=>copySection(n,doc)]]}
 const TREE_NEST_DELAY=600;
 let treeDrop=null;
 function clearTreeDrop(){
@@ -2874,9 +2889,10 @@ function searchTextRange(root,query){
     if(!first||!last)return null;
     const range=document.createRange();range.setStart(first.node,at-first.start);range.setEnd(last.node,at+query.length-last.start);return range
 }
-function openSearchHit(id,query,object=null){
-    recordNavigation();clearSearchJump();
-    select(id,active,null,view==='blocks',true);
+function openSearchHit(id,query,object=null,other=false){
+    const destination=navigationDestination(other);clearSearchJump();
+    try{
+    select(id,destination.pi,null,view==='blocks',true);
     const pane=paneBox.children[active];if(!pane)return;
     const historical=!!panes[active].history;
     let heading,body,parts,target,range;
@@ -2917,6 +2933,7 @@ function openSearchHit(id,query,object=null){
     if(object||card)alignLockedPeer(active,{owner:id,object:object||card?.dataset.object||null,index:parts.indexOf(card||target)});
     capturePane(pane);rememberPosition();
     searchJumpTimer=setTimeout(clearSearchJump,2500);
+    }finally{finishNavigation(destination)}
 }
 function renderHistoricalNav(h){
     const list=historyNavNodes(h),base=h.comparison?h.comparison.doc:h.past,doc=historyTargetDoc(h),current=documentIndex(doc),previous=documentIndex(base);
@@ -2931,9 +2948,9 @@ function renderHistoricalNav(h){
         const children=kids(n.id),row=el('div','navrow treeNavRow'+(panes[active].id===n.id?' selected':'')+(!targetIds.has(n.id)?' historyNavRemoved':''));
         row.dataset.nodeId=n.id;row.tabIndex=-1;row.style.paddingLeft=Math.min(depth,8)*12+'px';
         const toggle=btn(children.length?(open.has(n.id)?'▾':'▸'):'·',()=>{if(open.has(n.id))open.delete(n.id);else open.add(n.id);renderNav()},'navToggle');
-        const source=targetIds.has(n.id)?doc:base,items=()=>historicalSectionMenu(n,source);
+        const source=targetIds.has(n.id)?doc:base,items=()=>hit?[['分屏打开',()=>openSearchHit(n.id,query,null,true)],...historicalSectionMenu(n,source).filter(([name])=>name!=='分屏打开')]:historicalSectionMenu(n,source);
         row.append(toggle,el('span','navlabel',title(n)),btn('⋯',e=>menuAt(e,items())));
-        row.addEventListener('click',()=>{if(hit)openSearchHit(n.id,query);else navigateSection(n.id);nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true})});
+        row.addEventListener('click',e=>{const other=e.ctrlKey||e.metaKey;if(hit)openSearchHit(n.id,query,null,other);else navigateSection(n.id,active,other);nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true})});
         if(hit){const excerpt=searchExcerpt(searchSource,query);if(excerpt)row.querySelector('.navlabel').append(el('span','searchhit',excerpt))}
         context(row,items,null,true);nav.append(row);
         if(!hit&&open.has(n.id))for(const c of children)add(c,depth+1);
@@ -2943,7 +2960,7 @@ function renderHistoricalNav(h){
         for(const t of targets.values()){
             if(!ids.has(t.owner)||h.mode==='additions'&&!current.targets.has(t.id))continue;
             const name=numberedSearchLabel(t);if(!name||!compact(name).includes(compact(query)))continue;
-            const row=el('div','navrow objectSearchRow');row.dataset.searchObject=t.id;row.append(el('span','navlabel',name));row.addEventListener('click',()=>openSearchHit(t.owner,query,t.id));nav.append(row);
+            const row=el('div','navrow objectSearchRow');row.dataset.searchObject=t.id;const items=()=>[['分屏打开',()=>openSearchHit(t.owner,query,t.id,true)]];row.append(el('span','navlabel',name),btn('⋯',e=>menuAt(e,items())));row.addEventListener('click',e=>openSearchHit(t.owner,query,t.id,e.ctrlKey||e.metaKey));context(row,items,null,true);nav.append(row);
         }
         const historicalRef=(kind,id)=>{
             if(kind==='cite')return '['+id+']';
@@ -2974,7 +2991,7 @@ function renderNav(){
             const row=el('div','navrow annotationNavRow'+(panes[active].id===n.id?' selected':''));row.dataset.nodeId=n.id;
             row.append(el('span','navlabel',query?searchExcerpt(searchBodyText(n.body),query):blockLabel(n.body)),btn('⋯',e=>menuAt(e,nodeMenu(n))));
             bindAnnotationDelete(row,n.id);
-            row.addEventListener('click',e=>{if(e.detail<=1){if(query){openSearchHit(n.id,query);focusAnnotationNav(n.id)}else openAnnotationFromList(n.id,true)}});
+            row.addEventListener('click',e=>{if(e.detail<=1){if(e.ctrlKey||e.metaKey){const place=annotationLocations(n)[0];if(place)jumpAnnotation(n.id,place,true)}else if(query){openSearchHit(n.id,query);focusAnnotationNav(n.id)}else openAnnotationFromList(n.id,true)}});
             row.addEventListener('dblclick',e=>{
                 if(e.target.closest('button'))return;
                 e.preventDefault();const place=annotationLocations(n)[0];
@@ -2987,7 +3004,7 @@ function renderNav(){
     }
     $('sideTools').replaceChildren();
     if(panes.length>1||h){const info=el('span','navVersion',`${panes.length>1?(active===0?'左页':'右页')+' · ':''}${versionText(panes[active])}`);info.title=info.textContent;$('sideTools').append(info)}
-    const rootTitle=documentTitle(h?historyTargetDoc(h):db),rootButton=btn(rootTitle,()=>{navigateSection(DOCUMENT_ROOT);$('sideTools').querySelector('.documentRoot.selected')?.focus({preventScroll:true})},'documentRoot');rootButton.title=rootTitle;rootButton.classList.toggle('selected',panes[active].id===DOCUMENT_ROOT);rootButton.setAttribute('aria-label','全文：'+rootTitle);$('sideTools').prepend(rootButton);
+    const rootTitle=documentTitle(h?historyTargetDoc(h):db),rootButton=btn(rootTitle,e=>{navigateSection(DOCUMENT_ROOT,active,e.ctrlKey||e.metaKey);$('sideTools').querySelector('.documentRoot.selected')?.focus({preventScroll:true})},'documentRoot');rootButton.title=rootTitle;rootButton.classList.toggle('selected',panes[active].id===DOCUMENT_ROOT);rootButton.setAttribute('aria-label','全文：'+rootTitle);context(rootButton,()=>[['分屏打开',()=>navigateSection(DOCUMENT_ROOT,active,true)]],null,true);$('sideTools').prepend(rootButton);
     if(!h)bindDirectoryKeys(rootButton,DOCUMENT_ROOT);
     if(focusedRoot&&rootButton.classList.contains('selected'))rootButton.focus({preventScroll:true});
     if(h){renderHistoricalNav(h);if(focusedTree===panes[active].id)nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true});rememberPosition();return}
@@ -3007,10 +3024,10 @@ function renderNav(){
         row.style.paddingLeft=Math.min(depth,8)*12+'px';row.dataset.nodeId=n.id;row.draggable=true;row.tabIndex=-1;
         const kids=children(view,n.id);
         const toggle=btn(kids.length?(open.has(n.id)?'▾':'▸'):'·',()=>{if(open.has(n.id))open.delete(n.id);else open.add(n.id);renderNav()},'navToggle');
-        const rowMenu=()=>nodeMenu(n);
+        const rowMenu=()=>hit?[['分屏打开',()=>openSearchHit(n.id,query,null,true)],...nodeMenu(n).filter(([name])=>name!=='分屏打开')]:nodeMenu(n);
         const t=el('span','navlabel',label(n));row.append(toggle,t,btn('⋯',e=>menuAt(e,rowMenu())));
         if(hit){const excerpt=searchExcerpt(source,query);if(excerpt)t.append(el('span','searchhit',excerpt))}
-        row.addEventListener('click',()=>{if(hit)openSearchHit(n.id,query);else navigateSection(n.id);nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true})});context(row,rowMenu,()=>resolve(n.id),true);
+        row.addEventListener('click',e=>{const other=e.ctrlKey||e.metaKey;if(hit)openSearchHit(n.id,query,null,other);else navigateSection(n.id,active,other);nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true})});context(row,rowMenu,()=>resolve(n.id),true);
         bindDirectoryKeys(row,n.id);
         row.addEventListener('dragstart',e=>{if(!editingEnabled){e.preventDefault();return}clearTreeDrop();dragging=n.id;e.dataTransfer.setData('text/plain',n.id);row.classList.add('dragging')});
         row.addEventListener('dragend',()=>{clearTreeDrop();dragging=null;row.classList.remove('dragging')});
@@ -3030,8 +3047,8 @@ function renderNav(){
             if(parent&&(numberQuery===compact(parent.number)||numberQuery===compact(numberedSearchLabel(parent))))continue;
             const row=el('div','navrow objectSearchRow');row.dataset.searchObject=t.id;
             const heading=el('span','navlabel',name+(t.kind==='equation'||t.kind==='subfigure'?'':' '+t.title));
-            heading.append(el('span','searchhit',label(find(t.owner))));row.append(heading);
-            row.addEventListener('click',()=>openSearchHit(t.owner,query,t.actualId||t.id));nav.append(row);
+            const items=()=>[['分屏打开',()=>openSearchHit(t.owner,query,t.actualId||t.id,true)]];heading.append(el('span','searchhit',label(find(t.owner))));row.append(heading,btn('⋯',e=>menuAt(e,items())));
+            row.addEventListener('click',e=>openSearchHit(t.owner,query,t.actualId||t.id,e.ctrlKey||e.metaKey));context(row,items,null,true);nav.append(row);
         }
         for(const n of list){
             const source=searchBodyText(n.body);
@@ -3443,8 +3460,8 @@ function refSpan(kind,id){
     const t=resolve(id);
     if(!t)return el('span','badref','〔未解析：'+id+'〕');
     const s=el('a','ref',referenceLabel(kind,id));s.href='#';s.dataset.ref=id;s.title=t.title||id;
-    s.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();jump(id,e.shiftKey)});
-    context(s,()=>refMenu(t),()=>resolve(t.id)||t);return s
+    s.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();jump(id,e.shiftKey||e.ctrlKey||e.metaKey)});
+    context(s,()=>refMenu(t),()=>resolve(t.id)||t,true);return s
 }
 function showImagePreview(src,alt){
     src=nativeImageURL(src);
@@ -3704,17 +3721,20 @@ function prepareAnnotationPaste(text,owner){
 }
 function annotationLocationMenu(note){
     const place=annotationLocations(note)[0];
-    return place&&find(place.owner)?[['定位批注',()=>jumpAnnotation(note.id,place)]]:[]
+    return place&&find(place.owner)?[['定位批注',()=>jumpAnnotation(note.id,place)],['分屏打开',()=>jumpAnnotation(note.id,place,true)]]:[]
 }
 function highlightNetworkTarget(target){
     if(!target)return;target.classList.add('networkJumpHighlight');
     target.scrollIntoView({block:'center',behavior:'instant'});
     setTimeout(()=>target.classList.remove('networkJumpHighlight'),3000)
 }
-function jumpAnnotation(center,place){
+function jumpAnnotation(center,place,other=false){
     const id=place.owner,note=find(center),dest=find(id);if(!dest||!note)return;
-    recordNavigation();if(dialog.open)closeWorkbenchDialog();
-    select(id,null,null,false,true);
+    const destination=navigationDestination(other,{live:true});if(dialog.open)closeWorkbenchDialog();
+    try{
+    if(!other&&view==='blocks')switchView('thesis');
+    if(!other&&panes[active]?.history){const prior=panes[active];panes[active]=makePane({id:prior.id,navigationSlot:prior.navigationSlot});pageLocked=false}
+    select(id,other?destination.pi:null,null,false,true);
     const pane=paneBox.children[active];
     ensureChapterOwner(pane,id);
     const belongs=el=>el.closest('.visualDocument')?._owner===id;
@@ -3724,12 +3744,13 @@ function jumpAnnotation(center,place){
     highlightNetworkTarget(marker);
     const doc=marker.closest('.visualDocument'),cards=[...doc?.querySelectorAll('.visualCard')||[]];
     alignLockedPeer(active,{owner:id,object:card?.dataset.object||null,index:cards.indexOf(card)});
-    marker._openNote?.()
+    if(!other||!splitDesktop.matches)marker._openNote?.();
+    }finally{finishNavigation(destination)}
 }
 function renderAnnotationLocation(host,n,index=null){
     const place=annotationLocations(n,index)[0],dest=place&&find(place.owner);
     const key=JSON.stringify([place,dest&&label(dest)]);if(host.dataset.key===key)return;host.dataset.key=key;
-    host.replaceChildren(dest?btn('定位批注 · '+label(dest),()=>jumpAnnotation(n.id,place),'annotationLocation'):el('span','muted','未放置'))
+    host.replaceChildren(dest?btn('定位批注 · '+label(dest),e=>jumpAnnotation(n.id,place,e.ctrlKey||e.metaKey),'annotationLocation'):el('span','muted','未放置'))
 }
 function refreshAnnotationLists(){
     if(view==='blocks'){
@@ -3761,7 +3782,7 @@ function renderAnnotationList(host){
         const row=el('article','blockcard annotationRow');row.dataset.noteId=n.id;bindAnnotationDelete(row,n.id);
         row.addEventListener('click',e=>{if(!e.target.closest('button'))row.focus({preventScroll:true})});
         row.append(btn(query?searchExcerpt(searchBodyText(n.body),query):blockLabel(n.body,180),()=>openAnnotationFromList(n.id),'annotationExcerpt'));const attribution=annotationAttribution(n.id);if(attribution)row.append(el('span','annotationAttribution',attribution));
-        const loc=el('div','annotationLocationRow');renderAnnotationLocation(loc,n,index);loc.append(btn('删除',()=>deleteNode(n),'annotationDelete'));loc.lastChild.disabled=!canEditAnnotation(n.id);row.append(loc);
+        const loc=el('div','annotationLocationRow');renderAnnotationLocation(loc,n,index);loc.append(btn('删除',()=>deleteNode(n),'annotationDelete'));loc.lastChild.disabled=!canEditAnnotation(n.id);loc.append(btn('⋯',e=>menuAt(e,nodeMenu(n))));row.append(loc);
         context(row,()=>nodeMenu(n),null,true);list.append(row)
     }
     host.append(list);if(!list.childNodes.length)host.append(el('div','empty','暂无批注'))
