@@ -92,6 +92,8 @@ function capturePane(pane){
     }
     const top=pane.getBoundingClientRect().top;
     const card=firstVisibleChapterCard(pane,(pane.querySelector(':scope > .toolbar')?.offsetHeight||0)+8);
+    const explicit=scopeAnchorReading(pane);
+    if(explicit){p.reading={...explicit,expanded:[...pane.querySelectorAll('details.child[open]')].map(d=>d.dataset.sectionId).filter(Boolean)};return}
     const rootTitle=p.id===DOCUMENT_ROOT&&pane.querySelector('.documentTitleHeading');
     if(rootTitle&&rootTitle.getBoundingClientRect().bottom>top+8){p.reading={top:pane.scrollTop,anchor:null};return}
     let anchor=null;
@@ -118,7 +120,7 @@ function restorePane(pane,p,settle=true){
     const apply=()=>{
         if(!pane.isConnected||!pane._restoringReading)return;
         const a=r.anchor;
-        if(a?.heading){const heading=scopePositionTarget(pane,a);pane.scrollTop=heading?pane.scrollTop+heading.getBoundingClientRect().top-pane.getBoundingClientRect().top-(Number(a.offset)||0):originalTop;return}
+        if(a?.heading||a?.subfigure){const target=scopePositionTarget(pane,a);pane.scrollTop=target?pane.scrollTop+target.getBoundingClientRect().top-pane.getBoundingClientRect().top-(Number(a.offset)||0):originalTop;return}
         if(p.history){
             const section=a?.owner?[...pane.querySelectorAll('.historyDiffSection')].find(d=>a.sectionKey?d._historySectionKey===a.sectionKey:d._viewportOwner===a.owner):pane;
             const part=a&&section?.querySelectorAll('.viewportDiffPart')[a.index];
@@ -241,20 +243,44 @@ function scopeCursor(pane){
         target=(selection.focusNode.nodeType===1?selection.focusNode:selection.focusNode.parentElement).closest('.visualCard');
         rect=caretBounds(r)||target.getBoundingClientRect();cursor={...point,anchor:anchor?.owner===point.owner?anchor:point}
     }else return null;
-    if(!scopeVisibleRect(pane,rect))return null;
+    if(!scopeVisibleRect(pane,rect)||pane._scopeAnchor&&pane._scopeAnchor.owner!==cursor.owner)return null;
     const top=pane.getBoundingClientRect().top;
     return {...cursor,screenOffset:rect.top-top,reading:{top:pane.scrollTop,anchor:{owner:cursor.owner,index:cursor.index,object:cursor.object,heading:cursor.heading,offset:target.getBoundingClientRect().top-top}}}
 }
-function scopePositionTarget(pane,loc){
+function scopePositionTarget(pane,loc,materialize=true){
     if(loc.heading){
-        if(!pane._readingPane.history)ensureChapterOwner(pane,loc.owner,false);
+        if(materialize&&!pane._readingPane.history)ensureChapterOwner(pane,loc.owner,false);
         return pane._readingPane.history?[...pane.querySelectorAll('.historyDiffSection')].find(s=>s._viewportOwner===loc.owner&&!s._viewportNote):
             [...pane.querySelectorAll('.editableHeading')].find(h=>h.dataset.bindObject===loc.owner)||
             [...pane.querySelectorAll('details.child')].find(h=>h.dataset.sectionId===loc.owner)?.querySelector('summary')
     }
-    const doc=ensureChapterOwner(pane,loc.owner);
+    const doc=materialize?ensureChapterOwner(pane,loc.owner):[...pane.querySelectorAll('.visualDocument')].find(d=>d._owner===loc.owner);
     const cards=[...doc?.querySelectorAll(':scope > .visualBody > .visualCard')||[]];
-    return loc.object?cards.find(c=>c.dataset.object===loc.object):cards[loc.index]
+    const card=loc.object?cards.find(c=>c.dataset.object===loc.object):cards[loc.index];
+    return loc.subfigure?[...card?.querySelectorAll('.resizeImage[data-subfigure]')||[]].find(w=>w.dataset.subfigure===loc.subfigure)||card:card
+}
+// The last deliberate content position survives loss of focus, DOM replacement,
+// clamped scroll offsets and progressive layout. User scrolling or navigation
+// explicitly releases it; incidental layout scrolls must not release it.
+function scopeAnchorReading(pane){
+    const anchor=pane._scopeAnchor;
+    if(!anchor||pane._scopeScrolled||pane._readingPane.history)return null;
+    const target=scopePositionTarget(pane,anchor,false);
+    if(target&&scopeVisibleRect(pane,target.getBoundingClientRect()))anchor.offset=target.getBoundingClientRect().top-pane.getBoundingClientRect().top;
+    return {top:pane.scrollTop,anchor:{...anchor}}
+}
+function rememberScopeTarget(pane,target,location){
+    if(!location?.owner||location.owner===DOCUMENT_ROOT||!target)return;
+    pane._scopeAnchor={...location,offset:target.getBoundingClientRect().top-pane.getBoundingClientRect().top};
+    pane._scopeScrolled=false;pane._directoryJump=null
+}
+function scopePointerTarget(pane,target){
+    const card=target.closest('.visualCard'),heading=target.closest('.editableHeading');
+    if(card){
+        const location=scopeCardLocation(card),image=target.closest('.resizeImage[data-subfigure]');
+        if(location)rememberScopeTarget(pane,image||card,{...location,...(image?{subfigure:image.dataset.subfigure}:{})})
+    }else if(heading)rememberScopeTarget(pane,heading,{owner:heading.dataset.bindObject,heading:true});
+    else if(target.closest('.visualDocument')){pane._scopeAnchor=null;pane._scopeScrolled=false;pane._directoryJump=null}
 }
 function scopeResolvePoint(pane,point){
     const card=scopePositionTarget(pane,point),area=card?.querySelectorAll('.richText')[point.area];if(!area)return null;
@@ -292,21 +318,21 @@ function restoreScopeCursor(pane,cursor){
 }
 function scopeReadingStarted(pane){
     if(!pane)return;
-    pane._scopeScrolled=true;pane._directoryJump=null;
+    pane._scopeScrolled=true;pane._scopeAnchor=null;pane._directoryJump=null;
     syncDirectorySelection([...paneBox.children].indexOf(pane))
 }
 function bindScopePosition(pane){
     for(const type of ['wheel','touchmove'])pane.addEventListener(type,()=>scopeReadingStarted(pane),{passive:true});
     pane.addEventListener('pointerdown',e=>{
         if(e.target===pane){scopeReadingStarted(pane);return}
-        if(e.target.closest('.visualDocument,.editableHeading')){pane._scopeScrolled=false;pane._directoryJump=null}
+        if(e.target.closest('.visualDocument,.editableHeading')){scopePointerTarget(pane,e.target);syncDirectorySelection([...paneBox.children].indexOf(pane))}
     },true);
     pane.addEventListener('keydown',e=>{
         if(['PageUp','PageDown','Home','End','ArrowUp','ArrowDown',' '].includes(e.key)&&!e.target.closest('.richText,math-field,input,textarea'))scopeReadingStarted(pane)
     },true);
     for(const type of ['focusin','input','keyup','pointerup'])pane.addEventListener(type,e=>{
         if(!e.target.closest('.richText,.editableTitle,.subfigureCaptionInput,math-field'))return;
-        if(type==='focusin'||type==='input'||type==='keyup'&&e.target.matches('math-field,input,textarea')) {pane._scopeScrolled=false;pane._directoryJump=null}
+        if(type==='focusin'||type==='input'||type==='keyup'&&e.target.matches('math-field,input,textarea'))scopePointerTarget(pane,e.target)
         if(pane._readingPane.id===DOCUMENT_ROOT)syncDirectorySelection([...paneBox.children].indexOf(pane))
     });
 }
@@ -320,7 +346,10 @@ document.addEventListener('selectionchange',()=>{
     lastScopeSelection={node,offset:s.focusOffset,anchor:s.anchorNode,start:s.anchorOffset};
     if(!(node?.nodeType===1?node:node?.parentElement)?.closest('.richText'))return;
     if(editingEnabled&&!pane.contains(document.activeElement))return;
-    pane._scopeScrolled=false;pane._directoryJump=null;
+    const element=node.nodeType===1?node:node.parentElement;
+    if(editingEnabled&&!document.activeElement.closest('.richText')?.contains(node))return;
+    scopePointerTarget(pane,element);
+    const cursor=scopeCursor(pane);if(cursor)pane._scopeAnchor={...cursor.reading.anchor};
     if(pane._readingPane?.id===DOCUMENT_ROOT)syncDirectorySelection([...paneBox.children].indexOf(pane))
 });
 // The root id is the reading scope, not the currently visible chapter.
@@ -329,6 +358,7 @@ function directorySelection(pi=active){
     if(p?.id!==DOCUMENT_ROOT)return p?.id;
     if(pane?._readingPane!==p||!pane.clientHeight)return p.reading?.anchor?.owner||DOCUMENT_ROOT;
     const cursor=scopeCursor(pane);if(cursor)return cursor.owner;
+    if(pane._scopeAnchor&&!pane._scopeScrolled)return pane._scopeAnchor.owner;
     const jump=pane._directoryJump;
     if(jump&&Math.abs(pane.scrollTop-jump.top)<2)return jump.id;
     pane._directoryJump=null;
@@ -372,11 +402,11 @@ function toggleDocumentScope(pi,savedCursor=null){
     const cursor=savedCursor||scopeCursor(pane);
     pane._restoringReading=false;capturePane(pane);
     const full=p.id===DOCUMENT_ROOT;
-    const owner=cursor?.owner||(full?directorySelection(pi):p.reading?.anchor?.owner||p.id);
+    const owner=cursor?.owner||(!pane._scopeScrolled&&pane._scopeAnchor?.owner)||(full?directorySelection(pi):p.reading?.anchor?.owner||p.id);
     const list=p.history?historyNavNodes(p.history):db.thesis;
     const chapter=list.find(n=>n.id===owner)?.id||list[0]?.id;
     if(full&&!chapter)return;
-    let reading=cursor?.reading||(p.reading?clone(p.reading):null);
+    let reading=cursor?.reading||scopeAnchorReading(pane)||(p.reading?clone(p.reading):null);
     // A heading can be visible before its first paragraph, and a clicked
     // chapter at the end of the document may not reach the viewport top.
     if(chapter&&reading?.anchor?.owner!==chapter){
@@ -390,6 +420,9 @@ function toggleDocumentScope(pi,savedCursor=null){
         (p.history?historyAncestors(p.history,reading.anchor.owner):ancestors(find(reading.anchor.owner))).includes(chapter))){
         next.reading=reading;restorePane(mounted,next,false);mounted._directoryJump=null;
         if(cursor)restoreScopeCursor(mounted,cursor);
+        // Preserve the semantic destination even when the browser cannot
+        // position a short last chapter at the top of the viewport.
+        mounted._scopeAnchor={...reading.anchor};mounted._scopeScrolled=false;
         capturePane(mounted);
         if(lockedPages())alignLockedPeer(pi,reading.anchor)
     }

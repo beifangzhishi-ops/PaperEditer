@@ -1945,7 +1945,39 @@ async function run(){
                 await scope.click();await p.waitForFunction(()=>panes[active].id===DOCUMENT_ROOT&&panes[active].history);
                 assert.deepEqual(errors,[]);await context.close();
             }
-            console.log('PASS: full-document root, editing, undo/redo, internal jump, read-only history on desktop/mobile');return
+            for(const mobile of [false,true]){
+                const {p,context,errors}=await fixture(browser,mobile);
+                // Two short siblings reproduce a last chapter whose heading
+                // cannot reach the sticky toolbar because scrollTop is clamped.
+                await p.evaluate(()=>{
+                    const first=find('demo-start'),second=find('demo-method');
+                    first.body='First chapter text.\n';second.parent=null;second.level=1;
+                    second.body='Second chapter text.\n\n:::figure scope-fig\nExample figure\n\n![Swatches](/assets/demo.png "wb-id:scope-subfig")\n:::\n';
+                    reindex();if(!editingEnabled)toggleEditMode();select(DOCUMENT_ROOT);scrollFullDocumentTarget(active,'demo-start',null,true);
+                    ensureChapterOwner(paneBox.children[active],'demo-method');
+                });
+                const scope=p.locator('.activepane .documentScopeButton');
+                const image=p.locator('.activepane .resizeImage[data-subfigure="scope-subfig"] img');
+                if(mobile)await image.tap();else await image.click();
+                await p.waitForFunction(()=>directorySelection(active)==='demo-method'&&paneBox.children[active]._scopeAnchor?.subfigure==='scope-subfig');
+                // Loss of focus / native caret must not discard object position.
+                await p.evaluate(()=>{getSelection().removeAllRanges();document.activeElement.blur()});
+                assert.equal(await p.evaluate(()=>scopeCursor(paneBox.children[active])),null);
+                for(let i=0;i<3;i++){
+                    await scope.click();
+                    await p.waitForFunction(()=>panes[active].id==='demo-method'&&paneBox.children[active]._scopeAnchor?.subfigure==='scope-subfig');
+                    await scope.click();
+                    await p.waitForFunction(()=>panes[active].id===DOCUMENT_ROOT&&directorySelection(active)==='demo-method'&&paneBox.children[active]._scopeAnchor?.subfigure==='scope-subfig');
+                    await p.waitForTimeout(250);
+                    assert.equal(await p.evaluate(()=>directorySelection(active)),'demo-method');
+                }
+                // Explicit navigation and user scrolling remain authoritative.
+                await p.evaluate(()=>scrollFullDocumentTarget(active,'demo-start',null,true));
+                await p.waitForFunction(()=>directorySelection(active)==='demo-start');
+                await scope.click();await p.waitForFunction(()=>panes[active].id==='demo-start');
+                assert.deepEqual(errors,[]);await context.close();
+            }
+            console.log('PASS: full-document scope, caret and image focus-loss round trip, scrolling, history on desktop/mobile');return
         }finally{await browser.close()}
     }
     try{

@@ -4011,7 +4011,7 @@ function renderChild(n,host,pi,progressivePane=null){
 }
 function scrollFullDocumentTarget(pi,id,object=null,directoryJump=false,syncPeer=true){
     const pane=paneBox.children[pi];if(!pane)return;
-    pane._restoringReading=false;pane._scopeScrolled=true;
+    pane._restoringReading=false;pane._scopeScrolled=true;pane._scopeAnchor=null;
     let target;
     if(panes[pi].history){pane.querySelector('.historyPageDiff')?._finishHistoryLoading?.();const section=[...pane.querySelectorAll('.historyDiffSection')].find(s=>s._viewportOwner===id&&!s._viewportNote);target=object?[...section?.querySelectorAll('.viewportDiffPart,.historicalFigureImage')||[]].find(g=>g._viewportPart?.id===object||g.dataset.subfigure===object):section}
     else{const doc=ensureChapterOwner(pane,id);target=object?[...doc?.querySelectorAll('[data-object]')||[]].find(e=>e.dataset.object===object):[...pane.querySelectorAll('.editableHeading')].find(e=>e.dataset.bindObject===id)||doc}
