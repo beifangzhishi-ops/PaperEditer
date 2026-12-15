@@ -1272,6 +1272,28 @@ async function checkAnnotationNavDoubleClick(browser){
         assert.deepEqual(errors,[]);
     }finally{await context.close()}
 }
+async function checkAnnotationFullDocumentJump(browser,mobile){
+    const {p,context,errors}=await fixture(browser,mobile);
+    try{
+        await p.evaluate(()=>{
+            const n={...clone(find('demo-note')),id:'test-figure-note',body:'Figure note'};
+            clearAnnotationPlacement(n);n.objectBindings=[{targetId:'demo-subfig'}];db.blocks.push(n);
+            reindex();select(DOCUMENT_ROOT);setView('blocks');select(n.id);
+        });
+        await p.locator('.pane .annotationLocation').click();
+        await p.waitForFunction(()=>view==='thesis'&&panes[active].id===DOCUMENT_ROOT&&dialog.open&&document.querySelector('.activepane .objectNoteMarker[data-note-id="test-figure-note"].networkJumpHighlight'));
+        await p.evaluate(()=>{closeWorkbenchDialog();setView('blocks');select('test-figure-note')});
+        await p.locator('.pane .annotationLocation').click({modifiers:['Control']});
+        await p.waitForFunction(()=>view==='thesis'&&panes.length===2&&panes.every(p=>p.id===DOCUMENT_ROOT)&&document.querySelectorAll('.fullDocumentPage').length===2&&document.querySelector('.objectNoteMarker[data-note-id="test-figure-note"].networkJumpHighlight'));
+        await p.evaluate(()=>{if(dialog.open)closeWorkbenchDialog();closePane(1-active);setView('blocks');select('demo-note')});
+        await p.locator('.pane .annotationLocation').click();
+        await p.waitForFunction(()=>view==='thesis'&&panes[active].id===DOCUMENT_ROOT&&dialog.open&&document.querySelector('.activepane .inlineAnnotation[data-note-id="demo-note"].networkJumpHighlight'));
+        await p.evaluate(()=>{closeWorkbenchDialog();setView('blocks');select('demo-free')});
+        await p.locator('.pane .annotationLocation').click();
+        await p.waitForFunction(()=>view==='thesis'&&dialog.open&&document.querySelector('.activepane .freeNoteMarker[data-note-id="demo-free"].networkJumpHighlight'));
+        assert.deepEqual(errors,[]);
+    }finally{await context.close()}
+}
 async function checkAnnotationSort(browser,mobile){
     const state=structuredClone(data.state);
     state.blocks.reverse();
@@ -3336,6 +3358,7 @@ async function run(){
         }
         if(process.argv.includes('--annotation-sort-only')){await checkAnnotationSort(browser,false);await checkAnnotationSort(browser,true);console.log('PASS: annotation document and modification order, synchronized sidebar and overview on desktop/mobile');return}
         if(process.argv.includes('--annotation-nav-double-click-only')){await checkAnnotationNavDoubleClick(browser);console.log('PASS: native annotation navigation double-click, text/object/free/unplaced notes and menu isolation');return}
+        if(process.argv.includes('--annotation-full-document-jump-only')){for(const mobile of [false,true])await checkAnnotationFullDocumentJump(browser,mobile);console.log('PASS: annotation overview to full document, subfigure/text/free placement and split navigation on desktop/mobile');return}
         if(process.argv.includes('--annotation-preview-refs-only')){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);

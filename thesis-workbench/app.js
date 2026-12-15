@@ -1689,7 +1689,13 @@ function setView(v){
 }
 function select(id,pi=null,object=null,keepAnnotationNav=false,preserveScope=false){
     const requested=pi??active;
-    if(preserveScope&&view==='thesis'&&panes[requested]?.id===DOCUMENT_ROOT&&id!==DOCUMENT_ROOT&&(spaceOf(id)==='thesis'||panes[requested].history&&historyNavNodes(panes[requested].history).some(n=>n.id===id))){resetReviewNavigation(requested);activateReviewPane(requested);scrollFullDocumentTarget(requested,id,object);mobileClose();return}
+    if(preserveScope&&view==='thesis'&&panes[requested]?.id===DOCUMENT_ROOT&&id!==DOCUMENT_ROOT&&(spaceOf(id)==='thesis'||panes[requested].history&&historyNavNodes(panes[requested].history).some(n=>n.id===id))){
+        resetReviewNavigation(requested);
+        const mounted=paneBox.children[requested];
+        if(mounted?._readingPane!==panes[requested]||mounted._readingId!==DOCUMENT_ROOT){active=requested;renderNav();renderPanes(false,true)}
+        else activateReviewPane(requested);
+        scrollFullDocumentTarget(requested,id,object);mobileClose();return
+    }
     if(view==='thesis'&&panes[requested]?.history&&(id===DOCUMENT_ROOT||historyNavNodes(panes[requested].history).some(n=>n.id===id))){selectHistoricalPage(id,object,requested);return}
     if(id!==DOCUMENT_ROOT&&(!find(id)||deletedAnnotation(id)))return;
     switchView(spaceOf(id));
@@ -3782,17 +3788,20 @@ function highlightNetworkTarget(target){
     setTimeout(()=>target.classList.remove('networkJumpHighlight'),3000)
 }
 function jumpAnnotation(center,place,other=false){
-    const id=place.owner,note=find(center),dest=find(id);if(!dest||!note)return;
+    const note=find(center);
+    const current=note&&!deletedAnnotation(center)&&annotationLocations(note).find(p=>p.owner===place.owner&&p.kind===place.kind&&(p.kind==='object'?p.targetId===place.targetId:p.kind==='free'?p.placementId===place.placementId:true));
+    if(!current||!find(current.owner)||(current.kind==='object'&&!resolve(current.targetId))){showToast('原批注位置已不存在');return}
+    place=current;const id=place.owner;
     const destination=navigationDestination(other,{live:true});if(dialog.open)closeWorkbenchDialog();
     try{
     if(!other&&view==='blocks')switchView('thesis');
     if(!other&&panes[active]?.history){const prior=panes[active];panes[active]=makePane({id:prior.id,navigationSlot:prior.navigationSlot});pageLocked=false}
-    select(id,other?destination.pi:null,null,false,true);
+    select(id,other?destination.pi:null,null,false,place.kind!=='free');
     const pane=paneBox.children[active];
     ensureChapterOwner(pane,id);
     const belongs=el=>el.closest('.visualDocument')?._owner===id;
     const marker=[...pane.querySelectorAll(noteLabelSelector)].find(el=>el.dataset.noteId===center&&(place.kind==='text'?belongs(el):place.kind==='object'?el.dataset.targetId===place.targetId:el.dataset.placementId===place.placementId));
-    if(!marker){showToast('原批注位置已不存在');return}
+    if(!marker){showToast('批注绑定仍在，无法显示定位标签');return}
     const card=marker.closest('.visualCard');if(card?.classList.contains('folded'))card._setFolded?.(false);
     highlightNetworkTarget(marker);
     const doc=marker.closest('.visualDocument'),cards=[...doc?.querySelectorAll('.visualCard')||[]];
