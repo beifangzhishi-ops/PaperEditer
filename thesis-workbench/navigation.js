@@ -194,9 +194,63 @@ function finishNavigation(destination){
     if(destination.other&&splitDesktop.matches&&view==='thesis')switchPane(destination.source)
 }
 function navigateSection(id,pi=active,other=false){
-    if(other){const destination=navigationDestination(true);select(id,destination.pi);finishNavigation(destination);return}
-    if(panes[pi]?.id!==id||paneBox.children[pi]?.scrollTop>2)recordNavigation(pi);
-    select(id,pi)
+    if(other){const destination=navigationDestination(true);select(id,destination.pi,null,false,true,true);finishNavigation(destination);return}
+    if(directorySelection(pi)!==id||paneBox.children[pi]?.scrollTop>2)recordNavigation(pi);
+    select(id,pi,null,false,true,true)
+}
+// The root id is the reading scope, not the currently visible chapter.
+function directorySelection(pi=active){
+    const p=panes[pi],pane=paneBox.children[pi];
+    if(p?.id!==DOCUMENT_ROOT)return p?.id;
+    if(pane?._readingPane!==p||!pane.clientHeight)return p.reading?.anchor?.owner||DOCUMENT_ROOT;
+    const jump=pane._directoryJump;
+    if(jump&&Math.abs(pane.scrollTop-jump.top)<2)return jump.id;
+    pane._directoryJump=null;
+    const line=pane.getBoundingClientRect().top+(pane.querySelector(':scope > .toolbar')?.offsetHeight||0)+12;
+    let owner=DOCUMENT_ROOT;
+    const headings=p.history?pane.querySelectorAll('.historyDiffSection'):pane.querySelectorAll('details.child');
+    for(const h of headings){
+        const id=p.history?(h._viewportNote?null:h._viewportOwner):h.dataset.sectionId;
+        if(id&&h.getClientRects().length&&h.getBoundingClientRect().top<=line)owner=id;
+    }
+    return owner
+}
+function syncDirectorySelection(pi=active){
+    if(pi!==active||view!=='thesis')return;
+    const id=directorySelection(pi);
+    $('sideTools').querySelector('.documentRoot')?.classList.toggle('selected',id===DOCUMENT_ROOT);
+    const rows=[...nav.querySelectorAll('.treeNavRow')];
+    const p=panes[pi],visible=new Set(rows.map(r=>r.dataset.nodeId));
+    const shown=visible.has(id)?id:id&&id!==DOCUMENT_ROOT?[...(p.history?historyAncestors(p.history,id):ancestors(find(id)))].reverse().find(x=>visible.has(x)):null;
+    for(const row of rows)row.classList.toggle('selected',row.dataset.nodeId===shown)
+}
+function documentScopeButton(pi){
+    const full=panes[pi].id===DOCUMENT_ROOT;
+    const button=btn(full?'全文模式':'章节模式',()=>toggleDocumentScope([...paneBox.children].indexOf(button.closest('.pane'))),'documentScopeButton');
+    button.classList.toggle('active',full);
+    button.title=full?'切换为章节模式':'切换为全文模式';
+    button.setAttribute('aria-pressed',String(full));
+    return button
+}
+function toggleDocumentScope(pi){
+    if(view!=='thesis'||!panes[pi])return;
+    activateReviewPane(pi);
+    const p=panes[pi],pane=paneBox.children[pi];
+    capturePane(pane);
+    const full=p.id===DOCUMENT_ROOT,owner=full?directorySelection(pi):p.id;
+    const list=p.history?historyNavNodes(p.history):db.thesis;
+    const chapter=list.find(n=>n.id===owner)?.id||list[0]?.id;
+    if(full&&!chapter)return;
+    const reading=p.reading?clone(p.reading):null;
+    select(full?chapter:DOCUMENT_ROOT,pi);
+    const next=panes[pi],mounted=paneBox.children[pi];
+    if(!full&&chapter)scrollFullDocumentTarget(pi,chapter,null,true);
+    if(reading?.anchor?.owner&&(!full||reading.anchor.owner===chapter||
+        (p.history?historyAncestors(p.history,reading.anchor.owner):ancestors(find(reading.anchor.owner))).includes(chapter))){
+        next.reading=reading;restorePane(mounted,next,false);mounted._directoryJump=null;capturePane(mounted);
+        if(lockedPages())alignLockedPeer(pi,reading.anchor)
+    }
+    syncDirectorySelection(pi);rememberPosition()
 }
 function navigationExists(location){
     const p=location.pane;

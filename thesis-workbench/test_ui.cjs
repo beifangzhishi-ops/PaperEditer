@@ -1873,6 +1873,20 @@ async function run(){
                 if(mobile)await p.locator('#drawer').click();
                 await p.locator('.documentRoot').click();
                 await p.waitForFunction(()=>panes[active].id===DOCUMENT_ROOT&&document.querySelectorAll('.fullDocumentPage > details.child').length>=1);
+                const scope=p.locator('.activepane .documentScopeButton');
+                assert.equal(await scope.getAttribute('aria-pressed'),'true');
+                await p.evaluate(()=>{window.scopePane=paneBox.children[active];open.add('demo-start');renderNav()});
+                if(mobile)await p.locator('#drawer').click();
+                await p.locator('.treeNavRow[data-node-id="demo-method"]').click();
+                await p.waitForFunction(()=>panes[active].id===DOCUMENT_ROOT&&paneBox.children[active]===window.scopePane&&document.querySelector('.treeNavRow.selected')?.dataset.nodeId==='demo-method');
+                await scope.click();
+                await p.waitForFunction(()=>panes[active].id==='demo-method');
+                assert.equal(await scope.getAttribute('aria-pressed'),'false');
+                await scope.click();
+                await p.waitForFunction(()=>panes[active].id===DOCUMENT_ROOT);
+                if(mobile)await p.locator('#drawer').click();
+                await p.locator('.documentRoot').click();
+                await p.waitForFunction(()=>panes[active].id===DOCUMENT_ROOT&&paneBox.children[active].scrollTop<2&&document.querySelector('.documentRoot.selected'));
                 const title=p.locator('.activepane .documentTitleInput');
                 assert.equal(await title.inputValue(),'example');
                 await p.evaluate(()=>{if(!editingEnabled)toggleEditMode()});
@@ -1892,13 +1906,19 @@ async function run(){
                 await p.evaluate(()=>exitLiveDiff());
                 if(mobile)await p.evaluate(()=>document.getElementById('dual').click());else await p.locator('#dual').click();
                 await p.waitForFunction(()=>panes.length===2&&panes.every(p=>p.id===DOCUMENT_ROOT));
-                await p.evaluate(()=>select('demo-method',active));
+                await p.evaluate(()=>{scrollFullDocumentTarget(active,'demo-method',null,true);toggleDocumentScope(active)});
                 assert.equal(await p.evaluate(()=>panes[0].id),'@document');
                 assert.equal(await p.evaluate(()=>panes[1].id),'demo-method');
                 await p.evaluate(()=>closePane(1));
                 await p.evaluate(()=>{const old=clone(db);old.title='Old title';openHistoricalVersion({id:'a'.repeat(40),time:new Date().toISOString(),message:'Title'},clone(db),{entry:{id:'b'.repeat(40)},doc:old},active,DOCUMENT_ROOT)});
                 await p.waitForSelector('.activepane .documentTitleHistory');
                 assert.match(await p.locator('.activepane .documentTitleHistory').textContent(),/Old title|A revised title/);
+                await p.evaluate(()=>{window.scopePane=paneBox.children[active];open.add('demo-start');renderNav()});
+                if(mobile)await p.locator('#drawer').click();
+                await p.locator('.treeNavRow[data-node-id="demo-method"]').click();
+                await p.waitForFunction(()=>panes[active].id===DOCUMENT_ROOT&&paneBox.children[active]===window.scopePane&&document.querySelector('.treeNavRow.selected')?.dataset.nodeId==='demo-method');
+                await scope.click();await p.waitForFunction(()=>panes[active].id==='demo-method'&&panes[active].history);
+                await scope.click();await p.waitForFunction(()=>panes[active].id===DOCUMENT_ROOT&&panes[active].history);
                 assert.deepEqual(errors,[]);await context.close();
             }
             console.log('PASS: full-document root, editing, undo/redo, internal jump, read-only history on desktop/mobile');return
@@ -1965,9 +1985,9 @@ async function run(){
             assert(await root.evaluate(e=>document.activeElement===e));
             await p.keyboard.press('Backspace');await p.keyboard.press('Delete');assert.equal(await p.evaluate(()=>db.thesis.length),2);
             await p.keyboard.press('Enter');
-            assert(await p.evaluate(()=>db.thesis.length===3&&!find(panes[active].id).parent&&document.activeElement.matches('.editableTitle')));
+            assert(await p.evaluate(()=>db.thesis.length===3&&panes[active].id===DOCUMENT_ROOT&&!find(document.activeElement.closest('.editableHeading').dataset.bindObject).parent&&document.activeElement.matches('.editableTitle')));
             const childRow=p.locator('.treeNavRow[data-node-id="demo-method"]');await row.click();await childRow.click();await p.keyboard.press('Enter');
-            assert(await p.evaluate(()=>db.thesis.length===4&&find(panes[active].id).parent===find('demo-method').parent));
+            assert(await p.evaluate(()=>db.thesis.length===4&&panes[active].id===DOCUMENT_ROOT&&find(document.activeElement.closest('.editableHeading').dataset.bindObject).parent===find('demo-method').parent));
             await p.evaluate(()=>toggleEditMode());await row.click();await p.keyboard.press('Enter');await p.keyboard.press('Backspace');assert.equal(await p.evaluate(()=>db.thesis.length),4);
             assert.deepEqual(errors,[]);await context.close();console.log('PASS: directory Enter, Backspace, root, title focus and view mode guard');
             if(process.argv.includes('--section-shortcuts-only'))return

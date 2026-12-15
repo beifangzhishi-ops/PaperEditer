@@ -1567,7 +1567,7 @@ document.fonts?.addEventListener('loadingdone',viewportFontsChanged);
 function renderHistoricalPage(pane,p,pi){
     const h=p.history,{entry}=h,toolbar=el('div','toolbar historyPageToolbar'),page=el('article','page historyPreview');
     if(panes.length>1)toolbar.append(btn('切换 '+(pi===0?'右页':'左页'),()=>switchPane(1-pi),'paneSwitch'));
-    toolbar.append(el('span','historyReadOnly','历史差异 · 只读'));
+    toolbar.append(documentScopeButton(pi),el('span','historyReadOnly','历史差异 · 只读'));
     historyReviewControls(toolbar,h);
     const exit=btn('退出 Diff',()=>exitHistoricalDiff(historyPaneIndex(h)));exit.dataset.historyReviewAction='exit';toolbar.append(exit,paneVersionLabel(p),el('div','spacer'));
     if(panes.length>1)toolbar.append(btn('关闭本页',()=>closePane(historyPaneIndex(h)),'closePane'));
@@ -1687,14 +1687,15 @@ function setView(v){
         const pane=paneBox.children[active];if(pane){pane.tabIndex=-1;pane.focus({preventScroll:true})}
     }
 }
-function select(id,pi=null,object=null,keepAnnotationNav=false,preserveScope=false){
+function select(id,pi=null,object=null,keepAnnotationNav=false,preserveScope=false,directoryJump=false){
     const requested=pi??active;
-    if(preserveScope&&view==='thesis'&&panes[requested]?.id===DOCUMENT_ROOT&&id!==DOCUMENT_ROOT&&(spaceOf(id)==='thesis'||panes[requested].history&&historyNavNodes(panes[requested].history).some(n=>n.id===id))){
+    if(preserveScope&&view==='thesis'&&panes[requested]?.id===DOCUMENT_ROOT&&(id!==DOCUMENT_ROOT||directoryJump)&&(spaceOf(id)==='thesis'||panes[requested].history&&historyNavNodes(panes[requested].history).some(n=>n.id===id))){
         resetReviewNavigation(requested);
         const mounted=paneBox.children[requested];
         if(mounted?._readingPane!==panes[requested]||mounted._readingId!==DOCUMENT_ROOT){active=requested;renderNav();renderPanes(false,true)}
         else activateReviewPane(requested);
-        scrollFullDocumentTarget(requested,id,object);mobileClose();return
+        if(directoryJump&&id!==DOCUMENT_ROOT){const p=panes[requested];(p.history?historyAncestors(p.history,id):ancestors(find(id))).forEach(x=>open.add(x));renderNav()}
+        scrollFullDocumentTarget(requested,id,object,directoryJump);mobileClose();return
     }
     if(view==='thesis'&&panes[requested]?.history&&(id===DOCUMENT_ROOT||historyNavNodes(panes[requested].history).some(n=>n.id===id))){selectHistoricalPage(id,object,requested);return}
     if(id!==DOCUMENT_ROOT&&(!find(id)||deletedAnnotation(id)))return;
@@ -2783,7 +2784,7 @@ function createEmptyThesis(parent=null,after=null){
     checkpoint();const id='sec-'+uid(),n={id,title:'',numbered:true,parent,level:1,number:'',file:'thesis/'+id+'.md',source:'',order:db.thesis.length,body:''};
     const list=db.thesis;
     if(after){const sibling=find(after),last=descendants('thesis',after).at(-1)||sibling;list.splice(list.indexOf(last)+1,0,n)}else list.push(n);
-    normalizeOrder('thesis');change(false);select(id);return id;
+    normalizeOrder('thesis');const full=panes[active].id===DOCUMENT_ROOT;change(full);select(id,active,null,false,full,true);return id;
 }
 function bindDirectoryKeys(row,id){
     row.addEventListener('keydown',e=>{
@@ -2795,7 +2796,7 @@ function bindDirectoryKeys(row,id){
         if(!root&&!n)return;
         if(e.key==='Enter'){
             const created=createEmptyThesis(n?.parent||null,n?.id||null);
-            if(created)paneBox.children[active]?.querySelector('.editableHeading .editableTitle')?.focus({preventScroll:true});
+            if(created){const pane=paneBox.children[active];ensureChapterOwner(pane,created);[...pane?.querySelectorAll('.editableHeading')||[]].find(h=>h.dataset.bindObject===created)?.querySelector('.editableTitle')?.focus({preventScroll:true})}
         }else if(n)deleteNode(n)
     })
 }
@@ -2875,7 +2876,7 @@ async function pasteSection(after,text){
         const n=find(anchor),{nodes,missing}=copiedSectionNodes(payload,n.parent,assets),last=descendants('thesis',n.id).at(-1)||n;
         checkpoint(null,n.id);
         db.thesis.splice(db.thesis.indexOf(last)+1,0,...nodes);
-        normalizeOrder('thesis');change(false);select(nodes[0].id);
+        normalizeOrder('thesis');const full=panes[active].id===DOCUMENT_ROOT;change(full);select(nodes[0].id,active,null,false,full,true);
         nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true});
         const cited=cross&&nodes.some(x=>[...x.body.matchAll(refPattern())].some(m=>m[1]==='cite'));
         showToast('已粘贴 '+nodes.length+' 个章节'+(missing.size?'；'+missing.size+' 个外部引用需检查':'')+(cited?'；请检查目标文档的参考文献':''))
@@ -3057,6 +3058,7 @@ function openSearchHit(id,query,object=null,other=false){
     }finally{finishNavigation(destination)}
 }
 function renderHistoricalNav(h){
+    const selectedId=directorySelection();
     const list=historyNavNodes(h),base=h.comparison?h.comparison.doc:h.past,doc=historyTargetDoc(h),current=documentIndex(doc),previous=documentIndex(base);
     const ids=new Set(list.map(n=>n.id)),targetIds=new Set(doc.thesis.map(n=>n.id));
     const kids=id=>list.filter(n=>(ids.has(n.parent)?n.parent:null)===(id||null));
@@ -3066,7 +3068,7 @@ function renderHistoricalNav(h){
     const query=search.trim().toLowerCase(),compact=s=>s.toLowerCase().replace(/\s+/g,'');
     const title=n=>[current.numbers.get(n.id)||previous.numbers.get(n.id),n.title].filter(Boolean).join(' ');
     function add(n,depth,hit=false,searchSource=''){
-        const children=kids(n.id),row=el('div','navrow treeNavRow'+(panes[active].id===n.id?' selected':'')+(!targetIds.has(n.id)?' historyNavRemoved':''));
+        const children=kids(n.id),row=el('div','navrow treeNavRow'+(selectedId===n.id?' selected':'')+(!targetIds.has(n.id)?' historyNavRemoved':''));
         row.dataset.nodeId=n.id;row.tabIndex=-1;row.style.paddingLeft=Math.min(depth,8)*12+'px';
         const toggle=btn(children.length?(open.has(n.id)?'▾':'▸'):'·',()=>{if(open.has(n.id))open.delete(n.id);else open.add(n.id);renderNav()},'navToggle');
         const source=targetIds.has(n.id)?doc:base,items=()=>hit?[['分屏打开',()=>openSearchHit(n.id,query,null,true)],...historicalSectionMenu(n,source).filter(([name])=>name!=='分屏打开')]:historicalSectionMenu(n,source);
@@ -3096,6 +3098,7 @@ function renderHistoricalNav(h){
 function renderNav(){
     $('clearSearch').hidden=!search;
     if(!db)return;
+    const selectedId=directorySelection();
     syncLiveComparison();
     const focusedAnnotation=document.activeElement?.matches('.annotationNavRow')?document.activeElement.dataset.nodeId:null;
     const focusedTree=document.activeElement?.matches('.treeNavRow.selected')?document.activeElement.dataset.nodeId:null;
@@ -3109,7 +3112,7 @@ function renderNav(){
         $('sideTools').append(annotationSortControls());
         const query=search.trim().toLowerCase();
         for(const n of sortedAnnotations().filter(n=>!query||searchBodyText(n.body).toLowerCase().includes(query))){
-            const row=el('div','navrow annotationNavRow'+(panes[active].id===n.id?' selected':''));row.dataset.nodeId=n.id;
+            const row=el('div','navrow annotationNavRow'+(selectedId===n.id?' selected':''));row.dataset.nodeId=n.id;
             row.append(el('span','navlabel',query?searchExcerpt(searchBodyText(n.body),query):blockLabel(n.body)),btn('⋯',e=>menuAt(e,nodeMenu(n))));
             bindAnnotationDelete(row,n.id);
             row.addEventListener('click',e=>{if(e.detail<=1){if(e.ctrlKey||e.metaKey){const place=annotationLocations(n)[0];if(place)jumpAnnotation(n.id,place,true)}else if(query){openSearchHit(n.id,query);focusAnnotationNav(n.id)}else openAnnotationFromList(n.id,true)}});
@@ -3125,10 +3128,10 @@ function renderNav(){
     }
     $('sideTools').replaceChildren();
     if(panes.length>1||h){const info=el('span','navVersion',`${panes.length>1?(active===0?'左页':'右页')+' · ':''}${versionText(panes[active])}`);info.title=info.textContent;$('sideTools').append(info)}
-    const rootTitle=documentTitle(h?historyTargetDoc(h):db),rootButton=btn(rootTitle,e=>{navigateSection(DOCUMENT_ROOT,active,e.ctrlKey||e.metaKey);$('sideTools').querySelector('.documentRoot.selected')?.focus({preventScroll:true})},'documentRoot');rootButton.title=rootTitle;rootButton.classList.toggle('selected',panes[active].id===DOCUMENT_ROOT);rootButton.setAttribute('aria-label','全文：'+rootTitle);context(rootButton,()=>[['分屏打开',()=>navigateSection(DOCUMENT_ROOT,active,true)]],null,true);$('sideTools').prepend(rootButton);
+    const rootTitle=documentTitle(h?historyTargetDoc(h):db),rootButton=btn(rootTitle,e=>{navigateSection(DOCUMENT_ROOT,active,e.ctrlKey||e.metaKey);$('sideTools').querySelector('.documentRoot.selected')?.focus({preventScroll:true})},'documentRoot');rootButton.title=rootTitle;rootButton.classList.toggle('selected',selectedId===DOCUMENT_ROOT);rootButton.setAttribute('aria-label','全文：'+rootTitle);context(rootButton,()=>[['分屏打开',()=>navigateSection(DOCUMENT_ROOT,active,true)]],null,true);$('sideTools').prepend(rootButton);
     if(!h)bindDirectoryKeys(rootButton,DOCUMENT_ROOT);
     if(focusedRoot&&rootButton.classList.contains('selected'))rootButton.focus({preventScroll:true});
-    if(h){renderHistoricalNav(h);if(focusedTree===panes[active].id)nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true});rememberPosition();return}
+    if(h){renderHistoricalNav(h);syncDirectorySelection();if(focusedTree===selectedId)nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true});rememberPosition();return}
     const branches=db[view].filter(n=>children(view,n.id).length).map(n=>n.id);
     const collapsed=branches.every(id=>!open.has(id));
     const foldButton=btn(collapsed?'全部展开':'全部折叠',()=>{
@@ -3141,7 +3144,7 @@ function renderNav(){
     const list=db[view];
     const query=search.trim().toLowerCase();
     function add(n,depth,hit=false,source=n.body){
-        const row=el('div','navrow treeNavRow'+(panes[active].id===n.id?' selected':''));
+        const row=el('div','navrow treeNavRow'+(selectedId===n.id?' selected':''));
         row.style.paddingLeft=Math.min(depth,8)*12+'px';row.dataset.nodeId=n.id;row.draggable=true;row.tabIndex=-1;
         const kids=children(view,n.id);
         const toggle=btn(kids.length?(open.has(n.id)?'▾':'▸'):'·',()=>{if(open.has(n.id))open.delete(n.id);else open.add(n.id);renderNav()},'navToggle');
@@ -3178,7 +3181,8 @@ function renderNav(){
     }
     else for(const n of children(view,null))add(n,0);
     if(!list.length)nav.append(el('div','empty','尚无章节，点击 ＋ 新建。'));
-    if(focusedTree===panes[active].id)nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true});
+    syncDirectorySelection();
+    if(focusedTree===selectedId)nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true});
     rememberPosition();
 }
 function normalizeOrder(space){db[space]=flat(space);db[space].forEach((n,i)=>{n.order=i;n.level=ancestors(n).length+1})}
@@ -3960,7 +3964,7 @@ function chapterPlaceholder(height){
 }
 function schedulePaneReading(pane){
     if(pane._restoringReading||pane._readingScrollTimer)return;
-    pane._readingScrollTimer=setTimeout(()=>{pane._readingScrollTimer=null;if(!pane.isConnected||pane._restoringReading)return;capturePane(pane);rememberPosition()},100)
+    pane._readingScrollTimer=setTimeout(()=>{pane._readingScrollTimer=null;if(!pane.isConnected||pane._restoringReading)return;capturePane(pane);syncDirectorySelection([...paneBox.children].indexOf(pane));rememberPosition()},100)
 }
 function chapterEstimate(n,pi){
     const folds=pageFoldState(pi);
@@ -4005,13 +4009,23 @@ function renderChild(n,host,pi,progressivePane=null){
     d.addEventListener('toggle',()=>{if(!d.isConnected||pageFoldKey(pi)!==initialPageKey)return;populate();if(progressivePane&&d.open)scheduleChapterWork(progressivePane);if(setPageFold(pi,foldKey,!d.open))captureReading()});
     context(s,()=>nodeMenu(n),()=>resolve(n.id),true);host.append(d)
 }
-function scrollFullDocumentTarget(pi,id,object=null){
+function scrollFullDocumentTarget(pi,id,object=null,directoryJump=false,syncPeer=true){
     const pane=paneBox.children[pi];if(!pane)return;
     pane._restoringReading=false;
     let target;
     if(panes[pi].history){pane.querySelector('.historyPageDiff')?._finishHistoryLoading?.();const section=[...pane.querySelectorAll('.historyDiffSection')].find(s=>s._viewportOwner===id&&!s._viewportNote);target=object?[...section?.querySelectorAll('.viewportDiffPart,.historicalFigureImage')||[]].find(g=>g._viewportPart?.id===object||g.dataset.subfigure===object):section}
     else{const doc=ensureChapterOwner(pane,id);target=object?[...doc?.querySelectorAll('[data-object]')||[]].find(e=>e.dataset.object===object):[...pane.querySelectorAll('.editableHeading')].find(e=>e.dataset.bindObject===id)||doc}
-    if(target){target.closest('.visualCard')?._setFolded?.(false);highlightNetworkTarget(target);alignLockedPeer(pi,{owner:id,object});capturePane(pane);rememberPosition()}
+    if(target||id===DOCUMENT_ROOT){
+        if(directoryJump){
+            if(id===DOCUMENT_ROOT)pane.scrollTop=0;
+            else if(target)pane.scrollTop+=target.getBoundingClientRect().top-pane.getBoundingClientRect().top-(pane.querySelector(':scope > .toolbar')?.offsetHeight||0)-8;
+            pane._directoryJump={id,top:pane.scrollTop};
+            if(syncPeer&&lockedPages())scrollFullDocumentTarget(1-pi,id,null,true,false);
+        }else if(target){
+            pane._directoryJump=null;target.closest('.visualCard')?._setFolded?.(false);highlightNetworkTarget(target);alignLockedPeer(pi,{owner:id,object});
+        }
+        capturePane(pane);syncDirectorySelection(pi);rememberPosition()
+    }
 }
 const COVER_LABELS={'en/title':'\u82f1\u6587\u9898\u76ee','zh/author':'\u4f5c\u8005','en/author':'\u4f5c\u8005\uff08\u82f1\u6587\uff09','zh/supervisor':'\u5bfc\u5e08','en/supervisor':'\u5bfc\u5e08\uff08\u82f1\u6587\uff09','id':'\u5b66\u53f7','zh/major':'\u4e13\u4e1a','en/major':'\u4e13\u4e1a\uff08\u82f1\u6587\uff09','zh/department':'\u5b66\u9662','en/department':'\u5b66\u9662\uff08\u82f1\u6587\uff09','zh/degree':'\u5b66\u4f4d','en/degree':'\u5b66\u4f4d\uff08\u82f1\u6587\uff09','date':'\u65e5\u671f'};
 function renderCoverFields(page){
@@ -4061,9 +4075,8 @@ function switchPane(pi){
     for(const [i,p] of [...paneBox.children].entries())p.classList.toggle('activepane',i===pi);
     syncLiveComparison();
     if(view==='thesis'&&!old.history&&!next.history){
-        const root=$('sideTools').querySelector('.documentRoot'),version=$('sideTools').querySelector('.navVersion');
-        if(root)root.classList.toggle('selected',next.id===DOCUMENT_ROOT);
-        for(const row of nav.querySelectorAll('.treeNavRow'))row.classList.toggle('selected',row.dataset.nodeId===next.id);
+        const version=$('sideTools').querySelector('.navVersion');
+        syncDirectorySelection(pi);
         if(version){version.textContent=(pi===0?'\u5de6\u9875':'\u53f3\u9875')+' \u00b7 '+versionText(next);version.title=version.textContent}
     }else renderNav();
     updateReviewToolbar();rememberPosition();
@@ -4090,6 +4103,7 @@ function renderPanes(preserveHome=false,preserveUnchanged=false,deferHidden=fals
         if(p.history){pane.classList.add('historicalPane');pane._historyReadingKey=historyRenderKey(p.history);renderHistoricalPage(pane,p,pi);return}
         const toolbar=el('div','toolbar');const page=el('article','page');
         if(panes.length>1)toolbar.append(btn('切换 '+(pi===0?'右页':'左页'),()=>switchPane(1-pi),'paneSwitch'));
+        if(view==='thesis')toolbar.append(documentScopeButton(pi));
         const n=deletedAnnotation(p.id)?null:find(p.id);
         if(p.id===DOCUMENT_ROOT&&view==='thesis'){
             page.classList.add('fullDocumentPage');const foldButton=btn('本页全部折叠',()=>togglePageFolds(pi),'foldAllButton pageFoldButton');toolbar.append(foldButton);renderDocumentTitle(page,pi);for(const c of children('thesis',null))renderChild(c,page,pi,pane);
@@ -4119,6 +4133,7 @@ function renderPanes(preserveHome=false,preserveUnchanged=false,deferHidden=fals
     $('dual').hidden=view==='blocks';$('dual').textContent=panes.length===2?'单页':'双页';
     updatePageLock();
     refreshReviewUI();
+    syncDirectorySelection();
     rememberPosition();
     scheduleToolbarUpdate();
 }
