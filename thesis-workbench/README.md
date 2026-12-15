@@ -184,7 +184,7 @@ trial installer may trigger Windows SmartScreen.
 文档标题与文件路径独立；PeTeX 项目通过项目源码维护标题。
 
 
-公式右键菜单提供「复制为 MathML」，将完整公式或公式内选区转换为带 MathML 命名空间的 XML，写入系统剪贴板；普通复制仍采用 PE 公式格式。
+公式右键菜单提供「复制为图片」，将完整公式或公式内部选区渲染为透明背景高清 PNG 并写入系统剪贴板；普通复制仍采用 PE 公式格式。
 
 ### Annotation recycle bin
 

@@ -49,22 +49,64 @@ function formulaClipboardLatex(data,text=data?.getData('text/plain')||''){
     return null
 }
 function formulaClipboardText(tex){return '$$ '+tex+' $$'}
-function formulaMathML(tex,display=false){
-    const markup=katex.renderToString(tex,{output:'mathml',displayMode:display,throwOnError:true,strict:'ignore',trust:false,macros:{'\\textmu':'\\mu'}});
-    const source=markup.match(/<math\b[\s\S]*?<\/math>/)?.[0];
-    if(!source)throw Error('MathML conversion failed');
-    const doc=new DOMParser().parseFromString(source,'application/xml'),math=doc.documentElement;
-    if(math.localName!=='math'||math.namespaceURI!=='http://www.w3.org/1998/Math/MathML')throw Error('Invalid MathML');
-    math.querySelectorAll('annotation,annotation-xml').forEach(n=>n.remove());
-    return new XMLSerializer().serializeToString(math)
+// Embed the KaTeX stylesheet and fonts: SVG image documents cannot fetch external resources.
+let formulaImageStylePromise=null;
+function formulaImageStyle(){
+    if(formulaImageStylePromise)return formulaImageStylePromise;
+    formulaImageStylePromise=(async()=>{
+        const sheet=[...document.styleSheets].find(s=>s.href&&new URL(s.href).pathname.endsWith('/katex.min.css'));
+        if(!sheet)throw Error('KaTeX stylesheet unavailable');
+        const rules=await Promise.all([...sheet.cssRules].map(async rule=>{
+            if(rule.type!==CSSRule.FONT_FACE_RULE)return rule.cssText;
+            const src=rule.style.getPropertyValue('src');
+            const urls=[...src.matchAll(/url\(["']?([^"')]+)["']?\)/g)].map(m=>m[1]);
+            const url=urls.find(u=>u.endsWith('.woff2'))||urls[0];
+            if(!url)throw Error('KaTeX font unavailable');
+            const response=await fetch(new URL(url,sheet.href));
+            if(!response.ok)throw Error('KaTeX font unavailable');
+            const blob=await response.blob();
+            const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(blob)});
+            return rule.cssText.replace(/src:\s*[^;]+;/,()=>'src: url("'+data+'") format("'+(url.endsWith('.woff2')?'woff2':'woff')+'");')
+        }));
+        return rules.join('\n')
+    })().catch(error=>{formulaImageStylePromise=null;throw error});
+    return formulaImageStylePromise
 }
-async function copyFormulaMathML(tex,display=false){
-    let value;
-    try{value=formulaMathML(tex,display)}catch{showToast('公式无法转换为 MathML');return}
-    try{await navigator.clipboard.writeText(value);localClipboard=value;localClipboardPreferred=false;showToast('已复制 MathML')}
-    catch{showToast('无法写入系统剪贴板')}
+async function formulaImagePNG(tex,display=false){
+    const frame=document.createElement('div');
+    frame.style.cssText='position:fixed;left:-100000px;top:0;visibility:hidden;pointer-events:none;width:max-content;height:max-content;font-size:24px;line-height:normal;color:#000';
+    const content=document.createElement('div');
+    content.setAttribute('xmlns','http://www.w3.org/1999/xhtml');
+    content.style.cssText='display:inline-block;box-sizing:border-box;padding:8px;font-size:24px;line-height:normal;color:#000;background:transparent;white-space:nowrap';
+    katex.render(tex,content,{displayMode:display,output:'html',throwOnError:true,strict:'ignore',trust:false,macros:{'\\textmu':'\\mu'}});
+    const block=content.querySelector('.katex-display');if(block)block.style.margin='0';
+    frame.append(content);document.body.append(frame);
+    try{
+        await document.fonts.ready;
+        const css=await formulaImageStyle();
+        const rect=content.getBoundingClientRect(),width=Math.ceil(rect.width),height=Math.ceil(rect.height);
+        if(!width||!height)throw Error('Empty formula');
+        const scale=Math.min(4,8192/width,8192/height,Math.sqrt(16000000/(width*height)));
+        const w=Math.ceil(width*scale),h=Math.ceil(height*scale);
+        const style=document.createElement('style');style.textContent=css;content.prepend(style);
+        const markup=new XMLSerializer().serializeToString(content);
+        const svg='<svg xmlns="http://www.w3.org/2000/svg" width="'+w+'" height="'+h+'" viewBox="0 0 '+width+' '+height+'"><foreignObject width="'+width+'" height="'+height+'">'+markup+'</foreignObject></svg>';
+        const image=new Image();
+        await new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=reject;image.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg)});
+        const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
+        canvas.getContext('2d').drawImage(image,0,0,w,h);
+        return await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(Error('PNG conversion failed')),'image/png'))
+    }finally{frame.remove()}
 }
-function mathMLMenuItem(tex,display=false){return ['复制为 MathML',()=>copyFormulaMathML(tex,display),!tex?.trim()]}
+async function copyFormulaImage(tex,display=false){
+    try{
+        if(!navigator.clipboard?.write||!window.ClipboardItem)throw Error('Clipboard unavailable');
+        const png=formulaImagePNG(tex,display);png.catch(()=>{});
+        await navigator.clipboard.write([new ClipboardItem({'image/png':png})]);
+        localClipboard=null;localClipboardPreferred=false;showToast('已复制公式图片')
+    }catch{showToast('无法复制公式图片')}
+}
+function formulaImageMenuItem(tex,display=false){return ['复制为图片',()=>copyFormulaImage(tex,display),!tex?.trim()]}
 function inlineFormulaSource(tex){
     tex=(tex||' ').replace(/\r?\n/g,' ');
     return tex.includes('$')?'\\('+tex+'\\)':'$'+tex+'$'
@@ -2362,7 +2404,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         }
         const inline=inlineObjectClipboard();if(inline&&e.target.closest('.selectedInlineObject')===selectedInline){
             const field=selectedInline.querySelector('math-field'),items=[['复制',()=>writeEditorClipboard(inline)]];
-            if(field)items.push(mathMLMenuItem(field.dataset.tex??field.value));
+            if(field)items.push(formulaImageMenuItem(field.dataset.tex??field.value));
             return items
         }
         if(!canEditControl(root)){
@@ -2418,8 +2460,8 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             if(!pasteTransferred(value,apply))apply(value)
         };
         const items=[['剪切',()=>copyOrCut(true),!object&&!selected&&!(math&&!math.selectionIsCollapsed)],['复制',()=>copyOrCut(false),!object&&!selected&&!math],['粘贴',paste]];
-        if(math)items.push(mathMLMenuItem(math.selectionIsCollapsed?(math.dataset.tex??math.value):math.getValue(math.selection,'latex'),math.classList.contains('displayMath')));
-        else if(object&&p.kind==='equation')items.push(mathMLMenuItem(p.body.trim(),true));
+        if(math)items.push(formulaImageMenuItem(math.selectionIsCollapsed?(math.dataset.tex??math.value):math.getValue(math.selection,'latex'),math.classList.contains('displayMath')));
+        else if(object&&p.kind==='equation')items.push(formulaImageMenuItem(p.body.trim(),true));
         return items
     };
     root.addEventListener('copy',e=>objectClipboard(e,false));

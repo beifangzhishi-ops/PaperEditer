@@ -97,7 +97,7 @@
 
 - 网页以独立 `/?doc=ID` 寻址文档；首页恢复同一账号最近成功打开且可访问的文档，无记录或打开失败时进入文档选择界面，`/?list=1` 跳过恢复。显式文档链接优先，匿名访客不自动恢复；仅首次可见的成功打开更新账号最近文档 ID，后台刷新不更新，主动打开文档列表不跳转。网页所有文档 API、历史、资源和导出均按请求的文档 ID 解析，不使用账号或服务端当前网页文档。文档列表使用原生链接支持浏览器标签页；阅读进度按账号与文档 ID 保存，最近的主动阅读操作更新进度，非激活页面不自动跳转。旧 JSON 协作的分享行为独立于网页文档。
 
-- 正文、批注及历史公式菜单提供「复制为 MathML」，使用 KaTeX 生成独立 MathML XML，公式内部有选区时导出选区；仅写入系统剪贴板，不改变普通公式复制、文档模型或历史。
+- 正文、批注及历史公式菜单提供「复制为图片」，使用 KaTeX 渲染透明背景高清 PNG，公式内部有选区时复制选区；仅写入系统剪贴板，不改变普通公式复制、文档模型或历史。
 
 - Browser document API requests: GET and native download links carry the document ID in the query string; POST uses document/workspace headers and the mounted route without appended query parameters.
 

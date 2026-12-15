@@ -814,7 +814,7 @@ function historyRenderedPart(p,imageLookup=null){
     else if(p.kind==='embed'){const line=el('p');line.append(historicalAnnotation(p.ref));host.append(line)}
     else{
         const box=el('section','historicalObject');box.append(el('div','small',({equation:'公式',figure:'图',table:'表'}[p.kind]||'')));
-        if(p.kind==='equation'){const m=el('div','mathscroll historicalMath');math(m,p.body.trim(),true);box.append(m)}
+        if(p.kind==='equation'){const m=el('div','mathscroll historicalMath');m.dataset.imageTex=p.body.trim();math(m,p.body.trim(),true);box.append(m)}
         else if(p.kind==='figure'){
             const [caption,...rest]=p.body.split('\n'),rows=figureImageRows(rest.join('\n'));
             if(rows){
@@ -1958,10 +1958,9 @@ function historicalClipboardMenu(scope){
     const selection=historicalSelection(scope),range=selection?.getRangeAt(0).cloneRange(),raw=selection?null:historicalObjectClipboard(scope);
     const fallback=selection?.toString()||'';
     const items=[['复制',()=>writeEditorClipboard(range?historicalSelectionClipboard(range,fallback):objectTransferClipboard(raw)),!range&&!raw]];
-    if(!selection&&raw){
-        const node=selectedHistoricalObject,equation=formulaClipboardObject(raw);
-        const tex=node.matches('.historicalMath[data-tex]')?node.dataset.tex:equation?.[4].trim();
-        if(tex)items.push(mathMLMenuItem(tex,!!equation||node.tagName==='DIV'))
+    if(!selection&&selectedHistoricalObject){
+        const node=selectedHistoricalObject,formula=node.matches('.historicalMath[data-tex]')?node:node.querySelector('.mathscroll.historicalMath[data-image-tex]');
+        if(formula)items.push(formulaImageMenuItem(formula.dataset.imageTex??formula.dataset.tex,formula.tagName==='DIV'))
     }
     return items
 }
@@ -2014,7 +2013,7 @@ let floatingToolsEnabled=(()=>{try{const stored=localStorage.getItem(FLOATING_TO
 let editingEnabled=!guestEditor&&!(matchMedia('(pointer:coarse)').matches||innerWidth<=760);
 const MODE_TOOL='切换查看/编辑模式';
 const MORE_TOOL='更多操作';
-const MORE_ACTIONS=new Set(['分屏打开','复制为 MathML','复制章节','粘贴章节','添加公式','添加独立公式','插入交叉引用','插入空行','删除空行','添加子图题','编辑子图题','仅显示子图编号','删除子图题']);
+const MORE_ACTIONS=new Set(['分屏打开','复制为图片','复制章节','粘贴章节','添加公式','添加独立公式','插入交叉引用','插入空行','删除空行','添加子图题','编辑子图题','仅显示子图编号','删除子图题']);
 const mobileMathQuery=matchMedia('(pointer:coarse), (max-width:760px)');
 // The system IME is an explicit mobile tool, not a side effect of a caret,
 // logical range, edit-mode switch or MathLive focus.
@@ -2159,7 +2158,7 @@ function toolbarMoreItems(items,context=toolbarContext()){
     if(mobileMathQuery.matches&&canEditControl(context?.event.target))result.push([mobileMathKeyboardEnabled?'关闭公式键盘':'开启公式键盘',toggleMobileMathKeyboard]);
     return result
 }
-const readOnlyActions=new Set(['复制为 MathML','复制章节','复制','复制交叉引用','复制批注','复制正文（含公式源码）','复制对象源码','复制公式','高级：复制源码','当前页定位','分屏打开','定位批注','查看原图','打开批注','展开内容','折叠内容','展开下级','折叠下级','保存','打开历史','查看差异','复制版本 ID','恢复版本','展开版本组','折叠版本组','设置版本名称','清除版本名称']);
+const readOnlyActions=new Set(['复制为图片','复制章节','复制','复制交叉引用','复制批注','复制正文（含公式源码）','复制对象源码','复制公式','高级：复制源码','当前页定位','分屏打开','定位批注','查看原图','打开批注','展开内容','折叠内容','展开下级','折叠下级','保存','打开历史','查看差异','复制版本 ID','恢复版本','展开版本组','折叠版本组','设置版本名称','清除版本名称']);
 // Annotation editing is independent of the global thesis editing switch.
 function annotationControl(node){return !!(node?._noteEditor||node?.closest?.('.visualDocument')?._internalObjects)}
 function canEditAnnotation(id=null,target=null){
