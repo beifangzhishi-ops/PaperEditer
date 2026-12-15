@@ -302,7 +302,7 @@ def document_sharing(payload):
         notify_change()
         return {'shared':enabled}
 REVIEW_SHORTCUTS={'上一处':{'ctrl':False,'alt':False,'shift':False,'key':'pageup'},'下一处':{'ctrl':False,'alt':False,'shift':False,'key':'pagedown'}}
-SHORTCUT_TOOLS={'切换查看/编辑模式','剪切','复制','粘贴','新建批注','添加公式','复制交叉引用','撤销','重做','显示/隐藏工具栏'}|set(REVIEW_SHORTCUTS)
+SHORTCUT_TOOLS={'切换查看/编辑模式','剪切','复制','粘贴','新建批注','添加公式','复制交叉引用','复制上下文','撤销','重做','显示/隐藏工具栏'}|set(REVIEW_SHORTCUTS)
 def shortcut_settings(settings):
     values=settings.get('toolShortcuts')
     if isinstance(values,dict):
@@ -310,6 +310,9 @@ def shortcut_settings(settings):
         if '新建批注/知识块' in values:values.setdefault('新建批注',values.pop('新建批注/知识块'))
         values.pop('插入批注/知识块',None)
         for label,default in REVIEW_SHORTCUTS.items():values.setdefault(label,dict(default))
+        if '复制上下文' not in values:
+            default={'ctrl':True,'alt':True,'shift':False,'key':'c'}
+            values['复制上下文']=None if default in values.values() else default
         values={label:value for label,value in values.items() if label in SHORTCUT_TOOLS}
     return {'shortcuts':values,'revision':None if values is None else sha(json.dumps(values,sort_keys=True))}
 def save_shortcuts(payload):

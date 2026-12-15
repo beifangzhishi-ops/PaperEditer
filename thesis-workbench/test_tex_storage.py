@@ -215,6 +215,18 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(tex_cover.read(cover.read_text(encoding='utf-8')),{'en/title':'Updated English title','zh/author':'Updated author','id':'123','date':'2027-03'})
 
     @unittest.skipUnless(os.environ.get('PE_NATIVE_BROWSER_MODULES'),'Optional browser test needs installed node modules')
+    def test_copy_context_browser(self):
+        entry=self.root/'copy-context'/'main.tex'
+        create_document(entry,server.validate_document_state,server.example_content(),template='article')
+        info=server.open_workspace(str(entry))
+        with patch.object(server,'VENDOR_ROOT',Path(os.environ['PE_NATIVE_BROWSER_MODULES']).resolve()), server.WorkbenchServer(('127.0.0.1',0),server.Handler) as http:
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            try:
+                subprocess.run(['node',str(Path(__file__).with_name('test_tex_browser.cjs')),f'http://127.0.0.1:{http.server_port}',info['id'],'--copy-context'],check=True,timeout=60)
+            finally:
+                http.shutdown();thread.join(timeout=5)
+
+    @unittest.skipUnless(os.environ.get('PE_NATIVE_BROWSER_MODULES'),'Optional browser test needs installed node modules')
     def test_clear_trash_browser(self):
         entry=self.root/'clear-trash'/'main.tex'
         create_document(entry,server.validate_document_state,server.example_content(),template='article')

@@ -161,9 +161,12 @@ class WorkspaceTests(unittest.TestCase):
                     values=dict.fromkeys(server.SHORTCUT_TOOLS)
                     values['复制']={'ctrl':True,'alt':True,'shift':False,'key':'b'}
                     values['添加公式']={'ctrl':False,'alt':True,'shift':False,'key':'='}
+                    values['复制上下文']={'ctrl':True,'alt':True,'shift':False,'key':'c'}
                     values.update(server.REVIEW_SHORTCUTS)
-                    old_values={k:v for k,v in values.items() if k not in server.REVIEW_SHORTCUTS}
+                    old_values={k:v for k,v in values.items() if k not in server.REVIEW_SHORTCUTS and k!='复制上下文'}
                     self.assertEqual(server.shortcut_settings({'toolShortcuts':old_values})['shortcuts'],values)
+                    collision={**old_values,'复制':values['复制上下文']}
+                    self.assertIsNone(server.shortcut_settings({'toolShortcuts':collision})['shortcuts']['复制上下文'])
                     removed={**values,'新建同级目录':{'ctrl':True,'alt':True,'shift':False,'key':'n'},'新建子目录':None}
                     self.assertEqual(server.shortcut_settings({'toolShortcuts':removed})['shortcuts'],values)
                     code,first=request({'revision':None,'shortcuts':values});self.assertEqual(code,200)

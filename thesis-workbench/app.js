@@ -1742,6 +1742,66 @@ function navigationReference(id){
 }
 function jump(id,other=false){const t=navigationReference(id);if(!t){showToast('未找到引用：'+id);return}const destination=navigationDestination(other);if(dialog.open&&dialog._commitNote)closeWorkbenchDialog();select(t.owner,destination.pi,t.kind==='node'?null:(t.actualId||t.id),false,true);finishNavigation(destination)}
 async function copy(s){await writeEditorClipboard(s);showToast('已复制，可直接粘贴')}
+// A plain-text handoff to an agent, not an editor clipboard payload.
+function contextClipboard({doc=db,owner=null,object=null,part=null,selection='',note=null,version=null}={}){
+    const index=documentIndex(doc),sections=new Map(doc.thesis.map(n=>[n.id,n])),notes=activeAnnotations(doc),byNote=new Map(notes.map(n=>[n.id,n]));
+    const lookup=id=>index.targets.get(id)||index.aliases.get(id),ref=id=>{const t=lookup(id);return t?refToken(t):'[[ref:'+id+']]'};
+    const lines=['# PaperEditer 上下文','文档：'+documentTitle(doc),'文档 ID：'+(currentWorkspace?.id||'未知')];
+    if(version)lines.push('版本：'+version);
+    const tree=[],parents=new Map(),marked=new Set(owner?[owner]:[]);for(const n of doc.thesis){const p=n.parent||null;if(!parents.has(p))parents.set(p,[]);parents.get(p).push(n)}
+    const targetNote=byNote.get(note);if(targetNote){for(const n of doc.thesis)if(n.body.includes('[[embed:'+note+']]'))marked.add(n.id);for(const b of targetNote.objectBindings||[])marked.add(lookup(b.targetId)?.owner||b.targetId);for(const b of targetNote.freePlacements||[])marked.add(b.pageId)}
+    function walk(parent,depth){for(const n of parents.get(parent)||[]){tree.push('  '.repeat(depth)+'- '+[index.numbers.get(n.id),n.title].filter(Boolean).join(' ')+' '+ref(n.id)+(marked.has(n.id)?' ← 目标章节':''));walk(n.id,depth+1)}}walk(null,0);
+    lines.push('\n## 目录',...tree);
+    const limit=12000,optional=[],usedNotes=new Set(),usedRefs=new Set(),targetTexts=[];
+    function addTarget(title,raw){if(raw){lines.push('\n## '+title,raw);targetTexts.push(raw)}}
+    function excerpt(n,match){const parts=visualParts(n.body||''),i=parts.findIndex(match);if(i<0)return null;return {raw:parts[i].raw,near:parts.slice(Math.max(0,i-1),i).concat(parts.slice(i+1,i+2)).map(p=>p.raw).join('\n\n')}}
+    function describe(id){const n=sections.get(id);return n?[index.numbers.get(id),n.title,ref(id)].filter(Boolean).join(' '):id}
+    function bindingContext(n){
+        const out=[];for(const s of doc.thesis){const p=excerpt(s,p=>[...p.raw.matchAll(refPattern())].some(m=>m[1]==='embed'&&m[2]===n.id));if(p)out.push(describe(s.id)+'\n'+p.raw+'\n'+p.near)}
+        for(const b of n.objectBindings||[]){const t=lookup(b.targetId),s=sections.get(t?.owner||b.targetId);if(!s)continue;const p=excerpt(s,p=>p.id===(t?.parentId||t?.actualId||t?.id));out.push(describe(s.id)+'\n'+ref(b.targetId)+'\n'+(p?p.raw+'\n'+p.near:s.body||''))}
+        for(const b of n.freePlacements||[]){const s=sections.get(b.pageId);if(s)out.push(describe(s.id)+'\n'+(s.body||'').slice(0,1600))}return out;
+    }
+    function noteText(n){return '批注 ID：'+n.id+'\n'+(n.body||'')}
+    if(note&&byNote.has(note)){const n=byNote.get(note);usedNotes.add(note);addTarget('目标批注',noteText(doc===db&&dialog.open&&dialog._noteId===note&&dialog._noteValue?{...n,body:dialog._noteValue()}:n));for(const p of bindingContext(n)){optional.push(['批注绑定内容及前后文',p]);targetTexts.push(p)}}
+    const n=sections.get(owner),t=object&&lookup(object);
+    if(n){lines.push('\n## 所在章节',describe(n.id));
+        if(selection)addTarget('选中内容',selection);
+        const target=excerpt(n,p=>t&&p.id===(t.parentId||t.actualId||t.id)||part&&p.raw===part);
+        if(t&&t.kind!=='node')lines.push('目标对象：'+[t.title,ref(t.id)].filter(Boolean).join(' '));
+        if(target){if(target.raw!==selection)addTarget('目标所在段落或对象',target.raw);if(target.near)optional.push(['相邻正文',target.near])}
+        else if(!note&&!selection){const body=n.body||'';addTarget('章节正文',body.slice(0,limit));if(body.length>limit)lines.push('（其余正文请按章节引用读取源码）')}
+        else if(selection)optional.push(['所在章节正文',(n.body||'').slice(0,2400)]);
+    }else if(selection)addTarget('选中内容',selection);
+    const relevant=targetTexts.join('\n');
+    for(const m of relevant.matchAll(refPattern())){
+        if(m[1]==='embed'&&byNote.has(m[2])&&!usedNotes.has(m[2])){usedNotes.add(m[2]);optional.push(['关联批注',noteText(byNote.get(m[2]))]);continue}
+        if(!['ref','eqref'].includes(m[1])||usedRefs.has(m[2]))continue;usedRefs.add(m[2]);const r=lookup(m[2]);if(r)optional.push(['直接引用',ref(r.id)+' '+(r.title||'')+'\n'+(r.raw||lookup(r.parentId)?.raw||'')]);
+    }
+    for(const a of notes){if(usedNotes.has(a.id))continue;if((a.objectBindings||[]).some(b=>object&&[object,t?.parentId,t?.id].includes(b.targetId)||!part&&!object&&owner===b.targetId)||(a.freePlacements||[]).some(b=>b.pageId===owner)){usedNotes.add(a.id);optional.push(['关联批注',noteText(a)])}else if(usedNotes.has(a.parent)){usedNotes.add(a.id);optional.push(['批注回复',noteText(a)])}}
+    if(t&&t.kind!=='node'){const ids=new Set([t.id,t.actualId,t.parentId].filter(Boolean));let count=0;for(const s of doc.thesis){if(count>=4)break;for(const p of visualParts(s.body)){if(count>=4)break;if([...p.raw.matchAll(refPattern())].some(m=>['ref','eqref'].includes(m[1])&&ids.has(m[2]))){optional.push(['引用目标的正文',describe(s.id)+'\n'+p.raw]);count++}}}}
+    let remaining=limit;for(const [title,body] of optional){if(remaining<200)break;const text=body.slice(0,remaining);lines.push('\n## '+title,text+(text.length<body.length?'\n（其余内容请读取源码）':''));remaining-=text.length}
+    return lines.join('\n');
+}
+function copyContext(options){return copy(contextClipboard(options))}
+function contextCopyItem(e,explicit=null){
+    const target=e.target,root=target.closest('.visualDocument'),card=target.closest('.visualCard'),pane=target.closest('.pane'),pi=pane?[...paneBox.children].indexOf(pane):active,h=panes[pi]?.history;
+    const group=target.closest('.viewportDiffPart'),section=target.closest('.historyDiffSection'),removed=!!target.closest('.historyRemoved,.historyDeletedPart');
+    let doc=h?(removed?(h.comparison?.doc||h.past):historyTargetDoc(h)):db;
+    const row=target.closest('.treeNavRow,.annotationNavRow,.annotationRow'),rowId=row?.dataset.nodeId||row?.dataset.noteId;
+    if(h&&rowId&&!doc.thesis.some(n=>n.id===rowId)&&!doc.blocks.some(n=>n.id===rowId))doc=h.comparison?.doc||h.past;
+    const noteId=target.closest('[data-note-id]')?.dataset.noteId||dialog.open&&dialog._noteId||rowId||root?._owner||section?._viewportOwner;
+    const note=doc.blocks.some(n=>n.id===noteId&&!n.deletedAt)?noteId:null;
+    const object=explicit&&explicit.kind!=='node'?(explicit.actualId||explicit.id):target.closest('[data-object]')?.dataset.object||group?._viewportPart?.id||null;
+    const owner=explicit?.owner||root?._owner||section?._viewportOwner||rowId||panes[pi]?.id;
+    if(!note&&!doc.thesis.some(n=>n.id===owner))return null;
+    if(e.preview)return ['复制上下文',()=>{}];
+    const r=root?._mixedRange?.()||root?._readSelectionRange?.()||getSelection()?.rangeCount&&getSelection().getRangeAt(0);
+    let selection='';const host=root||target.closest('.historyPreview');
+    if(r&&!r.collapsed&&host?.contains(r.startContainer)&&host.contains(r.endContainer))selection=selectionMarkdown(r,host)||r.toString();
+    const field=target.closest('math-field');if(field&&!field.selectionIsCollapsed)selection=formulaClipboardText(field.getValue(field.selection,'latex'));
+    const part=card?._part?.raw||(removed?group?.dataset.historyBefore:group?.dataset.historyAfter)||null;
+    return ['复制上下文',()=>copyContext({doc,owner,object,part,selection,note,version:h?versionText(panes[pi]):null})];
+}
 function menuAt(e,items,anchor=null){
     items=modeMenuItems(items,e.target||toolbarContext()?.event.target);
     const m=$('menu');(dialog.open?dialog:document.body).append(m);m.replaceChildren();for(const [s,fn,disabled,checked] of items){const b=btn(s,()=>{m.hidden=true;fn()});b.disabled=!!disabled;if(typeof checked==='boolean'){b.setAttribute('role','menuitemcheckbox');b.setAttribute('aria-checked',String(checked));b.classList.add('checkableMenuItem')}m.append(b)}m.hidden=!items.length;if(!items.length)return;
@@ -1964,6 +2024,7 @@ function historicalClipboardMenu(scope){
     const selection=historicalSelection(scope),range=selection?.getRangeAt(0).cloneRange(),raw=selection?null:historicalObjectClipboard(scope);
     const fallback=selection?.toString()||'';
     const items=[['复制',()=>writeEditorClipboard(range?historicalSelectionClipboard(range,fallback):objectTransferClipboard(raw)),!range&&!raw]];
+    const handoff=contextCopyItem({target:selection?.anchorNode?.parentElement||selectedHistoricalObject||scope});if(handoff)items.push(handoff);
     if(!selection&&selectedHistoricalObject){
         const node=selectedHistoricalObject,formula=node.matches('.historicalMath[data-tex]')?node:node.querySelector('.mathscroll.historicalMath[data-image-tex]');
         if(formula)items.push(formulaImageMenuItem(formula.dataset.imageTex??formula.dataset.tex,formula.tagName==='DIV'))
@@ -2019,7 +2080,7 @@ let floatingToolsEnabled=(()=>{try{const stored=localStorage.getItem(FLOATING_TO
 let editingEnabled=!guestEditor&&!(matchMedia('(pointer:coarse)').matches||innerWidth<=760);
 const MODE_TOOL='切换查看/编辑模式';
 const MORE_TOOL='更多操作';
-const MORE_ACTIONS=new Set(['分屏打开','复制为图片','复制章节','粘贴章节','添加公式','添加独立公式','插入交叉引用','插入空行','删除空行','添加子图题','编辑子图题','仅显示子图编号','删除子图题']);
+const MORE_ACTIONS=new Set(['分屏打开','复制上下文','复制为图片','复制章节','粘贴章节','添加公式','添加独立公式','插入交叉引用','插入空行','删除空行','添加子图题','编辑子图题','仅显示子图编号','删除子图题']);
 const mobileMathQuery=matchMedia('(pointer:coarse), (max-width:760px)');
 // The system IME is an explicit mobile tool, not a side effect of a caret,
 // logical range, edit-mode switch or MathLive focus.
@@ -2164,7 +2225,7 @@ function toolbarMoreItems(items,context=toolbarContext()){
     if(mobileMathQuery.matches&&canEditControl(context?.event.target))result.push([mobileMathKeyboardEnabled?'关闭公式键盘':'开启公式键盘',toggleMobileMathKeyboard]);
     return result
 }
-const readOnlyActions=new Set(['复制为图片','复制章节','复制','复制交叉引用','复制批注','复制正文（含公式源码）','复制对象源码','复制公式','高级：复制源码','当前页定位','分屏打开','定位批注','查看原图','打开批注','展开内容','折叠内容','展开下级','折叠下级','保存','打开历史','查看差异','复制版本 ID','恢复版本','展开版本组','折叠版本组','设置版本名称','清除版本名称']);
+const readOnlyActions=new Set(['复制上下文','复制为图片','复制章节','复制','复制交叉引用','复制批注','复制正文（含公式源码）','复制对象源码','复制公式','高级：复制源码','当前页定位','分屏打开','定位批注','查看原图','打开批注','展开内容','折叠内容','展开下级','折叠下级','保存','打开历史','查看差异','复制版本 ID','恢复版本','展开版本组','折叠版本组','设置版本名称','清除版本名称']);
 // Annotation editing is independent of the global thesis editing switch.
 function annotationControl(node){return !!(node?._noteEditor||node?.closest?.('.visualDocument')?._internalObjects)}
 function canEditAnnotation(id=null,target=null){
@@ -2673,7 +2734,7 @@ function simpleContextMenu(e,explicit){
     const noteLabel=e.target.closest(noteLabelSelector);
     if(noteLabel?._openNote)return modeMenuItems(noteLabelMenu(noteLabel),noteLabel);
     const rangeDoc=e.target.closest('.visualDocument');
-    if(rangeDoc?._mixedRange?.()&&!localRangeArea(rangeDoc._mixedRange()))return modeMenuItems(rangeDoc._clipboardMenu(e),e.target);
+    if(rangeDoc?._mixedRange?.()&&!localRangeArea(rangeDoc._mixedRange()))return modeMenuItems([...rangeDoc._clipboardMenu(e),contextCopyItem(e,explicit)].filter(Boolean),e.target);
     const pane=e.target.closest('.pane'),pi=pane?[...paneBox.children].indexOf(pane):active;
     const distance=d=>{const r=d.getBoundingClientRect();return Math.max(r.top-e.clientY,0,e.clientY-r.bottom)};
     const doc=e.target.closest('.visualDocument')||(pane?[...pane.querySelectorAll('.visualDocument')].filter(d=>d.getClientRects().length).sort((a,b)=>distance(a)-distance(b))[0]:null);
@@ -2688,6 +2749,7 @@ function simpleContextMenu(e,explicit){
     const objectBinding=!draft&&source&&spaceOf(source.owner)==='thesis'?objectAnnotationBinding(source,e):null;
     const binding=objectBinding||(prose?annotationBinding(e,pane):null);
     const result=editorClipboardMenu(e);
+    const handoff=contextCopyItem(e,source);if(handoff)result.push(handoff);
     // Surrounding document whitespace has no editable host. Route its paste
     // action to the nearest document just like the insertion menu.
     if(prose&&!rangeDoc&&doc?._clipboardMenu){
@@ -2698,7 +2760,7 @@ function simpleContextMenu(e,explicit){
     const insertDoc=e.target.closest('.visualDocument')||(prose?doc:null);
     if(insertDoc?._contentInsertMenu)result.push(...insertDoc._contentInsertMenu(e));
     if(prose||objectBinding)result.push(['新建批注',()=>newAnnotation(binding,e)]);
-    if(texTarget(source)&&doc?._internalObjects&&e.target.closest('.visualRef[data-token^="[[ref:"],.visualRef[data-token^="[[eqref:"]'))result.push(...refMenu(source));
+    if(texTarget(source)&&doc?._internalObjects&&e.target.closest('.visualRef[data-token^="[[ref:"],.visualRef[data-token^="[[eqref:"]'))result.push(...refMenu(source).filter(i=>i[0]!=='复制上下文'||!handoff));
     else if(texTarget(source)&&!draft&&spaceOf(owner?.id)!=='blocks')result.push(['复制交叉引用',()=>copy(refToken(source))]);
     const noteId=draft?dialog._noteId:(source?.kind==='node'&&spaceOf(source.id)==='blocks'?source.id:pane&&owner&&spaceOf(owner.id)==='blocks'?owner.id:null);
     if(noteId&&find(noteId))result.push(['删除批注',()=>deleteNode(find(noteId))]);
@@ -2714,8 +2776,8 @@ function newAnnotation(binding,e){
     },{floating:true,x:e.clientX,y:e.clientY,annotation:true,binding,freePlacement,anchorRect:binding?.mode==='object'?binding.anchorRect:binding?()=>binding.area.isConnected?(caretBounds(binding.range)||binding.area.getBoundingClientRect()):null:freePlacement?()=>freeNoteAnchor(freePlacement):null});
 }
 function refToken(t){return '[['+(t.kind==='equation'?'eqref':'ref')+':'+(t.actualId||t.id)+']]'}
-function refMenu(t){return [...(texTarget(t)?[['复制交叉引用',()=>copy(refToken(t))]]:[]),['当前页定位',()=>jump(t.id)],['分屏打开',()=>jump(t.id,true)]]}
-function nodeMenu(n){return spaceOf(n.id)==='blocks'?[...annotationLocationMenu(n),['删除批注',()=>deleteNode(n)]]:treeNodeMenu(n)}
+function refMenu(t){return [...(texTarget(t)?[['复制交叉引用',()=>copy(refToken(t))],['复制上下文',()=>copyContext({owner:t.owner,object:t.kind==='node'?null:t.id})]]:[]),['当前页定位',()=>jump(t.id)],['分屏打开',()=>jump(t.id,true)]]}
+function nodeMenu(n){return spaceOf(n.id)==='blocks'?[['复制上下文',()=>copyContext({note:n.id})],...annotationLocationMenu(n),['删除批注',()=>deleteNode(n)]]:treeNodeMenu(n)}
 function createEmptyThesis(parent=null,after=null){
     if(!requireEditMode())return;
     checkpoint();const id='sec-'+uid(),n={id,title:'',numbered:true,parent,level:1,number:'',file:'thesis/'+id+'.md',source:'',order:db.thesis.length,body:''};
@@ -2821,8 +2883,8 @@ async function pasteSection(after,text){
     finally{sectionPasting=false}
 }
 function setSectionNumbered(n,value){if(!requireEditMode()||spaceOf(n.id)!=='thesis'||sectionNumbered(n)===value)return false;endTypingUndo();checkpoint(null,n.id);n.numbered=value;change(false);renderNav();return true}
-function treeNodeMenu(n){const t=resolve(n.id),inherited=!!n.parent&&!numbers.get(n.parent);return [['分屏打开',()=>navigateSection(n.id,active,true)],...(texTarget(t)?[['复制交叉引用',()=>copy(refToken(t))]]:[]),['复制章节',()=>copySection(n)],['粘贴章节',()=>pasteSection(n)],['自动编号',()=>setSectionNumbered(n,!sectionNumbered(n)),inherited,!!numbers.get(n.id)],['新建同级目录',()=>createEmptyThesis(n.parent||null,n.id)],['新建子目录',()=>createEmptyThesis(n.id)],['删除',()=>deleteNode(n)]]}
-function historicalSectionMenu(n,doc){return [['分屏打开',()=>navigateSection(n.id,active,true)],['复制章节',()=>copySection(n,doc)]]}
+function treeNodeMenu(n){const t=resolve(n.id),inherited=!!n.parent&&!numbers.get(n.parent);return [['分屏打开',()=>navigateSection(n.id,active,true)],...(texTarget(t)?[['复制交叉引用',()=>copy(refToken(t))]]:[]),['复制上下文',()=>copyContext({owner:n.id})],['复制章节',()=>copySection(n)],['粘贴章节',()=>pasteSection(n)],['自动编号',()=>setSectionNumbered(n,!sectionNumbered(n)),inherited,!!numbers.get(n.id)],['新建同级目录',()=>createEmptyThesis(n.parent||null,n.id)],['新建子目录',()=>createEmptyThesis(n.id)],['删除',()=>deleteNode(n)]]}
+function historicalSectionMenu(n,doc){return [['分屏打开',()=>navigateSection(n.id,active,true)],['复制上下文',()=>copyContext({doc,owner:n.id,version:versionText(panes[active])})],['复制章节',()=>copySection(n,doc)]]}
 const TREE_NEST_DELAY=600;
 let treeDrop=null;
 function clearTreeDrop(){
@@ -4226,7 +4288,7 @@ const defaultShortcuts={
     '剪切':combo('x'),'复制':combo('c'),'粘贴':combo('v'),
     '新建批注':combo('f'),
     '添加公式':{ctrl:false,alt:true,shift:false,key:'='},
-    '复制交叉引用':combo('r',true),'撤销':combo('z'),'重做':combo('y'),
+    '复制交叉引用':combo('r',true),'复制上下文':combo('c',true),'撤销':combo('z'),'重做':combo('y'),
     '显示/隐藏工具栏':combo('t',true),
     '上一处':{ctrl:false,alt:false,shift:false,key:'pageup'},
     '下一处':{ctrl:false,alt:false,shift:false,key:'pagedown'}
@@ -4241,7 +4303,8 @@ let toolShortcuts=(()=>{
         const saved=JSON.parse(localStorage.getItem(SHORTCUT_KEY));
         if(saved){
             if(!Object.hasOwn(saved,'新建批注')&&Object.hasOwn(saved,'新建批注/知识块'))saved['新建批注']=saved['新建批注/知识块'];
-            for(const label of Object.keys(result))if(Object.hasOwn(saved,label)&&validShortcut(saved[label],label))result[label]=saved[label]
+            for(const label of Object.keys(result))if(Object.hasOwn(saved,label)&&validShortcut(saved[label],label))result[label]=saved[label];
+            if(!Object.hasOwn(saved,'复制上下文')&&Object.entries(result).some(([label,s])=>label!=='复制上下文'&&shortcutLabel(s)===shortcutLabel(result['复制上下文'])))result['复制上下文']=null;
         }
         else{
             const old=JSON.parse(localStorage.getItem('wb:new-note-shortcut:v1'));
@@ -4500,6 +4563,10 @@ document.addEventListener('keydown',e=>{
     }
     if(!editorEventContext(e))return;
     const sectionRow=!dialog.open&&e.target.closest?.('.treeNavRow');
+    if(label==='复制上下文'){
+        const row=e.target.closest?.('.treeNavRow,.annotationNavRow,.annotationRow'),item=row?contextCopyItem({target:row}):currentToolbarItems().find(i=>i[0]===label);
+        if(!item||item[2])return;e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)item[1]();return
+    }
     if(sectionRow&&nav.contains(sectionRow)&&['复制','粘贴'].includes(label)){
         e.preventDefault();e.stopImmediatePropagation();if(e.repeat)return;
         const h=panes[active]?.history,id=sectionRow.dataset.nodeId;

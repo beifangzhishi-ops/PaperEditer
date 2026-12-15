@@ -426,7 +426,7 @@ function selectNoteLabel(chip){
 function noteLabelMenu(chip){
     const id=chip.dataset.noteId,n=find(id);if(!n)return [];
     const detach=()=>{if(!chip.isConnected||!chip._detachNote||!canEditAnnotation(id,chip))return;clearNoteLabel();if(dialog.open&&dialog._noteId===id&&!chip.matches('.noteWindowHandle'))closeWorkbenchDialog();annotationEdit(()=>{checkpoint(null,id,'annotation');chip._detachNote()})};
-    return [['剪切',async()=>{if(chip._detachNote&&canEditAnnotation(id,chip)){await writeEditorClipboard(annotationClipboard(n,true));preserveClipboardViewport(chip);detach()}},!chip._detachNote],['复制',()=>writeEditorClipboard(annotationClipboard(n))],
+    return [['剪切',async()=>{if(chip._detachNote&&canEditAnnotation(id,chip)){await writeEditorClipboard(annotationClipboard(n,true));preserveClipboardViewport(chip);detach()}},!chip._detachNote],['复制',()=>writeEditorClipboard(annotationClipboard(n))],['复制上下文',()=>copyContext({note:id})],
         ['打开批注',()=>chip._openNote?.()],
         ['删除批注',()=>{if(!canEditAnnotation(id,chip))return;clearNoteLabel();if(dialog.open)closeWorkbenchDialog();deleteNode(find(id))},!canEditAnnotation(id,chip)],
         ...(chip.matches('.objectNoteMarker')?[['解除绑定',detach]]:chip.matches('.freeNoteMarker')?[['移除此处标记',detach]]:[])];

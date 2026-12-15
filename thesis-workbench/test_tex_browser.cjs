@@ -61,6 +61,26 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             return;
         }
         const page=await openDocument('cold');
+        if(process.argv.includes('--copy-context')){
+            const before=await page.evaluate(()=>JSON.stringify([db.thesis,db.blocks]));
+            const copied=()=>page.evaluate(()=>localClipboard);
+            const verify=async(...texts)=>{const value=await copied();for(const text of texts)assert(value.includes(text),`Missing ${text} in ${value}`);return value};
+            await page.locator('.treeNavRow[data-node-id="demo-start"]').click();
+            await page.keyboard.press('Control+Alt+c');
+            await verify('## 目录','[[ref:demo-start]]','[[ref:demo-method]]','## 章节正文','目标章节');
+            const prose=page.locator('.pane.activepane .visualDocument .part-text .richText').first();
+            await prose.click();await prose.evaluate(e=>{const r=document.createRange();r.selectNodeContents(e);getSelection().removeAllRanges();getSelection().addRange(r)});
+            await page.keyboard.press('Control+Alt+c');
+            await verify('## 选中内容','## 目录','[[ref:demo-start]]');
+            const eq=page.locator('.pane.activepane .visualCard[data-object="demo-eq"]');
+            await eq.click({button:'right'});await page.locator('#menu').getByRole('button',{name:'复制上下文',exact:true}).click();
+            await verify('[[eqref:demo-eq]]','demo-object','这是公式对象上的批注');
+            await page.evaluate(()=>{const chip=document.querySelector('[data-note-id="demo-object"]');chip?.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))});
+            await page.locator('#menu').getByRole('button',{name:'复制上下文',exact:true}).click();
+            await verify('## 目标批注','demo-object','## 批注绑定内容及前后文','[[eqref:demo-eq]]');
+            assert.equal(await page.evaluate(()=>JSON.stringify([db.thesis,db.blocks])),before);
+            assert.deepEqual(errors,[]);console.log('PASS: context clipboard, shortcut, object and annotation menus');return;
+        }
         if(process.argv.includes('--nonblocking-image')){
             const bytes=fs.readFileSync(process.argv[process.argv.indexOf('--nonblocking-image')+1]).toString('base64');
             await page.evaluate(()=>{select(db.thesis[0].id);if(!editingEnabled)toggleEditMode()});
