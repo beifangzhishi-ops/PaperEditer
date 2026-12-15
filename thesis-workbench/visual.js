@@ -123,6 +123,30 @@ function emptyFormulaRow(field){
     const row=array.rows[atom.parentBranch?.[0]];
     return row?.every(cell=>cell?.every(a=>a.type==='first'))?row:null
 }
+function formulaRowJoin(field){
+    if(!field.selectionIsCollapsed||field.mode==='latex')return null;
+    const model=field._mathfield?.model,atom=model?.at(field.position),array=atom?.parent;
+    if(atom?.type!=='first'||array?.type!=='array'||!isFormulaLineEnvironment(array))return null;
+    const [row,col]=atom.parentBranch;
+    if(row===0)return null;
+    const content=cell=>(cell||[]).filter(a=>a.type!=='first');
+    const cells=array.rows[row];
+    if(cells.slice(0,col).some(cell=>content(cell).length))return null;
+    const tail=cells.flatMap(content);
+    if(!tail.length)return null; // Empty rows use the existing native remove-row path.
+    const prev=array.rows[row-1];
+    let target=prev.length-1;
+    while(target>0&&!content(prev[target]).length)target--;
+    return {model,array,row,target,head:content(prev[target]),tail};
+}
+function joinFormulaRow(field,join){
+    const {model,array,row,target,head,tail}=join;
+    // Native removeRow schedules rendering and input notification; the original
+    // delete command has already captured its undo snapshot.
+    field.executeCommand('removeRow');
+    array.setCell(row-1,target,[...head,...tail]);
+    field.position=model.offsetOf(array.getCell(row-1,target)[head.length]);
+}
 function canBreakDisplayMath(field){
     const model=field._mathfield?.model,atom=model?.at(field.position);
     return !!(model&&atom&&(isFormulaLineEnvironment(model.parentEnvironment)||atom.parent===model.root))
@@ -206,6 +230,12 @@ function visualMath(tex,display,onInput,note=false){
         if(e.defaultPrevented||!e.cancelable||!canEditControl(f)||!['deleteContentBackward','deleteContentForward'].includes(e.inputType))return;
         if(e.inputType==='deleteContentBackward'&&emptyObject()&&!f.readOnly){
             e.preventDefault();queueMicrotask(removeEmptyObject);return
+        }
+        const join=e.inputType==='deleteContentBackward'&&formulaRowJoin(f);
+        if(join){
+            e.preventDefault();queueMicrotask(()=>{
+                if(f.isConnected&&canEditControl(f)&&!f.readOnly&&formulaRowJoin(f)?.array===join.array&&formulaRowJoin(f)?.row===join.row)joinFormulaRow(f,join)
+            });return
         }
         const row=emptyFormulaRow(f);if(!row)return;
         e.preventDefault();

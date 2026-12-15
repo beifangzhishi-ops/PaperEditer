@@ -3943,6 +3943,23 @@ async function run(){
                     await p.keyboard.press('Backspace');await p.waitForFunction(()=>document.querySelector('[data-object="row-eq"] math-field').value.replace(/\s/g,'')===String.raw`\begin{aligned}&a+b\\&=c\end{aligned}`);
                     await field.evaluate(f=>f.executeCommand('undo'));
                     assert.equal(await field.evaluate(f=>f.value.replace(/\s/g,'')),String.raw`\begin{aligned}&a+b\\&\\&=c\end{aligned}`,'undo restores the empty aligned row');
+                    for(const col of [0,1]){
+                        const original=String.raw`\begin{aligned}&a+b\\&=c\\&+d\end{aligned}`;
+                        await field.evaluate((f,{original,col})=>{
+                            f.value=original;const m=f._mathfield.model;
+                            f.position=m.offsetOf(Array.from({length:f.lastOffset+1},(_,i)=>m.at(i)).find(a=>a.type==='first'&&a.parent?.type==='array'&&a.parentBranch?.[0]===1&&a.parentBranch?.[1]===col));
+                        },{original,col});
+                        if(mobile)await field.evaluate(f=>{
+                            const sink=f.shadowRoot.querySelector('[part="keyboard-sink"]');
+                            sink.dispatchEvent(new InputEvent('beforeinput',{inputType:'deleteContentBackward',bubbles:true,composed:true,cancelable:true}));
+                        });else await p.keyboard.press('Backspace');
+                        const joined=String.raw`\begin{aligned}&a+b=c\\&+d\end{aligned}`;
+                        await p.waitForFunction(joined=>document.querySelector('[data-object="row-eq"] math-field').value.replace(/\s/g,'')===joined,joined);
+                        assert.equal(await field.evaluate(f=>f._mathfield.model.at(f.position).value),'b','caret stays at the join');
+                        await p.waitForFunction(joined=>find('demo-start').body.replace(/\s/g,'').includes(joined),joined);
+                        await field.evaluate(f=>f.executeCommand('undo'));
+                        assert.equal(await field.evaluate(f=>f.value.replace(/\s/g,'')),original,'undo restores the line break and content');
+                    }
                     assert.deepEqual(errors,[]);
                 }finally{await context.close()}
             }
