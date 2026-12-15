@@ -2282,7 +2282,7 @@ for(const type of ['pointerdown','focusin'])document.addEventListener(type,e=>{
     if(type==='pointerdown'&&e.button!==0)return;
     const field=e.target.closest?.(modeControls);
     if(field&&canEditControl(field))activateEditorControl(field);
-    else if(!isActionSurface(e.target)&&activeEditorControl)releaseEditorControl()
+    else if(!isActionSurface(e.target)&&!e.target.closest?.('.documentScopeButton')&&activeEditorControl)releaseEditorControl()
 },true);
 function setEditorControlMode(node){
     const nativeEditable=nativeControlEditable(node);
@@ -4011,7 +4011,7 @@ function renderChild(n,host,pi,progressivePane=null){
 }
 function scrollFullDocumentTarget(pi,id,object=null,directoryJump=false,syncPeer=true){
     const pane=paneBox.children[pi];if(!pane)return;
-    pane._restoringReading=false;
+    pane._restoringReading=false;pane._scopeScrolled=true;
     let target;
     if(panes[pi].history){pane.querySelector('.historyPageDiff')?._finishHistoryLoading?.();const section=[...pane.querySelectorAll('.historyDiffSection')].find(s=>s._viewportOwner===id&&!s._viewportNote);target=object?[...section?.querySelectorAll('.viewportDiffPart,.historicalFigureImage')||[]].find(g=>g._viewportPart?.id===object||g.dataset.subfigure===object):section}
     else{const doc=ensureChapterOwner(pane,id);target=object?[...doc?.querySelectorAll('[data-object]')||[]].find(e=>e.dataset.object===object):[...pane.querySelectorAll('.editableHeading')].find(e=>e.dataset.bindObject===id)||doc}
@@ -4099,7 +4099,7 @@ function renderPanes(preserveHome=false,preserveUnchanged=false,deferHidden=fals
             paneBox.insertBefore(placeholder,paneBox.children[pi]||null);return
         }
         if(retained.has(oldPanes[pi])){const pane=oldPanes[pi];pane.classList.toggle('activepane',active===pi);const bar=pane.querySelector(':scope > .toolbar');if(bar){bar.querySelector('.paneSwitch')?.remove();bar.querySelector('.closePane')?.remove();if(panes.length>1){bar.prepend(btn('切换 '+(pi===0?'右页':'左页'),()=>switchPane(1-pi),'paneSwitch'));bar.append(btn('关闭本页',()=>closePane(pi),'closePane'))}}return}
-        const pane=el('section','pane'+(pi===active?' activepane':''));pane._readingPane=p;pane._readingId=p.id;pane.addEventListener('scroll',()=>{schedulePaneReading(pane);scheduleChapterWork(pane)},{passive:true});pane.addEventListener('pointerdown',()=>{if(active!==pi){captureReading();active=pi;for(let i=0;i<paneBox.children.length;i++)paneBox.children[i].classList.toggle('activepane',i===pi);renderNav();scheduleChapterWork(pane)}});
+        const pane=el('section','pane'+(pi===active?' activepane':''));pane._readingPane=p;pane._readingId=p.id;bindScopePosition(pane);pane.addEventListener('scroll',()=>{schedulePaneReading(pane);scheduleChapterWork(pane)},{passive:true});pane.addEventListener('pointerdown',()=>{if(active!==pi){captureReading();active=pi;for(let i=0;i<paneBox.children.length;i++)paneBox.children[i].classList.toggle('activepane',i===pi);renderNav();scheduleChapterWork(pane)}});
         if(p.history){pane.classList.add('historicalPane');pane._historyReadingKey=historyRenderKey(p.history);renderHistoricalPage(pane,p,pi);return}
         const toolbar=el('div','toolbar');const page=el('article','page');
         if(panes.length>1)toolbar.append(btn('切换 '+(pi===0?'右页':'左页'),()=>switchPane(1-pi),'paneSwitch'));

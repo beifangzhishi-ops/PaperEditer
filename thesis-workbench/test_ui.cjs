@@ -1884,6 +1884,30 @@ async function run(){
                 assert.equal(await scope.getAttribute('aria-pressed'),'false');
                 await scope.click();
                 await p.waitForFunction(()=>panes[active].id===DOCUMENT_ROOT);
+                // A real selection in a visible child chapter must take precedence
+                // over the previous directory jump, and survive both scope changes.
+                await p.evaluate(()=>{
+                    if(!editingEnabled)toggleEditMode();
+                    const pane=paneBox.children[active],doc=ensureChapterOwner(pane,'demo-method'),area=doc.querySelector('.part-text .richText');
+                    area.scrollIntoView({block:'center'});focusEditorControl(area,{preventScroll:true});
+                    const n=document.createTreeWalker(area,NodeFilter.SHOW_TEXT).nextNode();
+                    getSelection().setBaseAndExtent(n,2,n,6);
+                    pane._scopeScrolled=false;
+                });
+                await p.waitForFunction(()=>directorySelection(active)==='demo-method'&&scopeCursor(paneBox.children[active])?.textOffset===6);
+                await scope.click();
+                await p.waitForFunction(()=>panes[active].id==='demo-method'&&scopeCursor(paneBox.children[active])?.textOffset===6);
+                assert.equal(await p.evaluate(()=>getSelection().toString()),'is c');
+                await scope.click();
+                await p.waitForFunction(()=>panes[active].id===DOCUMENT_ROOT&&scopeCursor(paneBox.children[active])?.textOffset===6);
+                assert.equal(await p.evaluate(()=>getSelection().toString()),'is c');
+                // Explicit scrolling away wins even if the old selection still exists.
+                await p.evaluate(()=>{const pane=paneBox.children[active];pane.dispatchEvent(new WheelEvent('wheel',{deltaY:-500,bubbles:true}));pane.scrollTop=0});
+                await p.waitForFunction(()=>!scopeCursor(paneBox.children[active])&&directorySelection(active)!=='demo-method');
+                await scope.click();
+                await p.waitForFunction(()=>panes[active].id==='demo-start');
+                await scope.click();
+                await p.waitForFunction(()=>panes[active].id===DOCUMENT_ROOT);
                 if(mobile)await p.locator('#drawer').click();
                 await p.locator('.documentRoot').click();
                 await p.waitForFunction(()=>panes[active].id===DOCUMENT_ROOT&&paneBox.children[active].scrollTop<2&&document.querySelector('.documentRoot.selected'));

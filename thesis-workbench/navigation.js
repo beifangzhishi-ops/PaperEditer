@@ -91,7 +91,7 @@ function capturePane(pane){
         return;
     }
     const top=pane.getBoundingClientRect().top;
-    const card=firstVisibleChapterCard(pane);
+    const card=firstVisibleChapterCard(pane,(pane.querySelector(':scope > .toolbar')?.offsetHeight||0)+8);
     const rootTitle=p.id===DOCUMENT_ROOT&&pane.querySelector('.documentTitleHeading');
     if(rootTitle&&rootTitle.getBoundingClientRect().bottom>top+8){p.reading={top:pane.scrollTop,anchor:null};return}
     let anchor=null;
@@ -109,7 +109,7 @@ function restorePane(pane,p,settle=true){
     const r=p.history?p.history.reading:p.reading;
     if(!r||!pane.clientHeight)return;
     const originalTop=Number(r.top)||0;
-    if(r.anchor?.owner&&!p.history){
+    if(r.anchor?.owner&&!r.anchor.heading&&!p.history){
         const doc=ensureChapterOwner(pane,r.anchor.owner,false),cards=[...doc?.querySelectorAll('.visualCard')||[]];
         if(doc?._finishChapterLoading&&!(r.anchor.object?cards.some(c=>c.dataset.object===r.anchor.object):cards[r.anchor.index]))doc._finishChapterLoading()
     }
@@ -118,6 +118,7 @@ function restorePane(pane,p,settle=true){
     const apply=()=>{
         if(!pane.isConnected||!pane._restoringReading)return;
         const a=r.anchor;
+        if(a?.heading){const heading=scopePositionTarget(pane,a);pane.scrollTop=heading?pane.scrollTop+heading.getBoundingClientRect().top-pane.getBoundingClientRect().top-(Number(a.offset)||0):originalTop;return}
         if(p.history){
             const section=a?.owner?[...pane.querySelectorAll('.historyDiffSection')].find(d=>a.sectionKey?d._historySectionKey===a.sectionKey:d._viewportOwner===a.owner):pane;
             const part=a&&section?.querySelectorAll('.viewportDiffPart')[a.index];
@@ -198,11 +199,136 @@ function navigateSection(id,pi=active,other=false){
     if(directorySelection(pi)!==id||paneBox.children[pi]?.scrollTop>2)recordNavigation(pi);
     select(id,pi,null,false,true,true)
 }
+// Reading scope and the latest user position are independent. A wheel/touch
+// scroll takes precedence over the old native selection until it moves again.
+function scopeVisibleRect(pane,rect){
+    const bounds=pane.getBoundingClientRect(),v=window.visualViewport;
+    const top=Math.max(bounds.top,pane.querySelector(':scope > .toolbar')?.getBoundingClientRect().bottom||bounds.top,v?.offsetTop||0);
+    const bottom=Math.min(bounds.bottom,(v?.offsetTop||0)+(v?.height||innerHeight));
+    return rect?.height>0&&rect.bottom>top&&rect.top<bottom&&rect.right>=bounds.left&&rect.left<=bounds.right
+}
+function scopeCardLocation(card){
+    const doc=card?.closest('.visualDocument');
+    if(!doc)return null;
+    return {owner:doc._owner,index:[...doc.querySelectorAll(':scope > .visualBody > .visualCard')].indexOf(card),object:card.dataset.object||null}
+}
+function scopePoint(node,offset){
+    const element=node?.nodeType===1?node:node?.parentElement;
+    const area=element?.closest('.richText'),card=area?.closest('.visualCard'),loc=scopeCardLocation(card);
+    if(!loc)return null;
+    const path=[];for(let n=node;n!==area;n=n.parentNode)path.unshift([...n.parentNode.childNodes].indexOf(n));
+    const prefix=document.createRange();prefix.selectNodeContents(area);prefix.setEnd(node,offset);
+    return {...loc,area:[...card.querySelectorAll('.richText')].indexOf(area),path,offset,textOffset:prefix.toString().length}
+}
+function scopeCursor(pane){
+    if(!pane||pane._scopeScrolled||pane._readingPane?.history||dialog.open||!pane.clientHeight)return null;
+    const focus=document.activeElement,selection=getSelection(),inside=pane.contains(focus);
+    let cursor,rect,target;
+    if(inside&&focus.matches('input.editableTitle,textarea.subfigureCaptionInput,math-field')){
+        const heading=focus.closest('.editableHeading'),card=focus.closest('.visualCard');
+        const loc=heading?{owner:heading.dataset.bindObject,heading:true}:scopeCardLocation(card);
+        if(!loc||loc.owner===DOCUMENT_ROOT)return null;
+        const math=focus.matches('math-field');
+        const controls=heading?[...heading.querySelectorAll('input.editableTitle')]:[...card.querySelectorAll(math?'math-field':'textarea.subfigureCaptionInput')];
+        cursor={...loc,control:math?'math-field':'input',controlIndex:controls.indexOf(focus),selection:math?clone(focus.selection):[focus.selectionStart,focus.selectionEnd,focus.selectionDirection]};
+        target=heading||card;rect=focus.getBoundingClientRect()
+    }else if(selection?.rangeCount&&pane.contains(selection.focusNode)&&
+        (inside&&focus.closest('.visualDocument')||!editingEnabled&&(!inside||focus===pane))){
+        const point=scopePoint(selection.focusNode,selection.focusOffset);
+        if(!point)return null;
+        const anchor=scopePoint(selection.anchorNode,selection.anchorOffset);
+        const r=document.createRange();r.setStart(selection.focusNode,selection.focusOffset);r.collapse(true);
+        target=(selection.focusNode.nodeType===1?selection.focusNode:selection.focusNode.parentElement).closest('.visualCard');
+        rect=caretBounds(r)||target.getBoundingClientRect();cursor={...point,anchor:anchor?.owner===point.owner?anchor:point}
+    }else return null;
+    if(!scopeVisibleRect(pane,rect))return null;
+    const top=pane.getBoundingClientRect().top;
+    return {...cursor,screenOffset:rect.top-top,reading:{top:pane.scrollTop,anchor:{owner:cursor.owner,index:cursor.index,object:cursor.object,heading:cursor.heading,offset:target.getBoundingClientRect().top-top}}}
+}
+function scopePositionTarget(pane,loc){
+    if(loc.heading){
+        if(!pane._readingPane.history)ensureChapterOwner(pane,loc.owner,false);
+        return pane._readingPane.history?[...pane.querySelectorAll('.historyDiffSection')].find(s=>s._viewportOwner===loc.owner&&!s._viewportNote):
+            [...pane.querySelectorAll('.editableHeading')].find(h=>h.dataset.bindObject===loc.owner)||
+            [...pane.querySelectorAll('details.child')].find(h=>h.dataset.sectionId===loc.owner)?.querySelector('summary')
+    }
+    const doc=ensureChapterOwner(pane,loc.owner);
+    const cards=[...doc?.querySelectorAll(':scope > .visualBody > .visualCard')||[]];
+    return loc.object?cards.find(c=>c.dataset.object===loc.object):cards[loc.index]
+}
+function scopeResolvePoint(pane,point){
+    const card=scopePositionTarget(pane,point),area=card?.querySelectorAll('.richText')[point.area];if(!area)return null;
+    let node=area;for(const i of point.path){node=node?.childNodes[i];if(!node)break}
+    const max=n=>n.nodeType===3?n.length:n.childNodes.length;
+    // Prefer the exact DOM boundary when the projection is unchanged.
+    if(node&&point.offset<=max(node)){
+        const prefix=document.createRange();prefix.selectNodeContents(area);prefix.setEnd(node,point.offset);
+        if(prefix.toString().length===point.textOffset)return {node,offset:point.offset,area}
+    }
+    let left=point.textOffset;
+    const walker=document.createTreeWalker(area,NodeFilter.SHOW_TEXT);
+    while(node=walker.nextNode()){if(left<=node.length)return {node,offset:left,area};left-=node.length}
+    return {node:area,offset:area.childNodes.length,area}
+}
+function restoreScopeCursor(pane,cursor){
+    const target=scopePositionTarget(pane,cursor);if(!target)return;
+    let rect;
+    if(cursor.control){
+        const control=target.querySelectorAll(cursor.control==='math-field'?'math-field':cursor.heading?'input.editableTitle':'textarea.subfigureCaptionInput')[cursor.controlIndex];
+        if(!control)return;
+        focusEditorControl(control,{preventScroll:true});
+        try{if(cursor.control==='math-field')control.selection=cursor.selection;else control.setSelectionRange(...cursor.selection)}catch{}
+        rect=control.getBoundingClientRect()
+    }else{
+        const point=scopeResolvePoint(pane,cursor),anchor=scopeResolvePoint(pane,cursor.anchor)||point;
+        if(!point||!anchor)return;
+        focusEditorControl(point.area,{preventScroll:true});
+        getSelection().setBaseAndExtent(anchor.node,anchor.offset,point.node,point.offset);
+        const r=document.createRange();r.setStart(point.node,point.offset);r.collapse(true);rect=caretBounds(r)||target.getBoundingClientRect()
+    }
+    pane._scopeScrolled=false;pane._directoryJump=null;
+    if(rect?.height)pane.scrollTop+=rect.top-pane.getBoundingClientRect().top-cursor.screenOffset;
+    revealUndoRect(pane,rect,true);
+}
+function scopeReadingStarted(pane){
+    if(!pane)return;
+    pane._scopeScrolled=true;pane._directoryJump=null;
+    syncDirectorySelection([...paneBox.children].indexOf(pane))
+}
+function bindScopePosition(pane){
+    for(const type of ['wheel','touchmove'])pane.addEventListener(type,()=>scopeReadingStarted(pane),{passive:true});
+    pane.addEventListener('pointerdown',e=>{
+        if(e.target===pane){scopeReadingStarted(pane);return}
+        if(e.target.closest('.visualDocument,.editableHeading')){pane._scopeScrolled=false;pane._directoryJump=null}
+    },true);
+    pane.addEventListener('keydown',e=>{
+        if(['PageUp','PageDown','Home','End','ArrowUp','ArrowDown',' '].includes(e.key)&&!e.target.closest('.richText,math-field,input,textarea'))scopeReadingStarted(pane)
+    },true);
+    for(const type of ['focusin','input','keyup','pointerup'])pane.addEventListener(type,e=>{
+        if(!e.target.closest('.richText,.editableTitle,.subfigureCaptionInput,math-field'))return;
+        if(type==='focusin'||type==='input'||type==='keyup'&&e.target.matches('math-field,input,textarea')) {pane._scopeScrolled=false;pane._directoryJump=null}
+        if(pane._readingPane.id===DOCUMENT_ROOT)syncDirectorySelection([...paneBox.children].indexOf(pane))
+    });
+}
+let lastScopeSelection=null;
+document.addEventListener('selectionchange',()=>{
+    const s=getSelection(),node=s?.focusNode;
+    const pane=(node?.nodeType===1?node:node?.parentElement)?.closest('.pane');
+    if(!pane||!s.rangeCount)return;
+    const old=lastScopeSelection;
+    if(old?.node===node&&old.offset===s.focusOffset&&old.anchor===s.anchorNode&&old.start===s.anchorOffset)return;
+    lastScopeSelection={node,offset:s.focusOffset,anchor:s.anchorNode,start:s.anchorOffset};
+    if(!(node?.nodeType===1?node:node?.parentElement)?.closest('.richText'))return;
+    if(editingEnabled&&!pane.contains(document.activeElement))return;
+    pane._scopeScrolled=false;pane._directoryJump=null;
+    if(pane._readingPane?.id===DOCUMENT_ROOT)syncDirectorySelection([...paneBox.children].indexOf(pane))
+});
 // The root id is the reading scope, not the currently visible chapter.
 function directorySelection(pi=active){
     const p=panes[pi],pane=paneBox.children[pi];
     if(p?.id!==DOCUMENT_ROOT)return p?.id;
     if(pane?._readingPane!==p||!pane.clientHeight)return p.reading?.anchor?.owner||DOCUMENT_ROOT;
+    const cursor=scopeCursor(pane);if(cursor)return cursor.owner;
     const jump=pane._directoryJump;
     if(jump&&Math.abs(pane.scrollTop-jump.top)<2)return jump.id;
     pane._directoryJump=null;
@@ -226,28 +352,45 @@ function syncDirectorySelection(pi=active){
 }
 function documentScopeButton(pi){
     const full=panes[pi].id===DOCUMENT_ROOT;
-    const button=btn(full?'全文模式':'章节模式',()=>toggleDocumentScope([...paneBox.children].indexOf(button.closest('.pane'))),'documentScopeButton');
+    let pending=null;
+    const button=btn(full?'全文模式':'章节模式',()=>{
+        const pane=button.closest('.pane'),index=[...paneBox.children].indexOf(pane);
+        toggleDocumentScope(index,pending?.pane===pane?pending.cursor:null);pending=null
+    },'documentScopeButton');
+    button.addEventListener('pointerdown',()=>{const pane=button.closest('.pane');pending={pane,cursor:scopeCursor(pane)}});
+    button.addEventListener('pointercancel',()=>{pending=null});
+    button.addEventListener('mousedown',e=>e.preventDefault());
     button.classList.toggle('active',full);
     button.title=full?'切换为章节模式':'切换为全文模式';
     button.setAttribute('aria-pressed',String(full));
     return button
 }
-function toggleDocumentScope(pi){
+function toggleDocumentScope(pi,savedCursor=null){
     if(view!=='thesis'||!panes[pi])return;
     activateReviewPane(pi);
     const p=panes[pi],pane=paneBox.children[pi];
-    capturePane(pane);
-    const full=p.id===DOCUMENT_ROOT,owner=full?directorySelection(pi):p.id;
+    const cursor=savedCursor||scopeCursor(pane);
+    pane._restoringReading=false;capturePane(pane);
+    const full=p.id===DOCUMENT_ROOT;
+    const owner=cursor?.owner||(full?directorySelection(pi):p.reading?.anchor?.owner||p.id);
     const list=p.history?historyNavNodes(p.history):db.thesis;
     const chapter=list.find(n=>n.id===owner)?.id||list[0]?.id;
     if(full&&!chapter)return;
-    const reading=p.reading?clone(p.reading):null;
+    let reading=cursor?.reading||(p.reading?clone(p.reading):null);
+    // A heading can be visible before its first paragraph, and a clicked
+    // chapter at the end of the document may not reach the viewport top.
+    if(chapter&&reading?.anchor?.owner!==chapter){
+        const heading=scopePositionTarget(pane,{owner:chapter,heading:true});
+        if(heading)reading={top:0,anchor:{owner:chapter,heading:true,offset:heading.getBoundingClientRect().top-pane.getBoundingClientRect().top}}
+    }
     select(full?chapter:DOCUMENT_ROOT,pi);
     const next=panes[pi],mounted=paneBox.children[pi];
     if(!full&&chapter)scrollFullDocumentTarget(pi,chapter,null,true);
     if(reading?.anchor?.owner&&(!full||reading.anchor.owner===chapter||
         (p.history?historyAncestors(p.history,reading.anchor.owner):ancestors(find(reading.anchor.owner))).includes(chapter))){
-        next.reading=reading;restorePane(mounted,next,false);mounted._directoryJump=null;capturePane(mounted);
+        next.reading=reading;restorePane(mounted,next,false);mounted._directoryJump=null;
+        if(cursor)restoreScopeCursor(mounted,cursor);
+        capturePane(mounted);
         if(lockedPages())alignLockedPeer(pi,reading.anchor)
     }
     syncDirectorySelection(pi);rememberPosition()
