@@ -217,6 +217,32 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             assert.deepEqual(errors,[]);console.log('PASS: clear trash, preserve active note and text, undo and redo');return;
         }
         if(responsive){
+            await page.evaluate(()=>{
+                const host=document.createElement('div');
+                host.className='visualCard';
+                host.id='table-test';
+                host.style.cssText='position:fixed;top:0;left:0;z-index:99999;background:white;border:0';
+                document.body.append(host);
+                const m=newTableData(2,7);
+                m.cells[0].text='A1 长度/μm';
+                m.cells[7].text='Test Case III';
+                editAcademicTable({body:tableSource('示例',m)},host,host,host,false,()=>{},()=>{});
+            });
+            for(const width of [824,644,380]){
+                const metrics=await page.locator('#table-test').evaluate((host,w)=>{
+                    host.style.width=w+'px';
+                    const table=host.querySelector('table'),cell=table.querySelector('th'),area=cell.querySelector('.richText');
+                    const font=parseFloat(getComputedStyle(area).fontSize);
+                    const inner=cell.clientWidth-2*parseFloat(getComputedStyle(cell).paddingLeft);
+                    return {font,inner,lines:Math.round(area.offsetHeight/parseFloat(getComputedStyle(area).lineHeight)),width:table.offsetWidth}
+                },width);
+                console.log('TABLE',metrics);
+                assert(Math.abs(metrics.inner/metrics.font-51/10.54)<.1);
+                assert.equal(metrics.lines,2);
+                assert(Math.abs(metrics.font-metrics.width*10.54/441)<.02);
+                if(width===380)assert.equal(metrics.width,504);
+            }
+            await page.locator('#table-test').evaluate(host=>host.remove());
             const visiblePanes=()=>page.locator('#panes>.pane:visible').count();
             const drawer=page.locator('#drawer');
             const fitHeader=()=>page.evaluate(()=>{const header=document.querySelector('header'),r=header.getBoundingClientRect(),overflow=[...header.children].filter(e=>e.getClientRects().length&&e.id!=='headerMorePanel'&&e.getBoundingClientRect().right>r.right+1).map(e=>[e.id,e.getBoundingClientRect().right,r.right]);if(overflow.length)throw new Error('Header overflow '+JSON.stringify(overflow));return true});

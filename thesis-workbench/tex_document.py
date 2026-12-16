@@ -291,7 +291,19 @@ def equivalent_generated_table(source, canonical):
             if '.' in value:value=value.rstrip('0').rstrip('.')
             return match[1]+value+match[3]
         return pattern.sub(numeric,value)
-    return normalize(source)==normalize(canonical)
+    actual, expected = normalize(source), normalize(canonical)
+    if actual == expected:
+        return True
+    # Existing projects can mix old and new tables. Accept only a complete
+    # old layout, with exactly 2pt per spanned column in every generated box.
+    table = re.compile(r"(\\begin\{PEtable\}.*?\\end\{PEtable\})", re.S)
+    left, right = table.split(actual), table.split(expected)
+    if len(left) != len(right) or left[::2] != right[::2]:
+        return False
+    box = re.compile(r"(?:\\multicolumn\{(\d+)\}\{[^&\n]*?)?[pmb]\{\\dimexpr\d+\.\d+\\linewidth-2\\tabcolsep(?=\\relax\})")
+    def old_width(match):
+        return match[0] + f"-{2*int(match[1] or 1)}pt"
+    return all(a == b or a == box.sub(old_width,b) for a,b in zip(left[1::2],right[1::2]))
 
 
 def decode_figure(source,node):

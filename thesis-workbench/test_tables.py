@@ -30,6 +30,16 @@ class TableTests(unittest.TestCase):
         missing['cells'].pop()
         with self.assertRaises(ValueError):tables.validate(missing)
 
+    def test_vertical_rule_reserve(self):
+        cap, model = tables.parse(tables.from_markdown('T\n| A | B |\n| --- | --- |\n| C | D |'))
+        for style in tables.STYLES:
+            model['style']=style
+            result=tables.latex(model,cap,'tab:test',str)
+            self.assertEqual(r'\tabcolsep-2pt' in result,style=='grid')
+        model['style']='three'
+        model['cells'][0]['edges']={'right':.5}
+        self.assertIn(r'\tabcolsep-2pt',tables.latex(model,cap,'tab:test',str))
+
     def test_latex_real_table(self):
         cap, model = tables.parse(tables.from_markdown('T\n| A | B |\n| --- | --- |\n| C | D |'))
         model['cells'][0]['cs']=2

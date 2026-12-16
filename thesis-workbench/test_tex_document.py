@@ -213,6 +213,17 @@ class CodecTests(unittest.TestCase):
             self.assertEqual(result.returncode,0,result.stdout.decode(errors="replace")[-4000:])
             self.assertTrue((root/"main.pdf").exists())
 
+    def test_previously_reserved_table_widths(self):
+        body=":::table tab:demo\n示例\n| A | B |\n| --- | --- |\n| C | D |\n:::\n"
+        current=tex.encode_body(body)
+        old=current.replace(r"\tabcolsep\relax",r"\tabcolsep-2pt\relax")
+        self.assertNotEqual(current,old)
+        self.assertEqual(tex.decode_body(old),body)
+        self.assertTrue(tex.equivalent_generated_table(old+current,current+current))
+        for changed in (old.replace("-2pt","-3pt",1),old.replace("-2pt","",1)):
+            with self.assertRaises(ValueError):
+                tex.decode_body(changed)
+
     def test_figure_table_roundtrip_and_compile(self):
         import tables
         from PIL import Image

@@ -107,10 +107,11 @@ def latex(model, caption, label, prose, *, codec=None):
                 grid[r][c] = cell
     total = sum(c['width'] for c in model['cols'])
     fractions = [model['width']/100*c['width']/total for c in model['cols']]
-    # The per-column reserve includes the maximum width of custom vertical
-    # rules, so a 100%-width table cannot overflow the text area.
+    # Only tables with vertical rules need a per-column safety margin.
+    reserve = any(edge(model, cell, side) for cell in model['cells'] for side in ('left','right'))
     def width(c, count):
-        return r'\dimexpr' + format(sum(fractions[c:c+count]),'.8f') + r'\linewidth-2\tabcolsep-' + str(2*count) + r'pt\relax'
+        margin = f'-{2*count}pt' if reserve else ''
+        return r'\dimexpr' + format(sum(fractions[c:c+count]),'.8f') + r'\linewidth-2\tabcolsep' + margin + r'\relax'
     def vertical(cell, side):
         w = edge(model,cell,side)
         return r'!{\vrule width ' + str(w) + 'pt}' if w else ''

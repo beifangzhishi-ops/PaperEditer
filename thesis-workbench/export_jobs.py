@@ -106,8 +106,13 @@ def stage_native_compile(owner, snapshot, directory):
             mapping=tex.paths_by_id(files)
             for node in saved["thesis"]:
                 encoded=tex.encode_section(node,headings)
-                if not tex.equivalent_generated_table(files[mapping[node["id"]]].decode("utf-8"),encoded):
+                path=mapping[node["id"]]
+                source=files[path].decode("utf-8")
+                if not tex.equivalent_generated_table(source,encoded):
                     raise ValueError("Unsupported section source before compilation")
+                # Apply current table widths in the export copy only.
+                if source != encoded and r"\begin{PEtable}" in source:
+                    files[path]=encoded.encode("utf-8")
             tex.encode_title(saved.get("title","PaperEditer"))
         finally:latex_provider.SHARED_MATH.reset(token)
         # Custom preambles and layout are local trusted template source;

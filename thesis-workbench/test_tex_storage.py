@@ -1220,6 +1220,27 @@ class NativeStorageTests(unittest.TestCase):
         self.assertFalse((staging/"refs.bib").exists())
         self.assertEqual(doc._tex.text_map(),before)
 
+    def test_export_updates_old_table_width_only_in_copy(self):
+        import export_jobs
+        import tables
+        entry=self.root/"table"/"main.tex"
+        initial=server.example_content()
+        node=initial["thesis"][0]
+        body=tables.from_markdown("示例\n| A | B |\n| --- | --- |\n| C | D |")
+        node["body"]+="\n\n:::table tab:demo\n"+body+":::\n"
+        create_document(entry,server.validate_document_state,initial,template="article")
+        path=tex.section_paths(initial["thesis"])[node["id"]]
+        section=entry.parent/path
+        current=section.read_bytes()
+        old=current.replace(rb"\tabcolsep\relax",rb"\tabcolsep-2pt\relax")
+        self.assertNotEqual(old,current)
+        section.write_bytes(old)
+        doc=Document(entry,server.validate_document_state)
+        staging=self.root/"compiled"
+        export_jobs.stage_native_compile(doc,{"revision":doc.state()["revision"]},staging)
+        self.assertEqual((staging/path).read_bytes(),current)
+        self.assertEqual(section.read_bytes(),old)
+
     def test_article_template_and_native_compile_input(self):
         import export_jobs
         from tex_document import project_template,section_paths
