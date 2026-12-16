@@ -21,7 +21,6 @@ def arguments(commands, outline):
     for cmd in (search, read):
         cmd.add_argument("--refs", action="store_true")
     notes = commands.add_parser("notes", help="批注与关联正文")
-    notes.add_argument("--all", action="store_true")
     notes.add_argument("--brief", action="store_true")
     notes.add_argument("--context", type=int, default=0)
     for cmd in (search, notes):
@@ -31,12 +30,18 @@ def arguments(commands, outline):
     edit.add_argument("--body")
     edit.add_argument("--revision", help="读取结果中的版本，单对象编辑必填")
     edit.add_argument("--file", help="UTF-8 JSON 操作集，- 表示标准输入")
-    edit.add_argument("-m", "--message")
+    edit.add_argument("-m", "--message", help="必填的单行提交标题，批量操作也可在文件中填写 message")
     for cmd in (outline, read, search, notes, edit):
         dest = cmd.add_mutually_exclusive_group()
         dest.add_argument("--doc", help="已登记的文档 ID")
         dest.add_argument("--project", help="原项目目录或 main.tex，默认当前目录")
         cmd.add_argument("--json", action="store_true")
+
+
+def edit_title(value):
+    if not isinstance(value, str) or not value.strip() or len(value.splitlines())>1 or "\0" in value:
+        raise ValueError("请用 -m 或 message 填写单行修改标题")
+    return value.strip()
 
 
 def run(args, request):
@@ -69,6 +74,7 @@ def run(args, request):
             if not args.id or args.body is None or not args.revision:
                 raise ValueError("需要 ID、--body 和 --revision，或 --file")
             q["operations"] = [dict(op="update", id=args.id, body=q.pop("body"))]
+        q["message"] = edit_title(q.get("message"))
     if cmd == "read" and args.raw and (args.json or len(args.ids)!=1 or args.recursive):
         raise ValueError("--raw 只用于单个对象")
     if cmd == "search" and not args.query:
@@ -123,15 +129,14 @@ def execute(doc, q):
     if q.get("revision") != result["revision"]:
         return 409, {"error":"文档或版本已变，请重新读取并合并后提交"}
     ops = q["operations"]
-    allowed = {"update","replace","insert","create","move","delete","bind","reply","resolve","rename-document"}
+    allowed = {"update","replace","insert","create","move","delete","bind","rename-document"}
     if not isinstance(ops, list) or any(not isinstance(op,dict) or op.get("op") not in allowed for op in ops):
         raise ValueError("不支持的编辑操作")
     # 在不可变快照上准备批次，发布时由网页保存入口再次验证版本和恢复代次。
-    if q.get("message") is not None and not isinstance(q["message"],str):
-        raise ValueError("修改说明应为文本")
+    message = edit_title(q.get("message"))
     target = apply_operations(live, ops)
     target.update(revision=rev, restoreEpoch=epoch)
-    code, saved = doc._accept_native(target, q.get("message") or "Agent 编辑", "agent", None)
+    code, saved = doc._accept_native(target, message, "agent", None)
     if code != 200:
         return code, saved
     result.update(revision=version(saved["revision"]), changed=rev!=saved["revision"],
@@ -229,8 +234,7 @@ def query(doc, q):
                         target.update(body=hit["body"], context=nearby(hit,q.get("context")))
                 note["targets"].append(target)
     if cmd=="notes":
-        return [n for n in notes.values() if (not scope or n["targets"]) and
-                (q.get("all") or not n["body"].startswith("【已解决】"))]
+        return [n for n in notes.values() if not scope or n["targets"]]
     def links(text):
         return [m[2] for m in REF.finditer(text) if m[1] in ("ref","eqref")]
     def matches(r):

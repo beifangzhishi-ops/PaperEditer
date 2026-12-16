@@ -48,11 +48,15 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             };
             const {items,revision}=await call({command:'search',query:'虚构'});
             const start=Date.now();
-            const saved=await call({command:'edit',revision,
+            const saved=await call({command:'edit',revision,message:'验证私网实时更新',
                 operations:[{op:'replace',id:items[0].id,old:'虚构',body:'内存上屏验证'}]});
             assert(saved.sourcePending);
             await page.getByText('内存上屏验证',{exact:false}).first().waitFor();
             console.log('内存编辑至网页可见耗时',Date.now()-start);
+            await page.locator('#historyButton').click();
+            const row=page.locator('.historyRow').filter({hasText:'核对公式与段落'});
+            await row.waitFor();
+            assert.match(await row.innerText(),/· AI ·/);
             assert.deepEqual(errors,[]);
             return;
         }

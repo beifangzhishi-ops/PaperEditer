@@ -15,6 +15,7 @@ import subprocess
 import threading
 import time
 import uuid
+from typing import NamedTuple
 from pathlib import Path
 
 from local_runtime import user_dir, ensure_git, git_executable
@@ -587,7 +588,7 @@ def apply_operations(doc, operations):
     for op in operations:
         before = copy.deepcopy(doc)
         kind = op.get("op")
-        if kind in ("replace", "insert", "reply", "resolve"):
+        if kind in ("replace", "insert"):
             oid = op["id"]
             value = object_value(doc, oid)
             if not value:
@@ -598,7 +599,7 @@ def apply_operations(doc, operations):
                 if not op["old"] or raw.count(op["old"]) != 1:
                     raise ValueError("原文必须在目标中恰好出现一次")
                 body = raw.replace(op["old"], op["body"], 1)
-            elif kind == "insert":
+            else:
                 side = op.get("side", "after")
                 if side not in ("before", "after") or node:
                     raise ValueError("请指定段落或公式图表及 before/after")
@@ -611,18 +612,6 @@ def apply_operations(doc, operations):
                 parent["body"] = parent["body"][:pos] + extra + parent["body"][pos:]
                 doc["paragraphs"] = rebuild(before, doc)
                 continue
-            else:
-                if not node or value["space"] != "blocks" or node.get("deletedAt"):
-                    raise ValueError("需要有效批注 ID")
-                prefix = "【已解决】" if kind == "resolve" else "AI：" + op["body"].strip()
-                if kind == "reply" and not op["body"].strip():
-                    raise ValueError("回复不能为空")
-                marker = "【已解决】\n"
-                resolved = raw.startswith(marker)
-                rest = raw.removeprefix(marker)
-                if kind == "reply" and not rest.startswith(prefix + "\n"):
-                    rest = prefix + "\n" + rest
-                body = (marker if resolved or kind == "resolve" else "") + rest
             op = {"op": "update", "id": oid, "body": body}
             kind = "update"
         if kind == "rename-document":
@@ -918,6 +907,14 @@ def document_state(doc):
     return result
 
 
+class HistoryStep(NamedTuple):
+    generation: int
+    snapshot: dict
+    message: str
+    source: str
+    date: str
+
+
 class Document:
     def __init__(self, filename, validator, attach_from=None, new_copy=False, record_id=None, *, background_history=False, replica_entry=None, account_actor=None):
         self.filename = Path(filename).resolve()
@@ -1004,7 +1001,7 @@ class Document:
     def history(self):
         return self._main_history
 
-    def record(self, doc, message, source, *, background=False, force=False):
+    def record(self, doc, message, source, *, background=False, force=False, earlier=()):
         head = self.history.head()
         if self._tex is not None and not background and source in ("initial","external") and (self._native_background or getattr(self,"_queued_history",None)):
             return head
@@ -1016,7 +1013,10 @@ class Document:
         if background and self._tex is not None:
             # HEAD alone cannot reveal uncommitted worktree changes (including
             # image-only edits). Let Git inspect its own incremental index.
-            if (self._account_replica and not ISOLATED_HISTORY and
+            if earlier:
+                # 即使最后一次修改恰好还原 HEAD，中间的 AI 版本仍然需要提交。
+                oid=self.history.append(doc,message,source,prepared=native_files,earlier=earlier)
+            elif (self._account_replica and not ISOLATED_HISTORY and
                     getattr(self,"_queued_history",None) and
                     self.history.has_saved_projection(native_files,doc)):
                 # The account source has just been read or written under
@@ -1056,6 +1056,8 @@ class Document:
             self._native_due=0
             self._native_first=None
             self._native_message=("Automatic save","editor")
+            self._history_steps=[]
+            self._persisted_generation=0
             self._native_generation=0
             self._native_buffer=True
             self._native_scan_ready=True
@@ -1156,6 +1158,12 @@ class Document:
                 self._native_due=min(now+0.6,self._native_first+2.0)
                 self._note_history_edit(now)
                 self._native_generation+=1
+                # 复用已接受的文档对象。连续网页输入只替换队尾，每次 AI 修改另起一项。
+                steps=self._history_steps
+                if steps and source!="agent" and steps[-1].source!="agent":
+                    steps.pop()
+                steps.append(HistoryStep(self._native_generation,target,message,source,
+                                         datetime.datetime.now().astimezone().isoformat()))
                 self._wake_native_jobs()
                 save_fields(result="accepted",generation=self._native_generation)
             save_mark("publish_memory")
@@ -1170,6 +1178,8 @@ class Document:
             proof=getattr(self,"_native_validated_target",None)
             validated=target is proof
             message,source=self._native_message
+            generation=self._native_generation
+            has_agent=any(step.source=="agent" for step in self._history_steps)
             now=time.monotonic()
             save_mark("select_live_snapshot")
             if target is not base and not force and now<self._native_due and not (
@@ -1201,6 +1211,8 @@ class Document:
             if candidate!=disk:
                 self.replace(self.local.raw,candidate,validated=(proof if validated else None) if disk==base else candidate)
                 save_mark("replace_complete")
+            self._persisted_generation=generation
+            if candidate!=disk or has_agent:
                 self.queue_native_history(message,source)
                 save_mark("queue_history")
             saved=candidate
@@ -1219,6 +1231,7 @@ class Document:
                 self._native_first=None
                 if not self.history.pending_reason and not getattr(self,"_queued_history",None):
                     self._history_first_edit=self._history_last_edit=None
+                    self._history_steps.clear()
             else:
                 # Later edits were based on target, not the merged/normalized
                 # disk projection. Rebase those edits on the next pass.
@@ -1293,6 +1306,8 @@ class Document:
                     raise ValueError("Unresolved source conflicts")
                 if candidate!=disk:
                     self.replace(self.local.raw,candidate)
+                self._persisted_generation=self._native_generation+1
+                if candidate!=disk or any(step.source=="agent" for step in self._history_steps):
                     self.queue_native_history("Resolve source conflict","editor")
                 self._native_live=self._native_base=copy.deepcopy(candidate)
                 self._native_first=None
@@ -1489,6 +1504,9 @@ class Document:
         if self._tex is None:return True
         with self._native_live_lock:
             queued=getattr(self,"_queued_history",None)
+            # 只提交本轮落盘覆盖的版本。最后一项直接使用磁盘树及原有提交路径。
+            through=getattr(self,"_persisted_generation",0)
+            earlier=[step for step in getattr(self,"_history_steps",()) if step.generation<through]
             started=time.monotonic()
             last_edit=self._history_last_edit
             first_edit=self._history_first_edit
@@ -1501,12 +1519,14 @@ class Document:
             # A background writer has no HTTP request context. Attribute
             # saved account source to its actual owner, including recovery.
             with collaboration.as_actor(self._account_actor):
-                oid=self.record(doc,message,source if queued else "editor",background=True,force=force)
+                oid=self.record(doc,message,source if queued else "editor",background=True,force=force,earlier=earlier)
         else:
-            oid=self.record(doc,message,source,background=True,force=force)
+            oid=self.record(doc,message,source,background=True,force=force,earlier=earlier)
         if self.history.pending_reason:return False
         with self._native_live_lock:
             self._queued_history=None
+            if self._native_buffer:
+                self._history_steps=[step for step in self._history_steps if step.generation>through]
             if self._native_buffer and self._native_live is not self._native_base:
                 # Edits accepted during disk I/O/commit belong to the next
                 # batch. Start a new bounded window without losing them.
@@ -1694,6 +1714,7 @@ class Document:
                 self._adopt_restored_source(restored,data)
             self._native_live=self._native_base=copy.deepcopy(self._tex_doc)
             self._native_restore_epoch=epoch
+            self._history_steps.clear()
             self._native_first=None
             self._native_due=0
             self._native_validated_target=None

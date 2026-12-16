@@ -109,7 +109,8 @@ async function showHistory(){
     }
     function row(entry){
         if(rowCache.has(entry))return rowCache.get(entry);
-        const r=el('div','historyRow'),name=el('span','historyName',entry.tag?.name||entry.exportTags?.map(t=>t.name).join(' / ')||entry.message||'自动保存'),meta=el('span','small',[clock(entry.time),entry.author,entry.id.slice(0,8)].filter(Boolean).join(' · '));r.dataset.commit=entry.id;
+        const author=entry.source==='agent'?'AI':entry.author;
+        const r=el('div','historyRow'),name=el('span','historyName',entry.tag?.name||entry.exportTags?.map(t=>t.name).join(' / ')||entry.message||'自动保存'),meta=el('span','small',[clock(entry.time),author,entry.id.slice(0,8)].filter(Boolean).join(' · '));r.dataset.commit=entry.id;
         const title=el('div','historyTitle');title.append(name,meta);if(entry.tag&&entry.exportTags?.length)title.append(el('span','small',entry.exportTags.map(t=>t.name).join(' / ')));r.append(title);
         title.onclick=e=>preview(entry,false,false,e.ctrlKey||e.metaKey);
         async function setName(value,clear=false){

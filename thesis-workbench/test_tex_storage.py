@@ -64,30 +64,35 @@ class NativeStorageTests(unittest.TestCase):
                 rev = tree["revision"]
                 batch = self.root/"操作.json"
                 ops = [dict(op="replace",id=pid,old="fictional",body="虚构"),
-                       dict(op="reply",id="demo-object",body="已核对公式")]
+                       dict(op="update",id="demo-object",body="AI：已核对公式\n这是公式对象上的批注。")]
                 batch.write_text(json.dumps(dict(revision=rev,operations=ops+[dict(op="delete",id="missing")])),encoding="utf-8")
-                cli("edit","--file",str(batch),error=True)
+                cli("edit","--file",str(batch),"-m","验证原子操作",error=True)
                 self.assertEqual(cli("read",pid)["revision"],rev)
                 batch.write_text(json.dumps(dict(revision=rev,operations=ops)),encoding="utf-8")
-                saved = cli("edit","--file",str(batch))
+                cli("edit","--file",str(batch),error=True)
+                saved = cli("edit","--file",str(batch),"-m","核对公式与段落")
                 self.assertTrue(saved["sourcePending"])
                 self.assertIn("虚构",doc._native_live["thesis"][0]["body"])
                 self.assertIn("AI：已核对公式",cli("read","demo-object")["items"][0]["body"])
-                cli("edit",pid,"--body","旧稿","--revision",rev,error=True)
+                cli("edit",pid,"--body","旧稿","--revision",rev,"-m","旧稿",error=True)
                 self.assertTrue(cli("search","虚构")["items"])
                 current = cli("search","虚构")
                 pid = current["items"][0]["id"]
                 self.assertIn("虚构",cli("read",pid)["items"][0]["body"])
                 ops = [dict(op="insert",id=pid,body="新增测试段落"),
-                       dict(op="resolve",id="demo-object")]
-                batch.write_text(json.dumps(dict(revision=current["revision"],operations=ops)),encoding="utf-8")
+                       dict(op="update",id="demo-object",body="【已解决】原文仍然可见")]
+                batch.write_text(json.dumps(dict(revision=current["revision"],operations=ops,message="插入测试段落")),encoding="utf-8")
                 cli("edit","--file",str(batch))
                 self.assertTrue(cli("search","新增测试段落")["items"])
-                self.assertNotIn("demo-object",[n["id"] for n in cli("notes")["items"]])
-                self.assertIn("demo-object",[n["id"] for n in cli("notes","--all")["items"]])
+                self.assertIn("demo-object",[n["id"] for n in cli("notes")["items"]])
                 self.assertTrue(cli("search","--refs","demo-eq")["items"])
                 self.assertTrue(cli("read","1","--recursive")["items"])
                 self.assertTrue(cli("outline","--figures")["items"])
+                doc.flush_native_source()
+                with doc.transaction(True) as disk:
+                    self.assertTrue(doc.flush_native_history(disk,force=True))
+                self.assertEqual([r[2] for r in doc.history.log_rows(doc.history.head())[:2]],
+                                 ["插入测试段落","核对公式与段落"])
                 if os.environ.get("PE_NATIVE_BROWSER_MODULES"):
                     with patch.object(server,"VENDOR_ROOT",Path(os.environ["PE_NATIVE_BROWSER_MODULES"]).resolve()):
                         subprocess.run(["node",str(Path(__file__).with_name("test_tex_browser.cjs")),
@@ -97,6 +102,52 @@ class NativeStorageTests(unittest.TestCase):
             finally:
                 http.shutdown()
                 thread.join(5)
+
+    def test_agent_history_boundaries(self):
+        doc=create_document(self.root/"交错"/"main.tex",server.validate_document_state,server.example_content())
+        doc.enable_native_buffer()
+        h=doc.history
+        start=h.head()
+        def edit(label,source):
+            state=doc.state()
+            state["thesis"][0]["body"]+="\n\n"+label
+            self.assertEqual(doc.save(state,label,source,defer_history=True)[0],200)
+        for label,source in zip("甲乙丙丁戊己",["editor","editor","agent","agent","editor","agent"]):
+            edit(label,source)
+        with patch.object(doc._tex,"save",wraps=doc._tex.save) as save:
+            doc.flush_native_source()
+            self.assertEqual(h.head(),start)
+            with doc.transaction(True) as disk:
+                with patch.object(h,"git_operation",return_value=True):
+                    self.assertFalse(doc.flush_native_history(disk,force=True))
+                self.assertTrue(doc.flush_native_history(disk,force=True))
+            self.assertEqual(save.call_count,1)
+        rows=h.log_rows(h.head())[:5][::-1]
+        self.assertEqual([row[2] for row in rows],list("乙丙丁戊己"))
+        self.assertEqual([row[5].strip() for row in rows],["editor","agent","agent","editor","agent"])
+        for i,row in enumerate(rows,2):
+            body=h.item(row[0])["thesis"][0]["body"]
+            self.assertTrue(body.rstrip().endswith("\n\n".join("甲乙丙丁戊己"[:i])))
+        self.assertFalse(doc._history_steps)
+        self.assertFalse(h.worktree_dirty())
+        # 最终内容与起点相同，仍要保留往返两次 AI 操作。
+        title=doc.state().get("title")
+        for value,label in (("往返测试","修改标题"),(title,"还原标题")):
+            state=doc.state()
+            state["title"]=value
+            self.assertEqual(doc.save(state,label,"agent",defer_history=True)[0],200)
+        doc.flush_native_source()
+        append=h.append
+        def during_commit(*args,**kwargs):
+            edit("庚","agent")
+            return append(*args,**kwargs)
+        with patch.object(h,"append",side_effect=during_commit):
+            self.assertTrue(doc.flush_native_history(doc._tex_doc,force=True))
+        self.assertEqual([r[2] for r in h.log_rows(h.head())[:2]],["还原标题","修改标题"])
+        self.assertEqual([s.message for s in doc._history_steps],["庚"])
+        doc.flush_native_source()
+        self.assertTrue(doc.flush_native_history(doc._tex_doc,force=True))
+        self.assertEqual([r[2] for r in h.log_rows(h.head())[:3]],["庚","还原标题","修改标题"])
 
     def test_large_section_disjoint_merge(self):
         from merge import merge_body

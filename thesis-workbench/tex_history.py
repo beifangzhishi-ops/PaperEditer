@@ -463,7 +463,48 @@ class NativeHistory(History):
         with Repo(str(self.root)) as repo:
             return dispatch(repo,args,msg,actor,(0,)).decode("ascii").strip()
 
-    def append(self,doc,message,source="editor",date=None,*,prepared=None):
+    @staticmethod
+    def _commit_message(doc,message,source):
+        return (str(message or "Save").replace("\x00","")[:1000]+"\n\nPaperEditer-Source: "+source+
+                "\nPaperEditer-Revision: "+revision(doc)+"\n").encode("utf-8")
+
+    def _intermediate_commits(self,previous,tree,files,doc,steps):
+        """从最终暂存树复用未变文件。中间版本仅写 Git 对象，不切换工作区或索引。"""
+        from dulwich.index import commit_tree
+        from dulwich.object_store import iter_tree_contents
+        from dulwich.objects import Blob
+        from dulwich.repo import Repo
+        from replica_history import dispatch
+        with Repo(str(self.root)) as repo:
+            store=repo.object_store
+            base={item.path:(item.sha,item.mode) for item in iter_tree_contents(store,tree.encode("ascii"))}
+            parent_tree=repo[previous.encode("ascii")].tree if previous else None
+            for _,snapshot,title,source,date in steps:
+                owned,reuse=self.storage.source_reuse(doc,snapshot,files)
+                encoded=self.storage.encode(snapshot,reuse=reuse)
+                entries=base.copy()
+                for path in owned-encoded.keys():
+                    entries.pop(path.encode(),None)
+                for name in doc["assets"].keys()-snapshot["assets"].keys():
+                    entries.pop(("figures/"+name).encode(),None)
+                for name,data in encoded.items():
+                    if name in (LOCAL,RESOURCE_VIEW) or files.get(name)==data:continue
+                    key=name.encode()
+                    blob=Blob.from_string(data)
+                    store.add_object(blob)
+                    entries[key]=(blob.id,base.get(key,(None,0o100644))[1])
+                current=commit_tree(store,((key,sha,mode) for key,(sha,mode) in entries.items()))
+                if current==parent_tree:continue
+                actor=collaboration.git_identity(self.env,local=False)
+                actor.update(GIT_AUTHOR_DATE=date,GIT_COMMITTER_DATE=date)
+                args=["commit-tree",current.decode("ascii")]+(["-p",previous] if previous else [])
+                msg=self._commit_message(snapshot,title,source)
+                previous=dispatch(repo,args,msg,actor,(0,)).decode("ascii").strip()
+                if LOCAL in encoded:replace_bytes(self._private(previous),encoded[LOCAL])
+                parent_tree=current
+            return previous,parent_tree==tree.encode("ascii")
+
+    def append(self,doc,message,source="editor",date=None,*,prepared=None,earlier=()):
         if self.git_operation():return self.defer("git-operation")
         index=self.path/"index"
         lock=self.path/"index.lock"
@@ -530,7 +571,10 @@ class NativeHistory(History):
                     raise
                 same=previous and self.run("rev-parse",previous+"^{tree}").decode().strip()==tree
             if self.active_ref()!=ref or self.git_operation():return self.defer("git-operation")
-            if same:
+            parent=previous
+            if earlier:
+                parent,same=self._intermediate_commits(previous,tree,files,doc,earlier)
+            if same and parent==previous:
                 # Private diagnostics must not create a new source version.
                 with lock.open("wb") as f:
                     f.write(temp.read_bytes())
@@ -540,11 +584,12 @@ class NativeHistory(History):
                 return previous
             actor=collaboration.git_identity(self.env,local=source in ("external","migration","initial"))
             if date:actor.update(GIT_AUTHOR_DATE=date,GIT_COMMITTER_DATE=date)
-            msg=(str(message or "Save").replace("\x00","")[:1000]+"\n\nPaperEditer-Source: "+source+
-                 "\nPaperEditer-Revision: "+revision(doc)+"\n").encode("utf-8")
-            args=["commit-tree",tree]+(["-p",previous] if previous else [])
-            if fast:
-                try:oid=self._make_prepared_commit(tree,previous,msg,actor)
+            msg=self._commit_message(doc,message,source)
+            args=["commit-tree",tree]+(["-p",parent] if parent else [])
+            if same:
+                oid=parent
+            elif fast:
+                try:oid=self._make_prepared_commit(tree,parent,msg,actor)
                 except (ImportError,AttributeError,KeyError,TypeError,RuntimeError,OSError,ValueError):
                     oid=self.run(*args,data=msg,env=actor).decode().strip()
             else:oid=self.run(*args,data=msg,env=actor).decode().strip()

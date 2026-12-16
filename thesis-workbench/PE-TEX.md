@@ -17,12 +17,13 @@
 
 - `petex outline --depth 2` 查看前两级目录。`petex outline 2.1` 按正文顺序列出该节及下级对象。可用 `--objects`、`--equations`、`--figures`、`--tables`。
 - `petex read 2.1 --recursive` 读取整节及下级。`petex read ID1 ID2 --context 2 --refs` 查看对象、邻文、关联批注及反向引用。`--raw` 只返回单个对象正文。编辑使用返回的 `body` 表示法，保留对象边界和引用标记，不要填入整份 TeX 文件或显示摘要。
-- `petex search 关键词 --section 2` 查找相关对象。`petex search --refs ID` 查看直接引用。`petex notes --section 2 --context 1` 查看批注及落点，`--brief` 省略关联正文，`--all` 包含正文以「【已解决】」开头的批注。
-- `petex edit 稳定ID --body "新正文" --revision 读取版本` 修改单个对象。先检查关联批注及引用。版本冲突时重新阅读并合并，禁止只换版本强行覆盖。
-- `petex edit --file 操作.json` 原子提交一批修改。文件为 UTF-8，支持 `update`、`replace`（唯一匹配）、`insert`（段落或对象前后，`side` 为 `before` 或 `after`）、`create`（章节或批注）、`move`（章节或批注）、`bind`、`delete`、`rename-document`、`reply`（前置 AI 回复）、`resolve`（添加可见的已解决标记）。仅在用户要求标记解决时使用 `resolve`。
+- `petex search 关键词 --section 2` 查找相关对象。`petex search --refs ID` 查看直接引用。`petex notes` 列出全部有效批注，`--section 2 --context 1` 限定章节并附邻文，`--brief` 省略关联正文。批注按普通正文编辑，保留原文和此前讨论。
+- `petex edit 稳定ID --body "新正文" --revision 读取版本 -m "补充低频近似的适用条件"` 修改单个对象。先检查关联批注及引用。版本冲突时重新阅读并合并，禁止只换版本强行覆盖。
+- 每次编辑必须用 `-m` 或文件内的 `message` 填写单行中文标题，写明修改对象与实际变化。每次产生修改的调用对应一条独立 AI 历史记录。将同一任务的相关操作合并到一个批次。
+- `petex edit --file 操作.json` 原子提交一批修改。文件为 UTF-8，支持 `update`、`replace`（唯一匹配）、`insert`（段落或对象前后，`side` 为 `before` 或 `after`）、`create`（章节或批注）、`move`（章节或批注）、`bind`、`delete`、`rename-document`。
 
 ```json
-{"revision":"读取版本","message":"补充假设","operations":[{"op":"replace","id":"段落ID","old":"原文","body":"新正文"},{"op":"reply","id":"批注ID","body":"已补充假设。"}]}
+{"revision":"读取版本","message":"补充低频近似假设并回复批注","operations":[{"op":"replace","id":"段落ID","old":"原文","body":"新正文"},{"op":"update","id":"批注ID","body":"AI：已补充低频近似假设。\n原批注全文"}]}
 ```
 
 成功表示内存接受了修改。用 `petex read 稳定ID --json` 复核正文与 `sourcePending`、`sourceError`、`historyPending`、`syncStatus`。后台负责管理员副本的落盘、提交与同步，无需对同一修改再手工写原项目。不要把内存确认当作已经落盘或同步完成。
