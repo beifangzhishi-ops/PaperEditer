@@ -90,17 +90,39 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             const verify=async(...texts)=>{const value=await copied();for(const text of texts)assert(value.includes(text),`Missing ${text} in ${value}`);return value};
             await page.locator('.treeNavRow[data-node-id="demo-start"]').click();
             await page.keyboard.press('Control+Alt+c');
-            await verify('## 目录','[[ref:demo-start]]','[[ref:demo-method]]','## 章节正文','目标章节');
+            const chapter=await verify('## 目录概览','[[ref:demo-start]]','目标章节');
+            assert(chapter.startsWith(await page.evaluate(()=>db.thesis[0].body)));
+            assert(!chapter.includes('# PaperEditer 上下文'));
             const prose=page.locator('.pane.activepane .visualDocument .part-text .richText').first();
             await prose.click();await prose.evaluate(e=>{const r=document.createRange();r.selectNodeContents(e);getSelection().removeAllRanges();getSelection().addRange(r)});
             await page.keyboard.press('Control+Alt+c');
-            await verify('## 选中内容','## 目录','[[ref:demo-start]]');
+            const id=await page.evaluate(()=>db.paragraphs['demo-start'][0].id);
+            const selected=await verify('## 目录概览','[[ref:demo-start]]',id);
+            assert(selected.indexOf('文档：')>0&&!selected.startsWith('# PaperEditer'));
+            await prose.evaluate(e=>{const t=document.createTreeWalker(e,NodeFilter.SHOW_TEXT).nextNode();getSelection().setBaseAndExtent(t,0,t,2)});
+            const snippet=await page.evaluate(()=>getSelection().toString());
+            await page.keyboard.press('Control+Alt+c');
+            assert((await verify(id,'目标所在段落或对象')).startsWith(snippet+'\n\n文档：'));
             const eq=page.locator('.pane.activepane .visualCard[data-object="demo-eq"]');
             await eq.click({button:'right'});await page.locator('#menu').getByRole('button',{name:'复制上下文',exact:true}).click();
             await verify('[[eqref:demo-eq]]','demo-object','这是公式对象上的批注');
             await page.evaluate(()=>{const chip=document.querySelector('[data-note-id="demo-object"]');chip?.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))});
             await page.locator('#menu').getByRole('button',{name:'复制上下文',exact:true}).click();
-            await verify('## 目标批注','demo-object','## 批注绑定内容及前后文','[[eqref:demo-eq]]');
+            assert((await verify('批注 ID：demo-object','## 批注绑定内容及前后文','[[eqref:demo-eq]]')).startsWith('这是公式对象上的批注'));
+            const sample=await page.evaluate(()=>{
+                const doc=structuredClone(db);
+                doc.thesis=[
+                    {id:'a',title:'引言',body:''},{id:'b',parent:'a',title:'背景',body:''},
+                    {id:'c',title:'方法',body:''},{id:'d',parent:'c',title:'参数',body:'重复段落\n\n中间内容\n\n重复段落\n\n末段'}
+                ];
+                doc.blocks=[];doc.paragraphs={d:['p1','p2','p3','p4'].map(id=>({id}))};
+                const args={doc,owner:'d',part:'重复段落',anchors:[{index:2}],version:'旧稿'};
+                return [contextClipboard(args),contextClipboard({...args,selection:'重复段落\n\n末段',anchors:[{index:2},{index:3}]})];
+            });
+            assert(sample[0].startsWith('重复段落\n\n文档：'));
+            assert(sample[0].includes('段落 ID：p3')&&sample[0].includes('历史版本：旧稿（只读）'));
+            assert(sample[0].includes('中间内容')&&sample[0].includes('末段')&&!sample[0].includes('背景'));
+            assert(sample[1].includes('段落 ID：p3、p4')&&sample[1].split('末段').length===2);
             assert.equal(await page.evaluate(()=>JSON.stringify([db.thesis,db.blocks])),before);
             assert.deepEqual(errors,[]);console.log('PASS: context clipboard, shortcut, object and annotation menus');return;
         }

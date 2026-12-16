@@ -1744,43 +1744,122 @@ function navigationReference(id){
 function jump(id,other=false){const t=navigationReference(id);if(!t){showToast('未找到引用：'+id);return}const destination=navigationDestination(other);if(dialog.open&&dialog._commitNote)closeWorkbenchDialog();select(t.owner,destination.pi,t.kind==='node'?null:(t.actualId||t.id),false,true);finishNavigation(destination)}
 async function copy(s){await writeEditorClipboard(s);showToast('已复制，可直接粘贴')}
 // A plain-text handoff to an agent, not an editor clipboard payload.
-function contextClipboard({doc=db,owner=null,object=null,part=null,selection='',note=null,version=null}={}){
+function contextClipboard({doc=db,owner=null,object=null,part=null,selection='',note=null,version=null,anchors=[]}={}){
     const index=documentIndex(doc),sections=new Map(doc.thesis.map(n=>[n.id,n])),notes=activeAnnotations(doc),byNote=new Map(notes.map(n=>[n.id,n]));
-    const lookup=id=>index.targets.get(id)||index.aliases.get(id),ref=id=>{const t=lookup(id);return t?refToken(t):'[[ref:'+id+']]'};
-    const lines=['# PaperEditer 上下文','文档：'+documentTitle(doc),'文档 ID：'+(currentWorkspace?.id||'未知')];
-    if(version)lines.push('版本：'+version);
-    const tree=[],parents=new Map(),marked=new Set(owner?[owner]:[]);for(const n of doc.thesis){const p=n.parent||null;if(!parents.has(p))parents.set(p,[]);parents.get(p).push(n)}
-    const targetNote=byNote.get(note);if(targetNote){for(const n of doc.thesis)if(n.body.includes('[[embed:'+note+']]'))marked.add(n.id);for(const b of targetNote.objectBindings||[])marked.add(lookup(b.targetId)?.owner||b.targetId);for(const b of targetNote.freePlacements||[])marked.add(b.pageId)}
-    function walk(parent,depth){for(const n of parents.get(parent)||[]){tree.push('  '.repeat(depth)+'- '+[index.numbers.get(n.id),n.title].filter(Boolean).join(' ')+' '+ref(n.id)+(marked.has(n.id)?' ← 目标章节':''));walk(n.id,depth+1)}}walk(null,0);
-    lines.push('\n## 目录',...tree);
-    const limit=12000,optional=[],usedNotes=new Set(),usedRefs=new Set(),targetTexts=[];
-    function addTarget(title,raw){if(raw){lines.push('\n## '+title,raw);targetTexts.push(raw)}}
-    function excerpt(n,match){const parts=visualParts(n.body||''),i=parts.findIndex(match);if(i<0)return null;return {raw:parts[i].raw,near:parts.slice(Math.max(0,i-1),i).concat(parts.slice(i+1,i+2)).map(p=>p.raw).join('\n\n')}}
-    function describe(id){const n=sections.get(id);return n?[index.numbers.get(id),n.title,ref(id)].filter(Boolean).join(' '):id}
-    function bindingContext(n){
-        const out=[];for(const s of doc.thesis){const p=excerpt(s,p=>[...p.raw.matchAll(refPattern())].some(m=>m[1]==='embed'&&m[2]===n.id));if(p)out.push(describe(s.id)+'\n'+p.raw+'\n'+p.near)}
-        for(const b of n.objectBindings||[]){const t=lookup(b.targetId),s=sections.get(t?.owner||b.targetId);if(!s)continue;const p=excerpt(s,p=>p.id===(t?.parentId||t?.actualId||t?.id));out.push(describe(s.id)+'\n'+ref(b.targetId)+'\n'+(p?p.raw+'\n'+p.near:s.body||''))}
-        for(const b of n.freePlacements||[]){const s=sections.get(b.pageId);if(s)out.push(describe(s.id)+'\n'+(s.body||'').slice(0,1600))}return out;
+    const lookup=id=>index.targets.get(id)||index.aliases.get(id),ref=id=>lookup(id)?refToken(lookup(id)):'[[ref:'+id+']]';
+    const label=n=>[index.numbers.get(n.id),n.title].filter(Boolean).join(' '),marked=new Set(),expanded=new Set();
+    const identity=['文档：'+documentTitle(doc),'文档 ID：'+(currentWorkspace?.id||'未知')];
+    if(version)identity.push('历史版本：'+version+'（只读）');
+    function locate(id){
+        if(!sections.has(id)||marked.has(id))return;
+        marked.add(id);
+        const path=[];
+        for(let n=sections.get(id);n;n=sections.get(n.parent)){expanded.add(n.id);path.unshift(label(n))}
+        identity.push('所在章节：'+path.join(' > ')+' '+ref(id));
     }
-    function noteText(n){return '批注 ID：'+n.id+'\n'+(n.body||'')}
-    if(note&&byNote.has(note)){const n=byNote.get(note);usedNotes.add(note);addTarget('目标批注',noteText(doc===db&&dialog.open&&dialog._noteId===note&&dialog._noteValue?{...n,body:dialog._noteValue()}:n));for(const p of bindingContext(n)){optional.push(['批注绑定内容及前后文',p]);targetTexts.push(p)}}
-    const n=sections.get(owner),t=object&&lookup(object);
-    if(n){lines.push('\n## 所在章节',describe(n.id));
-        if(selection)addTarget('选中内容',selection);
-        const target=excerpt(n,p=>t&&p.id===(t.parentId||t.actualId||t.id)||part&&p.raw===part);
-        if(t&&t.kind!=='node')lines.push('目标对象：'+[t.title,ref(t.id)].filter(Boolean).join(' '));
-        if(target){if(target.raw!==selection)addTarget('目标所在段落或对象',target.raw);if(target.near)optional.push(['相邻正文',target.near])}
-        else if(!note&&!selection){const body=n.body||'';addTarget('章节正文',body.slice(0,limit));if(body.length>limit)lines.push('（其余正文请按章节引用读取源码）')}
-        else if(selection)optional.push(['所在章节正文',(n.body||'').slice(0,2400)]);
-    }else if(selection)addTarget('选中内容',selection);
-    const relevant=targetTexts.join('\n');
+    const limit=12000,near=[],related=[],references=[],backlinks=[],usedNotes=new Set(),usedRefs=new Set();
+    const targetNote=byNote.get(note),section=sections.get(owner),t=object&&lookup(object);
+    let primary=selection;
+    function addNote(a,title='关联批注'){
+        if(!a||usedNotes.has(a.id))return;
+        usedNotes.add(a.id);related.push([title,'批注 ID：'+a.id+'\n'+(a.body||'')]);
+    }
+    function binding(s,match,id){
+        locate(s.id);
+        const parts=visualParts(s.body),i=parts.findIndex(match);
+        const raw=i<0?s.body.slice(0,1600):parts.slice(Math.max(0,i-1),i+2).map(p=>p.raw).join('\n\n');
+        near.push(['批注绑定内容及前后文',(id?ref(id)+'\n':'')+raw]);
+    }
+    if(targetNote){
+        usedNotes.add(note);
+        const body=doc===db&&dialog.open&&dialog._noteId===note&&dialog._noteValue?dialog._noteValue():targetNote.body;
+        primary||=body||'（空批注）';
+        identity.push('批注 ID：'+note);
+        if(selection&&body)near.push(['批注原文',body]);
+        for(const s of doc.thesis)if(s.body.includes('[[embed:'+note+']]'))binding(s,p=>p.raw.includes('[[embed:'+note+']]'));
+        for(const b of targetNote.objectBindings||[]){
+            const r=lookup(b.targetId),s=sections.get(r?.owner||b.targetId);
+            if(s)binding(s,p=>p.id===(r?.parentId||r?.actualId||b.targetId),b.targetId);
+        }
+        for(const b of targetNote.freePlacements||[]){const s=sections.get(b.pageId);if(s)binding(s,()=>false)}
+    }else if(section){
+        locate(owner);
+        if(t&&t.kind!=='node')identity.push('目标对象：'+[t.title,ref(t.id)].filter(Boolean).join(' '));
+        const parts=visualParts(section.body),positions=[],ids=[];
+        const selectedParagraphs=new Set(anchors.map(a=>a.index).filter(i=>i!=null));
+        const selectedObjects=new Set(anchors.map(a=>a.object).filter(Boolean));
+        let paragraph=0;
+        for(const [i,p] of parts.entries()){
+            const pos=p.kind==='text'?paragraph++:null;
+            const hit=anchors.length?selectedParagraphs.has(pos)||selectedObjects.has(p.id||p.ref):
+                t&&p.id===(t.parentId||t.actualId||t.id)||part&&p.raw===part&&!positions.length;
+            if(!hit)continue;
+            positions.push(i);
+            const id=pos!=null?doc.paragraphs?.[owner]?.[pos]?.id:p.id;
+            if(id&&id!==(t?.actualId||t?.id))ids.push(id);
+        }
+        if(ids.length)identity.push((selectedObjects.size?'正文及对象 ID：':'段落 ID：')+ids.join('、'));
+        if(positions.length){
+            const first=positions[0],last=positions.at(-1);
+            primary||=parts[first].raw;
+            if(first>0)near.push(['上文',parts[first-1].raw]);
+            for(const i of new Set([first,last])){
+                const raw=parts[i].raw;
+                if(!primary.includes(raw.trim()))near.push(['目标所在段落或对象',raw]);
+            }
+            if(last+1<parts.length)near.push(['下文',parts[last+1].raw]);
+        }else if(!selection){
+            const body=section.body||'';
+            primary=body.slice(0,limit)+(body.length>limit?'\n（章节正文已截断）':'')||label(section);
+        }
+    }
+    const relevant=[primary,...near.filter(([title])=>title!=='上文'&&title!=='下文').map(([,raw])=>raw)].join('\n');
     for(const m of relevant.matchAll(refPattern())){
-        if(m[1]==='embed'&&byNote.has(m[2])&&!usedNotes.has(m[2])){usedNotes.add(m[2]);optional.push(['关联批注',noteText(byNote.get(m[2]))]);continue}
-        if(!['ref','eqref'].includes(m[1])||usedRefs.has(m[2]))continue;usedRefs.add(m[2]);const r=lookup(m[2]);if(r)optional.push(['直接引用',ref(r.id)+' '+(r.title||'')+'\n'+(r.raw||lookup(r.parentId)?.raw||'')]);
+        if(m[1]==='embed'){addNote(byNote.get(m[2]));continue}
+        if(!['ref','eqref'].includes(m[1]))continue;
+        const r=lookup(m[2]);if(!r)continue;
+        const key=r.parentId||r.actualId||r.id;
+        if(usedRefs.has(key)||key===object||marked.has(key))continue;
+        usedRefs.add(key);
+        const raw=sections.has(key)?'':lookup(key)?.raw||r.raw||'';
+        if(raw&&relevant.includes(raw))continue;
+        references.push(['直接引用',ref(r.id)+' '+(sections.has(key)?label(sections.get(key)):r.title||''),raw]);
     }
-    for(const a of notes){if(usedNotes.has(a.id))continue;if((a.objectBindings||[]).some(b=>object&&[object,t?.parentId,t?.id].includes(b.targetId)||!part&&!object&&owner===b.targetId)||(a.freePlacements||[]).some(b=>b.pageId===owner)){usedNotes.add(a.id);optional.push(['关联批注',noteText(a)])}else if(usedNotes.has(a.parent)){usedNotes.add(a.id);optional.push(['批注回复',noteText(a)])}}
-    if(t&&t.kind!=='node'){const ids=new Set([t.id,t.actualId,t.parentId].filter(Boolean));let count=0;for(const s of doc.thesis){if(count>=4)break;for(const p of visualParts(s.body)){if(count>=4)break;if([...p.raw.matchAll(refPattern())].some(m=>['ref','eqref'].includes(m[1])&&ids.has(m[2]))){optional.push(['引用目标的正文',describe(s.id)+'\n'+p.raw]);count++}}}}
-    let remaining=limit;for(const [title,body] of optional){if(remaining<200)break;const text=body.slice(0,remaining);lines.push('\n## '+title,text+(text.length<body.length?'\n（其余内容请读取源码）':''));remaining-=text.length}
+    if(!targetNote)for(const a of notes){
+        if((a.objectBindings||[]).some(b=>object&&[object,t?.parentId,t?.id].includes(b.targetId)||!part&&!object&&owner===b.targetId)||
+            (a.freePlacements||[]).some(b=>b.pageId===owner))addNote(a);
+    }
+    for(const a of notes)if(usedNotes.has(a.parent))addNote(a,'批注回复');
+    if(!targetNote&&t&&t.kind!=='node'){
+        const ids=new Set([t.id,t.actualId,t.parentId].filter(Boolean));
+        scan:for(const s of doc.thesis)for(const p of visualParts(s.body)){
+            if([...p.raw.matchAll(refPattern())].some(m=>['ref','eqref'].includes(m[1])&&ids.has(m[2]))){
+                backlinks.push(['引用目标的正文',label(s)+' '+ref(s.id),p.raw]);
+                if(backlinks.length>=4)break scan;
+            }
+        }
+    }
+    const lines=[primary,'',...identity],seen=new Set([primary.trim()]);
+    let remaining=limit;
+    for(const [title,header,raw] of [...near,...related,...references,...backlinks]){
+        if(remaining<200)break;
+        const key=(raw||header).trim();
+        if(!key||seen.has(key))continue;
+        seen.add(key);
+        const body=raw?header+'\n'+raw:header;
+        const text=body.slice(0,Math.min(remaining,title==='直接引用'?3000:limit));
+        lines.push('\n## '+title,text+(text.length<body.length?'\n（已截断）':''));
+        remaining-=text.length;
+    }
+    const parents=new Map();
+    for(const n of doc.thesis){const p=n.parent||null;if(!parents.has(p))parents.set(p,[]);parents.get(p).push(n)}
+    function walk(parent,depth){
+        for(const n of parents.get(parent)||[]){
+            lines.push('  '.repeat(depth)+'- '+label(n)+(marked.has(n.id)?' ← 目标章节':''));
+            if(expanded.has(n.id))walk(n.id,depth+1);
+        }
+    }
+    lines.push('\n## 目录概览');walk(null,0);
     return lines.join('\n');
 }
 function copyContext(options){return copy(contextClipboard(options))}
@@ -1801,7 +1880,16 @@ function contextCopyItem(e,explicit=null){
     if(r&&!r.collapsed&&host?.contains(r.startContainer)&&host.contains(r.endContainer))selection=selectionMarkdown(r,host)||r.toString();
     const field=target.closest('math-field');if(field&&!field.selectionIsCollapsed)selection=formulaClipboardText(field.getValue(field.selection,'latex'));
     const part=card?._part?.raw||(removed?group?.dataset.historyBefore:group?.dataset.historyAfter)||null;
-    return ['复制上下文',()=>copyContext({doc,owner,object,part,selection,note,version:h?versionText(panes[pi]):null})];
+    const anchors=[];
+    if(!note&&root&&owner===root._owner&&(!explicit||selection)){
+        const selected=selection&&r&&!r.collapsed&&host.contains(r.startContainer)&&host.contains(r.endContainer);
+        const cards=selected?[...root.querySelectorAll('.visualCard')].filter(c=>c.closest('.visualDocument')===root&&r.intersectsNode(c)):[card];
+        for(const c of cards){
+            if(c?.dataset.paragraphIndex!=null)anchors.push({index:Number(c.dataset.paragraphIndex)});
+            else if(c?.dataset.object)anchors.push({object:c.dataset.object});
+        }
+    }
+    return ['复制上下文',()=>copyContext({doc,owner,object,part,selection,note,anchors,version:h?versionText(panes[pi]):null})];
 }
 function menuAt(e,items,anchor=null){
     items=modeMenuItems(items,e.target||toolbarContext()?.event.target);
