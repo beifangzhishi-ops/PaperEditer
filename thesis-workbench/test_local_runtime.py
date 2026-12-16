@@ -1,9 +1,12 @@
 import json
 import os
+import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 from pathlib import Path
@@ -14,6 +17,39 @@ import server
 
 
 class RuntimeTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows source observer")
+    def test_service_exit_diagnostics(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {
+            "PAPEREDITER_USER_DIR": temp, "PAPEREDITER_PORT": "0"
+        }):
+            path = Path(temp) / "logs" / "lifecycle.log"
+            launcher = [sys.executable, str(rt.ROOT / "local_runtime.py"), "--background"]
+
+            def wait_for(pid, event):
+                for _ in range(100):
+                    rows = [json.loads(line) for line in path.read_text().splitlines()]
+                    for row in rows:
+                        if row["pid"] == pid and row["event"] == event:
+                            return row
+                    time.sleep(.05)
+                self.fail((pid, event, rows))
+
+            try:
+                subprocess.run(launcher, check=True, timeout=90)
+                pid = rt.discover()["pid"]
+                wait_for(pid, "observing")
+                os.kill(pid, signal.SIGTERM)
+                self.assertNotEqual(wait_for(pid, "exit")["code"], "0x00000000")
+                self.assertNotIn("finalizing", path.read_text())
+                subprocess.run(launcher, check=True, timeout=90)
+                pid = rt.discover()["pid"]
+                self.assertTrue(rt.stop())
+                self.assertEqual(wait_for(pid, "exit")["code"], "0x00000000")
+                self.assertTrue(wait_for(pid, "returned")["stopping"])
+                wait_for(pid, "finalizing")
+            finally:
+                rt.stop()
+
     @unittest.skipUnless(os.name == 'nt', 'Windows ACL')
     def test_private_profile_acl(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -305,7 +305,36 @@ def service_command():
     return [str(executable), str(ROOT / "start.pyw")], env
 
 
+def lifecycle(event, pid, **fields):
+    from datetime import datetime, timezone
+    entry = dict(time=datetime.now(timezone.utc).isoformat(), event=event, pid=pid, **fields)
+    try:
+        logs = user_dir() / "logs"
+        logs.mkdir(exist_ok=True)
+        with (logs / "lifecycle.log").open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(entry) + "\n")
+    except OSError:
+        pass  # Diagnostics must not prevent startup or shutdown.
+
+
+def observe_exit(pid):
+    # A process handle stays bound to this instance even if its PID is reused.
+    import _winapi
+    try:
+        handle = _winapi.OpenProcess(0x00100000 | 0x1000, False, pid)  # synchronize, query limited
+        try:
+            lifecycle("observing", pid, observer=os.getpid())
+            _winapi.WaitForSingleObject(handle, _winapi.INFINITE)
+            code = _winapi.GetExitCodeProcess(handle)
+            lifecycle("exit", pid, code=f"0x{code:08X}")
+        finally:
+            _winapi.CloseHandle(handle)
+    except OSError as exc:
+        lifecycle("observer_error", pid, error=exc.winerror)
+
+
 def run_logged_service():
+    import faulthandler
     import traceback
     if FROZEN and os.name == "nt":
         # Only the installed executable needs to block replacement by Setup.
@@ -321,12 +350,22 @@ def run_logged_service():
     logs.mkdir(parents=True, exist_ok=True)
     with (logs / "server.log").open("a", encoding="utf-8", buffering=1) as log, (logs / "server.err.log").open("a", encoding="utf-8", buffering=1) as err:
         sys.stdout, sys.stderr = log, err
+        lifecycle("start", os.getpid(), parent=os.getppid())
+        started = time.monotonic()
         try:
+            faulthandler.enable(file=err)
             import server
             server.run_service()
-        except Exception:
+            lifecycle("returned", os.getpid(), stopping=server.STOPPING)
+        except BaseException as exc:
+            lifecycle("exception", os.getpid(), error=type(exc).__name__)
             traceback.print_exc(file=err)
+            if not isinstance(exc, Exception):
+                raise
             return 1
+        finally:
+            faulthandler.disable()
+            lifecycle("finalizing", os.getpid(), seconds=round(time.monotonic() - started, 2))
     return 0
 
 
@@ -343,6 +382,15 @@ def launch(background=False):
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, creationflags=NO_WINDOW,
                              start_new_session=os.name != "nt")
+            if os.name == "nt" and not FROZEN:
+                # Keep the observer outside the service process tree. No polling or restart.
+                try:
+                    subprocess.Popen([sys.executable, "-c",
+                                      f"import local_runtime; local_runtime.observe_exit({child.pid})"],
+                                     cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+                except OSError as exc:
+                    lifecycle("observer_error", child.pid, error=exc.winerror)
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 record = discover()
