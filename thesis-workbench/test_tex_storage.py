@@ -36,6 +36,68 @@ class NativeStorageTests(unittest.TestCase):
         create_document(Path(entry),server.validate_document_state,server.example_content())
         return server.open_workspace(entry)
 
+    def test_petex_live(self):
+        import contextlib
+        import io
+        import petex
+        entry = self.root/"虚构项目"/"main.tex"
+        create_document(entry,server.validate_document_state,server.example_content(),template="article")
+        with patch.object(server,"NATIVE_LOCAL_ONLY",True), server.WorkbenchServer(("127.0.0.1",0),server.Handler) as http:
+            ident = server.open_workspace(str(entry))["id"]
+            doc = server.PACKAGE
+            thread = threading.Thread(target=http.serve_forever,daemon=True)
+            thread.start()
+            url = f"http://127.0.0.1:{http.server_port}"
+            def cli(*args, error=False):
+                out = io.StringIO()
+                with patch("local_runtime.discover",return_value={"url":url}), contextlib.redirect_stdout(out):
+                    rc = petex.main([*args,"--project",str(entry.parent),"--json"])
+                self.assertEqual(rc,int(error))
+                if not error:return json.loads(out.getvalue().splitlines()[-1])
+            try:
+                tree = cli("outline","1")
+                self.assertEqual(tree["doc"],ident)
+                self.assertIn("demo-eq",[x["id"] for x in tree["items"]])
+                self.assertTrue(cli("read","demo-eq")["items"][0]["refs"])
+                self.assertTrue(cli("notes","--section","1")["items"])
+                pid = cli("search","fictional")["items"][0]["id"]
+                rev = tree["revision"]
+                batch = self.root/"操作.json"
+                ops = [dict(op="replace",id=pid,old="fictional",body="虚构"),
+                       dict(op="reply",id="demo-object",body="已核对公式")]
+                batch.write_text(json.dumps(dict(revision=rev,operations=ops+[dict(op="delete",id="missing")])),encoding="utf-8")
+                cli("edit","--file",str(batch),error=True)
+                self.assertEqual(cli("read",pid)["revision"],rev)
+                batch.write_text(json.dumps(dict(revision=rev,operations=ops)),encoding="utf-8")
+                saved = cli("edit","--file",str(batch))
+                self.assertTrue(saved["sourcePending"])
+                self.assertIn("虚构",doc._native_live["thesis"][0]["body"])
+                self.assertIn("AI：已核对公式",cli("read","demo-object")["items"][0]["body"])
+                cli("edit",pid,"--body","旧稿","--revision",rev,error=True)
+                self.assertTrue(cli("search","虚构")["items"])
+                current = cli("search","虚构")
+                pid = current["items"][0]["id"]
+                self.assertIn("虚构",cli("read",pid)["items"][0]["body"])
+                ops = [dict(op="insert",id=pid,body="新增测试段落"),
+                       dict(op="resolve",id="demo-object")]
+                batch.write_text(json.dumps(dict(revision=current["revision"],operations=ops)),encoding="utf-8")
+                cli("edit","--file",str(batch))
+                self.assertTrue(cli("search","新增测试段落")["items"])
+                self.assertNotIn("demo-object",[n["id"] for n in cli("notes")["items"]])
+                self.assertIn("demo-object",[n["id"] for n in cli("notes","--all")["items"]])
+                self.assertTrue(cli("search","--refs","demo-eq")["items"])
+                self.assertTrue(cli("read","1","--recursive")["items"])
+                self.assertTrue(cli("outline","--figures")["items"])
+                if os.environ.get("PE_NATIVE_BROWSER_MODULES"):
+                    with patch.object(server,"VENDOR_ROOT",Path(os.environ["PE_NATIVE_BROWSER_MODULES"]).resolve()):
+                        subprocess.run(["node",str(Path(__file__).with_name("test_tex_browser.cjs")),
+                                        url,ident,"--live-cli"],check=True,timeout=60)
+                doc.flush_native_source()
+                self.assertFalse(doc.native_status()["sourcePending"])
+            finally:
+                http.shutdown()
+                thread.join(5)
+
     def test_large_section_disjoint_merge(self):
         from merge import merge_body
         rows=[f"Paragraph {i}." for i in range(1501)]

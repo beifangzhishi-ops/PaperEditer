@@ -5,11 +5,27 @@
 ## 工作流程
 
 1. 阅读文档项目自身的 `AGENTS.md`。
-2. 以项目 `main.tex` 和它引用的章节、批注、图件、参考文献为权威源，直接读写文件。用户用章节号（如 4.3.13）指代章节时，先在文档根目录运行 `petex outline`，按输出的当前编号、标题和路径定位章节；不要从文件名猜章节号。不要修改 PaperEditer 软件源码、服务配置或运行数据来编辑论文。
-3. 在文档项目根目录编辑后运行 `petex check`，修正全部报错，再检查 Git diff、受影响引用及批注。检查通过后提交自己的修改。`check` 不写文件、不修改 Git、不编译 PDF。
+2. 以项目 `main.tex` 和它引用的章节、批注、图件、参考文献为权威源。可直接编辑文件，也可通过 CLI 编辑管理员网页的实时文档。用章节号定位时先运行 `petex outline`，不要从文件名猜章节号。不要修改 PaperEditer 软件源码、服务配置或运行数据来编辑论文。
+3. 直接编辑文件后在项目根目录运行 `petex check`，修正全部报错，再检查 Git diff、受影响引用及批注。检查通过后提交自己的修改。`check` 不写文件、不修改 Git、不编译 PDF。
 4. 保留原有稳定 ID、批注与图表结构，不重写无关文件。文件编码为 UTF-8（无 BOM），原生 TeX 源使用 LF 换行，保留有意义的空行。
 5. 使用文档目录自己的 Git 仓库；暂存自己的修改后独立提交。GUI 也会自动保存和提交；已有暂存修改时暂缓 GUI 历史提交。长时间并行编辑用独立 worktree，不覆盖他人改动。
 6. 使用 `petex sync` 查询和处理同步冲突，保留双方有效修改。
+
+## 在线读写
+
+在已登记的原项目根目录运行，也可用 `--project 目录` 或 `--doc 文档ID` 明确指定。在线命令访问本机管理员网页的同一份内存文档。用 `--json` 获取结构化结果，读取时留存完整的 `revision`。直接编辑原项目文件时用 `petex outline --offline` 查看磁盘目录。未登记或服务未启动时，普通目录可回退到磁盘，编辑不会回退。
+
+- `petex outline --depth 2` 查看前两级目录。`petex outline 2.1` 按正文顺序列出该节及下级对象。可用 `--objects`、`--equations`、`--figures`、`--tables`。
+- `petex read 2.1 --recursive` 读取整节及下级。`petex read ID1 ID2 --context 2 --refs` 查看对象、邻文、关联批注及反向引用。`--raw` 只返回单个对象正文。编辑使用返回的 `body` 表示法，保留对象边界和引用标记，不要填入整份 TeX 文件或显示摘要。
+- `petex search 关键词 --section 2` 查找相关对象。`petex search --refs ID` 查看直接引用。`petex notes --section 2 --context 1` 查看批注及落点，`--brief` 省略关联正文，`--all` 包含正文以「【已解决】」开头的批注。
+- `petex edit 稳定ID --body "新正文" --revision 读取版本` 修改单个对象。先检查关联批注及引用。版本冲突时重新阅读并合并，禁止只换版本强行覆盖。
+- `petex edit --file 操作.json` 原子提交一批修改。文件为 UTF-8，支持 `update`、`replace`（唯一匹配）、`insert`（段落或对象前后，`side` 为 `before` 或 `after`）、`create`（章节或批注）、`move`（章节或批注）、`bind`、`delete`、`rename-document`、`reply`（前置 AI 回复）、`resolve`（添加可见的已解决标记）。仅在用户要求标记解决时使用 `resolve`。
+
+```json
+{"revision":"读取版本","message":"补充假设","operations":[{"op":"replace","id":"段落ID","old":"原文","body":"新正文"},{"op":"reply","id":"批注ID","body":"已补充假设。"}]}
+```
+
+成功表示内存接受了修改。用 `petex read 稳定ID --json` 复核正文与 `sourcePending`、`sourceError`、`historyPending`、`syncStatus`。后台负责管理员副本的落盘、提交与同步，无需对同一修改再手工写原项目。不要把内存确认当作已经落盘或同步完成。
 
 ## 模板
 

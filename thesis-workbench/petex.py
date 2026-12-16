@@ -523,14 +523,14 @@ def _check_uncached(entry, validated, inputs=None):
     return errors
 
 
-def sync_request(payload=None):
+def sync_request(payload=None, endpoint="/api/account-sync"):
     from local_runtime import discover
     from urllib.request import Request, build_opener, ProxyHandler
     from urllib.error import HTTPError
     runtime = discover()
     if runtime is None:
         raise RuntimeError("PaperEditer local management service is not running or could not be verified")
-    request = Request(runtime["url"] + "/api/account-sync",
+    request = Request(runtime["url"] + endpoint,
                       data=None if payload is None else json.dumps(payload).encode("utf-8"),
                       headers={"Content-Type": "application/json"})
     try:
@@ -621,8 +621,8 @@ def main(argv=None):
     commands.add_parser("rules", help="Print the PeTeX authoring specification")
     commands.add_parser("template", help="Print the user template directory path")
     outline = commands.add_parser("outline", help="List current section numbers, titles and source paths")
-    outline.add_argument("entry", nargs="?", default="main.tex", help="Path to main.tex (default: ./main.tex)")
-    outline.add_argument("--json", action="store_true", help="Include stable IDs and hierarchy as JSON")
+    from petex_live import arguments, run
+    arguments(commands, outline)
     validate = commands.add_parser("check", help="Check a project's source without changing it")
     validate.add_argument("entry", nargs="?", default="main.tex", help="Path to main.tex (default: ./main.tex)")
     sync = commands.add_parser("sync", help="List, inspect or handle account synchronization conflicts",
@@ -669,7 +669,14 @@ def main(argv=None):
         return 0
     if args.command == "sync":
         return sync_command(args, sync)
-    if args.command == "outline":
+    if args.command in ("read","search","notes","edit","outline"):
+        try:
+            if run(args, sync_request):
+                return 0
+        except (OSError, ValueError, RuntimeError, KeyError) as exc:
+            print(f"PeTeX 操作失败：{exc}", file=sys.stderr)
+            return 1
+        # 兼容按路径读取离线目录。
         try:
             rows = project_outline(args.entry)
         except (OSError, ValueError, KeyError, RuntimeError) as exc:

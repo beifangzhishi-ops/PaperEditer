@@ -587,6 +587,44 @@ def apply_operations(doc, operations):
     for op in operations:
         before = copy.deepcopy(doc)
         kind = op.get("op")
+        if kind in ("replace", "insert", "reply", "resolve"):
+            oid = op["id"]
+            value = object_value(doc, oid)
+            if not value:
+                raise ValueError("找不到对象 " + oid)
+            node = value.get("node")
+            raw = node["body"] if node else value["raw"]
+            if kind == "replace":
+                if not op["old"] or raw.count(op["old"]) != 1:
+                    raise ValueError("原文必须在目标中恰好出现一次")
+                body = raw.replace(op["old"], op["body"], 1)
+            elif kind == "insert":
+                side = op.get("side", "after")
+                if side not in ("before", "after") or node:
+                    raise ValueError("请指定段落或公式图表及 before/after")
+                parent = next(n for n in doc[value["space"]] if n["id"] == value["owner"])
+                para = paragraph_value(doc, oid)
+                start, end = ((para["start"], para["end"]) if para else
+                              next(m.span() for m in OBJECT.finditer(parent["body"]) if m[2] == oid))
+                pos = start if side == "before" else end
+                extra = op["body"] + "\n\n" if side == "before" else "\n\n" + op["body"]
+                parent["body"] = parent["body"][:pos] + extra + parent["body"][pos:]
+                doc["paragraphs"] = rebuild(before, doc)
+                continue
+            else:
+                if not node or value["space"] != "blocks" or node.get("deletedAt"):
+                    raise ValueError("需要有效批注 ID")
+                prefix = "【已解决】" if kind == "resolve" else "AI：" + op["body"].strip()
+                if kind == "reply" and not op["body"].strip():
+                    raise ValueError("回复不能为空")
+                marker = "【已解决】\n"
+                resolved = raw.startswith(marker)
+                rest = raw.removeprefix(marker)
+                if kind == "reply" and not rest.startswith(prefix + "\n"):
+                    rest = prefix + "\n" + rest
+                body = (marker if resolved or kind == "resolve" else "") + rest
+            op = {"op": "update", "id": oid, "body": body}
+            kind = "update"
         if kind == "rename-document":
             if not isinstance(op.get("title"),str) or not op["title"].strip():raise ValueError("Invalid document title")
             doc["title"] = op["title"].strip()

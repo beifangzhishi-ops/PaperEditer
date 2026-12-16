@@ -133,6 +133,7 @@
 !/thesis-workbench/PE-TEX-DEVELOPMENT.md
 !/thesis-workbench/native_templates.py
 !/thesis-workbench/petex.py
+!/thesis-workbench/petex_live.py
 !/thesis-workbench/test_petex.py
 
 !/thesis-workbench/EDITOR-BEHAVIOR.md

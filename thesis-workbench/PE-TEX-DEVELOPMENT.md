@@ -158,8 +158,8 @@ main.tex input list and native section headings define order and hierarchy;
 the editor derives section order and numbering in memory. No order field is
 written to new section metadata. Old source trees remain readable, and
 current projects migrate transactionally on save without rewriting history.
-The read-only `petex outline` command reads headings and reports current
-editor numbers, titles and actual paths, including for pre-migration projects.
+`petex outline` 优先读取管理员内存目录；`petex outline --offline` 或显式传入
+`main.tex` 时只读磁盘标题及实际路径，兼容尚未迁移的项目。
 See [PE-TEX.md](PE-TEX.md). Template preambles, classes and layout are unchanged.
 
 ## Native Git

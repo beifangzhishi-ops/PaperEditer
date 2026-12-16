@@ -936,6 +936,20 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/api/collaboration':
                 if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
                 return self.respond(200,manage_collaboration(payload))
+            if self.path=='/api/petex':
+                if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
+                from petex_live import execute
+                ident=payload.get("doc")
+                if not ident:
+                    key=path_key(payload["entry"])
+                    ident=next((i for i,p in registered_history_paths().items() if path_key(p)==key),None)
+                if not ident:return self.respond(404,{"error":"项目未登记，请先在 PE 中打开项目"})
+                with registered_scope(ident) as doc:
+                    try:code,result=execute(doc,payload)
+                    except (ValueError,KeyError,TypeError) as exc:
+                        return self.respond(400,{"error":str(exc)})
+                    if code==200 and result.get("changed"):notify_change()
+                return self.respond(code,result)
             if self.path=='/api/account-sync':
                 if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
                 return self.respond(200,manage_account_sync(payload))

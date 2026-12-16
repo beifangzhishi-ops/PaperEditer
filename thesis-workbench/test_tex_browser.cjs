@@ -37,6 +37,25 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             console.log('OPEN '+label+' '+JSON.stringify(metrics));
             return page
         }
+        if(process.argv.includes('--live-cli')){
+            const page=await openDocument('cli');
+            await page.getByText('虚构',{exact:false}).first().waitFor();
+            const call=async payload=>{
+                const response=await context.request.post(process.argv[2]+'/api/petex',
+                    {data:{doc:process.argv[3],...payload}});
+                assert(response.ok(),await response.text());
+                return response.json();
+            };
+            const {items,revision}=await call({command:'search',query:'虚构'});
+            const start=Date.now();
+            const saved=await call({command:'edit',revision,
+                operations:[{op:'replace',id:items[0].id,old:'虚构',body:'内存上屏验证'}]});
+            assert(saved.sourcePending);
+            await page.getByText('内存上屏验证',{exact:false}).first().waitFor();
+            console.log('内存编辑至网页可见耗时',Date.now()-start);
+            assert.deepEqual(errors,[]);
+            return;
+        }
         if(process.argv.includes('--ai-rules-only')){
             const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
             await page.goto(process.argv[2]+'/');
