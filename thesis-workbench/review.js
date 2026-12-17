@@ -42,6 +42,7 @@ function reviewUnder(id,root,map){
 function reviewInsertOffset(node,parts,index){return parts[index]?.start??node.body.length}
 function reviewNoteOwner(doc,n){
     if(!n)return null;
+    if(freeNotePlacements(n).some(p=>p.pageId===DOCUMENT_ROOT))return DOCUMENT_ROOT;
     for(const t of doc.thesis||[]){
         if([...t.body.matchAll(refPattern())].some(m=>m[1]==='embed'&&m[2]===n.id))return t.id;
         if(objectNoteBindings(n).some(b=>b.targetId===t.id||objectIds(t).includes(b.targetId)))return t.id;
@@ -180,7 +181,7 @@ function reviewNoteValue(n){
 function reviewNotePosition(doc,n){
     if(!n)return '不存在';
     const placement=historyAnnotationPlacements([...(doc.thesis||[]),...(doc.blocks||[])]),anchor=placement.anchors.get(n.id)?.embed;
-    const owner=reviewNoteOwner(doc,n),name=doc.thesis.find(x=>x.id===owner)?.title||'批注';
+    const owner=reviewNoteOwner(doc,n),name=owner===DOCUMENT_ROOT?'全文':doc.thesis.find(x=>x.id===owner)?.title||'批注';
     if(anchor){const body=placement.texts.get(anchor.owner)||'';return name+' · '+body.slice(Math.max(0,anchor.offset-16),anchor.offset)+'│'+body.slice(anchor.offset,anchor.offset+16)}
     const object=objectNoteBindings(n)[0];
     if(object)return name+' · '+(object.targetId===owner?'章节':'对象 '+object.targetId);

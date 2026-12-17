@@ -984,8 +984,9 @@ function* historyDiffBodySteps(old,now,host,previous=null,moved=new Set()){
     for(const {a,b,layoutOnly} of historyLayoutPairs(before,after)){pair(a,b,layoutOnly);yield}
     return host._historyBodyChanged=changed;
 }
-function historyPageNotes(doc,nodes){
+function historyPageNotes(doc,nodes,pageId){
     const ids=new Set(nodes.flatMap(n=>[n.id,...objectIds(n)])),embedded=new Set(nodes.flatMap(n=>[...n.body.matchAll(refPattern())].filter(m=>m[1]==='embed').map(m=>m[2])));
+    if(pageId===DOCUMENT_ROOT)ids.add(DOCUMENT_ROOT);
     const hidden=deletedTargets(doc);
     return activeAnnotations(doc).filter(n=>!ids.has(n.id)&&(embedded.has(n.id)||objectNoteBindings(n).some(b=>ids.has(b.targetId))||freeNotePlacements(n).some(p=>ids.has(p.pageId)))).map(n=>visibleHistoryNode(n,hidden));
 }
@@ -1081,7 +1082,7 @@ function renderHistoryDiff(host,h,pane=host.closest('.pane')){
     if(h.comparison&&host._diffSignature!==undefined)return;
     const id=panes[historyPaneIndex(h)]?.id,oldDoc=h.comparison?h.comparison.doc:h.past,newDoc=historyTargetDoc(h);
     const oldNodes=historyPageNodes(oldDoc,id),newNodes=historyPageNodes(newDoc,id);
-    const oldNotes=historyPageNotes(oldDoc,oldNodes),newNotes=historyPageNotes(newDoc,newNodes);
+    const oldNotes=historyPageNotes(oldDoc,oldNodes,id),newNotes=historyPageNotes(newDoc,newNodes,id);
     const signature=JSON.stringify([id,oldNodes,newNodes,oldNotes,newNotes,oldDoc.title,newDoc.title]);
     if(host._diffSignature===signature)return;
     host._cancelHistoryLoading?.();
@@ -1137,20 +1138,27 @@ function renderHistoryDiff(host,h,pane=host.closest('.pane')){
             });
             if(part)return {target:onSide([...part.querySelectorAll('.historicalFigureImage')].filter(e=>e.dataset.subfigure===binding.targetId),side)||onSide([...part.querySelectorAll('.historicalObject')],side)||part};
         }
-        const page=freeNotePlacements(note).find(p=>nodes.some(n=>n.id===p.pageId));
+        const page=freeNotePlacements(note).find(p=>p.pageId===id||nodes.some(n=>n.id===p.pageId));
         const s=pageSections.find(s=>s._viewportOwner===page?.pageId);
-        return s?{target:s.querySelector('.historyDiffHeading')||s,chapter:true}:null;
+        return s?{target:s.querySelector('.historyDiffHeading')||s,pageId:page.pageId}:null;
     };
     for(const [key,records] of noteSections)for(const {section,a,b} of records){
         const current=locateInDiff(b,newNodes,'new');
         const previous=locateInDiff(a,oldNodes,'old');
         const destination=current||previous;
         const liveNote=!h.comparison&&b;
-        if(current?.chapter&&liveNote){
-            const place=annotationLocations(liveNote).find(p=>p.kind==='free'&&newNodes.some(n=>n.id===p.owner));
-            if(place){section.prepend(btn('定位批注',()=>jumpAnnotation(key,place),'historyAnnotationJump annotationLocation'));continue}
+        if(current?.pageId&&liveNote){
+            const place=annotationLocations(liveNote).find(p=>p.kind==='free'&&p.owner===current.pageId);
+            if(place){
+                section.prepend(btn('定位批注',()=>{
+                    const live=livePaneIndex();
+                    if(live>=0)switchPane(live);
+                    jumpAnnotation(key,place)
+                },'historyAnnotationJump annotationLocation'));
+                continue
+            }
         }
-        if(destination)section.prepend(btn(destination.chapter?'定位所在章节':'定位批注',()=>highlightNetworkTarget(destination.target),'historyAnnotationJump annotationLocation'));
+        if(destination)section.prepend(btn(destination.pageId===DOCUMENT_ROOT?'定位全文标题':destination.pageId?'定位所在章节':'定位批注',()=>highlightNetworkTarget(destination.target),'historyAnnotationJump annotationLocation'));
     }
     // Connect the compact marker to the rendered diff of the same note,
     // including a note whose text changed while its placement stayed put.
@@ -1970,8 +1978,9 @@ function objectTransferClipboard(raw,doc=db){
     if(!raw||!currentWorkspace?.id||!(/(^:::(?:figure|table|equation|subfigure)\s|!\[|\[\[cite:)/m.test(raw)||rangeNoteClipboardValue(raw)))return raw;
     return raw+OBJECT_TRANSFER_TRAILER+encodeURIComponent(JSON.stringify({workspace:currentWorkspace.id,origin:location.origin+appBasePath,assets:clipboardAssetPaths(raw,doc)}))+' -->'
 }
+function normalizeLineEndings(text){return text.replace(/\r\n?/g,'\n')}
 function objectTransferValue(text){
-    text=text.replace(/\r\n/g,'\n');
+    text=normalizeLineEndings(text);
     const i=text.lastIndexOf(OBJECT_TRANSFER_TRAILER);
     if(i<0||!text.endsWith(' -->'))return null;
     try{
@@ -2063,7 +2072,7 @@ async function readEditorClipboard(allowSection=false){
     let value=localClipboard;
     if(!localClipboardPreferred)try{value=await navigator.clipboard.readText()}catch{}
     if(!allowSection&&value?.startsWith(SECTION_CLIPBOARD)){showToast('请在目录中选择粘贴位置');return null}
-    return value
+    return value==null?value:normalizeLineEndings(value)
 }
 // Historical panes are selectable rendered documents, not editable controls.
 let selectedHistoricalObject=null;
@@ -3238,7 +3247,7 @@ function renderNav(){
             row.addEventListener('dblclick',e=>{
                 if(e.target.closest('button'))return;
                 e.preventDefault();const place=annotationLocations(n)[0];
-                if(place&&find(place.owner))jumpAnnotation(n.id,place)
+                if(annotationLocationLabel(place)!=null)jumpAnnotation(n.id,place)
             });
             context(row,()=>nodeMenu(n),null,true);nav.append(row)
         }
@@ -3840,11 +3849,17 @@ function annotationLocationIndex(){
     }return index
 }
 function annotationLocations(note,index=null){return (index||annotationLocationIndex()).get(note.id)||[]}
+function annotationLocationLabel(place){
+    if(!place)return null;
+    if(place.kind==='free'&&place.owner===DOCUMENT_ROOT)return '全文';
+    const owner=find(place.owner);
+    return owner?label(owner):null
+}
 let annotationSort='document', annotationTimeOrder=null, annotationOrderRequest=null;
 try{if(localStorage.getItem(accountStoragePrefix+'wb:annotation-sort')==='time')annotationSort='time'}catch{}
 function annotationOrderKey(){return JSON.stringify([currentWorkspace?.id,db?.revision])}
 function sortedAnnotations(index=annotationLocationIndex()){
-    const chapters=flat('thesis'),positions=new Map();
+    const chapters=flat('thesis'),positions=new Map([[DOCUMENT_ROOT,[-1,-1]]]);
     chapters.forEach((n,i)=>{
         positions.set(n.id,[i,-1]);
         for(const m of ownerProjection(n).matches){
@@ -3920,7 +3935,7 @@ function rangeNoteClipboard(raw,notes,cut,map){
     return raw+RANGE_NOTE_TRAILER+encodeURIComponent(JSON.stringify({workspace:currentWorkspace?.id,cut,notes:notes.map(({note,binding})=>({id:note.id,body:note.body,floatSize:note.floatSize,binding:binding?{...binding,targetId:map.get(binding.targetId)||binding.targetId}:null}))}))+' -->'
 }
 function rangeNoteClipboardValue(text){
-    text=objectTransferValue(text)?.raw||text.replace(/\r\n/g,'\n');
+    text=objectTransferValue(text)?.raw||normalizeLineEndings(text);
     const i=text.lastIndexOf(RANGE_NOTE_TRAILER);if(i<0||!text.endsWith(' -->'))return null;
     try{const payload=JSON.parse(decodeURIComponent(text.slice(i+RANGE_NOTE_TRAILER.length,-4)));if(!Array.isArray(payload.notes)||!payload.notes.every(n=>typeof n.id==='string'&&typeof n.body==='string'))return null;return {...payload,raw:text.slice(0,i)}}catch{return null}
 }
@@ -3965,7 +3980,7 @@ function prepareAnnotationPaste(text,owner){
 }
 function annotationLocationMenu(note){
     const place=annotationLocations(note)[0];
-    return place&&find(place.owner)?[['定位批注',()=>jumpAnnotation(note.id,place)],['分屏打开',()=>jumpAnnotation(note.id,place,true)]]:[]
+    return annotationLocationLabel(place)!=null?[['定位批注',()=>jumpAnnotation(note.id,place)],['分屏打开',()=>jumpAnnotation(note.id,place,true)]]:[]
 }
 function highlightNetworkTarget(target){
     if(!target)return;target.classList.add('networkJumpHighlight');
@@ -3975,7 +3990,7 @@ function highlightNetworkTarget(target){
 function jumpAnnotation(center,place,other=false){
     const note=find(center);
     const current=note&&!deletedAnnotation(center)&&annotationLocations(note).find(p=>p.owner===place.owner&&p.kind===place.kind&&(p.kind==='object'?p.targetId===place.targetId:p.kind==='free'?p.placementId===place.placementId:true));
-    if(!current||!find(current.owner)||(current.kind==='object'&&!resolve(current.targetId))){showToast('原批注位置已不存在');return}
+    if(annotationLocationLabel(current)==null||(current.kind==='object'&&!resolve(current.targetId))){showToast('原批注位置已不存在');return}
     place=current;const id=place.owner;
     const destination=navigationDestination(other,{live:true});if(dialog.open)closeWorkbenchDialog();
     try{
@@ -3995,9 +4010,9 @@ function jumpAnnotation(center,place,other=false){
     }finally{finishNavigation(destination)}
 }
 function renderAnnotationLocation(host,n,index=null){
-    const place=annotationLocations(n,index)[0],dest=place&&find(place.owner);
-    const key=JSON.stringify([place,dest&&label(dest)]);if(host.dataset.key===key)return;host.dataset.key=key;
-    host.replaceChildren(dest?btn('定位批注 · '+label(dest),e=>jumpAnnotation(n.id,place,e.ctrlKey||e.metaKey),'annotationLocation'):el('span','muted','未放置'))
+    const place=annotationLocations(n,index)[0],dest=annotationLocationLabel(place);
+    const key=JSON.stringify([place,dest]);if(host.dataset.key===key)return;host.dataset.key=key;
+    host.replaceChildren(dest!=null?btn('定位批注 · '+dest,e=>jumpAnnotation(n.id,place,e.ctrlKey||e.metaKey),'annotationLocation'):el('span','muted','未放置'))
 }
 function refreshAnnotationLists(){
     if(view==='blocks'){
@@ -4018,7 +4033,7 @@ function refreshAnnotationLists(){
     for(const host of paneBox.querySelectorAll('[data-annotation-location]')){const n=find(host.dataset.annotationLocation);if(n)renderAnnotationLocation(host,n)}
 }
 function renderAnnotationList(host){
-    const index=annotationLocationIndex(),notes=sortedAnnotations(index),entries=notes.map(n=>[n.id,n.body,blockLabel(n.body,180),annotationLocations(n,index),annotationLocations(n,index).map(p=>find(p.owner)&&label(find(p.owner)))]);
+    const index=annotationLocationIndex(),notes=sortedAnnotations(index),entries=notes.map(n=>[n.id,n.body,blockLabel(n.body,180),annotationLocations(n,index),annotationLocations(n,index).map(annotationLocationLabel)]);
     const key=JSON.stringify([entries,trashEntries().length,search,db.annotationAuthors,annotationSort,annotationTimeOrder?.key,annotationTimeOrder?.indexing,annotationTimeOrder?.error]);if(host.dataset.key===key)return;host.dataset.key=key;
     const focusedId=host.contains(document.activeElement)&&document.activeElement.matches('.annotationRow')?document.activeElement.dataset.noteId:null;
     const actions=el('div','blockOverviewActions');actions.append(annotationSortControls(),btn('回收站'+(trashEntries().length?' ('+trashEntries().length+')':''),showTrash,'trashButton'));

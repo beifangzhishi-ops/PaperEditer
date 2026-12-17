@@ -1451,6 +1451,9 @@ class Document:
         for space in SPACES:
             for i, n in enumerate(next_doc[space]):
                 n["order"] = i
+                # Live revisions, paragraph offsets and TeX must use the same text.
+                if self._native_buffer and isinstance(n.get("body"), str) and "\r" in n["body"]:
+                    n["body"] = n["body"].replace("\r\n", "\n").replace("\r", "\n")
         strip_annotation_titles(next_doc)
         next_doc["paragraphs"] = rebuild(doc, next_doc, trusted=True)
         save_mark("rebuild_paragraphs")

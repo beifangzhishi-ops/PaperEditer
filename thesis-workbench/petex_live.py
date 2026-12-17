@@ -152,6 +152,7 @@ def preview(text):
 
 def query(doc, q):
     from document import OBJECT, REF, read_object, active_annotations, section_numbered
+    from document_core import DOCUMENT_ROOT
     from paragraphs import prose_spans
     from tex_document import section_path
     cmd = q["command"]
@@ -218,6 +219,12 @@ def query(doc, q):
         i = group.index(row)
         return [dict(id=r["id"],body=r["body"]) for r in group[max(i-count,0):i+count+1] if r!=row]
     if cmd=="notes" or (cmd=="search" and scope) or any(k in notes for k in q.get("ids", [])):
+        if not scope:
+            for n in active_annotations(doc):
+                for place in n.get("freePlacements", []):
+                    if place["pageId"] == DOCUMENT_ROOT:
+                        notes[n["id"]]["targets"].append(dict(type="free", owner=DOCUMENT_ROOT,
+                                                              placement=place, path="全文"))
         for oid in sections:
             if oid not in selected:
                 continue

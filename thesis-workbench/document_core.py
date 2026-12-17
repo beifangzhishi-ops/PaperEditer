@@ -9,6 +9,39 @@ VERSION = 3
 IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 ASSET = re.compile(r"[\w.-]+")
 REF = re.compile(r"\[\[(ref|eqref|embed|endembed|cite):([^\]\n]+)\]\]")
+SAFE_ID = re.compile(r'[A-Za-z0-9:_.-]+\Z')
+DOCUMENT_ROOT = "@document"
+
+
+def safe_id(value):
+    if not isinstance(value, str) or not SAFE_ID.fullmatch(value):
+        raise ValueError(f"Invalid LaTeX identifier: {value}")
+    return value
+
+
+def free_page_id(value):
+    """A free annotation can be positioned on the whole document page."""
+    return value if value == DOCUMENT_ROOT else safe_id(value)
+
+
+def validate_placement_ids(note):
+    if "annotation" in note:
+        if not isinstance(note["annotation"], dict):
+            raise ValueError("Invalid text placement")
+        safe_id(note["annotation"].get("owner"))
+    for field in ("objectBindings", "freePlacements"):
+        if field not in note:
+            continue
+        if not isinstance(note[field], list):
+            raise ValueError("Invalid annotation placement list")
+        for placement in note[field]:
+            if not isinstance(placement, dict):
+                raise ValueError("Invalid annotation placement")
+            if field == "freePlacements":
+                safe_id(placement.get("id"))
+                free_page_id(placement.get("pageId"))
+            else:
+                safe_id(placement.get("targetId"))
 
 
 class ProjectionError(ValueError):
@@ -78,6 +111,8 @@ def check_nodes(nodes,space,*,request_only=False):
     ids=set();files=[]
     for n in nodes:
         validate_node_fields(n,space)
+        if space == "blocks":
+            validate_placement_ids(n)
         if not re.fullmatch(r'[\w:.-]{1,160}',n.get('id','')) or n['id'] in ids:raise ValueError('Duplicate or invalid ID')
         ids.add(n['id'])
         if space=='thesis' and (not isinstance(n.get('title'),str) or len(n['title'])>500):raise ValueError('Invalid title')

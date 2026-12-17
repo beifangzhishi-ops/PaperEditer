@@ -103,6 +103,56 @@ class NativeStorageTests(unittest.TestCase):
                 http.shutdown()
                 thread.join(5)
 
+    def test_live_annotation_pages_and_line_endings(self):
+        import petex
+        from petex_live import query
+        entry=self.root/"placements"/"main.tex"
+        doc=create_document(entry,server.validate_document_state,server.example_content(),template="article")
+        doc.enable_native_buffer()
+        state=doc.state()
+        free=next(n for n in state["blocks"] if n["id"]=="demo-free")
+        place=free["freePlacements"][0]
+        for invalid in (dict(freePlacements=[dict(place,pageId="@other")]),
+                        dict(freePlacements=[dict(place,id="@document")]),
+                        dict(objectBindings=[dict(targetId="@document")]),
+                        dict(annotation=dict(owner="@document"))):
+            with self.subTest(invalid=invalid):
+                bad=copy.deepcopy(state)
+                n=next(n for n in bad["blocks"] if n["id"]=="demo-free")
+                del n["freePlacements"]
+                n.update(invalid)
+                with self.assertRaisesRegex(ValueError,"Invalid LaTeX identifier"):
+                    doc.save(bad,defer_history=True)
+                self.assertEqual(doc.state()["revision"],state["revision"])
+                self.assertFalse(doc.native_status()["sourcePending"])
+        place["pageId"]="@document"
+        free["body"]="First\r\nSecond\rThird\n\nLast.\r\n"
+        bound=next(n for n in state["blocks"] if n["id"]=="demo-note")
+        bound["body"]="A\r\nB $x$\r\n"
+        state["thesis"][0]["body"]+="\r\nExtra paragraph.\r\n"
+        code,result=doc.save(state,defer_history=True)
+        self.assertEqual(code,200)
+        live=doc.state()
+        self.assertEqual(result["revision"],live["revision"])
+        self.assertTrue(live["thesis"][0]["body"].endswith("\nExtra paragraph.\n"))
+        notes={n["id"]:n for n in live["blocks"]}
+        self.assertEqual(notes["demo-free"]["body"],"First\nSecond\nThird\n\nLast.\n")
+        self.assertEqual(notes["demo-note"]["body"],"A\nB $x$\n")
+        self.assertEqual(notes["demo-note"]["annotation"],bound["annotation"])
+        self.assertEqual(free["body"],"First\r\nSecond\rThird\n\nLast.\r\n")
+        rows=query(live,dict(command="notes"))
+        root=next(n for n in rows if n["id"]=="demo-free")
+        self.assertEqual(root["targets"][0]["placement"],place)
+        self.assertNotIn("demo-free",[n["id"] for n in query(live,dict(command="notes",section="1"))])
+        doc.flush_native_source()
+        with doc.transaction(True) as disk:
+            self.assertTrue(doc.flush_native_history(disk,force=True))
+        self.assertFalse(doc.native_status()["sourceError"])
+        self.assertEqual(petex.check(entry),[])
+        for stored in (doc.history.item(doc.history.head()),Document(entry,server.validate_document_state).state()):
+            self.assertEqual(stored["blocks"],live["blocks"])
+            self.assertEqual(stored["thesis"],live["thesis"])
+
     def test_agent_history_boundaries(self):
         doc=create_document(self.root/"交错"/"main.tex",server.validate_document_state,server.example_content())
         doc.enable_native_buffer()
@@ -338,6 +388,28 @@ class NativeStorageTests(unittest.TestCase):
                 subprocess.run(['node',str(Path(__file__).with_name('test_tex_browser.cjs')),f'http://127.0.0.1:{http.server_port}',info['id'],'--copy-context'],check=True,timeout=60)
             finally:
                 http.shutdown();thread.join(timeout=5)
+
+    @unittest.skipUnless(os.environ.get('PE_NATIVE_BROWSER_MODULES'),'Optional browser test needs installed node modules')
+    def test_document_note_browser(self):
+        entry=self.root/'document-note'/'main.tex'
+        create_document(entry,server.validate_document_state,server.example_content(),template='article')
+        info=server.open_workspace(str(entry))
+        doc=server.PACKAGE
+        with patch.object(server,'VENDOR_ROOT',Path(os.environ['PE_NATIVE_BROWSER_MODULES']).resolve()), server.WorkbenchServer(('127.0.0.1',0),server.Handler) as http:
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            try:
+                subprocess.run(['node',str(Path(__file__).with_name('test_tex_browser.cjs')),f'http://127.0.0.1:{http.server_port}',info['id'],'--document-note'],check=True,timeout=90)
+            finally:
+                http.shutdown();thread.join(timeout=5)
+        doc.flush_native_source()
+        saved,_=TexStorage(entry).read()
+        free=next(n for n in saved["blocks"] if n["body"].startswith("Root note"))
+        bound=next(n for n in saved["blocks"] if n["body"].startswith("Bound note"))
+        self.assertEqual(free["freePlacements"][0]["pageId"],"@document")
+        self.assertNotIn("deletedAt",free)
+        self.assertEqual(bound["annotation"]["owner"],"demo-start")
+        self.assertIn("[[embed:"+bound["id"]+"]]",saved["thesis"][0]["body"])
+        self.assertEqual(saved["blocks"],doc.state()["blocks"])
 
     @unittest.skipUnless(os.environ.get('PE_NATIVE_BROWSER_MODULES'),'Optional browser test needs installed node modules')
     def test_clear_trash_browser(self):

@@ -198,6 +198,60 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             assert.equal(await page.evaluate(()=>db.cover.date),'2027-03');
             assert.deepEqual(errors,[]);console.log('PASS: cover editing, undo/redo, date, reload and view permissions');return;
         }
+        if(process.argv.includes('--document-note')){
+            const finishNote=()=>page.locator('.fullDocumentPage').click({position:{x:4,y:8}});
+            const create=async text=>{
+                await page.locator('#menu').getByRole('button',{name:'新建批注',exact:true}).click();
+                const editor=page.locator('#dialog .richText').first();
+                await editor.click();
+                await editor.evaluate((e,text)=>{
+                    const data=new DataTransfer();data.setData('text/plain',text);
+                    e.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));
+                },text);
+                await finishNote();
+                await page.locator('#dialog').waitFor({state:'hidden'});
+                assert(await page.evaluate(()=>flushDocument()));
+                const note=await page.evaluate(()=>db.blocks.at(-1));
+                assert.equal(note.body,text.replace(/\r\n?/g,'\n')+'\n');
+                return note;
+            };
+            await page.locator('.documentRoot').click();
+            await page.locator('.fullDocumentPage .visualDocument').first().waitFor();
+            await page.locator('.fullDocumentPage').click({button:'right',position:{x:10,y:60}});
+            const free=await create('Root note $x$\r\nLine two\rLine three');
+            assert.equal(free.freePlacements[0].pageId,'@document');
+            const marker=page.locator('.freeNoteMarker[data-note-id="'+free.id+'"]');
+            await marker.click({button:'right'});
+            await page.locator('#menu').getByRole('button',{name:'删除批注',exact:true}).click();
+            assert(await page.evaluate(()=>flushDocument()));
+            await page.locator('#blockTab').click();
+            await page.locator('.trashButton').click();
+            await page.locator('.trashRow').filter({hasText:'Root note'}).getByRole('button',{name:'恢复',exact:true}).click();
+            await page.locator('#closeDialog').click();
+            await page.getByRole('button',{name:'定位批注 · 全文',exact:true}).click();
+            await page.waitForFunction(id=>dialog.open&&dialog._noteId===id&&panes[active].id===DOCUMENT_ROOT,free.id);
+            await finishNote();
+            const prose=page.locator('.fullDocumentPage .part-text .richText').first();
+            await prose.evaluate(area=>{
+                const node=document.createTreeWalker(area,NodeFilter.SHOW_TEXT).nextNode();
+                getSelection().setBaseAndExtent(node,0,node,3);
+                const r=getSelection().getRangeAt(0).getBoundingClientRect();
+                const e=new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:r.left+1,clientY:r.top+2});
+                e.useCurrentSelection=true;area.dispatchEvent(e);
+            });
+            const bound=await create('Bound note [[ref:demo-start]]\r\nNext line');
+            assert.equal(bound.annotation.owner,'demo-start');
+            const state=await page.evaluate(()=>api('/api/state'));
+            assert.deepEqual(state.blocks.find(n=>n.id===free.id).freePlacements,free.freePlacements);
+            assert.equal(state.blocks.find(n=>n.id===bound.id).body,bound.body);
+            assert(await page.evaluate(id=>{
+                const listed=scope=>historyPageNotes(db,historyPageNodes(db,scope),scope).some(n=>n.id===id);
+                return listed(DOCUMENT_ROOT)&&!listed('demo-start')&&reviewNoteOwner(db,find(id))===DOCUMENT_ROOT;
+            },free.id));
+            assert.deepEqual(errors,[]);
+            console.log('PASS: whole-document note, trash, restore, jump, bound note and multiline paste');
+            return;
+        }
         if(process.argv.includes('--clear-trash')){
             await page.evaluate(()=>{
                 const owner=db.thesis[0];

@@ -18,7 +18,8 @@ from pe_tex_parser import (
 )
 
 from functools import lru_cache
-from latex_provider import SHARED_MATH, HEADINGS, ESC, OBJECT, IMAGE, ROOT, Converter, escape, prose, math_tex, safe_id
+from document_core import free_page_id, safe_id, validate_node_fields
+from latex_provider import SHARED_MATH, HEADINGS, ESC, OBJECT, IMAGE, ROOT, Converter, escape, prose, math_tex
 from latex_provider import SYMBOL_SEPARATOR, body_prose, INLINE, REFERENCE, EMBED, citation_key
 import tables
 
@@ -587,7 +588,6 @@ def read_offset(x,y):
 
 
 def encode_annotation(note, author=None, *, layout=()):
-    from document_core import validate_node_fields
     validate_node_fields(note,"blocks")
     if type(note["order"]) is not int or note["order"]<0 or type(note["level"]) is not int or note["level"]<1:
         raise ValueError("Invalid annotation order or level")
@@ -622,7 +622,7 @@ def encode_annotation(note, author=None, *, layout=()):
         for a in note[field]:
             if set(a)-keys:raise ValueError("Unsupported annotation binding")
             v=[safe_id(a["targetId"])] if field=="objectBindings" else [
-                safe_id(a["id"]),safe_id(a["pageId"]),meta_number(a["x"]),meta_number(a["y"])]
+                safe_id(a["id"]),free_page_id(a["pageId"]),meta_number(a["x"]),meta_number(a["y"])]
             lines.append(command(macro,*v,*offset_args(a)))
     lines.append(command("PEbody",""))
     result="\n".join(lines)+"\n"+encode_body(note["body"],layout=layout)
@@ -713,7 +713,7 @@ def decode_annotation_header(source):
             else:
                 i,page,px,py,x,y=v
                 k="freePlacements"
-                a=dict(id=safe_id(i),pageId=safe_id(page),x=number(px),y=number(py),**read_offset(x,y))
+                a=dict(id=safe_id(i),pageId=free_page_id(page),x=number(px),y=number(py),**read_offset(x,y))
                 meta_number(a["x"]);meta_number(a["y"])
             if k in empty:raise ValueError("Contradictory placement metadata")
             note.setdefault(k,[]).append(a)

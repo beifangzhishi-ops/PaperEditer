@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
 import tables
 from document import section_numbered
+from document_core import SAFE_ID, safe_id
 
 ROOT = Path(__file__).resolve().parent / 'latex_templates'
 IDS = ('article', 'sjtu-doctor')
@@ -26,7 +27,6 @@ EMBED = re.compile(r'\[\[(?:embed|endembed):[^\]\n]+\]\]|<!--.*?-->', re.S)
 MATH = r'(?<!\\)\$\$.*?(?<!\\)\$\$|(?<!\\)\$[^\n$]*?(?<!\\)\$|\\\[.*?\\\]|\\\(.*?\\\)'
 INLINE = re.compile(MATH + r'|\[\[(?:ref|eqref|cite):[^\]\n]+\]\]|\*\*[^*\n]+\*\*|(?<!\*)\*[^*\n]+\*(?!\*)', re.S)
 BIB_KEY = re.compile(r'(?im)^[ \t]*@\w+\s*[{(]\s*([^,\s]+)\s*,')
-SAFE_ID = re.compile(r'[A-Za-z0-9:_.-]+\Z')
 ESC = {'\\':r'\textbackslash{}','{':r'\{','}':r'\}','$':r'\$','%':r'\%','&':r'\&','#':r'\#','_':r'\_','~':r'\textasciitilde{}','^':r'\textasciicircum{}'}
 
 SHARED_MATH=contextvars.ContextVar('shared_math',default=False)
@@ -111,10 +111,6 @@ def validate_mapping(ident, mapping, nodes):
 def escape(text):
     return ''.join(ESC.get(c,c) for c in text)
 
-
-def safe_id(value):
-    require(SAFE_ID.fullmatch(value), 'Invalid LaTeX identifier: '+value)
-    return value
 
 def citation_key(value):
     require(re.fullmatch(r'[\w:.-]+',value),'Invalid citation key: '+value)

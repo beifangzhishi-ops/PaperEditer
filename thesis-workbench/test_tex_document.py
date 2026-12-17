@@ -286,6 +286,23 @@ class CodecTests(unittest.TestCase):
                 self.assertEqual(result.returncode,0,result.stdout.decode(errors="replace")[-5000:])
                 self.assertTrue((root/"main.pdf").exists())
 
+    def test_document_page_is_only_valid_as_a_free_placement_page(self):
+        place=dict(id="place-root",pageId="@document",x=0,y=60,floatOffset=dict(x=-2,y=8))
+        note=dict(id="root-note",parent=None,level=1,order=0,body="Free note.\n",freePlacements=[place])
+        for current in (note,dict(note,deletedAt="2026-01-01T00:00:00Z")):
+            source=tex.encode_annotation(current)
+            self.assertIn(r"\PEfreeplacement{place-root}{@document}",source)
+            header=tex.decode_annotation_header(source)
+            self.assertEqual(dict(header.metadata,body=tex.decode_body(header.body_tex)),current)
+        for bad in (source.replace("@document","@another"),source.replace("place-root","@document"),
+                    source.replace("root-note","@document")):
+            with self.assertRaisesRegex(ValueError,"Invalid LaTeX identifier"):
+                tex.decode_annotation_header(bad)
+        with self.assertRaisesRegex(ValueError,"Invalid LaTeX identifier"):
+            tex.encode_annotation(dict(note,freePlacements=[dict(place,pageId="@other")]))
+        with self.assertRaisesRegex(ValueError,"Invalid LaTeX identifier"):
+            tex.encode_body("[[ref:@document]]")
+
     def test_annotation_files_and_merge(self):
         section=dict(id="ch",title="Example",level=1,parent=None,
                      body="Text [[embed:note-a]]here[[endembed:note-a]].\n")

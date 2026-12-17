@@ -36,9 +36,10 @@ function formulaClipboardObject(text){
     const raw=text.trim(),matches=[...raw.matchAll(objectPattern())];
     return matches.length===1&&matches[0][1]==='equation'&&matches[0][0]===raw?matches[0]:null
 }
-function formulaClipboardLatex(data,text=data?.getData('text/plain')||''){
+function clipboardText(data){return normalizeLineEndings(data?.getData('text/plain')||'')}
+function formulaClipboardLatex(data,text=clipboardText(data)){
     const typed=data?.getData('application/x-latex');
-    if(typed?.trim())return typed.trim();
+    if(typed?.trim())return normalizeLineEndings(typed.trim());
     const object=formulaClipboardObject(text);if(object)return object[4].trim()||null;
     const s=text.trim();
     for(const [open,close] of [['$$','$$'],['\\(','\\)'],['\\[','\\]'],['$','$']]){
@@ -564,7 +565,7 @@ function visualRich(raw,changed,compact=false,note=false){
     host.addEventListener('keydown',e=>enterAdjacentInlineMath(e,host));
     bindCommittedTextInput(host,edit=>{if(!compact&&(host.textContent.includes('\u2003')||host.querySelector('.symbolRow')))formatSymbolRows(host);changed(edit)});
     // Avoid pasting untrusted HTML; recognized structured text is handled by the parent.
-    host.addEventListener('paste',e=>{if(e.defaultPrevented||e.target.closest('math-field'))return;const items=[...(e.clipboardData?.items||[])];if(items.some(x=>x.type.startsWith('image/')))return;e.preventDefault();const text=e.clipboardData?.getData('text/plain')||'';document.execCommand('insertText',false,text);changed()});
+    host.addEventListener('paste',e=>{if(e.defaultPrevented||e.target.closest('math-field'))return;const items=[...(e.clipboardData?.items||[])];if(items.some(x=>x.type.startsWith('image/')))return;e.preventDefault();document.execCommand('insertText',false,clipboardText(e.clipboardData));changed()});
     return host
 }
 function richMarkdown(host,fragment=false){
@@ -1458,7 +1459,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     // Native and synthetic context-menu pastes use the same destination logic.
     root.addEventListener('paste',e=>{
         if(!editorEventContext(e)||e.target.closest('math-field,input,.subfigureCaptionInput,.academicTableFrame'))return;
-        const text=e.clipboardData?.getData('text/plain')||'';
+        const text=clipboardText(e.clipboardData);
         if(!objectTransferValue(text))return;
         e.preventDefault();e.stopImmediatePropagation();
         if(!canEditControl(root))return;
@@ -1491,7 +1492,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     for(const type of ['copy','cut','paste'])root.addEventListener(type,e=>{
         if(!editorEventContext(e))return;
         const r=clipboardRange();if(!r||!e.clipboardData||e.target.closest('math-field'))return;e.preventDefault();e.stopImmediatePropagation();
-        if(type==='paste'){if(canEditControl(root)){const text=e.clipboardData.getData('text/plain'),tex=formulaClipboardLatex(e.clipboardData,text);if(tex)pasteFormulaRange(r,tex,text);else replaceMixed(r,text)}return}
+        if(type==='paste'){if(canEditControl(root)){const text=clipboardText(e.clipboardData),tex=formulaClipboardLatex(e.clipboardData,text);if(tex)pasteFormulaRange(r,tex,text);else replaceMixed(r,text)}return}
         if(type==='cut'&&!canEditControl(root))return;const prepared=mixedSelection(r),text=mixedClipboard(r,type==='cut',prepared);e.clipboardData.setData('text/plain',text);localClipboard=text;localClipboardPreferred=false;if(type==='cut')replaceMixed(r,'',true,false,prepared)
     },true);
     root.addEventListener('keydown',e=>{
@@ -2078,7 +2079,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     function bindRich(area,p){
         area.addEventListener('focusin',()=>{focused=area;selectedPart=p;clearObject()});
         area.addEventListener('keyup',remember);area.addEventListener('pointerup',remember);
-        area.addEventListener('paste',e=>{if(!editorEventContext(e)||e.target.closest('math-field'))return;const text=e.clipboardData?.getData('text/plain')||'';
+        area.addEventListener('paste',e=>{if(!editorEventContext(e)||e.target.closest('math-field'))return;const text=clipboardText(e.clipboardData);
             const tex=formulaClipboardLatex(e.clipboardData,text);
             if(tex){e.preventDefault();e.stopImmediatePropagation();pasteFormula(area,tex,p,text);return}
             if(pasteSubfigure(text,p)){e.preventDefault();e.stopImmediatePropagation();return}
@@ -2496,7 +2497,13 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     };
     root.addEventListener('copy',e=>objectClipboard(e,false));
     root.addEventListener('cut',e=>objectClipboard(e,true));
-    root.addEventListener('paste',e=>{if(e.defaultPrevented||!editorEventContext(e)||e.target.closest('math-field,.subfigureCaptionInput'))return;if(pasteImage(e,selectedPart))return;if(!e.target.closest('[contenteditable=true],input,textarea')){const tex=formulaClipboardLatex(e.clipboardData);if(tex){e.preventDefault();pasteFormula(null,tex,selectedPart,e.clipboardData?.getData('text/plain')||'');return}const text=e.clipboardData?.getData('text/plain');if(text){e.preventDefault();if(!pasteSubfigure(text,selectedPart))insertPaste(text,selectedPart)}}});
+    root.addEventListener('paste',e=>{
+        if(e.defaultPrevented||!editorEventContext(e)||e.target.closest('math-field,.subfigureCaptionInput'))return;
+        if(pasteImage(e,selectedPart)||e.target.closest('[contenteditable=true],input,textarea'))return;
+        const text=clipboardText(e.clipboardData),tex=formulaClipboardLatex(e.clipboardData,text);
+        if(tex){e.preventDefault();pasteFormula(null,tex,selectedPart,text);return}
+        if(text){e.preventDefault();if(!pasteSubfigure(text,selectedPart))insertPaste(text,selectedPart)}
+    });
     let captionTapField=null;
     root.addEventListener('pointerdown',e=>{captionTapField=e.button===0&&e.pointerType==='touch'?e.target.closest('.subfigureCaption')?.querySelector('.subfigureCaptionInput:not([readonly])')||null:null},true);
     root.addEventListener('click',e=>{

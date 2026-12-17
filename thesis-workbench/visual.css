@@ -23,6 +23,7 @@
 #headerActions{display:grid;place-items:center;min-width:38px;padding:4px 8px}
 #headerActions.active{color:var(--pe-link,#245481);background:var(--pe-active,#dceaf5);border-color:var(--pe-strong-border,#97b6d0)}
 .floatingToolsEnabled .page{padding-bottom:110px}
+body:has(#sidebar.open)>#floatingTools{display:none}
 @media(pointer:coarse),(max-width:760px){
     #floatingTools{box-sizing:border-box;gap:1px;padding:3px;flex-wrap:nowrap}
     #floatingTools button{flex:1 1 0;width:auto;min-width:0;height:40px;min-height:0;padding:0}
