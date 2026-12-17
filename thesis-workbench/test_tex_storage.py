@@ -1220,26 +1220,26 @@ class NativeStorageTests(unittest.TestCase):
         self.assertFalse((staging/"refs.bib").exists())
         self.assertEqual(doc._tex.text_map(),before)
 
-    def test_export_updates_old_table_width_only_in_copy(self):
+    def test_export_paginates_validated_table_without_changing_source(self):
         import export_jobs
-        import tables
         entry=self.root/"table"/"main.tex"
         initial=server.example_content()
         node=initial["thesis"][0]
-        body=tables.from_markdown("示例\n| A | B |\n| --- | --- |\n| C | D |")
-        node["body"]+="\n\n:::table tab:demo\n"+body+":::\n"
         create_document(entry,server.validate_document_state,initial,template="article")
         path=tex.section_paths(initial["thesis"])[node["id"]]
         section=entry.parent/path
         current=section.read_bytes()
-        old=current.replace(rb"\tabcolsep\relax",rb"\tabcolsep-2pt\relax")
-        self.assertNotEqual(old,current)
-        section.write_bytes(old)
+        self.assertNotIn(rb"\endfirsthead",current)
         doc=Document(entry,server.validate_document_state)
         staging=self.root/"compiled"
         export_jobs.stage_native_compile(doc,{"revision":doc.state()["revision"]},staging)
-        self.assertEqual((staging/path).read_bytes(),current)
-        self.assertEqual(section.read_bytes(),old)
+        rendered=(staging/path).read_text(encoding="utf-8")
+        self.assertIn(r"\endfirsthead",rendered)
+        self.assertIn(r"续表~\thetable",rendered)
+        self.assertEqual(section.read_bytes(),current)
+        section.write_bytes(current.replace(rb"\endhead",rb"\par\endhead"))
+        with self.assertRaisesRegex(ValueError,"Unsupported table layout for demo-table"):
+            Document(entry,server.validate_document_state)
 
     def test_article_template_and_native_compile_input(self):
         import export_jobs

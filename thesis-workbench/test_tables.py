@@ -40,6 +40,19 @@ class TableTests(unittest.TestCase):
         model['cells'][0]['edges']={'right':.5}
         self.assertIn(r'\tabcolsep-2pt',tables.latex(model,cap,'tab:test',str))
 
+    def test_pagination_without_repeatable_header(self):
+        cap, model = tables.parse(tables.from_markdown('T\n| A |\n| --- |\n| C |'))
+        for header in (0,2,1):
+            model['header']=header
+            if header==1:
+                model['cells'][0]['rs']=2
+                model['cells'].pop()
+            result=tables.latex(model,cap,'tab:test',str)
+            self.assertIn(r'\pagegoal-\pagetotal',result)
+            self.assertIn(r'续表~\thetable',result)
+            self.assertNotIn('A',result.split(r'\endhead')[0])
+            self.assertIn('A',result.split(r'\endhead')[1])
+
     def test_latex_real_table(self):
         cap, model = tables.parse(tables.from_markdown('T\n| A | B |\n| --- | --- |\n| C | D |'))
         model['cells'][0]['cs']=2

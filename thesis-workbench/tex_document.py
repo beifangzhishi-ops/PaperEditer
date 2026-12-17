@@ -291,19 +291,7 @@ def equivalent_generated_table(source, canonical):
             if '.' in value:value=value.rstrip('0').rstrip('.')
             return match[1]+value+match[3]
         return pattern.sub(numeric,value)
-    actual, expected = normalize(source), normalize(canonical)
-    if actual == expected:
-        return True
-    # Existing projects can mix old and new tables. Accept only a complete
-    # old layout, with exactly 2pt per spanned column in every generated box.
-    table = re.compile(r"(\\begin\{PEtable\}.*?\\end\{PEtable\})", re.S)
-    left, right = table.split(actual), table.split(expected)
-    if len(left) != len(right) or left[::2] != right[::2]:
-        return False
-    box = re.compile(r"(?:\\multicolumn\{(\d+)\}\{[^&\n]*?)?[pmb]\{\\dimexpr\d+\.\d+\\linewidth-2\\tabcolsep(?=\\relax\})")
-    def old_width(match):
-        return match[0] + f"-{2*int(match[1] or 1)}pt"
-    return all(a == b or a == box.sub(old_width,b) for a,b in zip(left[1::2],right[1::2]))
+    return normalize(source) == normalize(canonical)
 
 
 def decode_figure(source,node):
@@ -410,7 +398,7 @@ def legacy_table_layout(body,ident):
     return cap,model,layout
 
 
-def encode_table(ident,body):
+def encode_table(ident,body,*,paginate=False):
     parsed=tables.parse(body)
     layout=None
     if parsed is None:
@@ -438,7 +426,7 @@ def encode_table(ident,body):
     if layout is not None:lines.append(command("PElegacygrid",layout))
     lines.extend(command("PErow",safe_id(r["id"]),r["height"]) for r in model["rows"])
     lines.extend(command("PEcol",safe_id(c["id"]),c["width"]) for c in model["cols"])
-    lines.append(tables.latex(model,cap,safe_id(ident),encode_prose,codec=TableCodec()))
+    lines.append(tables.latex(model,cap,safe_id(ident),encode_prose,codec=TableCodec(),paginate=paginate))
     lines.append(r"\end{PEtable}")
     return "\n".join(lines)
 
@@ -483,15 +471,15 @@ def decode_table(source,node):
     else:
         body=cap+"\n\n"+tables.PREFIX+json.dumps(model,ensure_ascii=False,separators=(",",":"))+"\n"
     if not equivalent_generated_table(raw(source,node),encode_table(ident,body)):
-        raise ValueError("Unsupported table layout")
+        raise ValueError(f"Unsupported table layout for {ident}")
     return ":::table "+ident+"\n"+body+":::"
 
-def encode_body(source):
-    return _encode_body_cached(source,SHARED_MATH.get())
+def encode_body(source, *, paginate=False):
+    return _encode_body_cached(source,SHARED_MATH.get(),paginate)
 
 
 @lru_cache(maxsize=512)
-def _encode_body_cached(source,shared_math):
+def _encode_body_cached(source,shared_math,paginate):
     if not isinstance(source,str) or "\r" in source:
         raise ValueError("Body must use LF text")
     parts, at = [], 0
@@ -502,7 +490,7 @@ def _encode_body_cached(source,shared_math):
         if not match[0].startswith(header+"\n") or not match[0].endswith("\n:::"):
             raise ValueError("Invalid object boundary")
         if kind in ("figure","table") and not options:
-            parts.append(encode_figure(ident,expression) if kind=="figure" else encode_table(ident,expression))
+            parts.append(encode_figure(ident,expression) if kind=="figure" else encode_table(ident,expression,paginate=paginate))
             at=match.end()
             continue
         if kind != "equation" or options not in (None, "", "unnumbered"):
@@ -539,7 +527,7 @@ class Section:
     body_tex: str
 
 
-def encode_section(node, headings=HEADINGS):
+def encode_section(node, headings=HEADINGS, *, paginate=False):
     ident = safe_id(node["id"])
     level = node["level"]
     if type(level) is not int or not 1 <= level <= len(headings):
@@ -549,7 +537,7 @@ def encode_section(node, headings=HEADINGS):
         raise ValueError("Invalid numbering")
     header = "\\" + headings[level-1] + ("" if numbered else "*") + "{" + encode_title(node["title"]) + "}\n"
     header += "\\label{" + ident + "}\n"
-    return header + encode_body(node["body"])
+    return header + encode_body(node["body"],paginate=paginate)
 
 
 def decode_header(source, headings=HEADINGS):

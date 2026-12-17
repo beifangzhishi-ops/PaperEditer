@@ -92,7 +92,7 @@ def edge(model, cell, side):
     return .5 if model['style'] == 'horizontal' or at == model['header'] else 0
 
 
-def latex(model, caption, label, prose, *, codec=None):
+def latex(model, caption, label, prose, *, codec=None, paginate=True):
     """Editable cells -> real LaTeX longtable; widths are relative to text width.
 
     Uses array, booktabs, multirow and longtable. The caller supplies the
@@ -157,15 +157,37 @@ def latex(model, caption, label, prose, *, codec=None):
         crossing=any(cell['r']<=r<cell['r']+cell['rs']-1 for cell in model['cells'])
         return ' & '.join(values)+(r' \\*' if crossing else r' \\')
     specs=''.join('p{'+width(c,1)+'}' for c in range(nc))
-    out=[r'\begingroup',r'\setlength{\LTleft}{\fill}',r'\setlength{\LTright}{\fill}',r'\begin{longtable}{'+specs+'}',r'\caption{'+prose(caption)+'}'+r'\label{'+label+r'}\\',*line(0)]
+    out=[r'\begingroup',r'\setlength{\LTleft}{\fill}',r'\setlength{\LTright}{\fill}']
+    # Reserve space for compact tables, but leave wrapping and oversized
+    # rows breakable. Never force a fresh page for a large estimate.
+    if paginate and nr <= 20:
+        lines = [1] * nr
+        for cell in model['cells']:
+            r = cell['r']
+            lines[r] = max(lines[r], 1 + cell['text'].count('\n') + cell['text'].count('<br>'))
+        estimate = 3 + 1.5 * sum(lines) + (2 if model['note'].strip() else 0)
+        extra = sum(row_data['height'] * .75 for row_data in model['rows'])
+        if estimate <= 40:
+            space = rf'\dimexpr{estimate}\baselineskip+{extra:.2f}pt\relax'
+            out.append(r'\par\ifdim'+space+r'<.85\textheight\ifdim\dimexpr\pagegoal-\pagetotal\relax<'+space+r'\newpage\fi\fi')
     header=model['header']
     # Header merges into body cannot be repeated independently.
     if any(c['r']<header<c['r']+c['rs'] for c in model['cells']):header=0
-    if header and header<nr:
-        head=[]
-        for r in range(header):head.extend([row(r),*line(r+1)])
-        out.extend(head+[r'\endhead'] if codec is not None else head+[r'\endfirsthead']+line(0)+head+[r'\endhead'])
-    else:header=0
+    if header==nr:header=0
+    # A group-local macro keeps one editable copy of each header cell.
+    head=line(0)
+    for r in range(header):head.extend([row(r),*line(r+1)])
+    start=r'\begin{longtable}{'+specs+'}'
+    title=r'\caption{'+prose(caption)+'}'+r'\label{'+label+r'}\\'
+    if paginate:
+        out.append(r'\newcommand{\PEtablehead}{'+'\n'.join(head)+'}')
+        out.extend([start,title,r'\PEtablehead',r'\endfirsthead',
+                    r'\multicolumn{'+str(nc)+r'}{c}{续表~\thetable}\\',
+                    r'\PEtablehead',r'\endhead'])
+    else:
+        # Native PE source stores the header boundary and each row once.
+        out.extend([start,title,*head])
+        if header:out.append(r'\endhead')
     for r in range(header,nr):out.extend([row(r),*line(r+1)])
     if model['note'].strip() or (codec is not None and model['note']):out.append(r'\multicolumn{'+str(nc)+r'}{@{}p{'+width(0,nc)+r'}@{}}{\footnotesize '+(codec.note(cell_prose(model['note'])) if codec is not None else cell_prose(model['note']))+r'}\\')
     out.extend([r'\end{longtable}',r'\endgroup'])

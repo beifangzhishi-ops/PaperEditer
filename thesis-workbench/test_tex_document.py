@@ -213,14 +213,41 @@ class CodecTests(unittest.TestCase):
             self.assertEqual(result.returncode,0,result.stdout.decode(errors="replace")[-4000:])
             self.assertTrue((root/"main.pdf").exists())
 
-    def test_previously_reserved_table_widths(self):
+    @unittest.skipUnless(shutil.which("xelatex"), "requires XeLaTeX")
+    def test_multipage_table_registers_only_the_first_page(self):
+        body=":::table tab:long\nLong demo\n| Heading | Value |\n| --- | --- |\n"+"| a | b |\n"*80+":::\n"
+        encoded=tex.encode_body(body,paginate=True)
+        self.assertEqual(encoded.count("Heading"),1)
+        first, repeat=encoded.split(r"\endfirsthead")
+        self.assertIn(r"\caption{Long demo}\label{tab:long}",first)
+        self.assertIn(r"续表~\thetable",repeat)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            source=tex.PREAMBLE.split(r"\input{figure-layout.tex}")[0]
+            source+=r"\setlength{\textheight}{440pt}\begin{document}\listoftables\clearpage"+"\n"
+            source+=r"Start\label{before}\par\vspace*{315pt}"+"\n"
+            short=":::table tab:short\nShort demo\n| A | B |\n| --- | --- |\n"+"| c | d |\n"*6+":::\n"
+            source+=tex.encode_body(short,paginate=True)+r"\label{after}\clearpage"+"\n"
+            (root/"main.tex").write_text(source+encoded+r"\end{document}",encoding="utf-8")
+            for _ in range(2):
+                result=subprocess.run(["xelatex","-no-shell-escape","-interaction=nonstopmode",
+                    "-halt-on-error","main.tex"],cwd=root,capture_output=True,timeout=60)
+                self.assertEqual(result.returncode,0,result.stdout[-2000:])
+            self.assertEqual((root/"main.lot").read_text(encoding="utf-8").count("Long demo"),1)
+            aux=(root/"main.aux").read_text(encoding="utf-8")
+            self.assertEqual(aux.count(r"\newlabel{tab:long}"),1)
+            def page(label):
+                return aux.split(r"\newlabel{"+label+"}{{")[1].split("}{")[1].split("}")[0]
+            self.assertNotEqual(page("before"),page("tab:short"))
+            self.assertEqual(page("tab:short"),page("after"))
+
+    def test_reject_non_template_table_widths(self):
         body=":::table tab:demo\n示例\n| A | B |\n| --- | --- |\n| C | D |\n:::\n"
         current=tex.encode_body(body)
         old=current.replace(r"\tabcolsep\relax",r"\tabcolsep-2pt\relax")
         self.assertNotEqual(current,old)
-        self.assertEqual(tex.decode_body(old),body)
-        self.assertTrue(tex.equivalent_generated_table(old+current,current+current))
-        for changed in (old.replace("-2pt","-3pt",1),old.replace("-2pt","",1)):
+        self.assertFalse(tex.equivalent_generated_table(old+current,current+current))
+        for changed in (old,old.replace("-2pt","-3pt",1),old.replace("-2pt","",1)):
             with self.assertRaises(ValueError):
                 tex.decode_body(changed)
 

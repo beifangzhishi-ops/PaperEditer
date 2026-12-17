@@ -214,9 +214,10 @@ refs.bib (existing source bibliography entries are collected at
 migration). Existing v1 books remain readable. Compile PDF captures an
 immutable source tree, validates shared math and managed structure,
 then runs the existing restricted XeLaTeX process on that tree.
-All compilation source files are copied byte-for-byte from the project.
-The compiler input excludes private metadata and annotation files; no entry,
-bibliography or section source is generated or rewritten for compilation. Ordinary LaTeX import/export is not implemented. Native project name defaults to its folder, with the
+The compiler input excludes private metadata and annotations. Sections with
+tables pass the native template check before the renderer generates first-page
+captions, continuation headers and short-table spacing from the validated model.
+The renderer writes to the compilation tree. Native project name defaults to its folder, with the
 editable document title preferred for the editor heading.
 Synthetic editor and codec tests use the tracked example data; new projects use the user template directory.
 

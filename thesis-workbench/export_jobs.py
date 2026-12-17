@@ -85,7 +85,7 @@ def retire_previous_output(job):
             JOBS.pop(ident,None)
 
 def stage_native_compile(owner, snapshot, directory):
-    """Copy saved native compilation sources byte-for-byte into an isolated tree."""
+    """Stage validated native sources with current generated table layout."""
     from tex_storage import checksum
     import tex_document as tex
     from workspace import replace_bytes
@@ -109,10 +109,9 @@ def stage_native_compile(owner, snapshot, directory):
                 path=mapping[node["id"]]
                 source=files[path].decode("utf-8")
                 if not tex.equivalent_generated_table(source,encoded):
-                    raise ValueError("Unsupported section source before compilation")
-                # Apply current table widths in the export copy only.
-                if source != encoded and r"\begin{PEtable}" in source:
-                    files[path]=encoded.encode("utf-8")
+                    raise ValueError(f"{path}: unsupported section source before compilation")
+                if r"\begin{PEtable}" in source:
+                    files[path]=tex.encode_section(node,headings,paginate=True).encode("utf-8")
             tex.encode_title(saved.get("title","PaperEditer"))
         finally:latex_provider.SHARED_MATH.reset(token)
         # Custom preambles and layout are local trusted template source;
