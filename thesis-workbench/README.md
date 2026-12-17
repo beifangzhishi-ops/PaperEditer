@@ -122,7 +122,10 @@ python -m unittest test_tex_document test_tex_snapshot test_tex_storage test_pet
 The source application uses the default browser and runs a local
 Python service in the background. Double-click `start_local.pyw` on Windows,
 run `python local_runtime.py`, or launch PaperEditer.exe.
-For login/startup tasks use `python local_runtime.py --background` or PaperEditer.exe --background.
+On Windows, the launcher asks the signed-in user's Explorer desktop to start
+the service. The service keeps running when the starting terminal closes.
+Use `--background` to keep the browser closed. The command line, shortcuts
+and `petex` reuse the same verified instance for each profile.
 
 Document bootstrap requests write a single `Document open:` timing record to `logs/server.log` in the active user profile. It reports cold/resident cache status, elapsed milliseconds per phase, HTTP status and response size; ordinary polling is not traced.
 The service discovers a free port, remembers the last working port, and

@@ -28,7 +28,7 @@ def main():
         env["PAPEREDITER_USER_DIR"] = str(profile)
         env["PAPEREDITER_PORT"] = "0"
         with patch.dict(os.environ, {"PAPEREDITER_USER_DIR": str(profile)}):
-            doc = Path(temp) / "sample.json"
+            doc = Path(temp) / "sample" / "main.tex"
 
             def run(command):
                 result = subprocess.run(command, env=env, cwd=temp, capture_output=True, timeout=120)
@@ -68,6 +68,17 @@ def main():
                 first = rt.discover()
                 assert first and first["buildType"] == ("release" if release else "source"), first
                 if os.name == "nt":
+                    import _winapi
+                    import ctypes
+                    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+                    handle = _winapi.OpenProcess(0x1000, False, first["pid"])
+                    try:
+                        in_job = ctypes.c_int()
+                        if not kernel.IsProcessInJob(ctypes.c_void_p(handle), None, ctypes.byref(in_job)):
+                            raise ctypes.WinError(ctypes.get_last_error())
+                        assert not in_job.value, "Service is attached to a Windows job"
+                    finally:
+                        _winapi.CloseHandle(handle)
                     names = subprocess.check_output(["tasklist", "/FI", "PID eq " + str(first["pid"]), "/FO", "CSV", "/NH"]).decode("utf-8", "replace")
                     assert "PaperEditer.exe" in names, names
                 # Multiple launches (including source -> release and vice versa) must reuse the same PID.
@@ -98,16 +109,21 @@ def main():
                 assert rt.discover() is None
                 assert rt.runtime_path().is_file(), "Expected stale runtime file"
                 assert doc.exists()
-                run(source if release else launcher)
+                run(source)
                 second = rt.discover()
-                assert second and second["instance"] != first["instance"]
+                assert second and second["buildType"] == "source" and second["instance"] != first["instance"]
                 assert json.loads(request(endpoint))["workspace"]["id"] == created["id"]
                 if release:
                     run(launcher)
                     assert rt.discover()["pid"] == second["pid"]
                 assert stop_and_wait(second)
                 assert rt.discover() is None and not rt.runtime_path().exists()
-                print("PASS: named service, reuse, document creation, concurrent browser reads, force stop, restart, graceful exit", flush=True)
+                cli = [str(release / "petex.exe")] if release else [sys.executable, str(ROOT / "petex.py")]
+                output = run(cli)
+                third = rt.discover()
+                assert third and third["buildType"] == first["buildType"] and third["url"].encode() in output
+                assert stop_and_wait(third)
+                print("PASS: named service, reuse, document creation, concurrent browser reads, force stop, restart, CLI launch, graceful exit", flush=True)
             finally:
                 if record:=rt.discover():
                     stop_and_wait(record)

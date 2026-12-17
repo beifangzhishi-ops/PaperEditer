@@ -278,14 +278,7 @@ def stop():
         return True
 
 
-def service_command():
-    env = os.environ.copy()
-    if FROZEN:
-        executable = Path(sys.executable).with_name("PaperEditer.exe")
-        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-        return [str(executable), "--serve"], env
-    if os.name != "nt":
-        return [sys.executable, str(ROOT / "start.pyw")], env
+def _windows_source_command():
     base = Path(sys.base_prefix)
     original = base / "pythonw.exe"
     if not original.is_file():
@@ -299,6 +292,7 @@ def service_command():
             temp = target.with_suffix(target.suffix + ".tmp")
             shutil.copy2(source, temp)
             os.replace(temp, target)
+    env = os.environ.copy()
     env["PYTHONHOME"] = str(base)
     env["PYTHONPATH"] = str(ROOT)
     env["PATH"] = str(base) + os.pathsep + env.get("PATH", "")
@@ -315,22 +309,6 @@ def lifecycle(event, pid, **fields):
             stream.write(json.dumps(entry) + "\n")
     except OSError:
         pass  # Diagnostics must not prevent startup or shutdown.
-
-
-def observe_exit(pid):
-    # A process handle stays bound to this instance even if its PID is reused.
-    import _winapi
-    try:
-        handle = _winapi.OpenProcess(0x00100000 | 0x1000, False, pid)  # synchronize, query limited
-        try:
-            lifecycle("observing", pid, observer=os.getpid())
-            _winapi.WaitForSingleObject(handle, _winapi.INFINITE)
-            code = _winapi.GetExitCodeProcess(handle)
-            lifecycle("exit", pid, code=f"0x{code:08X}")
-        finally:
-            _winapi.CloseHandle(handle)
-    except OSError as exc:
-        lifecycle("observer_error", pid, error=exc.winerror)
 
 
 def run_logged_service():
@@ -369,22 +347,75 @@ def run_logged_service():
     return 0
 
 
-def _start_background_process(command, *, env=None):
-    options = dict(cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if os.name != "nt":
-        return subprocess.Popen(command, start_new_session=True, **options)
+_SERVICE_OPTIONS = {
+    "PAPEREDITER_USER_DIR", "PAPEREDITER_PORT", "PAPEREDITER_HISTORY_DIR",
+    "PAPEREDITER_VENDOR_DIR", "PAPEREDITER_GIT", "PAPEREDITER_NATIVE_LOCAL_ONLY",
+    "PAPEREDITER_IME_PROBE",
+}
 
-    # CREATE_NO_WINDOW alone still ties the process to a kill-on-close host job.
+
+def _windows_entry():
+    if FROZEN:
+        return [str(Path(sys.executable).with_name("PaperEditer.exe"))]
+    return [str(Path(sys.executable).with_name("pythonw.exe")), str(ROOT / "packaged_main.py")]
+
+
+def start_desktop_service(payload):
+    """Run in Explorer's process tree, outside the launching terminal's nested jobs."""
+    settings = json.loads(payload)
+    if (not isinstance(settings, dict) or not settings.get("PAPEREDITER_USER_DIR")
+            or not settings.keys() <= _SERVICE_OPTIONS
+            or not all(isinstance(value, str) for value in settings.values())):
+        raise ValueError("Invalid desktop service settings")
+    env = {key: value for key, value in os.environ.items() if key not in _SERVICE_OPTIONS}
+    env.update(settings)
+    if FROZEN:
+        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    # Explorer can assign its own job. Leave it before creating the long-lived host.
+    subprocess.Popen([*_windows_entry(), "--serve"], cwd=ROOT, env=env,
+                     creationflags=NO_WINDOW | subprocess.CREATE_BREAKAWAY_FROM_JOB,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def run_service_host():
+    if FROZEN:
+        return run_logged_service()
+
+    # The desktop interpreter owns the named source service's original handle.
+    command, env = _windows_source_command()
+    with subprocess.Popen(command, cwd=ROOT, env=env, creationflags=NO_WINDOW,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL) as child:
+        lifecycle("observing", child.pid, observer=os.getpid())
+        code = child.wait()
+        lifecycle("exit", child.pid, code=f"0x{code:08X}")
+    return code
+
+
+def _start_from_desktop(directory, git):
+    # Explorer supplies its own environment. Pass only the service configuration.
+    settings = {key: os.environ[key] for key in _SERVICE_OPTIONS if key in os.environ}
+    settings.update(PAPEREDITER_USER_DIR=str(directory), PAPEREDITER_GIT=git)
+    executable, *args = _windows_entry()
+    args.extend(["--start-service", json.dumps(settings)])
+    env = dict(os.environ, PE_DESKTOP_EXE=executable,
+               PE_DESKTOP_ARGS=subprocess.list2cmdline(args), PE_DESKTOP_DIR=str(ROOT))
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$windows = (New-Object -ComObject Shell.Application).Windows()
+$location = [int]0
+$root = $null
+$hwnd = 0
+$desktop = $windows.FindWindowSW([ref]$location, [ref]$root, 8, [ref]$hwnd, 1)
+if (-not $desktop) { throw 'Windows Explorer desktop unavailable' }
+$desktop.Document.Application.ShellExecute($env:PE_DESKTOP_EXE, $env:PE_DESKTOP_ARGS, $env:PE_DESKTOP_DIR, 'open', 0)
+"""
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     try:
-        return subprocess.Popen(command, creationflags=NO_WINDOW | subprocess.CREATE_BREAKAWAY_FROM_JOB,
-                                **options)
-    except PermissionError as exc:
-        if exc.winerror != 5:  # ERROR_ACCESS_DENIED when the host forbids breakaway
-            raise
-        child = subprocess.Popen(command, creationflags=NO_WINDOW, **options)
-        lifecycle("job_breakaway_denied", child.pid, parent=os.getpid())
-        return child
+        subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
+                       env=env, creationflags=NO_WINDOW, timeout=30, check=True)
+    except subprocess.SubprocessError as exc:
+        raise RuntimeError("Cannot start PaperEditer through the Windows Explorer desktop") from exc
 
 
 def launch(background=False):
@@ -394,24 +425,20 @@ def launch(background=False):
     with file_lock(directory / "launch.lock", timeout=120):
         record = discover()
         if not record:
-            ensure_git()
-            command, env = service_command()
-            child = _start_background_process(command, env=env)
-            if os.name == "nt" and not FROZEN:
-                # Keep the observer outside the service process tree. No polling or restart.
-                try:
-                    _start_background_process([
-                        sys.executable, "-c",
-                        f"import local_runtime; local_runtime.observe_exit({child.pid})",
-                    ])
-                except OSError as exc:
-                    lifecycle("observer_error", child.pid, error=exc.winerror)
+            git = ensure_git()
+            child = None
+            if os.name == "nt":
+                _start_from_desktop(directory, git)
+            else:
+                child = subprocess.Popen([sys.executable, str(ROOT / "start.pyw")],
+                                         cwd=ROOT, start_new_session=True, stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 record = discover()
                 if record:
                     break
-                if child.poll() is not None:
+                if child is not None and child.poll() is not None:
                     raise RuntimeError("Service exited; check user data logs")
                 time.sleep(.25)
             if not record:
@@ -421,59 +448,13 @@ def launch(background=False):
     return record["url"]
 
 
-def launch_from_desktop():
-    """Let Explorer own the development launcher across terminal session cleanup."""
-    if os.name != "nt" or FROZEN:
-        raise RuntimeError("Desktop launch requires the Windows source build")
-    check_profile()
-    record = discover()
-    if record:
-        return record["url"]
-
-    # Explorer supplies its own environment. Pass only the service configuration.
-    settings = {"PAPEREDITER_USER_DIR": str(user_dir())}
-    for name in ("PAPEREDITER_PORT", "PAPEREDITER_HISTORY_DIR", "PAPEREDITER_VENDOR_DIR",
-                 "PAPEREDITER_GIT", "PAPEREDITER_NATIVE_LOCAL_ONLY"):
-        if name in os.environ:
-            settings[name] = os.environ[name]
-    code = ("import os,sys;sys.path.insert(0,sys.argv[1]);"
-            "import json;os.environ.update(json.loads(sys.argv[2]));"
-            "import local_runtime;local_runtime.launch(background=True)")
-    params = subprocess.list2cmdline(["-c", code, str(ROOT), json.dumps(settings)])
-    env = dict(os.environ, PE_DESKTOP_EXE=str(Path(sys.executable).with_name("pythonw.exe")),
-               PE_DESKTOP_ARGS=params, PE_DESKTOP_DIR=str(ROOT))
-    script = r"""
-$ErrorActionPreference = 'Stop'
-$windows = (New-Object -ComObject Shell.Application).Windows()
-$location = [int]0
-$root = $null
-$hwnd = 0
-$desktop = $windows.FindWindowSW([ref]$location, [ref]$root, 8, [ref]$hwnd, 1)
-$desktop.Document.Application.ShellExecute($env:PE_DESKTOP_EXE, $env:PE_DESKTOP_ARGS, $env:PE_DESKTOP_DIR, 'open', 0)
-"""
-    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
-                   env=env, creationflags=NO_WINDOW, timeout=30, check=True)
-    deadline = time.monotonic() + 120
-    while time.monotonic() < deadline:
-        record = discover()
-        if record:
-            return record["url"]
-        time.sleep(.25)
-    raise RuntimeError("Desktop service failed to start; check user data logs")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--background", action="store_true")
-    parser.add_argument("--desktop", action="store_true", help="Launch from Windows Explorer")
-    parser.add_argument("--stop", action="store_true", help="Stop the running local service")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--background", action="store_true", help="Start without opening the browser")
+    mode.add_argument("--stop", action="store_true", help="Stop the running local service")
     args = parser.parse_args()
-    if args.desktop and (args.stop or not args.background):
-        parser.error("--desktop requires --background and cannot be used with --stop")
-    if args.desktop:
-        print(launch_from_desktop())
-    elif args.stop:
+    if args.stop:
         print("Stopped" if stop() else "No verified local service")
     else:
         print(launch(args.background))

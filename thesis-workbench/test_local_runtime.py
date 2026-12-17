@@ -17,52 +17,109 @@ import server
 
 
 class RuntimeTests(unittest.TestCase):
-    @unittest.skipUnless(os.name == "nt" and os.getenv("PAPEREDITER_TEST_DESKTOP") == "1",
-                         "Requires an interactive Explorer desktop")
-    def test_desktop_service_and_observer_are_outside_jobs(self):
-        import ctypes
+    def test_background_controls_only_browser_and_reuses_instance(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"PAPEREDITER_USER_DIR": temp}), \
+                patch.object(rt, "prepare_profile", return_value=Path(temp)), \
+                patch.object(rt, "discover", return_value={"url": "http://127.0.0.1:12345"}), \
+                patch.object(rt, "_start_from_desktop") as start, patch.object(rt.webbrowser, "open") as browser:
+            self.assertEqual(rt.launch(background=True), "http://127.0.0.1:12345")
+            browser.assert_not_called()
+            self.assertEqual(rt.launch(), "http://127.0.0.1:12345")
+            browser.assert_called_once_with("http://127.0.0.1:12345/")
+            start.assert_not_called()
+
+    def test_frozen_desktop_uses_gui_executable_and_profile(self):
+        import packaged_main
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {
+            "SystemRoot": temp, "PAPEREDITER_PORT": "0", "PAPEREDITER_REPLICA_CONTROL": "excluded",
+        }), patch.object(rt, "FROZEN", True), patch.object(sys, "executable", str(Path(temp) / "petex.exe")), \
+                patch.object(subprocess, "run") as dispatch, \
+                patch.object(subprocess, "list2cmdline", wraps=subprocess.list2cmdline) as encode:
+            profile = Path(temp) / "桌面 test"
+            rt._start_from_desktop(profile, "git")
+            env = dispatch.call_args.kwargs["env"]
+            self.assertEqual(Path(env["PE_DESKTOP_EXE"]), Path(temp) / "PaperEditer.exe")
+            args = encode.call_args.args[0]
+            self.assertEqual(args[0], "--start-service")
+            self.assertNotIn("PAPEREDITER_REPLICA_CONTROL", json.loads(args[1]))
+            with patch.object(sys, "argv", ["PaperEditer.exe", *args]), \
+                    patch.object(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000, create=True), \
+                    patch.object(subprocess, "Popen") as spawn:
+                os.environ["PAPEREDITER_PORT"] = "12345"
+                self.assertEqual(packaged_main.main(), 0)
+                command = spawn.call_args.args[0]
+                self.assertEqual(command, [env["PE_DESKTOP_EXE"], "--serve"])
+                self.assertTrue(spawn.call_args.kwargs["creationflags"] & subprocess.CREATE_BREAKAWAY_FROM_JOB)
+                service_env = spawn.call_args.kwargs["env"]
+                self.assertEqual(service_env["PAPEREDITER_USER_DIR"], str(profile))
+                self.assertEqual(service_env["PAPEREDITER_PORT"], "0")
+                self.assertEqual(service_env["PYINSTALLER_RESET_ENVIRONMENT"], "1")
+            with patch.object(sys, "argv", command), patch.object(rt, "run_logged_service", return_value=0) as serve:
+                self.assertEqual(packaged_main.main(), 0)
+                serve.assert_called_once_with()
+
+    def test_desktop_rejects_unrelated_environment(self):
+        with self.assertRaises(ValueError):
+            rt.start_desktop_service(json.dumps({"PAPEREDITER_USER_DIR": "sample", "PATH": "unexpected"}))
+
+    @unittest.skipUnless(os.name == "nt", "Windows desktop")
+    def test_missing_desktop_never_starts_a_session_child(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"PAPEREDITER_USER_DIR": temp}), \
+                patch.object(rt, "prepare_profile", return_value=Path(temp)), \
+                patch.object(rt, "ensure_git", return_value="git"), patch.object(subprocess, "Popen") as spawn, \
+                patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(1, "powershell")):
+            with self.assertRaisesRegex(RuntimeError, "Windows Explorer"):
+                rt.launch(background=True)
+            spawn.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "Windows desktop and nested jobs")
+    def test_background_survives_host_job_termination(self):
         import _winapi
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        launcher = [sys.executable, str(rt.ROOT / "local_runtime.py"), "--background", "--desktop"]
+        from export_process import k, c, checked, ExtendedLimits
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {
             "PAPEREDITER_USER_DIR": str(Path(temp) / "桌面 test"), "PAPEREDITER_PORT": "0"
         }):
+            outer = checked(k.CreateJobObjectW(None, None))
+            self.addCleanup(k.CloseHandle, outer)
+            inner = checked(k.CreateJobObjectW(None, None))
+            self.addCleanup(k.CloseHandle, inner)
+            limits = ExtendedLimits()
+            limits.BasicLimitInformation.LimitFlags = 0x2000 | 0x0800  # KILL_ON_JOB_CLOSE | BREAKAWAY_OK
+            checked(k.SetInformationJobObject(inner, 9, c.byref(limits), c.sizeof(limits)))
+            path = rt.user_dir() / "logs" / "lifecycle.log"
             try:
-                subprocess.run(launcher, check=True, timeout=160)
+                # Gate the launcher on stdin until it belongs to both private test jobs.
+                with subprocess.Popen([sys.executable, "-", "--background"], cwd=rt.ROOT,
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as launcher:
+                    handle = c.c_void_p(int(launcher._handle))
+                    checked(k.AssignProcessToJobObject(outer, handle))
+                    checked(k.AssignProcessToJobObject(inner, handle))
+                    output, _ = launcher.communicate("import local_runtime; local_runtime.main()", timeout=120)
+                    self.assertEqual(launcher.returncode, 0)
                 record = rt.discover()
                 self.assertIsNotNone(record)
-                path = rt.user_dir() / "logs" / "lifecycle.log"
+                self.assertEqual(output.strip(), record["url"])
+                checked(k.TerminateJobObject(outer, 1))
+                self.assertEqual(rt.discover()["instance"], record["instance"])
                 rows = [json.loads(line) for line in path.read_text().splitlines()]
                 observer = next(row["observer"] for row in rows if row["event"] == "observing")
                 for pid in (record["pid"], observer):
                     handle = _winapi.OpenProcess(0x1000, False, pid)
                     try:
-                        in_job = ctypes.c_int()
-                        self.assertTrue(kernel.IsProcessInJob(ctypes.c_void_p(handle), None,
-                                                               ctypes.byref(in_job)))
+                        in_job = c.c_int()
+                        checked(k.IsProcessInJob(c.c_void_p(handle), None, c.byref(in_job)))
                         self.assertFalse(in_job.value)
                     finally:
                         _winapi.CloseHandle(handle)
-                self.assertEqual(rt.launch_from_desktop(), record["url"])
+                self.assertEqual(rt.launch(background=True), record["url"])
                 self.assertEqual(rt.discover()["pid"], record["pid"])
-                self.assertTrue(rt.stop())
-                for _ in range(100):
-                    if '"event": "exit"' in path.read_text():
-                        break
-                    time.sleep(.05)
-                self.assertIn('"event": "exit"', path.read_text())
             finally:
-                rt.stop()
-
-    @unittest.skipUnless(os.name == "nt", "Windows job policy")
-    def test_host_can_deny_breakaway(self):
-        denied = PermissionError(13, "Access denied", None, 5)
-        with patch.object(subprocess, "Popen") as spawn, patch.object(rt, "lifecycle") as log:
-            child = spawn.return_value
-            spawn.side_effect = [denied, child]
-            self.assertIs(rt._start_background_process(["test"]), child)
-            self.assertEqual(spawn.call_args.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
-            log.assert_called_once_with("job_breakaway_denied", child.pid, parent=os.getpid())
+                if rt.stop():
+                    for _ in range(100):
+                        if '"event": "exit"' in path.read_text():
+                            break
+                        time.sleep(.05)
+            self.assertIn('"event": "exit"', path.read_text())
 
     @unittest.skipUnless(os.name == "nt", "Windows source observer")
     def test_service_exit_diagnostics(self):
@@ -82,20 +139,10 @@ class RuntimeTests(unittest.TestCase):
                 self.fail((pid, event, rows))
 
             try:
-                # Only the launcher holds the job handle. Its exit kills any attached
-                # children, so both the HTTP probe and the observer must survive it.
-                host = """
-from export_process import k, c, checked, ExtendedLimits
-import local_runtime
-job = checked(k.CreateJobObjectW(None, None))
-limits = ExtendedLimits()
-limits.BasicLimitInformation.LimitFlags = 0x2000 | 0x0800  # KILL_ON_JOB_CLOSE | BREAKAWAY_OK
-checked(k.SetInformationJobObject(job, 9, c.byref(limits), c.sizeof(limits)))
-checked(k.AssignProcessToJobObject(job, -1))  # current process
-local_runtime.launch(background=True)
-"""
-                subprocess.run([sys.executable, "-c", host], cwd=rt.ROOT, check=True, timeout=90)
+                cli = subprocess.run([sys.executable, str(rt.ROOT / "petex.py")],
+                                     capture_output=True, check=True, timeout=120)
                 pid = rt.discover()["pid"]
+                self.assertIn(rt.discover()["url"].encode(), cli.stdout)
                 wait_for(pid, "observing")
                 os.kill(pid, signal.SIGTERM)
                 self.assertNotEqual(wait_for(pid, "exit")["code"], "0x00000000")
