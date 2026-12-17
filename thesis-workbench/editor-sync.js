@@ -22,13 +22,18 @@ function refreshNativeImages(versions){
 }
 function syncStatus(){status(workspaceChanged?'工作区已切换 · 请刷新':conflict?'保存冲突 · 点击刷新处理':reconnecting?(dirty?'等待重连 · 草稿保留':'等待重连'):dirty?(currentWorkspace?.native?'待发送':'待保存'):db?.syncStatus?(db.sourceError?'保存失败 · 内存保留':db.sourcePending?'保存中':'已保存'):currentWorkspace?.native?(db?.sourceError?'落盘异常 · 内存保留':db?.sourcePending?'已接收':'\u5df2\u4fdd\u5b58'):'已同步')}
 function waitForReconnect(){reconnecting=true;syncNeeded=true;persistDraft();syncStatus()}
+function reportProjectionError(message){
+    reconnecting=false;syncNeeded=true;db.projectionError=message;
+    if(dirty)persistDraft();
+    syncStatus();
+}
 function applySynced(remote,merged,preserveEditor=false){
     const before=editableSnapshot();syncBase=snapshotContent(remote);
     const local=clone(merged),redraw=!syncEqual(before,local);
     const caret=redraw&&!preserveEditor?captureSyncCaret():null;
     if(redraw&&preserveEditor){for(const space of ['thesis','blocks'])for(let i=0;i<db[space].length;i++){const n=db[space][i],next=local[space][i];if(!syncEqual(n,next)){for(const k of Object.keys(n))if(!Object.hasOwn(next,k))delete n[k];Object.assign(n,next)}}db.trash=local.trash}
     else if(redraw){Object.assign(db,local);if(!local.title)delete db.title;if(!local.cover)delete db.cover;updateDocumentIdentity()}
-    Object.assign(db,{revision:remote.revision,restoreEpoch:remote.restoreEpoch||null,originalLabels:remote.originalLabels,importReport:remote.importReport,paragraphs:remote.paragraphs,annotationAuthors:remote.annotationAuthors||{},historyPending:remote.historyPending||null,sourcePending:!!remote.sourcePending,sourceError:remote.sourceError||null,syncStatus:remote.syncStatus||null});
+    Object.assign(db,{revision:remote.revision,restoreEpoch:remote.restoreEpoch||null,originalLabels:remote.originalLabels,importReport:remote.importReport,paragraphs:remote.paragraphs,annotationAuthors:remote.annotationAuthors||{},historyPending:remote.historyPending||null,sourcePending:!!remote.sourcePending,sourceError:remote.sourceError||null,projectionError:remote.projectionError||null,syncStatus:remote.syncStatus||null});
     acceptAssetPaths(remote.assetPaths);
     dirty=!syncEqual(local,syncBase);conflict=false;syncConflict=null;syncNeeded=false;version++;
     if(redraw){undoStack=[];redoStack=[];panes.forEach(p=>{if(!p.history&&p.id&&p.id!==DOCUMENT_ROOT&&(!find(p.id)||deletedAnnotation(p.id)))p.id=null});reindex();renderNav();if(preserveEditor){refreshObjectLabels();refreshObjectAnnotations();refreshFreeNotes();refreshAnnotationLists()}else{renderPanes();restoreSyncCaret(caret)}}
@@ -53,7 +58,7 @@ async function reconcile(remote,base=syncBase,local=editableSnapshot(),respectFo
     if(respectFocus&&!preserve&&!syncCanApply()){syncNeeded=true;status('有新版本 · 结束输入后同步');scheduleSyncRetry();return}
     applySynced(remote,m.state,preserve);
 }
-function downloadSyncDraft(name,data){const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'})),a=el('a');a.href=url;a.download=name+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+function downloadSyncDraft(name,data){const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'})),a=el('a');a.href=url;a.download=name+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),60000)}
 function conflictVersionText(value){return typeof value==='string'?value:JSON.stringify(value,null,2)??'（不存在）'}
 function conflictDiff(c,source=false){
     const local=conflictVersionText(c.local),remote=conflictVersionText(c.remote);
@@ -209,24 +214,28 @@ function syncCanPreserve(local,merged){
 function scheduleSyncRetry(delay=SYNC_IDLE_MS){clearTimeout(syncRetryTimer);syncRetryTimer=setTimeout(()=>{if(syncNeeded||syncSignalPending)syncNow()},delay)}
 function signalSync(){syncSignalPending=true;syncNow()}
 async function syncNow(force=false){
+    if(!db&&retryProjection&&!document.hidden&&!syncLoading){await load();return}
     if(!db||!syncBase||syncLoading||syncBusy||saving||conflict||workspaceChanged||document.hidden&&!force)return;
     syncBusy=true;syncSignalPending=false;const workspace=currentWorkspace?.id;
     try{
         const r=await api('/api/state?since='+encodeURIComponent(db.revision)+'&workspace='+encodeURIComponent(workspace||'directory')+'&restoreEpoch='+encodeURIComponent(db.restoreEpoch||''));
         if(syncLoading||workspace!==currentWorkspace?.id)return;
         if(r.workspace?.id!==workspace){workspaceChanged=true;persistDraft();syncStatus();return}
-        const wasReconnecting=reconnecting;reconnecting=false;
+        reconnecting=false;
         refreshNativeImages(r.assetVersion);
         if(!r.unchanged&&(r.restoreEpoch??null)!==(db.restoreEpoch??null)){applyRestoredState(r);showToast('文档已恢复历史版本，旧草稿已放弃');return}
-        if(r.unchanged||r.revision===db.revision){db.historyPending=r.historyPending||null;db.sourcePending=!!r.sourcePending;db.sourceError=r.sourceError||null;db.syncStatus=r.syncStatus||null;syncNeeded=false;syncStatus();if(!dirty)await adoptReview(r.reviewState);if(reviewWritePending&&!dirty)flushReviewWrite();return}
+        if(r.unchanged||r.revision===db.revision){db.historyPending=r.historyPending||null;db.sourcePending=!!r.sourcePending;db.sourceError=r.sourceError||null;db.projectionError=r.projectionError||null;db.syncStatus=r.syncStatus||null;syncNeeded=false;syncStatus();if(!dirty)await adoptReview(r.reviewState);if(reviewWritePending&&!dirty)flushReviewWrite();return}
         await reconcile(r,syncBase,editableSnapshot(),!force);
         if(!dirty&&db.revision===r.revision)await adoptReview(r.reviewState);
-    }catch(e){if(e.temporary){waitForReconnect();return}if(e.status>=500)status('文档异常 · 草稿保留');if(force)showToast(e.message);else console.warn(e)}
+    }catch(e){
+        if(e.temporary){waitForReconnect();return}
+        if(e.detail?.projectionError){reportProjectionError(e.detail.projectionError);return}
+        if(e.status>=500)status('文档异常 · 草稿保留');if(force)showToast(e.message);else console.warn(e)}
     finally{syncBusy=false;if(syncSignalPending&&!conflict&&!workspaceChanged)scheduleSyncRetry(0);else if(dirty&&!conflict&&!workspaceChanged&&!syncNeeded){clearTimeout(timer);timer=setTimeout(save,100)}}
 }
 function acceptSaveResult(r,snapshot,v){
     acceptAssetPaths(r.assetPaths);
-    db.historyPending=r.historyPending||null;db.sourcePending=!!r.sourcePending;db.sourceError=r.sourceError||null;db.syncStatus=r.syncStatus||db.syncStatus||null;
+    db.historyPending=r.historyPending||null;db.sourcePending=!!r.sourcePending;db.sourceError=r.sourceError||null;db.projectionError=r.projectionError||null;db.syncStatus=r.syncStatus||db.syncStatus||null;
     db.revision=r.revision;db.restoreEpoch=r.restoreEpoch??snapshot.restoreEpoch??null;
     const paragraphs=r.paragraphs;
     if(paragraphs)db.paragraphs=paragraphs;
@@ -246,6 +255,11 @@ async function save(){
     try{
         const r=await api('/api/save',snapshot);
         acceptSaveResult(r,snapshot,v);
-    }catch(e){if(e.temporary){waitForReconnect()}else if(e.status===409){syncNeeded=true;status('等待同步 · 请结束当前输入');persistDraft()}else{status('保存失败 · 草稿保留');showToast(e.message);console.warn(e)}}
+    }catch(e){
+        if(e.temporary)waitForReconnect();
+        else if(e.detail?.projectionError)reportProjectionError(e.detail.projectionError);
+        else if(e.status===409){syncNeeded=true;status('等待同步 · 请结束当前输入');persistDraft()}
+        else{status('保存失败 · 草稿保留');showToast(e.message);console.warn(e)}
+    }
     finally{saving=false;if(!dirty&&reviewWritePending)flushReviewWrite();if(reconnecting)return;if(syncNeeded||syncSignalPending)syncNow();else if(dirty&&!conflict&&v!==version){clearTimeout(timer);timer=setTimeout(save,currentWorkspace?.native?150:850)}}
 }

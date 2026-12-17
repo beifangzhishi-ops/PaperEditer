@@ -2,7 +2,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, unquote, parse_qs
 import json, hashlib, mimetypes, os, threading, re, datetime, base64, traceback, contextlib
-from document import Document, content, object_value, create_tex_document, EXAMPLE_IMAGE, REF, path_status, path_key, registered_history_paths
+from document import Document, ProjectionError, content, object_value, create_tex_document, EXAMPLE_IMAGE, REF, path_status, path_key, registered_history_paths
 from merge import merge_content
 from document_core import validate_document_state, validate_virtual_paths
 from local_runtime import user_dir, service_settings, validate_port_settings, bind_server, write_json, runtime_path, ensure_git, check_profile, prepare_profile, FROZEN
@@ -67,6 +67,7 @@ ACCOUNT_DOCS={}
 DOCUMENT_OPEN_LOCKS={}
 # Last successful committed-source observation survives editor eviction.
 COLD_ACCOUNT_SYNC={}
+CLOSED_CONFLICTS={}
 ACCOUNT_SYNC_WAKE=threading.Condition()
 ACCOUNT_SYNC_PENDING=set()
 ACCOUNT_SYNC_ACTIVE=set()
@@ -682,6 +683,8 @@ class Handler(BaseHTTPRequestHandler):
     def _get_document_scoped(self):
         try:
             with local_document_scope(self):return self.get_scoped()
+        except ProjectionError as exc:
+            return self.respond(422,{'error':str(exc),'projectionError':str(exc)})
         except (OSError,ValueError,RuntimeError) as exc:return self.respond(409,{'error':str(exc)})
     def get_scoped(self):
         try:
@@ -752,7 +755,7 @@ class Handler(BaseHTTPRequestHandler):
                     review=prefs.get('reviews',{}).get(info['id'],{'version':0,'state':None})
                     open_mark("workspace_preferences")
                     if q.get('since')==[s['revision']] and q.get('workspace')==[info['id']] and (q.get('restoreEpoch',[''])[0]==(s.get('restoreEpoch') or '')):
-                        return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':info,'reviewState':review,'restoreEpoch':s.get('restoreEpoch'),'historyPending':s.get('historyPending'),'sourcePending':s.get('sourcePending',False),'sourceError':s.get('sourceError'),'assetVersion':s.get('assetVersion'),'syncStatus':s.get('syncStatus')})
+                        return self.respond(200,{'unchanged':True,'revision':s['revision'],'workspace':info,'reviewState':review,'restoreEpoch':s.get('restoreEpoch'),'historyPending':s.get('historyPending'),'sourcePending':s.get('sourcePending',False),'sourceError':s.get('sourceError'),'projectionError':s.get('projectionError'),'assetVersion':s.get('assetVersion'),'syncStatus':s.get('syncStatus')})
                     if native:pass
                     elif isinstance(current_package(),Document):
                         s['assetPaths']=current_package().local.doc['assets'];s['originalLabels']=current_package().local.doc['originalLabels'];s['importReport']={} if collaboration.ACTOR.get() is not None else current_package().local.doc['importReport']
@@ -873,29 +876,32 @@ class Handler(BaseHTTPRequestHandler):
             resource_path=saved['assets'].get(name) or str(Path(saved['uploadDirectory'])/name)
         return self.respond(200,{'url':'/assets/'+name,'path':resource_path})
 
+    def reject_unread_post(self,code,reply):
+        # On Windows, closing with unread bytes can reset the connection
+        # before the browser receives a shutdown or conversion diagnostic.
+        try:
+            remaining=int(self.headers.get('Content-Length',0))
+            if 0<remaining<=32*1024*1024:
+                self.connection.settimeout(2)
+                while remaining:
+                    chunk=self.rfile.read(min(remaining,65536))
+                    if not chunk:break
+                    remaining-=len(chunk)
+            return self.respond(code,reply)
+        except (OSError,ValueError):return
+
     def do_POST(self):
         global ACTIVE_POSTS
         if self.path=='/api/settings/stop':return self.dispatch_post()
         with POST_DRAIN:
             stopping=STOPPING
             if not stopping:ACTIVE_POSTS+=1
-        if stopping:
-            # Closing a TCP socket with unread request bytes can reset the
-            # connection before the client receives the 503 (notably on Windows).
-            # Consume a bounded body outside the drain lock; never execute it.
-            try:
-                remaining=int(self.headers.get('Content-Length',0))
-                if 0<remaining<=32*1024*1024:
-                    self.connection.settimeout(2)
-                    while remaining:
-                        chunk=self.rfile.read(min(remaining,65536))
-                        if not chunk:break
-                        remaining-=len(chunk)
-                return self.respond(503,{'error':'Service is stopping'})
-            except (OSError,ValueError):return
+        if stopping:return self.reject_unread_post(503,{'error':'Service is stopping'})
         try:
             try:
                 with local_document_scope(self):self.dispatch_post()
+            except ProjectionError as exc:
+                self.reject_unread_post(422,{'error':str(exc),'projectionError':str(exc)})
             except (OSError,ValueError,RuntimeError) as exc:self.respond(409,{'error':str(exc)})
         finally:
             with POST_DRAIN:
@@ -968,13 +974,10 @@ class Handler(BaseHTTPRequestHandler):
                     if current_error() or not isinstance(current_package(),Document) or self.headers.get('X-PaperEditer-Workspace')!=info['id']:
                         return self.respond(409,{'error':'工作区已切换'})
                     owner=current_package()
-                with owner.transaction() as doc:
-                    current=owner.state()
-                    if payload.get('revision')!=current['revision']:return self.respond(409,{'error':'文档版本已变化，请同步后重试'})
-                    snapshot={k:doc[k] for k in ('thesis','assets','sources')}
-                    snapshot['assetHashes']=doc.get('assetHashes',{})
-                    snapshot['revision']=current['revision']
-                    job=export_jobs.start(info['id'],str(owner.filename),snapshot,payload.get('format'),owner)
+                snapshot={"revision":payload.get("revision")}
+                if owner._native_buffer and snapshot["revision"]!=owner.native_state(response=True)["revision"]:
+                    return self.respond(409,{'error':'文档版本已变化，请同步后重试'})
+                job=export_jobs.start(info['id'],str(owner.filename),snapshot,payload.get('format'),owner)
                 return self.respond(202,job)
             if self.path=='/api/settings/stop':
                 if not self.is_admin():return self.respond(403,{'error':'Management service required'})
@@ -1173,6 +1176,7 @@ def open_resident_source(entry, *, ident=None, attach_from=None, new_copy=False,
                 if existing is not None and path_key(existing.filename)!=key:
                     raise ValueError("Document registration changed")
                 PUBLIC_DOCS[doc.id]=doc
+                CLOSED_CONFLICTS.pop(doc.id,None)
                 if pin:doc._resident_users=getattr(doc,"_resident_users",0)+1
                 if doc._account_replica and activity:request_account_sync(doc.id)
             elif not pin:doc._resident_users-=1
@@ -1591,17 +1595,42 @@ def _account_status(doc, result):
     return result
 
 
+def sync_unopened_account(ident,filename,**review):
+    from account_replicas import sync_closed
+    with LOCK:
+        gate=DOCUMENT_OPEN_LOCKS.setdefault(("source",path_key(filename)),threading.RLock())
+    with gate:
+        with LOCK:
+            if ident in PUBLIC_DOCS or isinstance(PACKAGE,Document) and PACKAGE.id==ident:
+                return None
+        result,key=sync_closed(ident,filename,**review)
+        if result is None:return None
+        if not review.get("preview"):
+            with LOCK:
+                if key:COLD_ACCOUNT_SYNC[ident]=key
+                else:COLD_ACCOUNT_SYNC.pop(ident,None)
+                if result["status"]=="conflict":
+                    CLOSED_CONFLICTS[ident]=(filename,len(result.get("conflicts",())))
+                else:CLOSED_CONFLICTS.pop(ident,None)
+        return result
+
+
 def account_sync_rows():
     with LOCK:
         docs=resident_documents()
-    return [{"document":doc.id,"key":account_identity.account_key(doc._account_actor),
+        closed=dict(CLOSED_CONFLICTS)
+    actor=collaboration.administrator()
+    rows=[{"document":ident,"key":account_identity.account_key(actor),
+           "name":workspace_name(filename),"actor":actor,"status":"conflict","conflicts":count}
+          for ident,(filename,count) in closed.items() if not any(d.id==ident for d in docs)]
+    return rows+[{"document":doc.id,"key":account_identity.account_key(doc._account_actor),
              "name":workspace_name(doc.filename),"actor":doc._account_actor,
              **doc._account_sync}
             for doc in docs if doc._account_replica]
 
 
 def account_sync_review(payload, *, public=False):
-    from account_replicas import sync_local,sync_public,public_accounts
+    from account_replicas import account_folder,sync_local,sync_public,public_accounts
     ident=payload.get("id")
     key=payload.get("key")
     if not isinstance(key,str) or not account_identity.KEY.fullmatch(key):
@@ -1619,6 +1648,10 @@ def account_sync_review(payload, *, public=False):
         result=sync_public(shared,doc,choices=choices,expected=versions,preview=preview)
     else:
         if key!=account_identity.account_key(collaboration.administrator()):raise ValueError("Unknown administrator replica")
+        filename=registered_history_paths().get(ident)
+        if filename and (account_folder(ident,collaboration.administrator())/"project"/".git").is_dir():
+            result=sync_unopened_account(ident,filename,choices=choices,expected=versions,preview=preview)
+            if result is not None:return result
         doc=registered_document(ident,local=True)
         if not doc._account_replica:raise ValueError("Not an account replica")
         result=sync_local(doc,choices=choices,expected=versions,preview=preview)
@@ -1694,7 +1727,7 @@ def sync_account_document(ident, *, periodic=False):
             doc=public_account_document(shared,actor)
             attempt(doc,lambda:sync_public(shared,doc))
     elif NATIVE_LOCAL_ONLY:
-        if (account_folder(ident,collaboration.administrator())/"project"/"main.tex").is_file():
+        if (account_folder(ident,collaboration.administrator())/"project"/".git").is_dir():
             with LOCK:
                 resident=PUBLIC_DOCS.get(ident)
                 previous=COLD_ACCOUNT_SYNC.get(ident)
@@ -1704,6 +1737,8 @@ def sync_account_document(ident, *, periodic=False):
             if periodic and resident is None and previous is not None:
                 try:skip=local_sync_probe(ident,filename)==previous
                 except (OSError,ValueError,RuntimeError):pass
+            if not skip and resident is None:
+                skip=sync_unopened_account(ident,filename) is not None
             if not skip:
                 # Pin across the gap before acquiring the worker lease.
                 doc=registered_document(ident,local=True,activity=False,pin=True)

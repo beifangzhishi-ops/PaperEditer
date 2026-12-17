@@ -9,7 +9,7 @@ import re
 import copy
 
 import tex_document as t
-from document_core import validate_node_fields
+from document_core import validate_node_fields, ProjectionError
 
 # All metadata commands have a fixed field schema. Text is escaped TeX,
 # including line breaks; no JSON serialization or executable metadata.
@@ -164,7 +164,11 @@ def decode_snapshot(files,private,*,derived_files=False,cache=None):
     next_cache={}
     def parsed(key,source,decode):
         old=previous.get(key)
-        row=old if old is not None and old[0]==source else (source,decode())
+        try:
+            row=old if old is not None and old[0]==source else (source,decode())
+        except (ValueError, KeyError, TypeError, IndexError, OverflowError, StopIteration) as exc:
+            name=key[1] if len(key)>1 else tex_cover.PATH if key[0]=="cover" else "main.tex"
+            raise ProjectionError(name,exc) from exc
         next_cache[key]=row
         return row[1]
     main=files["main.tex"]
@@ -179,8 +183,10 @@ def decode_snapshot(files,private,*,derived_files=False,cache=None):
         if values:doc["cover"]=copy.deepcopy(values)
     stack=[];seen=set();notes=[];authors={};paragraphs={}
     for name in paths:
+        if name not in files:raise ProjectionError(name,"Missing section source")
         source=files[name]
         s=parsed(("section",name),(source,headings),lambda:t.decode_section(source,headings))
+        if s.layout:next_cache[("layout",name)]=s.layout
         if s.id in seen or s.level>len(stack)+1:raise ValueError("Invalid section tree")
         seen.add(s.id)
         stack=stack[:s.level-1]
@@ -204,8 +210,9 @@ def decode_snapshot(files,private,*,derived_files=False,cache=None):
         if not name.startswith("annotations/"):continue
         def decode_note():
             h=t.decode_annotation_header(source)
-            return h,t.decode_body(h.body_tex)
-        h,body=parsed(("annotation",name),source,decode_note)
+            return h,*t.decode_body_layout(h.body_tex)
+        h,body,objects=parsed(("annotation",name),source,decode_note)
+        if objects:next_cache[("layout",name)]=objects
         n=dict(copy.deepcopy(h.metadata),body=body)
         if t.annotation_path(n["id"])!=name:raise ValueError("Invalid annotation filename")
         if h.author is not None:authors[n["id"]]=copy.deepcopy(h.author)

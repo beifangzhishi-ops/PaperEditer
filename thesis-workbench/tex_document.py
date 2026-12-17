@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 import hashlib
 import copy
 import math
-from decimal import Decimal
 import json
 from urllib.parse import quote, unquote
 from pathlib import Path
@@ -20,7 +19,7 @@ from pe_tex_parser import (
 
 from functools import lru_cache
 from latex_provider import SHARED_MATH, HEADINGS, ESC, OBJECT, IMAGE, ROOT, Converter, escape, prose, math_tex, safe_id
-from latex_provider import SYMBOL_SEPARATOR, encode_symbol_row, body_prose, INLINE, REFERENCE, EMBED, citation_key
+from latex_provider import SYMBOL_SEPARATOR, body_prose, INLINE, REFERENCE, EMBED, citation_key
 import tables
 
 VERSION = 1
@@ -70,11 +69,7 @@ def encode_inline(source):
         elif value.startswith('*'):
             parts.append(command('emph',encode_inline(value[1:-1])))
         else:
-            math_tex(value)
-            parsed=nodes(value)
-            if len(parsed)!=1 or not isinstance(parsed[0],Math):
-                raise ValueError("Invalid inline formula")
-            parts.append(value)
+            parts.append(math_tex(value))
         at=match.end()
     parts.append(escape(source[at:]))
     return ''.join(parts)
@@ -94,7 +89,8 @@ def encode_prose(source):
     return "".join(parts)
 
 
-def decode_nodes(source, items, *, body=False):
+def decode_nodes(source, items, *, layout=None):
+    body = layout is not None
     parts = []
     i = 0
     while i < len(items):
@@ -115,12 +111,13 @@ def decode_nodes(source, items, *, body=False):
                 label, meaning = pair
                 row = decode_arg(source,label,2)+SYMBOL_SEPARATOR+decode_arg(source,meaning,2)
                 end = meaning.pos+meaning.len
-                if (node.pos and source[node.pos-2:node.pos]!="\n\n") or (source[end:] not in ("", "\n") and not source.startswith("\n\n",end)) or encode_symbol_row(row,encode_prose) != source[node.pos:end]:
+                if (node.pos and source[node.pos-2:node.pos]!="\n\n") or (source[end:] not in ("", "\n") and not source.startswith("\n\n",end)):
                     raise ValueError("Invalid aligned symbol paragraph")
                 parts.append(row)
                 i += 2
             elif body and name == "PEfigure":
                 parts.append(decode_figure(source, node))
+                layout.append((parts[-1],value))
             elif name in ("PEcellbreak", "PEcellhtmlbreak", "PEcellpipe"):
                 parts.append({"PEcellbreak":"\n", "PEcellhtmlbreak":"<br>", "PEcellpipe":r"\|"}[name])
             elif value in ESCAPED:
@@ -137,6 +134,7 @@ def decode_nodes(source, items, *, body=False):
                 raise ValueError("Unsupported prose macro: " + name)
         elif body and isinstance(node, Environment) and node.environmentname == "PEtable":
             parts.append(decode_table(source,node))
+            layout.append((parts[-1],value))
         elif body and isinstance(node, Environment) and node.environmentname in ("equation", "equation*"):
             unnumbered = node.environmentname.endswith("*")
             env = node.environmentname
@@ -193,11 +191,17 @@ def decode_arg(source,node,i=0):
 
 
 @lru_cache(maxsize=512)
-def decode_body(source):
+def decode_body_layout(source):
+    """Capture the original layout of each figure and table as it is read."""
     literal=literal_projection(source)
-    if literal is not None:return literal
-    return decode_nodes(source, nodes(source), body=True)
+    if literal is not None:return literal,()
+    layout=[]
+    body=decode_nodes(source,nodes(source),layout=layout)
+    return body,tuple(layout)
 
+
+def decode_body(source):
+    return decode_body_layout(source)[0]
 
 
 def command(name, *args):
@@ -282,21 +286,9 @@ def encode_figure(ident, body):
     return rendered[:-1]+command("PEfigshape",shape)+"\n}"
 
 
-def equivalent_generated_table(source, canonical):
-    """Compare generated layout, accepting equivalent decimal metadata spelling."""
-    pattern=re.compile(r"(?m)^(\\PE(?:col|row)\{[^{}\r\n]+\}\{)(-?[0-9]+(?:\.[0-9]+)?)(\})(?=\r?$)")
-    def normalize(value):
-        def numeric(match):
-            value=format(Decimal(match[2]), 'f')
-            if '.' in value:value=value.rstrip('0').rstrip('.')
-            return match[1]+value+match[3]
-        return pattern.sub(numeric,value)
-    return normalize(source) == normalize(canonical)
-
-
 def decode_figure(source,node):
     cap, labels, content=node.nodeargd.argnlist
-    ident=argument(source,next(macros(labels.nodelist,"label")))
+    ident=safe_id(argument(source,next(macros(labels.nodelist,"label"))))
     inside=content.nodelist
     shape=argument(source,one(inside,"PEfigshape"))
     image_rows=[]
@@ -317,6 +309,8 @@ def decode_figure(source,node):
             key=path[len("figures/"):]
             if not re.fullmatch(r"[A-Za-z0-9_.-]+",key) or key in (".",".."):
                 raise ValueError("Invalid asset name")
+            if present not in ("0","1") or present=="0" and meta:
+                raise ValueError("Invalid image metadata")
             if "wb-caption:" in meta:
                 caption=decode_arg(source,next(caps))
                 encoded=quote(caption,safe="~!*'()-._")
@@ -324,8 +318,7 @@ def decode_figure(source,node):
             marks.append("!["+alt+"](/assets/"+key+(' "'+meta+'"' if present=="1" else "")+")")
         if next(caps,None) is not None:
             raise ValueError("Unexpected subcaption")
-        if marks:
-            image_rows.append(" ".join(marks))
+        if marks:image_rows.append(" ".join(marks))
     note_nodes=list(macros(inside,"PEfignote"))
     notes=decode_arg(source,note_nodes[0]).split("\n") if note_nodes else []
     if len(note_nodes)>1:
@@ -340,8 +333,6 @@ def decode_figure(source,node):
     if next(im_iter,None) is not None or next(note_iter,None) is not None:
         raise ValueError("Incomplete figure row shape")
     body=decode_arg(source,node,0)+"\n"+"".join(line+"\n" for line in lines)
-    if raw(source,node)!=encode_figure(ident,body):
-        raise ValueError("Unsupported figure layout")
     return ":::figure "+ident+"\n"+body+":::"
 
 
@@ -398,26 +389,13 @@ def legacy_table_layout(body,ident):
     return cap,model,layout
 
 
-def encode_table(ident,body,*,paginate=False):
+def encode_table(ident,body):
     parsed=tables.parse(body)
     layout=None
     if parsed is None:
         cap,model,layout=legacy_table_layout(body,ident)
     else:
         cap,model=parsed
-        fields=("v","rows","cols","header","width","style","note","cells")
-        if set(model)!=set(fields):raise ValueError("Unsupported table fields")
-        for kind,keys in (("rows",("id","height")),("cols",("id","width")),
-                          ("cells",("id","r","c","rs","cs","text","align","valign"))):
-            items=[]
-            for item in model[kind]:
-                expected=keys+(('edges',) if kind=="cells" and "edges" in item else ())
-                if set(item)!=set(expected):raise ValueError("Unsupported table item fields")
-                items.append({k:item[k] for k in expected})
-            model[kind]=items
-        model={k:model[k] for k in fields}
-        if body!=cap+"\n\n"+tables.PREFIX+json.dumps(model,ensure_ascii=False,separators=(",",":"))+"\n":
-            raise ValueError("Invalid editor table serialization")
     if model["v"]!=1:
         raise ValueError("Unsupported table version")
     meta=command("PEtablemeta",model["header"],model["width"],model["style"],
@@ -426,7 +404,7 @@ def encode_table(ident,body,*,paginate=False):
     if layout is not None:lines.append(command("PElegacygrid",layout))
     lines.extend(command("PErow",safe_id(r["id"]),r["height"]) for r in model["rows"])
     lines.extend(command("PEcol",safe_id(c["id"]),c["width"]) for c in model["cols"])
-    lines.append(tables.latex(model,cap,safe_id(ident),encode_prose,codec=TableCodec(),paginate=paginate))
+    lines.append(tables.latex(model,cap,safe_id(ident),encode_prose,codec=TableCodec(),paginate=False))
     lines.append(r"\end{PEtable}")
     return "\n".join(lines)
 
@@ -459,7 +437,7 @@ def decode_table(source,node):
                note=note,cells=[cells[i] for i in cell_ids])
     tables.validate(model)
     cap=decode_arg(source,one(items,"caption"))
-    ident=argument(source,one(items,"label"))
+    ident=safe_id(argument(source,one(items,"label")))
     old=list(macros(items,"PElegacygrid"))
     if old:
         if len(old)!=1:raise ValueError("Duplicate legacy grid layout")
@@ -470,19 +448,18 @@ def decode_table(source,node):
         body=cap+"\n"+re.sub("@",lambda m:next(text),layout)
     else:
         body=cap+"\n\n"+tables.PREFIX+json.dumps(model,ensure_ascii=False,separators=(",",":"))+"\n"
-    if not equivalent_generated_table(raw(source,node),encode_table(ident,body)):
-        raise ValueError(f"Unsupported table layout for {ident}")
     return ":::table "+ident+"\n"+body+":::"
 
-def encode_body(source, *, paginate=False):
-    return _encode_body_cached(source,SHARED_MATH.get(),paginate)
+def encode_body(source, *, layout=()):
+    return _encode_body_cached(source,SHARED_MATH.get(),layout)
 
 
 @lru_cache(maxsize=512)
-def _encode_body_cached(source,shared_math,paginate):
+def _encode_body_cached(source,shared_math,layout):
     if not isinstance(source,str) or "\r" in source:
         raise ValueError("Body must use LF text")
     parts, at = [], 0
+    preserved=dict(layout)
     for match in OBJECT.finditer(source):
         parts.append(body_prose(source[at:match.start()],encode_prose))
         kind, ident, options, expression = match.groups()
@@ -490,7 +467,10 @@ def _encode_body_cached(source,shared_math,paginate):
         if not match[0].startswith(header+"\n") or not match[0].endswith("\n:::"):
             raise ValueError("Invalid object boundary")
         if kind in ("figure","table") and not options:
-            parts.append(encode_figure(ident,expression) if kind=="figure" else encode_table(ident,expression,paginate=paginate))
+            if match[0] in preserved:
+                parts.append(preserved[match[0]])
+            else:
+                parts.append(encode_figure(ident,expression) if kind=="figure" else encode_table(ident,expression))
             at=match.end()
             continue
         if kind != "equation" or options not in (None, "", "unnumbered"):
@@ -501,9 +481,6 @@ def _encode_body_cached(source,shared_math,paginate):
         env = "equation*" if unnumbered else "equation"
         marker = "PEid" if unnumbered else "label"
         encoded="\\begin{" + env + "}\n\\" + marker + "{" + ident + "}\n"+math_tex(expression)+"\\end{" + env + "}"
-        parsed=nodes(encoded)
-        if len(parsed)!=1 or not isinstance(parsed[0],Environment) or parsed[0].environmentname!=env:
-            raise ValueError("Invalid equation")
         parts.append(encoded)
         at = match.end()
     parts.append(body_prose(source[at:],encode_prose))
@@ -525,9 +502,10 @@ class Section:
     body: str
     header: str
     body_tex: str
+    layout: tuple
 
 
-def encode_section(node, headings=HEADINGS, *, paginate=False):
+def encode_section(node, headings=HEADINGS, *, layout=()):
     ident = safe_id(node["id"])
     level = node["level"]
     if type(level) is not int or not 1 <= level <= len(headings):
@@ -537,7 +515,7 @@ def encode_section(node, headings=HEADINGS, *, paginate=False):
         raise ValueError("Invalid numbering")
     header = "\\" + headings[level-1] + ("" if numbered else "*") + "{" + encode_title(node["title"]) + "}\n"
     header += "\\label{" + ident + "}\n"
-    return header + encode_body(node["body"],paginate=paginate)
+    return header + encode_body(node["body"],layout=layout)
 
 
 def decode_header(source, headings=HEADINGS):
@@ -570,8 +548,8 @@ class SectionHeader:
 
 def decode_section(source, headings=HEADINGS):
     h = decode_header(source, headings)
-    return Section(h.id, h.title, h.level, h.numbered, decode_body(h.body_tex),
-                   h.header, h.body_tex)
+    body,layout=decode_body_layout(h.body_tex)
+    return Section(h.id,h.title,h.level,h.numbered,body,h.header,h.body_tex,layout)
 
 
 
@@ -608,7 +586,7 @@ def read_offset(x,y):
     return {"floatOffset":result}
 
 
-def encode_annotation(note, author=None):
+def encode_annotation(note, author=None, *, layout=()):
     from document_core import validate_node_fields
     validate_node_fields(note,"blocks")
     if type(note["order"]) is not int or note["order"]<0 or type(note["level"]) is not int or note["level"]<1:
@@ -647,7 +625,7 @@ def encode_annotation(note, author=None):
                 safe_id(a["id"]),safe_id(a["pageId"]),meta_number(a["x"]),meta_number(a["y"])]
             lines.append(command(macro,*v,*offset_args(a)))
     lines.append(command("PEbody",""))
-    result="\n".join(lines)+"\n"+encode_body(note["body"])
+    result="\n".join(lines)+"\n"+encode_body(note["body"],layout=layout)
     return result
 
 
@@ -936,7 +914,7 @@ def project_sources(title, sections, *, annotations=(), authors=None, template='
             raise ValueError("Section order must match its parent")
         stack.append(node["id"])
         paths.append(path)
-        files[path] = reuse[path] if path in reuse else encode_section(node,headings)
+        files[path] = reuse[path] if path in reuse else encode_section(node,headings,layout=reuse.get(("layout",path),()))
     main = prefix + "\\title{" + encode_title(title) + "}\n\\maketitle\n"
     if layout=="stable":main+=LAYOUT_MARKER
     elif layout=="numbered":main+=NUMBERED_LAYOUT_MARKER
@@ -946,7 +924,7 @@ def project_sources(title, sections, *, annotations=(), authors=None, template='
     for note in annotations:
         path=annotation_path(note["id"])
         if path in files:raise ValueError("Duplicate annotation path")
-        files[path]=reuse[path] if path in reuse else encode_annotation(note,authors.get(note["id"]))
+        files[path]=reuse[path] if path in reuse else encode_annotation(note,authors.get(note["id"]),layout=reuse.get(("layout",path),()))
         notes.append((note,None))
     annotation_order(notes,{n["id"] for n in sections})
     return {"main.tex": reuse.get("main.tex",main), "figure-layout.tex": reuse["figure-layout.tex"] if "figure-layout.tex" in reuse else read_text(ROOT / "figure-layout.tex").replace("\r\n","\n"), **files}

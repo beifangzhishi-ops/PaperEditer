@@ -22,7 +22,7 @@ from local_runtime import user_dir, ensure_git, git_executable
 from workspace import json_bytes, replace_bytes, OBJECT, IMAGE, save_profile, save_mark, save_fields
 from merge import merge_content, block_label, strip_annotation_titles
 from paragraphs import paragraph_index_valid, rebuild, paragraph_value
-from document_core import VERSION, IMAGE_TYPES, ASSET, REF, annotation_locations, validate_annotation_locations, validate_document_state, check_document
+from document_core import ProjectionError, VERSION, IMAGE_TYPES, ASSET, REF, annotation_locations, validate_annotation_locations, validate_document_state, check_document, check_editor_request
 import collaboration
 
 # Request-local startup diagnostics; idle polling and background scans are untraced.
@@ -947,12 +947,13 @@ class Document:
         self._writes_since_gc = 0
         self._cached_raw = None
         self._cached_doc = None
+        self._projection_error = None
+        self._view_source = None
         open_mark("document_setup")
         with self.lock, file_lock(self.lockpath):
             open_mark("document_lock_wait")
             self._primary_read()
-            doc=check_document(copy.deepcopy(self._tex_doc),self.validator)
-            open_mark("document_validation")
+            doc=copy.deepcopy(self._tex_doc)
             self.id,self.historypath,self.previous_path=resolve_native_history(self.filename,new_copy=new_copy,record_id=record_id)
             open_mark("history_registration")
             from tex_history import native_history_class
@@ -960,17 +961,47 @@ class Document:
             self._restore_epoch_path=self._main_history.path/"paperediter-restore-epoch"
             self._native_restore_epoch=self._restore_epoch_path.read_text(encoding="ascii").strip() if self._restore_epoch_path.exists() else None
             if self._account_replica:self.historypath=self._main_history.path
+            if hasattr(self.history,"remember_projection"):self.history.remember_projection(self._tex_data,doc)
             open_mark("git_init")
             if self._native_background:self.history.pending_reason="opening"
             open_mark("initial_metadata")
             if not paragraph_index_valid(doc):
-                doc["paragraphs"]=rebuild(self.history.current(),doc)
+                try:prior=self.history.current()
+                except (ValueError,KeyError,IndexError,TypeError,OverflowError,StopIteration):prior=None
+                doc["paragraphs"]=rebuild(prior,doc)
                 self.replace(self._primary_read(),doc)
             open_mark("paragraph_index")
             self.record(doc,"Initial version","initial")
             open_mark("initial_history")
             self._cached_raw,self._cached_doc=self._tex_raw,copy.deepcopy(doc)
         open_mark("annotation_normalization")
+
+    def _read_projection(self,data):
+        # A resident editor owns a last readable version of every visible
+        # file. Retain only failed fragments while accepting other updates.
+        previous=self._view_source or getattr(self,"_tex_data",None)
+        view=data
+        errors=[]
+        while True:
+            try:
+                doc=check_document(self._tex.project_doc(view),self.validator)
+                break
+            except (ValueError,KeyError,IndexError,TypeError,OverflowError,StopIteration) as exc:
+                error=exc if isinstance(exc,ProjectionError) else ProjectionError("main.tex",exc)
+                if previous is None or not self._native_buffer or ISOLATED_HISTORY:
+                    if error is exc:raise
+                    raise error from exc
+                errors.append(str(error))
+                name=error.name
+                if not name.startswith(("sections/","annotations/")) or name not in previous or view.get(name)==previous[name]:
+                    view=dict(previous)
+                    doc=self._tex_doc
+                    break
+                if view is data:view=dict(data)
+                view[name]=previous[name]
+        self._view_source=view if errors else None
+        self._projection_error="\n".join(errors) or None
+        return doc
 
     def _primary_read(self):
         self._tex.recover()
@@ -983,7 +1014,7 @@ class Document:
         save_mark("resource_check")
         open_mark("resource_check")
         if getattr(self,"_tex_data",None)!=data:
-            doc=self._tex.project_doc(data)
+            doc=self._read_projection(data)
             save_mark("decode_source")
             open_mark("tex_decode")
             self._tex_doc,self._tex_data=doc,data
@@ -995,7 +1026,7 @@ class Document:
 
     def read_doc(self):
         self._primary_read()
-        return check_document(copy.deepcopy(self._tex_doc),self.validator)
+        return copy.deepcopy(self._tex_doc)
 
     @property
     def history(self):
@@ -1066,6 +1097,7 @@ class Document:
         with self._native_live_lock:
             result={"sourcePending":self._native_live is not self._native_base,
                     "sourceError":self._native_error,
+                    "projectionError":self._projection_error,
                     "restoreEpoch":getattr(self,"_native_restore_epoch",None),
                     "historyPending":"queued" if self._native_live is not self._native_base else self.history.pending_reason}
             if self._account_replica:result["syncStatus"]=dict(self._account_sync)
@@ -1151,9 +1183,6 @@ class Document:
                 if self._account_replica:self._account_sync={"status":"waiting"}
                 if self._native_first is None:self._native_first=now
                 self._native_live=target
-                # _prepare_save has checked this exact immutable snapshot.
-                # Later browser edits replace it, never mutate it in place.
-                self._native_validated_target=target
                 self._native_message=(message,source)
                 self._native_due=min(now+0.6,self._native_first+2.0)
                 self._note_history_edit(now)
@@ -1175,8 +1204,6 @@ class Document:
         """Called under the disk lock; do not hold the live lock during I/O."""
         with self._native_live_lock:
             base,target=self._native_base,self._native_live
-            proof=getattr(self,"_native_validated_target",None)
-            validated=target is proof
             message,source=self._native_message
             generation=self._native_generation
             has_agent=any(step.source=="agent" for step in self._history_steps)
@@ -1209,7 +1236,7 @@ class Document:
                 if conflicts:raise ValueError("External TeX edit conflicts with received edits; both versions retained")
             save_mark("prepare_candidate")
             if candidate!=disk:
-                self.replace(self.local.raw,candidate,validated=(proof if validated else None) if disk==base else candidate)
+                self.replace(self.local.raw,candidate)
                 save_mark("replace_complete")
             self._persisted_generation=generation
             if candidate!=disk or has_agent:
@@ -1353,9 +1380,9 @@ class Document:
             if raw is self._cached_raw:
                 doc = copy.deepcopy(self._cached_doc)
             else:
-                doc=check_document(copy.deepcopy(self._tex_doc),self.validator)
-                if not paragraph_index_valid(doc):
-                    doc["paragraphs"]=rebuild(self.history.current(),doc)
+                doc=copy.deepcopy(self._tex_doc)
+                if not self._projection_error and not paragraph_index_valid(doc):
+                    doc["paragraphs"]=rebuild(self._cached_doc,doc)
                     self.replace(raw,doc)
                     raw=self._primary_read()
                 self._cached_raw, self._cached_doc = raw, copy.deepcopy(doc)
@@ -1368,28 +1395,19 @@ class Document:
             finally:
                 self.local.doc = self.local.raw = None
 
-    def replace(self, expected, doc, *, asset_updates=None, validated=None, restore_epoch=None):
-        if validated is not None and doc==validated and self.validator is validate_document_state:
-            # Exact accepted content was already checked. Native file safety
-            # is enforced by TexStorage at the actual write boundary.
-            save_fields(reused_accept_validation=True)
-        else:
-            check_document(doc, self.validator)
-            save_fields(reused_accept_validation=False)
-        save_mark("validate_before_write")
+    def replace(self, expected, doc, *, asset_updates=None, restore_epoch=None):
         if self._tex_raw is not expected:
             raise RuntimeError("Document changed during save; retry")
-        data=self._tex.save(doc,self._tex_doc,self._tex_data,asset_updates=asset_updates,**({"restore_epoch":restore_epoch} if restore_epoch is not None else {}))
+        options={}
+        if restore_epoch is not None:options["restore_epoch"]=restore_epoch
+        if self._view_source is not None:options["view"]=self._view_source
+        data=self._tex.save(doc,self._tex_doc,self._tex_data,asset_updates=asset_updates,**options)
         self._tex_data=data
         self._tex_doc=copy.deepcopy(doc)
         self._tex_raw=object()
         self._cached_raw=self._tex_raw
         self._cached_doc=copy.deepcopy(doc)
         save_mark("update_projection_cache")
-        if not ISOLATED_HISTORY and self.validator is validate_document_state:
-            from petex import remember_saved_projection
-            remember_saved_projection(data,self._tex_doc,self._tex._saved_generated_files)
-        save_mark("remember_validation")
         self.history.remember_projection(data,self._tex_doc)
         save_mark("remember_history_projection")
 
@@ -1460,8 +1478,11 @@ class Document:
                         next_doc.setdefault("assetHashes", {})[name] = fingerprint
         collaboration.stamp_annotations(doc,next_doc)
         save_mark("prepare_metadata_resources")
-        check_document(next_doc, self.validator)
-        save_mark("validate_received_document")
+        if actor is None and not ISOLATED_HISTORY and self.validator is validate_document_state:
+            check_editor_request(next_doc)
+        else:
+            check_document(next_doc,self.validator)
+        save_mark("check_request")
         return next_doc
 
     def _save_result(self,doc,*,source="editor"):
@@ -1684,6 +1705,8 @@ class Document:
         return next_doc
 
     def _adopt_restored_source(self,doc,data):
+        self._view_source=None
+        self._projection_error=None
         # The history writer validated this exact projection before committing.
         # No fallible filesystem read belongs between commit and publication.
         self._tex_data=data
@@ -1717,7 +1740,6 @@ class Document:
             self._history_steps.clear()
             self._native_first=None
             self._native_due=0
-            self._native_validated_target=None
             self._native_error=None
             self._native_history_error=None
             self._native_generation+=1

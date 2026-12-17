@@ -247,14 +247,11 @@ print(json.dumps({'progress':100,'stage':'complete','warnings':['example-ref']})
 
     def test_api_rejects_stale_revision_and_cross_workspace(self):
         # Synthetic document transaction; no production workspace is opened.
-        from contextlib import contextmanager
         class FakeDocument:
             id='fiction'
             filename=Path('fiction/main.tex').resolve()
-            def state(self):return {'revision':'saved'}
-            @contextmanager
-            def transaction(self):
-                yield {'thesis':[],'assets':{},'sources':{},'assetHashes':{}}
+            _native_buffer=True
+            def native_state(self,**kwargs):return {'revision':'saved'}
         fake=FakeDocument()
         with patch.object(server,'Document',FakeDocument),patch.object(server,'PACKAGE',fake),patch.object(server,'WORKSPACE_ERROR',None),patch.object(server,'STOPPING',False),patch.object(export_jobs,'start',return_value={'id':'job','state':'running'}) as start:
             with server.WorkbenchServer(('127.0.0.1',0),server.Handler) as http:

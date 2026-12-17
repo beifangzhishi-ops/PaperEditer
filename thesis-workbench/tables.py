@@ -92,6 +92,47 @@ def edge(model, cell, side):
     return .5 if model['style'] == 'horizontal' or at == model['header'] else 0
 
 
+def _reserve(lines, extra, note):
+    estimate=3+1.5*lines+(2 if note else 0)
+    if estimate>40:return []
+    space=rf'\dimexpr{estimate}\baselineskip+{extra:.2f}pt\relax'
+    return [r'\par\ifdim'+space+r'<.85\textheight\ifdim\dimexpr\pagegoal-\pagetotal\relax<'+space+r'\newpage\fi\fi']
+
+
+def _heads(start,title,head,nc):
+    return [r'\newcommand{\PEtablehead}{'+head+'}',start,title,
+            r'\PEtablehead',r'\endfirsthead',
+            r'\multicolumn{'+str(nc)+r'}{c}{续表~\thetable}\\',
+            r'\PEtablehead',r'\endhead']
+
+
+def paginate_source(data):
+    """Decorate the existing longtable in the compile copy without rebuilding its cells."""
+    if rb'\begin{PEtable}' not in data:return data
+    def decorate(match):
+        block=match[0].decode('utf-8',errors='surrogateescape')
+        start=re.search(r'(?m)^\\begin\{longtable\}[^\n]*\n',block)
+        columns=block.count(r'\PEcol{')
+        if not start or not columns or r'\endfirsthead' in block:return match[0]
+        title=re.match(r'\\caption\{.*?\\label\{[^{}\n]+\}\\\\\r?\n',block[start.end():],re.S)
+        if not title:return match[0]
+        body=block[start.end()+title.end():]
+        head,sep,rest=body.partition('\\endhead')
+        if not sep:
+            # No repeatable header (e.g. a cell crosses the header boundary).
+            rules=re.match(r'(?:\\(?:toprule|specialrule|cmidrule)[^\n]*\n)*',body)[0]
+            head,rest=rules,body[len(rules):]
+        heights=re.findall(r'\\PErow\{[^{}]*\}\{(\d{1,4}(?:\.\d+)?)\}',block)
+        prefix=[]
+        if 0<len(heights)<=20:
+            lines=len(heights)+block.count(r'\PEcellbreak{}')+block.count(r'\PEcellhtmlbreak{}')
+            prefix=_reserve(lines,sum(map(float,heights))*.75,r'\PEtablenote{' in block)
+        header=_heads(start[0].rstrip('\r\n'),title[0].rstrip('\r\n'),head.rstrip('\r\n'),columns)
+        source=block[:start.start()]+'\n'.join(prefix+header)+'\n'+rest.lstrip('\r\n')
+        return source.encode('utf-8',errors='surrogateescape')
+    return re.sub(rb'\\begin\{PEtable\}.*?\\end\{PEtable\}',decorate,data,flags=re.S)
+
+
 def latex(model, caption, label, prose, *, codec=None, paginate=True):
     """Editable cells -> real LaTeX longtable; widths are relative to text width.
 
@@ -165,11 +206,7 @@ def latex(model, caption, label, prose, *, codec=None, paginate=True):
         for cell in model['cells']:
             r = cell['r']
             lines[r] = max(lines[r], 1 + cell['text'].count('\n') + cell['text'].count('<br>'))
-        estimate = 3 + 1.5 * sum(lines) + (2 if model['note'].strip() else 0)
-        extra = sum(row_data['height'] * .75 for row_data in model['rows'])
-        if estimate <= 40:
-            space = rf'\dimexpr{estimate}\baselineskip+{extra:.2f}pt\relax'
-            out.append(r'\par\ifdim'+space+r'<.85\textheight\ifdim\dimexpr\pagegoal-\pagetotal\relax<'+space+r'\newpage\fi\fi')
+        out.extend(_reserve(sum(lines),sum(row['height']*.75 for row in model['rows']),model['note'].strip()))
     header=model['header']
     # Header merges into body cannot be repeated independently.
     if any(c['r']<header<c['r']+c['rs'] for c in model['cells']):header=0
@@ -180,10 +217,7 @@ def latex(model, caption, label, prose, *, codec=None, paginate=True):
     start=r'\begin{longtable}{'+specs+'}'
     title=r'\caption{'+prose(caption)+'}'+r'\label{'+label+r'}\\'
     if paginate:
-        out.append(r'\newcommand{\PEtablehead}{'+'\n'.join(head)+'}')
-        out.extend([start,title,r'\PEtablehead',r'\endfirsthead',
-                    r'\multicolumn{'+str(nc)+r'}{c}{续表~\thetable}\\',
-                    r'\PEtablehead',r'\endhead'])
+        out.extend(_heads(start,title,'\n'.join(head),nc))
     else:
         # Native PE source stores the header boundary and each row once.
         out.extend([start,title,*head])

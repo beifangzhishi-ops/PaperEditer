@@ -11,6 +11,13 @@ ASSET = re.compile(r"[\w.-]+")
 REF = re.compile(r"\[\[(ref|eqref|embed|endembed|cite):([^\]\n]+)\]\]")
 
 
+class ProjectionError(ValueError):
+    """An editor read failed at one source file in the snapshot."""
+    def __init__(self, name, error):
+        self.name = name
+        super().__init__(f"{name}: {str(error) or type(error).__name__}")
+
+
 def annotation_locations(doc):
     """Count actual placements, not the metadata describing a text anchor."""
     notes = {n["id"]: n for n in doc["blocks"]}
@@ -66,7 +73,7 @@ def validate_node_fields(node,space):
     if set(node)-NODE_FIELDS[space]:raise ValueError("Unsupported "+space+" fields")
 
 
-def check_nodes(nodes,space):
+def check_nodes(nodes,space,*,request_only=False):
     if not isinstance(nodes,list) or len(nodes)>4000:raise ValueError('Invalid nodes')
     ids=set();files=[]
     for n in nodes:
@@ -77,12 +84,14 @@ def check_nodes(nodes,space):
         if 'deletedAt' in n and (space!='blocks' or not isinstance(n['deletedAt'],str) or not n['deletedAt'] or len(n['deletedAt'])>64):raise ValueError('Invalid annotation deletion timestamp')
         if 'numbered' in n and (space!='thesis' or type(n['numbered']) is not bool):raise ValueError('Invalid section numbering')
         if not isinstance(n.get('body'),str) or len(n['body'])>3000000:raise ValueError('Invalid body')
+        files.append(n['file'])
+        if request_only:continue
         for match in OBJECT.finditer(n['body']):
             if match[1]=='table':
                 try:tables.parse(match[4])
                 except (KeyError,TypeError,ValueError,OverflowError) as exc:raise ValueError('Invalid structured table: '+match[2]) from exc
-        files.append(n['file'])
     validate_virtual_paths(files,space)
+    if request_only:return ids
     byid={n['id']:n for n in nodes}
     for n in nodes:
         seen={n['id']};par=n.get('parent')
@@ -90,6 +99,17 @@ def check_nodes(nodes,space):
             if par not in byid or par in seen:raise ValueError('Invalid parent/cycle')
             seen.add(par);par=byid[par].get('parent')
     return ids
+
+
+def check_editor_request(payload):
+    """Local wire limits, field names and unique identities for routing writes."""
+    title=payload.get("title")
+    if title is not None and (not isinstance(title,str) or len(title)>1000):raise ValueError("Invalid document title")
+    sections=check_nodes(payload["thesis"],"thesis",request_only=True)
+    notes=check_nodes(payload["blocks"],"blocks",request_only=True)
+    if sections & notes:raise ValueError("Duplicate cross-space ID")
+
+
 def validate_document_state(payload):
     if "cover" in payload:
         from tex_cover import validate

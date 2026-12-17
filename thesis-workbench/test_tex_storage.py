@@ -422,6 +422,7 @@ class NativeStorageTests(unittest.TestCase):
         self.assertIsNone(live.pop("historyPending",None))
         self.assertFalse(live.pop("sourcePending"))
         self.assertIsNone(live.pop("sourceError"))
+        self.assertIsNone(live.pop("projectionError"))
         self.assertIsNone(live.pop("restoreEpoch"))
         self.assertEqual(SnapshotDocument(entry,server.validate_document_state).state(),live)
         self.assertFalse(any(entry.parent.rglob("document.json")))
@@ -551,8 +552,10 @@ class NativeStorageTests(unittest.TestCase):
             folder="metadata" if i%2 else "annotations"
             (root/folder/f"test-{i}.tex").write_bytes(str(i).encode())
         storage=TexStorage(root/"main.tex")
-        with patch.object(tex,"included_paths",return_value=[]):
+        from tex_storage import RESOURCE_VIEW,resource_records
+        with patch.object(tex,"decode_entry",side_effect=AssertionError("Byte inventory decoded TeX")):
             data=storage.text_map()
+            self.assertEqual(data.pop(RESOURCE_VIEW),resource_records([]))
             self.assertEqual(len(data),302)
             self.assertEqual(data,{n:storage.path(n).read_bytes() for n in data})
             target=root/"annotations"/"test-0.tex"
@@ -834,9 +837,8 @@ class NativeStorageTests(unittest.TestCase):
             subprocess.run(["git","-C",str(entry.parent),"add","-A"],check=True)
             subprocess.run(["git","-C",str(entry.parent),"-c","user.name=Agent","-c","user.email=agent@example.test","commit","-m","Agent edit"],check=True)
             server.sync_account_document(ident,periodic=True)
-            reopened=server.PUBLIC_DOCS.get(ident)
-            self.assertIsNotNone(reopened)
-            self.assertIsNot(reopened,doc)
+            self.assertNotIn(ident,server.PUBLIC_DOCS)
+            self.assertEqual(doc.history.head(),subprocess.check_output(["git","-C",str(entry.parent),"rev-parse","HEAD"]).decode().strip())
 
     def test_native_event_request_pins_document(self):
         info=self.new_example(str(self.root/"idle-events"/"main.tex"))
@@ -884,7 +886,7 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(agent.edit([dict(op="update",id=other,body="Agent change.\n")],a["revision"])[0],200)
         with patch.object(doc,"replace",wraps=doc.replace) as replace:
             doc.flush_native_source()
-            self.assertEqual(replace.call_args.kwargs.get("validated"),replace.call_args.args[1])
+            replace.assert_called_once()
         self.assertIn("GUI change.",doc.state()["thesis"][0]["body"])
         self.assertIn("Agent change.",doc.state()["thesis"][1]["body"])
         state=doc.state()
@@ -999,39 +1001,105 @@ class NativeStorageTests(unittest.TestCase):
         state['thesis'][0]['body']+='\n\nFresh edit.'
         self.assertEqual(server.save(state)[0],200)
 
-    def test_table_metadata_decimal_spelling(self):
-        from tex_document import equivalent_generated_table
-        self.assertTrue(equivalent_generated_table('\\PEcol{col-a}{0.10}\n','\\PEcol{col-a}{0.1}\n'))
-        self.assertFalse(equivalent_generated_table('\\PEcol{col-a}{0.11}\n','\\PEcol{col-a}{0.1}\n'))
-        self.assertFalse(equivalent_generated_table('0.10\n','0.1\n'))
-
-    def test_save_normalizes_changed_source_without_reverse_projection(self):
+    def test_save_retains_unchanged_table_layout_without_reverse_projection(self):
         import copy, tables
         from tex_storage import TexStorage
         entry=self.root/"normalization"/"main.tex"
         initial=server.example_content()
         model=dict(v=1,rows=[dict(id="row",height=0)],cols=[dict(id="col",width=.1)],header=1,width=100,style="three",note="",cells=[dict(id="cell",r=0,c=0,rs=1,cs=1,text="value",align="center",valign="middle")])
-        initial["thesis"][0]["body"]="Text.\n\n:::table table-one\nCaption\n\n"+tables.PREFIX+json.dumps(model,separators=(",",":"))+"\n:::\n"
+        initial["thesis"][0]["body"]="Text.\n\n:::figure fig:one\nPending image\n\nA note.\n:::\n\n:::table table-one\nCaption\n\n"+tables.PREFIX+json.dumps(model,separators=(",",":"))+"\n:::\n"
         create_document(entry,server.validate_document_state,initial)
         store=TexStorage(entry)
         doc,data=store.read()
         name=next(n for n,v in data.items() if b"\\PEcol{col}{0.1}" in v)
         source=store.path(name)
-        source.write_bytes(data[name].replace(b"\\PEcol{col}{0.1}",b"\\PEcol{col}{0.10}"))
+        original=data[name].replace(b"\\PEcol{col}{0.1}",b"\\PEcol{col}{0.10}").replace(rb"\PEfigshape{BN}",rb"\PEfigshape{BN}\hspace{0pt}")
+        self.assertIn(rb"\PEfigshape{BN}\hspace{0pt}",original)
+        source.write_bytes(original)
         doc,data=store.read()
         changed=copy.deepcopy(doc)
         changed["thesis"][0]["body"]=changed["thesis"][0]["body"].replace("Text.","Edited.")
         with patch.object(store,"project_doc",side_effect=AssertionError("Reverse projection")), patch.object(tex,"encode_section",wraps=tex.encode_section) as encode_section, patch.object(tex,"encode_annotation",wraps=tex.encode_annotation) as encode_annotation:
-            store.save(changed,doc,data)
-        self.assertEqual([c.args[0]["id"] for c in encode_section.call_args_list],[changed["thesis"][0]["id"]])
+            saved=store.save(changed,doc,data)
+            again=copy.deepcopy(changed)
+            again["thesis"][0]["body"]=again["thesis"][0]["body"].replace("Edited.","Twice.")
+            store.save(again,changed,saved)
+        self.assertEqual(source.read_bytes(),original.replace(b"Text.",b"Twice."))
+        changed=again
+        self.assertEqual([c.args[0]["id"] for c in encode_section.call_args_list],[changed["thesis"][0]["id"]]*2)
         self.assertEqual(encode_annotation.call_count,0)
         actual,_=store.read()
         self.assertEqual(actual,changed)
-        self.assertIn(b"\\PEcol{col}{0.1}",source.read_bytes())
-        # A genuinely unrepresented layout edit is rejected at the read boundary.
+        self.assertIn(b"\\PEcol{col}{0.10}",source.read_bytes())
         source.write_bytes(source.read_bytes().replace(b"\\begin{longtable}",b"\\par\\begin{longtable}"))
-        with self.assertRaisesRegex(ValueError,"Unsupported table layout"):
-            store.read()
+        self.assertEqual(store.read()[0],changed)
+
+    def test_projection_diagnostic_over_http_then_repair(self):
+        entry=self.root/"projection-api"/"main.tex"
+        info=self.new_example(str(entry))
+        doc=server.PACKAGE
+        section=doc._tex.path(next(iter(tex.section_paths(doc.state()["thesis"]).values())))
+        good=section.read_bytes()
+        server.PACKAGE=None
+        server.PUBLIC_DOCS.clear()
+        section.write_bytes(good+rb"\unknownCommand{}")
+        with server.WorkbenchServer(("127.0.0.1",0),server.Handler) as http:
+            thread=threading.Thread(target=http.serve_forever,daemon=True)
+            thread.start()
+            try:
+                def fetch(save=False):
+                    client=HTTPConnection("127.0.0.1",http.server_port,timeout=10)
+                    try:
+                        if save:
+                            client.request("POST","/api/save",json.dumps({"body":"x"*512000}),{
+                                "Content-Type":"application/json","X-PaperEditer-Document":info["id"]})
+                        else:client.request("GET","/api/state?bootstrap=1&doc="+info["id"])
+                        r=client.getresponse()
+                        return r.status,json.loads(r.read())
+                    finally:client.close()
+                status,data=fetch()
+                self.assertEqual(status,422,data)
+                self.assertIn(section.name,data["projectionError"])
+                self.assertEqual(fetch(save=True),(422,data))
+                section.write_bytes(good)
+                self.assertEqual(fetch()[0],200)
+            finally:
+                http.shutdown();thread.join(5)
+
+    def test_unreadable_external_section_keeps_bytes_and_blocks_overwrite_only(self):
+        entry=self.root/"source-overlap"/"main.tex"
+        self.new_example(str(entry))
+        doc=server.PACKAGE
+        state=doc.state()
+        path=doc._tex.path(next(iter(tex.section_paths(state["thesis"]).values())))
+        good=path.read_bytes()
+        broken=good+rb"\unsupportedCommand{}"
+        path.write_bytes(broken)
+        state["thesis"][0]["body"]+="\nLocal content.\n"
+        self.assertEqual(doc.save(state,defer_history=True)[0],200)
+        with self.assertRaisesRegex(RuntimeError,"conflicts"):
+            doc.flush_native_source()
+        self.assertEqual(path.read_bytes(),broken)
+        self.assertTrue(doc.state()["sourcePending"])
+        self.assertIn("Local content.",doc.state()["thesis"][0]["body"])
+        path.write_bytes(good)
+        doc.flush_native_source()
+        self.assertIsNone(doc.state()["projectionError"])
+        self.assertIn(b"Local content.",path.read_bytes())
+
+    def test_compiler_receives_raw_tex_without_editor_read(self):
+        import export_jobs
+        entry=self.root/"source-only"/"main.tex"
+        doc=create_document(entry,server.validate_document_state,server.example_content())
+        state=doc.state()
+        path=next(iter(tex.section_paths(state["thesis"]).values()))
+        raw=rb"\section{A}\LaTeX{} \texttt{Arbitrary source}"
+        doc._tex.path(path).write_bytes(raw)
+        staging=self.root/"compile-source"
+        with patch.object(TexStorage,"project_doc",side_effect=AssertionError("Compiler opened editor")), \
+                patch.object(tex,"encode_section",side_effect=AssertionError("Compiler regenerated source")):
+            export_jobs.stage_native_compile(doc,{"revision":state["revision"]},staging)
+        self.assertEqual((staging/path).read_bytes(),raw)
 
     def test_source_review_requires_current_versions_and_preserves_other_edits(self):
         entry=self.root/"source-review"/"main.tex"
@@ -1220,7 +1288,7 @@ class NativeStorageTests(unittest.TestCase):
         self.assertFalse((staging/"refs.bib").exists())
         self.assertEqual(doc._tex.text_map(),before)
 
-    def test_export_paginates_validated_table_without_changing_source(self):
+    def test_export_paginates_source_without_changing_layout(self):
         import export_jobs
         entry=self.root/"table"/"main.tex"
         initial=server.example_content()
@@ -1233,13 +1301,14 @@ class NativeStorageTests(unittest.TestCase):
         doc=Document(entry,server.validate_document_state)
         staging=self.root/"compiled"
         export_jobs.stage_native_compile(doc,{"revision":doc.state()["revision"]},staging)
+        self.assertEqual((staging/path).read_bytes(),current)
+        export_jobs.latex_provider.prepare_native_source(staging)
         rendered=(staging/path).read_text(encoding="utf-8")
         self.assertIn(r"\endfirsthead",rendered)
         self.assertIn(r"续表~\thetable",rendered)
         self.assertEqual(section.read_bytes(),current)
         section.write_bytes(current.replace(rb"\endhead",rb"\par\endhead"))
-        with self.assertRaisesRegex(ValueError,"Unsupported table layout for demo-table"):
-            Document(entry,server.validate_document_state)
+        self.assertEqual(Document(entry,server.validate_document_state).state()["thesis"],doc.state()["thesis"])
 
     def test_article_template_and_native_compile_input(self):
         import export_jobs
@@ -1441,14 +1510,13 @@ class NativeStorageTests(unittest.TestCase):
         accept,persist=profiles
         self.assertEqual(accept["result"],"accepted")
         self.assertEqual(persist["result"],"persisted")
-        self.assertTrue(persist["reused_accept_validation"])
         self.assertEqual(accept["generation"],persist["target_generation"])
         self.assertGreaterEqual(persist["deadline_lateness_ms"],50)
         self.assertGreater(persist["managed_files"],0)
         self.assertGreater(persist["changed_files"],0)
         self.assertFalse(persist["source_pending"])
-        for profile,required in ((accept,{"live_lock_wait","validate_received_document","prepare_response"}),
-                                 (persist,{"disk_lock_wait","read_source","reread_source","validate_before_write",
+        for profile,required in ((accept,{"live_lock_wait","check_request","prepare_response"}),
+                                 (persist,{"disk_lock_wait","read_source","reread_source",
                                            "plan_source_changes","encode_candidate","journal_prepare",
                                            "journal_apply","journal_commit_marker","journal_cleanup","publish_saved_status"})):
             self.assertTrue(required <= dict(profile["phases_ms"]).keys())

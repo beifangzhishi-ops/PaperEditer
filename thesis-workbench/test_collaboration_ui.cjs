@@ -108,6 +108,14 @@ async function main(){
         const image=alice.locator('.pane img[src*="/paperediter/assets/"]').first();await image.scrollIntoViewIfNeeded();await image.evaluate(img=>img.decode());assert(await image.evaluate(img=>img.naturalWidth>0));
         const area=alice.locator('.pane .visualDocument .part-text .richText').first();await area.waitFor();await area.click();await alice.keyboard.press('End');await alice.keyboard.type(' Browser collaboration smoke.');
         await alice.waitForFunction(()=>!dirty&&!saving&&find('demo-start').body.includes('Browser collaboration smoke.'),null,{timeout:25000});
+        await alice.locator('#status').click();
+        const download=alice.waitForEvent('download');
+        await alice.getByRole('button',{name:'导出草稿',exact:true}).click();
+        const draft=JSON.parse(require('node:fs').readFileSync(await (await download).path(),'utf8'));
+        assert.equal(draft.documentId,first);
+        assert(draft.local.thesis.some(n=>n.body.includes('Browser collaboration smoke.')));
+        await alice.locator('#closeDialog').click();
+        await alice.waitForFunction(()=>!db.sourcePending&&!db.historyPending&&!db.sourceError);
         const history=await alice.evaluate(()=>api(historyURL('/api/history',{limit:1})));
         assert.equal(history.items[0].author,'Alice');
         await choose(bob,first);assert(await bob.evaluate(()=>!find('demo-start').body.includes('Browser collaboration smoke.')));

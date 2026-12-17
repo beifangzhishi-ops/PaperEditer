@@ -321,36 +321,9 @@ class Coordinator:
     resumed from Git ancestry without copying over subsequent edits.
     A conflict leaves both worktrees and branch heads unchanged.
     """
-    def __init__(self, validate, *, verified=None, conflict_cache=None):
-        self.validate = validate
-        self.verified = verified
+    def __init__(self, *, conflict_cache=None):
         self.conflict_cache = conflict_cache
         self.lock = threading.RLock()
-
-    def _validate(self, repo, commit):
-        timing = _sync_timing.get()
-        if timing is not None and self.verified is not None:
-            timing.mark("verify_content")
-        if self.verified is not None and self.verified(repo.root, commit):
-            if timing is not None:
-                timing.mark("verified_content")
-            return
-        if timing is not None:
-            timing.mark("candidate_checkout")
-        # An independent index materializes the exact candidate without
-        # creating another Git directory or changing either live worktree.
-        with tempfile.TemporaryDirectory(prefix="pe-merge-", dir=repo.root.parent) as tmp:
-            tree = Path(tmp) / "candidate"
-            tree.mkdir()
-            env = dict(repo.env, GIT_INDEX_FILE=str(Path(tmp) / "index"))
-            repo.command("read-tree", commit, env=env)
-            repo.command("checkout-index", "--all", "--prefix="+tree.as_posix()+"/", env=env)
-            timing = _sync_timing.get()
-            if timing is not None:
-                timing.mark("petex_check")
-            self.validate(tree / "main.tex")
-            if timing is not None:
-                timing.mark("candidate_cleanup")
 
     @staticmethod
     def _entry(repo, commit, path):
@@ -554,12 +527,6 @@ class Coordinator:
                     self.conflict_cache["result"]=response
                 return response
             candidate=prepared["head"]
-            try:
-                timing.mark("candidate_checkout")
-                self._validate(replica, candidate)
-            except (ValueError, GitFailure) as exc:
-                if not unchanged():return result("waiting")
-                return result("conflict", detail=str(exc), conflicts=[])
             if preview:
                 if not unchanged():return result("waiting")
                 if choices is not None:

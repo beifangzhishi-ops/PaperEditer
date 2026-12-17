@@ -128,8 +128,7 @@ class AccountReplicaTests(unittest.TestCase):
             self.assertEqual(reopened.history.head(),account.history.head())
             self.assertEqual(reopened._tex.root,account._tex.root)
 
-    def test_editor_commit_reuses_validation_without_candidate_checkout(self):
-        from petex import verified_git_content
+    def test_editor_commit_and_sync_without_candidate_checkout(self):
         from git_replica import Repository
         master=self.create()
         with patch.object(server,"NATIVE_LOCAL_ONLY",True):
@@ -156,20 +155,77 @@ class AccountReplicaTests(unittest.TestCase):
             self.assertFalse(any(line.startswith("?") for line in
                                  repo.output("rev-list","--objects","--missing=print","HEAD").splitlines()))
             self.assertTrue(repo.clean())
-            with patch("dulwich.object_store.iter_tree_contents",side_effect=AssertionError("Repeated tree traversal")):
-                self.assertTrue(verified_git_content(account._tex.root,account.history.head()))
             output=io.StringIO()
             original=Repository.command
             def command(repo,*args,**kwargs):
                 if args[0] in ("read-tree","checkout-index","merge-base"):
                     raise AssertionError("Verified content must not be materialized")
                 return original(repo,*args,**kwargs)
-            with patch("account_replicas._validate",side_effect=AssertionError("Duplicate source check")), \
+            with patch("petex.check",side_effect=AssertionError("Duplicate source check")), \
                     patch.object(account._tex,"text_map",side_effect=AssertionError("Unchanged account reloaded")), \
                     patch.object(Repository,"command",command), redirect_stdout(output):
                 self.assertEqual(sync_local(account)["status"],"synced")
-            self.assertIn("verified_content",output.getvalue())
             self.assertIn("Validated editor change.",master.state()["thesis"][0]["body"])
+
+    def commit_file(self, doc, name, data):
+        from git_replica import Repository
+        repo=Repository(doc._tex.root)
+        (repo.root/name).write_bytes(data)
+        repo.command("add","--",name)
+        repo.command("commit","-m","External source update")
+        return repo.version().commit
+
+    def test_git_exchanges_unreadable_source_and_repairs_without_opening(self):
+        from tex_document import section_paths
+        master=self.create()
+        with patch.multiple(server,NATIVE_LOCAL_ONLY=True,STOPPING=False,PUBLIC_MANAGER=None,COLD_ACCOUNT_SYNC={}):
+            server.record_workspace(master.filename,activate=False,rid=master.id)
+            account=open_local(master.filename,self.validator)
+            self.finish(account)
+            name=next(iter(section_paths(master.state()["thesis"]).values()))
+            good=master._tex.path(name).read_bytes()
+            bad=self.commit_file(master,name,good+rb"\unsupportedCommand{}")
+            with patch("server.open_registered_source",side_effect=AssertionError("Cold Git opened document")), \
+                    patch("petex.check",side_effect=AssertionError("Local sync invoked CLI")):
+                server.sync_account_document(master.id,periodic=True)
+                self.assertEqual(account.history.head(),bad)
+                fixed=self.commit_file(master,name,good+b"\nRepaired source.\n")
+                server.sync_account_document(master.id,periodic=True)
+                self.assertEqual(account.history.head(),fixed)
+            self.assertIn("Repaired source.",open_local(master.filename,self.validator).state()["thesis"][0]["body"])
+
+    def test_resident_error_preserves_other_edits_and_recovers_after_git_sync(self):
+        from tex_document import section_paths
+        from tex_storage import TexStorage
+        master=self.create()
+        account=open_local(master.filename,self.validator)
+        self.finish(account)
+        first,second=list(section_paths(master.state()["thesis"]).values())[:2]
+        good=master._tex.path(second).read_bytes()
+        broken=good+rb"\unsupportedCommand{}"
+        bad=self.commit_file(master,second,broken)
+        with patch("petex.check",side_effect=AssertionError("Git cannot require a projection")):
+            self.assertEqual(sync_local(account)["status"],"synced")
+        self.assertEqual(account.history.head(),bad)
+        state=account.state()
+        self.assertIn(second,state["projectionError"])
+        self.assertIsNone(state["sourceError"])
+        with self.assertRaises(ValueError):
+            account.restore(bad,state["revision"])
+        self.assertEqual(account.history.head(),bad)
+        self.edit(account,0,"Unaffected section.")
+        with patch.object(TexStorage,"project_doc",side_effect=AssertionError("Reverse projection")):
+            self.finish(account)
+        self.assertEqual(account._tex.path(second).read_bytes(),broken)
+        self.assertIn(b"Unaffected section.",account._tex.path(first).read_bytes())
+        self.assertEqual(sync_local(account)["status"],"synced")
+        self.assertIn(b"Unaffected section.",master._tex.path(first).read_bytes())
+        self.commit_file(master,second,good+b"\nNew readable content.\n")
+        self.assertEqual(sync_local(account)["status"],"synced")
+        state=account.state()
+        self.assertIsNone(state["projectionError"])
+        self.assertIn("New readable content.",state["thesis"][1]["body"])
+        self.assertIn("Unaffected section.",state["thesis"][0]["body"])
 
     def test_idle_probe_skips_redundant_work_and_detects_agent_commit(self):
         from git_replica import Repository

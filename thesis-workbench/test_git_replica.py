@@ -22,7 +22,7 @@ class GitReplicaTests(unittest.TestCase):
         self.write(self.master, "other.tex", "base")
         self.initial = self.commit(self.master, "Initial", "Original")
         self.replica = create_replica(self.master, self.root / "account")
-        self.coordinator = Coordinator(lambda entry: entry.read_bytes())
+        self.coordinator = Coordinator()
 
     def write(self, repo, path, data):
         (repo.root / path).write_bytes(data.encode("utf-8"))
@@ -104,12 +104,17 @@ class GitReplicaTests(unittest.TestCase):
         self.assertEqual((self.master.root/"main.tex").read_text(),"human")
         self.assertEqual(self.master.output("show","-s","--format=%P","HEAD"),a+" "+b)
 
-    def test_new_edit_during_candidate_validation(self):
+    def test_new_edit_during_merge_preparation(self):
         self.write(self.replica, "other.tex", "human")
         b = self.commit(self.replica, "Human", "Human")
-        def validate(entry):
+        from unittest.mock import patch
+        merge=self.coordinator.prepare_merge
+        def concurrent_edit(*args):
+            result=merge(*args)
             self.write(self.replica, "main.tex", "new edit")
-        result = Coordinator(validate).sync(self.master, self.replica)
+            return result
+        with patch.object(self.coordinator,"prepare_merge",side_effect=concurrent_edit):
+            result = self.coordinator.sync(self.master, self.replica)
         self.assertEqual(result["status"], "waiting")
         self.assertEqual(self.master.version().commit, self.initial)
         self.assertEqual(self.replica.version().commit, b)
@@ -117,14 +122,12 @@ class GitReplicaTests(unittest.TestCase):
         c = self.commit(self.replica, "New edit", "Human")
         self.assertEqual(self.coordinator.sync(self.master, self.replica)["head"], c)
 
-    def test_rejected_candidate_keeps_both_versions(self):
+    def test_source_does_not_need_to_parse_for_git_sync(self):
         self.write(self.replica, "main.tex", "invalid source")
         b = self.commit(self.replica, "Human", "Human")
-        def validate(entry):
-            raise ValueError("Invalid PeTeX source")
-        result = Coordinator(validate).sync(self.master, self.replica)
-        self.assertEqual(result["status"], "conflict")
-        self.assertEqual(self.master.version().commit, self.initial)
+        result = self.coordinator.sync(self.master, self.replica)
+        self.assertEqual(result["status"], "synced")
+        self.assertEqual(self.master.version().commit, b)
         self.assertEqual(self.replica.version().commit, b)
 
     def test_partial_update_is_retryable(self):
@@ -151,10 +154,10 @@ class GitReplicaTests(unittest.TestCase):
         self.assertEqual(profile["status"], "synced")
         phases = profile["phases_ms"]
         for phase in ("initial_readiness", "fetch_from_master", "prepare_merge",
-                      "candidate_checkout", "petex_check", "candidate_cleanup",
                       "fetch_from_account", "advance_master", "editor_lock_wait",
                       "advance_account", "adopt_projection"):
             self.assertIn(phase, phases)
+        self.assertNotIn("petex_check", phases)
         self.assertAlmostEqual(sum(phases.values()), profile["total_ms"], delta=1)
         self.assertGreaterEqual(profile["git_commands"]["status"]["count"], 1)
         self.assertLessEqual(profile["git_commands"]["status"]["count"],4)
@@ -233,7 +236,7 @@ class GitReplicaTests(unittest.TestCase):
         section(self.replica,"Account text with $y^2$.\n")
         self.commit(self.replica,"Account","Human")
         cache={}
-        coordinator=Coordinator(lambda entry:None,conflict_cache=cache)
+        coordinator=Coordinator(conflict_cache=cache)
         result=coordinator.sync(self.master,self.replica)
         self.assertEqual(result["status"],"conflict")
         conflict=result["conflicts"][0]

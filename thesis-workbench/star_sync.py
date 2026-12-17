@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import hashlib
 import json
+import os
 import re
 import tempfile
 import threading
@@ -31,6 +32,27 @@ def document_merge_lock(ident):
     """All peers of one canonical project share its merge lock."""
     with _lock_guard:
         return _locks.setdefault(ident, threading.RLock())
+
+
+def _validate(entry):
+    from petex import check
+    errors = check(entry)
+    if errors:
+        raise ValueError("; ".join(f"{name}: {message}" for name, _, message in errors[:10]))
+
+
+def _validate_public_tree(repo, commit):
+    """Check the exact incoming public tree before crossing the trust boundary."""
+    from petex import verified_git_content
+    if verified_git_content(repo.root, commit):
+        return
+    with tempfile.TemporaryDirectory(prefix="pe-public-", dir=repo.root.parent) as tmp:
+        tree = Path(tmp) / "candidate"
+        tree.mkdir()
+        env = dict(repo.env, GIT_INDEX_FILE=str(Path(tmp) / "index"))
+        repo.command("read-tree", commit, env=env)
+        repo.command("checkout-index", "--all", "--prefix="+tree.as_posix()+"/", env=env)
+        _validate(tree / "main.tex")
 
 
 class CanonicalProject:
@@ -88,10 +110,6 @@ class CanonicalProject:
             raise StaleReplica("Candidate changed")
         data=self._tex.save(doc, self.local.doc, self.local.data, asset_updates=asset_updates)
         self.history.remember_projection(data,doc)
-        from document_core import validate_document_state
-        if self.validator is validate_document_state:
-            from petex import remember_saved_projection
-            remember_saved_projection(data,doc,self._tex._saved_generated_files)
 
     def record(self, doc, message, source, **kwargs):
         if not self.candidate:
@@ -124,7 +142,6 @@ class CanonicalEndpoint(NativeDocumentEndpoint):
             return snapshot
 
     def compare_and_swap(self, expected, snapshot, image):
-        from account_replicas import _validate
         master = self.document
         with document_merge_lock(self.ident):
             version = master.ready_version()
@@ -347,8 +364,6 @@ class StarCoordinator:
         return self._finish(journal,peer,master,remote,record)
 
     def _content(self, journal, peer, master, remote, *, choices, expected, preview):
-        from account_replicas import _validate
-        from petex import verified_git_content
         record=journal.status(peer)
         if record.get("gitPending"):
             if preview:
@@ -423,7 +438,7 @@ class StarCoordinator:
             incoming=staging.version().commit
             if token(adapter.read())!=token(b) or not staging.ancestor(base_commit,incoming):
                 raise ValueError("Public candidate does not match the validated portable snapshot")
-            engine=GitCoordinator(_validate,verified=verified_git_content)
+            engine=GitCoordinator()
             prepared=engine.prepare_merge(staging,version.commit,incoming,choices)
             def current():
                 return master.change_stamp()==version and token(remote.read())==token(b)
@@ -438,7 +453,7 @@ class StarCoordinator:
             if choices is not None and not prepared["paths"]:
                 return {"status":"waiting","versions":versions,"detail":"Conflict set changed"}
             try:
-                engine._validate(staging,head)
+                _validate_public_tree(staging,head)
                 desired=portable_commit(staging,candidate.history,self.validator,head)
             except (ValueError,GitFailure,KeyError) as exc:
                 return {"status":"conflict","versions":versions,"detail":str(exc),"conflicts":[]}

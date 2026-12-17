@@ -437,15 +437,17 @@ def progress(n,stage,**extra):
     print(json.dumps(dict(progress=n,stage=stage,**extra),ensure_ascii=True),flush=True)
 
 
-def prepare_equations(source):
-    """Keep TeX from reading empty math lines as paragraphs in the staged copy."""
+def prepare_native_source(source):
+    """Apply pagination and equation spacing only to the build copy."""
     for path in (source/'sections').rglob('*.tex'):
-        data=path.read_bytes()
+        original=path.read_bytes()
+        data=tables.paginate_source(original)
         if b'\\begin{equation' not in data:
+            if data!=original:path.write_bytes(data)
             continue
         lines=data.splitlines(keepends=True)
         end=None
-        changed=False
+        changed=data!=original
         for i,line in enumerate(lines):
             token=line.strip()
             if token in (b'\\begin{equation}',b'\\begin{equation*}'):
@@ -482,8 +484,6 @@ def compile_pdf(out):
             raise RuntimeError(context+output[start:start+1600])
         raise RuntimeError(output[-1800:])
     require((out/'main.pdf').is_file(),'Compiler did not create PDF')
-    log=(out/'main.log').read_text(encoding='utf-8',errors='replace')
-    require('There were undefined citations' not in log,'LaTeX reported unresolved citations')
 
 
 def export_pdf(snapshot,ident,mapping,out,result):
@@ -513,7 +513,7 @@ def main(argv=None):
         source=Path(snapshot['nativeSource']).resolve()
         require(source==args.snapshot.resolve().parent/'native-source','Invalid native compile input')
         progress(10,'preparing')
-        prepare_equations(source)
+        prepare_native_source(source)
         compile_pdf(source)
         shutil.copyfile(source/'main.pdf',args.result)
         progress(100,'complete',warnings=[])

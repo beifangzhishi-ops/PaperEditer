@@ -661,7 +661,12 @@ class NativeDocumentEndpoint:
                 collaboration.stamp_annotations(old, next_doc)
                 check_document(next_doc, document.validator)
                 try:
-                    document.replace(document.local.raw, next_doc, asset_updates=updates)
+                    # Enforce the shared formula policy at the public write
+                    # boundary, before any untrusted content becomes local TeX.
+                    from latex_provider import SHARED_MATH
+                    policy=SHARED_MATH.set(self.incoming_public)
+                    try:document.replace(document.local.raw, next_doc, asset_updates=updates)
+                    finally:SHARED_MATH.reset(policy)
                 except RuntimeError as exc:
                     if "Project changed" in str(exc):
                         raise StaleReplica(str(exc)) from exc

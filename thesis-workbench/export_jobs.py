@@ -85,53 +85,31 @@ def retire_previous_output(job):
             JOBS.pop(ident,None)
 
 def stage_native_compile(owner, snapshot, directory):
-    """Stage validated native sources with current generated table layout."""
-    from tex_storage import checksum
-    import tex_document as tex
+    """Compile a stable local source snapshot, including unreadable editor fragments."""
+    from document import file_lock,revision
     from workspace import replace_bytes
     store=owner._tex
-    with owner.transaction() as saved:
-        if owner.state()["revision"]!=snapshot["revision"]:
-            raise ValueError("Document revision changed")
-        files=store.text_map()
-        original_files=dict(files)
-        # Strict projection rejects unsupported native structural commands.
-        if store.project_doc(files)!=saved:
-            raise ValueError("Native sources changed during compilation snapshot")
-        # Validate every active body with the existing formula policy. In
-        # particular, remote-origin formulas must not gain native privileges.
-        token=latex_provider.SHARED_MATH.set(bool(saved.get("remoteEdited")))
-        try:
-            headings=tex.native_headings(files["main.tex"].decode("utf-8"))
-            mapping=tex.paths_by_id(files)
-            for node in saved["thesis"]:
-                encoded=tex.encode_section(node,headings)
-                path=mapping[node["id"]]
-                source=files[path].decode("utf-8")
-                if not tex.equivalent_generated_table(source,encoded):
-                    raise ValueError(f"{path}: unsupported section source before compilation")
-                if r"\begin{PEtable}" in source:
-                    files[path]=tex.encode_section(node,headings,paginate=True).encode("utf-8")
-            tex.encode_title(saved.get("title","PaperEditer"))
-        finally:latex_provider.SHARED_MATH.reset(token)
-        # Custom preambles and layout are local trusted template source;
-        # public replicas cannot supply or modify either of these files.
-        main=files["main.tex"].decode("utf-8")
-        template=tex.project_template(main)
-        expected_layout=tex.read_text(tex.ROOT/"figure-layout.tex").replace("\r\n","\n").encode("utf-8")
-        if template!="custom" and files["figure-layout.tex"]!=expected_layout:raise ValueError("Unsupported figure layout; import required")
+    owner.flush_native_source()
+    with owner.lock,file_lock(owner.lockpath):
+        with owner._native_live_lock:
+            saved=owner._native_live if owner._native_buffer else owner._tex_doc
+            if revision(saved)!=snapshot["revision"] or owner._native_buffer and owner._native_live is not owner._native_base:
+                raise ValueError("Document revision changed")
+        files=store.compile_files()
+        images=store.image_names()
         for name,data in files.items():
-            if name in ("main.tex","figure-layout.tex","refs.bib") or name.startswith(("sections/","template/")):
-                replace_bytes(directory/name,data)
-        for name,path in saved["assets"].items():
-            target=store.path("figures/"+name)
-            data=target.read_bytes()
-            digest=saved.get("assetHashes",{}).get(name)
-            if digest and checksum(data)!=digest:raise ValueError("Image changed; refresh before compiling: "+name)
-            if target.suffix.lower() not in (".png",".jpg",".jpeg"):
-                raise ValueError("Native compilation currently supports PNG and JPEG: "+name)
-            replace_bytes(directory/"figures"/name,data)
-        if store.text_map()!=original_files:
+            replace_bytes(directory/name,data)
+        def stamp(path):
+            info=path.stat()
+            return info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns
+        stamps={}
+        for name in images:
+            path=store.path("figures/"+name)
+            stamps[name]=stamp(path)
+            replace_bytes(directory/"figures"/name,path.read_bytes())
+        if images!=store.image_names() or any(stamp(store.path("figures/"+name))!=stamps[name] for name in images):
+            raise ValueError("Image changed during compilation snapshot")
+        if store.compile_files()!=files:
             raise ValueError("Native source changed while capturing compile input")
 
 

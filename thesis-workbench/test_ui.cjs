@@ -92,6 +92,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
         }
         if(name==='/api/state'){
             if(shared?.unavailable)return r.fulfill({status:503,json:{error:'Service is stopping'}});
+            if(shared?.projectionFailure)return r.fulfill({status:422,json:{error:'section read failed',projectionError:'sections/example.tex: unsupported command'}});
             const state=currentState(u.searchParams.get('doc'));if(u.searchParams.get('since')===state.revision&&u.searchParams.get('workspace')===state.workspace.id)return r.fulfill({json:{unchanged:true,revision:state.revision,workspace:state.workspace,reviewState:state.reviewState}});
             if(u.searchParams.get('bootstrap')==='1'){
                 if(shared?.headerTest){shared.bootstrapRequests=(shared.bootstrapRequests||0)+1;await new Promise(r=>setTimeout(r,250))}
@@ -143,6 +144,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null){
             return r.fulfill({json});
         }
         if(name==='/api/save'){
+            if(shared?.projectionFailure)return r.fulfill({status:422,json:{error:'section read failed',projectionError:'sections/example.tex: unsupported command'}});
             if(shared?.unavailable)return r.fulfill({status:503,json:{error:'Service is stopping'}});
             const payload=r.request().postDataJSON(),state=currentState(r.request().headers()['x-paperediter-workspace']);
             if(payload.revision!==state.revision||r.request().headers()['x-paperediter-workspace']!==state.workspace.id)return r.fulfill({status:409,json:{error:'版本冲突'}});
@@ -1914,6 +1916,8 @@ async function run(){
                 const title=p.locator('.activepane .documentTitleInput');
                 assert.equal(await title.inputValue(),'example');
                 await p.evaluate(()=>{if(!editingEnabled)toggleEditMode()});
+                await title.focus();await title.fill('   ');await title.blur();
+                assert.equal(await p.evaluate(()=>documentTitle()),'example');
                 await title.focus();await title.fill('A revised title');
                 await p.waitForFunction(()=>db.title==='A revised title'&&document.querySelector('#workspaceName').textContent===db.title);
                 await p.evaluate(()=>undo(false));
@@ -6118,14 +6122,44 @@ async function run(){
                 const shared={workspace:{...data.state.workspace,history:true},state:structuredClone(data.state),reading:{},recent:[],history:[{id:'test-head',tag:null}]};
                 const {p,context,errors}=await fixture(browser,mobile,shared);
                 try{
+                    async function exportDraft(){
+                        if(await p.locator('#status').isVisible())await p.locator('#status').click();
+                        else await headerControl(p,'headerStatusDetail','tap');
+                        const download=p.waitForEvent('download');
+                        await p.getByRole('button',{name:'导出草稿',exact:true}).click();
+                        const file=await download;
+                        assert.match(file.suggestedFilename(),/^petex-draft-.*\.json$/);
+                        const draft=JSON.parse(fs.readFileSync(await file.path(),'utf8'));
+                        assert.equal(draft.documentId,shared.workspace.id);
+                        assert.deepEqual(draft.local,await p.evaluate(()=>db?editableSnapshot():unopenedDraft.local));
+                        await p.locator('#closeDialog').click();
+                        return draft;
+                    }
+                    await exportDraft();
                     shared.unavailable=true;
                     await p.evaluate(async()=>{find('demo-start').body+='\nLocal offline edit.';change(true);clearTimeout(timer);await save()});
                     await p.waitForFunction(()=>reconnecting&&dirty&&document.querySelector('#status').textContent.includes('等待重连'));
                     await p.evaluate(()=>draftQueue);
                     assert.equal(await p.evaluate(async()=>!!(await draftAccess(draftKey(),null,true))?.local.thesis.find(n=>n.id==='demo-start').body.includes('Local offline edit.')),true);
-                    shared.unavailable=false;
+                    const downloaded=await exportDraft();
+                    assert(downloaded.local.thesis.find(n=>n.id==='demo-start').body.includes('Local offline edit.'));
+                    assert(!downloaded.base.thesis.find(n=>n.id==='demo-start').body.includes('Local offline edit.'));
+                    assert(await p.evaluate(()=>dirty&&reconnecting));
+                    shared.projectionFailure=true;shared.unavailable=false;
+                    await p.waitForFunction(()=>!reconnecting&&document.querySelector('#status').textContent.includes('转换失败'));
+                    await exportDraft();
+                    shared.projectionFailure=false;
                     await p.waitForFunction(()=>!reconnecting&&!dirty&&find('demo-start').body.includes('Local offline edit.'));
                     assert(shared.state.thesis.find(n=>n.id==='demo-start').body.includes('Local offline edit.'));
+                    shared.projectionFailure=true;
+                    await p.evaluate(async()=>{find('demo-start').body+='\nEdit before reload.';change(true);clearTimeout(timer);await save();await draftQueue});
+                    assert(await p.evaluate(()=>dirty&&!reconnecting&&db.projectionError.includes('example.tex')));
+                    await p.reload();
+                    await p.waitForFunction(()=>!db&&retryProjection&&unopenedDraft);
+                    const retained=await exportDraft();
+                    assert(retained.local.thesis.find(n=>n.id==='demo-start').body.includes('Edit before reload.'));
+                    shared.projectionFailure=false;
+                    await p.waitForFunction(()=>db&&!dirty&&find('demo-start').body.includes('Edit before reload.'));
                     shared.unavailable=true;await p.evaluate(()=>markVersion());
                     await p.waitForFunction(()=>reconnecting);
                     shared.unavailable=false;

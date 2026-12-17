@@ -84,13 +84,6 @@ def open_local(filename, validator, *, attach_from=None, new_copy=False):
     return doc
 
 
-def _validate(entry):
-    from petex import check
-    errors = check(entry)
-    if errors:
-        raise ValueError("; ".join(f"{name}: {message}" for name, _, message in errors[:10]))
-
-
 @contextlib.contextmanager
 def _apply_guard(doc):
     with doc.lock, doc._native_live_lock, file_lock(doc.lockpath):
@@ -139,9 +132,32 @@ def local_sync_probe(ident, filename):
                              Repository(account_folder(ident,collaboration.administrator())/"project",git))
 
 
+def sync_closed(ident,filename,**review):
+    """Exchange committed trees under the server's per-source opening gate."""
+    from git_replica import Coordinator, Repository
+    from star_sync import document_merge_lock
+    from tex_storage import TexStorage
+    git=ensure_git()
+    master=Repository(Path(filename).parent,git)
+    entry=account_folder(ident,collaboration.administrator())/"project"/"main.tex"
+    replica=Repository(entry.parent,git)
+    with document_merge_lock(ident),file_lock(entry.with_name("main.tex.lock")):
+        store=TexStorage(entry)
+        if store.pending.exists() or not replica.clean():
+            # Unfinished editor writes belong to the normal recovery worker.
+            return None,None
+        result=Coordinator().sync(master,replica,document_id=ident,**review)
+        observation=None
+        if result["status"]=="synced":
+            _copy_private_history(master,replica)
+            key=_history_sync_key(master,replica)
+            if key and all(row[0].commit==result["head"] for row in key):
+                observation=key
+        return result,observation
+
+
 def sync_local(doc, *, choices=None, expected=None, preview=False, periodic=False):
     from git_replica import Coordinator, Repository
-    from petex import verified_git_content
     git = ensure_git()
     master = Repository(doc.filename.parent, git)
     replica = Repository(doc._tex.root, git)
@@ -166,7 +182,7 @@ def sync_local(doc, *, choices=None, expected=None, preview=False, periodic=Fals
         cache=getattr(doc,"_git_conflict_cache",None)
         if cache is None:
             cache=doc._git_conflict_cache={}
-        result=Coordinator(_validate, verified=verified_git_content, conflict_cache=cache).sync(master, replica, ready=doc.account_ready,
+        result=Coordinator(conflict_cache=cache).sync(master, replica, ready=doc.account_ready,
                                            guard=lambda: _apply_guard(doc), applied=lambda: _adopt(doc),
                                            needs_adopt=lambda head: doc._known_head!=head,
                                            choices=choices, expected=expected, preview=preview,
@@ -204,9 +220,14 @@ def sync_local(doc, *, choices=None, expected=None, preview=False, periodic=Fals
 
 def _sync_trusted_history(doc,master,replica,result):
     """Share logical public history with the administrator without exporting private history."""
-    from star_sync import CanonicalEndpoint
-    from replica_sync import document_endpoint, StaleReplica, token
-    from replica_versions import Mirror, OID, synchronize
+    _copy_private_history(master,replica)
+    if doc._projection_error:
+        return
+    _sync_mirror_history(doc,master,replica,result)
+
+
+def _copy_private_history(master,replica):
+    from replica_versions import OID
     # Native commits are already exchanged through Git. The private sidecars
     # and receiver-created logical history refs are separate Git metadata.
     for source,target in ((master,replica),(replica,master)):
@@ -219,6 +240,12 @@ def _sync_trusted_history(doc,master,replica,result):
                     from workspace import replace_bytes
                     dest.parent.mkdir(parents=True,exist_ok=True)
                     replace_bytes(dest,file.read_bytes())
+
+
+def _sync_mirror_history(doc,master,replica,result):
+    from star_sync import CanonicalEndpoint
+    from replica_sync import document_endpoint, StaleReplica, token
+    from replica_versions import Mirror, synchronize
     if not any((r.root/".git"/"paperediter-mirror.json").is_file() for r in (master,replica)):
         return
     resources=account_folder(doc.id,doc._account_actor)/"trusted-history"

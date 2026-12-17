@@ -126,8 +126,6 @@ def warm_history_indexes(exit_event,stopping,registry_lock,resident_documents,ba
     # bounded batches; opened collaboration documents share the same cache.
     errors = {}
     while not exit_event.is_set():
-        from petex import flush_editor_checks
-        flush_editor_checks()
         with registry_lock:
             documents = resident_documents()
         pending = False

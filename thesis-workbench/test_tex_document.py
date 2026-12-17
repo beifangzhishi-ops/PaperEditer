@@ -70,11 +70,11 @@ class CodecTests(unittest.TestCase):
         self.assertIn(r"\parbox[t]{.75\linewidth}{\textbf{Density}, \PEanchor{note-b}mass per volume\PEendanchor{note-b}.}",encoded)
         self.assertIn("$x$: ordinary prose.",encoded)
         self.assertEqual(tex.decode_body(encoded),body)
-        for invalid in (encoded.replace(r".25\linewidth",r".20\linewidth",1),
-                        encoded.replace(r"\parbox[t]",r"\parbox[b]",1),
-                        encoded.replace(r"\noindent",r"\noindent\noindent",1)):
-            with self.subTest(source=invalid),self.assertRaises(ValueError):
-                tex.decode_body(invalid)
+        for layout in (encoded.replace(r".25\linewidth",r".20\linewidth",1),
+                       encoded.replace(r"\parbox[t]",r"\parbox[b]",1)):
+            self.assertEqual(tex.decode_body(layout),body)
+        with self.assertRaises(ValueError):
+            tex.decode_body(encoded.replace(r"\noindent",r"\noindent\noindent",1))
 
     def test_prose_and_equations(self):
         body = ("\u5b9e\u9a8c **bold** and *emphasis*, $x^2$; "
@@ -99,7 +99,7 @@ class CodecTests(unittest.TestCase):
             self.assertEqual(tex.encode_title("Title"),"Title")
         self.assertEqual(tex.decode_body(encoded),body)
         self.assertEqual(tex.decode_annotation_header(encoded_note).metadata,{k:v for k,v in note.items() if k!="body"})
-        for invalid in (r"$\frac{a}{b$", "[[embed:invalid id]]", "[[cite: key]]", ":::figure f\nCaption\nextra ![a](/assets/a.png)\n:::"):
+        for invalid in ("[[embed:invalid id]]", "[[cite: key]]", ":::figure f\nCaption\nextra ![a](/assets/a.png)\n:::"):
             with self.subTest(invalid=invalid),self.assertRaises(ValueError):
                 tex.encode_body(invalid)
 
@@ -216,7 +216,8 @@ class CodecTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("xelatex"), "requires XeLaTeX")
     def test_multipage_table_registers_only_the_first_page(self):
         body=":::table tab:long\nLong demo\n| Heading | Value |\n| --- | --- |\n"+"| a | b |\n"*80+":::\n"
-        encoded=tex.encode_body(body,paginate=True)
+        from tables import paginate_source
+        encoded=paginate_source(tex.encode_body(body).encode()).decode()
         self.assertEqual(encoded.count("Heading"),1)
         first, repeat=encoded.split(r"\endfirsthead")
         self.assertIn(r"\caption{Long demo}\label{tab:long}",first)
@@ -227,7 +228,7 @@ class CodecTests(unittest.TestCase):
             source+=r"\setlength{\textheight}{440pt}\begin{document}\listoftables\clearpage"+"\n"
             source+=r"Start\label{before}\par\vspace*{315pt}"+"\n"
             short=":::table tab:short\nShort demo\n| A | B |\n| --- | --- |\n"+"| c | d |\n"*6+":::\n"
-            source+=tex.encode_body(short,paginate=True)+r"\label{after}\clearpage"+"\n"
+            source+=paginate_source(tex.encode_body(short).encode()).decode()+r"\label{after}\clearpage"+"\n"
             (root/"main.tex").write_text(source+encoded+r"\end{document}",encoding="utf-8")
             for _ in range(2):
                 result=subprocess.run(["xelatex","-no-shell-escape","-interaction=nonstopmode",
@@ -241,15 +242,15 @@ class CodecTests(unittest.TestCase):
             self.assertNotEqual(page("before"),page("tab:short"))
             self.assertEqual(page("tab:short"),page("after"))
 
-    def test_reject_non_template_table_widths(self):
+    def test_read_uses_pe_fields_independently_of_table_box_widths(self):
         body=":::table tab:demo\n示例\n| A | B |\n| --- | --- |\n| C | D |\n:::\n"
         current=tex.encode_body(body)
-        old=current.replace(r"\tabcolsep\relax",r"\tabcolsep-2pt\relax")
-        self.assertNotEqual(current,old)
-        self.assertFalse(tex.equivalent_generated_table(old+current,current+current))
-        for changed in (old,old.replace("-2pt","-3pt",1),old.replace("-2pt","",1)):
-            with self.assertRaises(ValueError):
-                tex.decode_body(changed)
+        changed=current.replace(r"\tabcolsep\relax",r"\tabcolsep-3pt\relax")
+        self.assertNotEqual(current,changed)
+        with patch.object(tex,"encode_table",side_effect=AssertionError("Reader invoked writer")):
+            self.assertEqual(tex.decode_body(changed),body)
+            with self.assertRaisesRegex(ValueError,"PEtablemeta"):
+                tex.decode_body(changed.replace(next(line for line in changed.splitlines() if line.startswith(r"\PEtablemeta")),"",1))
 
     def test_figure_table_roundtrip_and_compile(self):
         import tables

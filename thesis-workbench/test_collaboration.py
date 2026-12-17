@@ -323,7 +323,16 @@ class CollaborationTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('PAPEREDITER_COLLAB_BROWSER')=='1','Run with PAPEREDITER_COLLAB_BROWSER=1 for browser checks')
     def test_browser_login_and_edit(self):
         collaboration.write_json(collaboration.user_dir()/'collaboration-address.json',{'url':'https://auto.example.test/paperediter'})
-        result=subprocess.run([shutil.which('node'),'test_collaboration_ui.cjs',self.local,self.public,self.first['id'],self.second['id']],cwd=Path(__file__).resolve().parent,capture_output=True,text=True,encoding='utf-8',timeout=120)
+        with patch.object(server,'SERVICE_EXIT',threading.Event()):
+            worker=threading.Thread(target=server.run_native_jobs,daemon=True)
+            worker.start()
+            try:
+                result=subprocess.run([shutil.which('node'),'test_collaboration_ui.cjs',self.local,self.public,self.first['id'],self.second['id']],cwd=Path(__file__).resolve().parent,capture_output=True,text=True,encoding='utf-8',timeout=120)
+            finally:
+                server.SERVICE_EXIT.set()
+                server.NATIVE_JOBS_WAKE.set()
+                worker.join(10)
+                self.assertFalse(worker.is_alive())
         self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
 
 

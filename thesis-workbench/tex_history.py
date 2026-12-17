@@ -315,8 +315,7 @@ class NativeHistory(History):
         changes={n:target.get(n) for n in set(expected)|set(target) if n!=RESOURCE_VIEW and expected.get(n)!=target.get(n)}
         before={n:expected.get(n) for n in changes}
         tree=self._tree(oid)
-        current=self.storage.project_doc(expected)
-        for name in current["assets"].keys()-past["assets"].keys():
+        for name in set(self.storage.image_names())-past["assets"].keys():
             path="figures/"+name
             f=self.storage.path(path)
             if f.is_file():
@@ -401,8 +400,8 @@ class NativeHistory(History):
                     "rebase-apply","sequencer","BISECT_START"))
 
     def remember_projection(self, files, doc):
-        # The source writer has already verified this exact byte map and
-        # projection. Never reuse the proof for a different disk snapshot.
+        # Pin source bytes for the next commit, independently of whether
+        # all fragments of this generation could be displayed.
         self._verified_projection = (dict(files), copy.deepcopy(doc))
 
     def matches_projection(self, files, doc):
@@ -437,8 +436,6 @@ class NativeHistory(History):
                 blobs[name] = oid.decode("ascii")
             self._verify_staged(blobs, files, doc)
             tree = index.commit(repo.object_store).decode("ascii")
-            from petex import remember_staged_tree
-            remember_staged_tree(repo,tree.encode("ascii"),entries)
             parent = repo[previous.encode("ascii")] if previous else None
             if parent is not None and not isinstance(parent, Commit):
                 return None
@@ -527,7 +524,8 @@ class NativeHistory(History):
                 self.run("read-tree",previous or "--empty",env=env)
             fast = prepared is not None and self.has_saved_projection(prepared,doc)
             files=prepared if fast else self.storage.text_map()
-            if not self.matches_projection(files,doc):raise ValueError("History must match current TeX project")
+            if prepared is not None and files!=prepared:
+                raise PreparedSnapshotChanged("Source changed before Git snapshot")
             # Git status compares against the copied real index. Only
             # changed files are staged; unchanged binary blobs are reused.
             work=["--work-tree="+str(self.root),"-C",str(self.root)]

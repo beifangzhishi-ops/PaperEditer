@@ -126,7 +126,7 @@ class DocumentTests(unittest.TestCase):
         local={**old,'title':'Local'};remote={**old,'title':'Remote'}
         self.assertEqual(merge_content(old,local,remote)['conflicts'][0]['key'],'document:title')
         self.assertEqual(merge_content(old,local,remote,{'document:title':'remote'})['state']['title'],'Remote')
-        self.assertRaises(ValueError,self.doc.save,{**self.doc.state(),'title':' '})
+        self.assertRaises(ValueError,server.validate_document_state,{**self.doc.state(),'title':' '})
 
     def test_section_numbering_history(self):
         old=self.doc.state(); node=old['thesis'][0]['id']; head=self.doc.history.head()
@@ -284,7 +284,7 @@ class DocumentTests(unittest.TestCase):
         duplicate['revision'] = before['revision']
         duplicate['thesis'][0]['body'] += '\n\n[[embed:single-note]]\n'
         with self.assertRaisesRegex(ValueError, 'only one placement'):
-            self.doc.save(duplicate)
+            server.validate_document_state(duplicate)
         self.assertEqual(self.doc.state(), before)
     def test_invalid_source_never_overwritten(self):
         raw=self.file.read_bytes()

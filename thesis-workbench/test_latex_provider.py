@@ -22,8 +22,8 @@ class LatexProviderTests(unittest.TestCase):
             data=(b'A\r\n\r\n\\begin{equation*}\r\nx=\r\n \t\r\n1\r\n\r\n'
                   b'\\end{equation*}\r\n\r\nB\r\n')
             section.write_bytes(data)
-            lp.prepare_equations(root)
-            lp.prepare_equations(root)
+            lp.prepare_native_source(root)
+            lp.prepare_native_source(root)
             self.assertEqual(section.read_bytes(),data.replace(b'x=\r\n \t\r\n1\r\n\r\n',b'x=\r\n% \t\r\n1\r\n%\r\n'))
 
     @unittest.skipUnless(all(shutil.which(x) for x in ('latexmk','xelatex','biber','xdvipdfmx')),'TeX Live not installed')

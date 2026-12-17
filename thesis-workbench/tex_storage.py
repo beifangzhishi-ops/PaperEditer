@@ -17,6 +17,7 @@ import zipfile
 import tex_document as tex
 import tex_snapshot as codec
 from workspace import replace_bytes, save_mark, save_fields
+from document_core import ProjectionError
 
 TEMPLATE_NAME = re.compile(r"template/(?:[a-zA-Z0-9_.-]+/)*[a-zA-Z0-9_.-]+\.(?:tex|cls|sty|clo|def|cfg|fd|bst|bbx|cbx|lbx)")
 TEXT_NAME = re.compile(r"(?:main\.tex|figure-layout\.tex|refs\.bib|(?:annotations|metadata)/[a-zA-Z0-9_.-]+\.tex|sections/(?:[\w.-]+/)*[\w.-]+\.tex|" + TEMPLATE_NAME.pattern + ")")
@@ -112,7 +113,9 @@ class TexStorage:
         if self.path(LOCAL).is_file():names.append(LOCAL)
         if self.path("refs.bib").exists():names.append("refs.bib")
         main=self.path("main.tex").read_bytes()
-        names.extend(tex.included_paths(main.decode("utf-8")))
+        # File discovery is independent of decoding the editor projection.
+        names.extend(dict.fromkeys(name for name in tex.INCLUDE.findall(main.decode("utf-8",errors="replace"))
+                                   if tex.section_file(name)))
         for folder in ("annotations","metadata"):
             directory=self.root/folder
             if directory.resolve()!=directory:raise ValueError("Linked source folder")
@@ -130,10 +133,12 @@ class TexStorage:
         result={"main.tex":main}
         for directory,items in directories.items():
             if directory.resolve()!=directory:raise ValueError("Linked source folder")
+            if not directory.exists() and all(n.startswith("sections/") for n,_ in items):continue
             with os.scandir(directory) as entries:
                 indexed={entry.name:entry for entry in entries}
             for name,p in items:
                 entry=indexed.get(p.name)
+                if entry is None and name.startswith("sections/"):continue
                 if entry is not None:
                     info=entry.stat(follow_symlinks=False)
                     if stat.S_ISREG(info.st_mode) and not getattr(info,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT:
@@ -142,6 +147,20 @@ class TexStorage:
                 result[name]=self.path(name).read_bytes()
         result[RESOURCE_VIEW]=resource_records(self.image_names())
         return result
+
+    def compile_files(self):
+        """Only project source, template and figure files can enter the build."""
+        names=["main.tex",*self.template_paths()]
+        for name in ("figure-layout.tex","refs.bib"):
+            if self.path(name).is_file():names.append(name)
+        def visit(directory):
+            if directory.resolve()!=directory:raise ValueError("Linked section directory")
+            if not directory.exists():return
+            for child in directory.iterdir():
+                if child.is_dir():visit(child)
+                elif child.suffix==".tex":names.append(child.relative_to(self.root).as_posix())
+        visit(self.root/"sections")
+        return {name:self.path(name).read_bytes() for name in names}
 
     def image_names(self):
         """Discover portable image files; reject linked resources."""
@@ -167,7 +186,11 @@ class TexStorage:
         view=data.get(RESOURCE_VIEW)
         if view is None:view=resource_records(self.image_names())
         local+=view.decode("utf-8")
-        files={n:b.decode("utf-8") for n,b in data.items() if n not in (LOCAL,RESOURCES,RESOURCE_VIEW)}
+        files={}
+        for name,raw in data.items():
+            if name in (LOCAL,RESOURCES,RESOURCE_VIEW):continue
+            try:files[name]=raw.decode("utf-8")
+            except UnicodeDecodeError as exc:raise ProjectionError(name,exc) from exc
         doc=codec.decode_snapshot(files,{"local.tex":local},derived_files=True,cache=self._decode_cache)
         doc.setdefault("assets",{})
         # Native image contents are versioned by Git, not a second hash registry.
@@ -218,11 +241,11 @@ class TexStorage:
         data=self.text_map()
         return self.project_doc(data),data
 
-    def encode(self,doc,*,layout=None,reuse=None):
+    def encode(self,doc,*,layout=None,reuse=None,entry_source=None):
         portable=copy.deepcopy(doc)
         portable["assets"]={name:"figures/"+name for name in doc["assets"]}
         portable["uploadDirectory"]=".pe-local/uploads"
-        source=self.entry.read_bytes().decode("utf-8") if self.entry.exists() else None
+        source=entry_source if entry_source is not None else self.entry.read_bytes().decode("utf-8") if self.entry.exists() else None
         template=tex.project_template(source) if source is not None else (self.initial_template or "book")
         if layout is None:layout="stable"
         files,private=codec.encode_snapshot(portable,template=template,layout=layout,entry_source=source if template=="custom" else None,reuse=reuse,derived_files=True)
@@ -453,6 +476,13 @@ class TexStorage:
         reuse={}
         def keep(target,source):
             if source in data:reuse[target]=data[source].decode("utf-8")
+        def keep_layout(target,source):
+            # A prior save may already have replaced some of the objects.
+            # Reuse only original spans still present in this source version.
+            layout=self._decode_cache.get(("layout",source))
+            if layout:
+                data_bytes=data.get(source,b"")
+                reuse[("layout",target)]=tuple((body,raw) for body,raw in layout if raw.encode("utf-8") in data_bytes)
         def fields(node,keys):return {k:node[k] for k in keys if k in node}
         old_nodes={n["id"]:n for n in old["thesis"]}
         previous_paragraphs=old.get("paragraphs",{})
@@ -464,6 +494,7 @@ class TexStorage:
             keys=("id","title","level","numbered","body")
             if fields(previous,keys)==fields(n,keys) and not SHARED_MATH.get():
                 keep(new_paths[ident],old_paths[ident])
+            elif not SHARED_MATH.get():keep_layout(new_paths[ident],old_paths[ident])
             keys=("number","file","source","numbered")
             if target_layout!="stable":keys+=("order",)
             if (layout==target_layout and fields(previous,keys)==fields(n,keys)
@@ -477,6 +508,7 @@ class TexStorage:
         for n in doc["blocks"]:
             ident=n["id"];previous=previous_notes.get(ident); name=tex.annotation_path(ident)
             if previous==n and old_authors.get(ident)==authors.get(ident) and not SHARED_MATH.get():keep(name,name)
+            elif previous and not SHARED_MATH.get():keep_layout(name,name)
             if ident in previous_paragraphs and previous_paragraphs.get(ident)==paragraphs.get(ident):
                 meta=name.replace("annotations/","metadata/",1);keep(meta,meta)
         if target_layout==layout and old.get("title")==doc.get("title") and list(old_paths.values())==list(new_paths.values()) and not SHARED_MATH.get():keep("main.tex","main.tex")
@@ -487,7 +519,7 @@ class TexStorage:
         keep("figure-layout.tex","figure-layout.tex")
         return owned,reuse
 
-    def save(self,doc,old,data,*,asset_updates=None,restore_epoch=None):
+    def save(self,doc,old,data,*,asset_updates=None,restore_epoch=None,view=None):
         current=self.text_map()
         save_fields(managed_files=len(current))
         save_mark("reread_source")
@@ -495,12 +527,19 @@ class TexStorage:
         asset_updates=asset_updates or {}
         assets=self.prepare_assets(doc,old,prepared=asset_updates)
         save_mark("prepare_assets")
-        owned,reuse=self.source_reuse(old,doc,data)
+        # Diff against the bytes represented by the visible model. Files
+        # excluded by a failed read stay on disk, including external changes.
+        base=data if view is None else view
+        owned,reuse=self.source_reuse(old,doc,base)
         save_fields(reused_source_files=len(reuse))
         save_mark("plan_source_changes")
-        new=self.encode(doc,reuse=reuse)
+        new=self.encode(doc,reuse=reuse,entry_source=base["main.tex"].decode("utf-8"))
         save_mark("encode_candidate")
-        changes={name:new.get(name) for name in owned|set(new) if name!=RESOURCE_VIEW and data.get(name)!=new.get(name)}
+        changes={name:new.get(name) for name in owned|set(new) if name!=RESOURCE_VIEW and base.get(name)!=new.get(name)}
+        if view is not None:
+            overlap=sorted(name for name in changes if base.get(name)!=data.get(name))
+            if overlap:
+                raise RuntimeError("External TeX edit conflicts with received edits: "+", ".join(overlap))
         expected={n:data.get(n) for n in changes}
         for name,value in assets.items():
             changes[name]=value;expected[name]=None
@@ -523,7 +562,12 @@ class TexStorage:
         if restore_epoch is not None:self.add_restore_epoch(changes,expected,restore_epoch)
         self.commit(changes,expected)
         self.prune_section_dirs(changes)
-        self._saved_generated_files=frozenset(new)
+        if view is not None:
+            for name in changes:
+                if name.startswith("figures/"):continue
+                if name in candidate:view[name]=candidate[name]
+                else:view.pop(name,None)
+            view[RESOURCE_VIEW]=candidate[RESOURCE_VIEW]
         save_mark("finalize_source_cache")
         return candidate
 

@@ -403,27 +403,12 @@ class PeTeXCommandTests(unittest.TestCase):
         repo.command("commit", "-m", "Unchecked edit")
         self.assertFalse(petex.verified_git_content(self.root, repo.version().commit))
 
-    def test_editor_proof_is_available_without_sqlite_then_flushed(self):
-        store=TexStorage(self.entry)
-        data=store.text_map()
-        doc=store.project_doc(data)
-        with patch.object(petex,"_write_checks",side_effect=AssertionError("Foreground SQLite write")):
-            petex.remember_saved_projection(data,doc,data)
-        key=petex._portable_source_key(data,doc["assets"])
-        self.assertIsNotNone(petex._checked(key))
-        self.assertFalse(petex._cache_file().exists())
-        petex.flush_editor_checks()
-        self.assertTrue(petex._cache_file().exists())
-        with patch.object(petex,"_EDITOR_CHECKS",{}):
-            self.assertIsNotNone(petex._checked(key))
-
-    def test_saved_projection_cannot_certify_unparsed_invalid_metadata(self):
+    def test_editor_save_does_not_certify_unparsed_source(self):
         store = TexStorage(self.entry)
         data = store.text_map()
         doc = store.project_doc(data)
-        invalid = {**data, "metadata/extra.tex": b"invalid\n"}
-        petex.remember_saved_projection(invalid, doc, data)
-        key = petex._portable_source_key(invalid, doc["assets"])
+        store.save(doc,doc,data)
+        key = petex._portable_source_key(data,doc["assets"])
         self.assertIsNone(petex._checked(key))
 
 

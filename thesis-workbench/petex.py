@@ -1,6 +1,5 @@
 """PeTeX authoring rules, project validation and account synchronization."""
 import argparse
-from collections import OrderedDict
 from contextlib import closing
 from functools import lru_cache
 import hashlib
@@ -11,7 +10,6 @@ import re
 import sqlite3
 import stat
 import sys
-import threading
 import time
 
 
@@ -128,48 +126,6 @@ def _check_image_references(doc):
         raise ValueError("Missing figure file: "+", ".join(sorted(missing)))
 
 
-def remember_saved_projection(data, doc, generated):
-    """Certify validated editor input after its successful TeX write.
-
-    The caller has already checked the document and encoded the saved source.
-    Only raw-source constraints not covered
-    by the projection remain; do not parse the document a second time.
-    """
-    from tex_storage import LOCAL, RESOURCES, RESOURCE_VIEW, resource_records
-    try:
-        _check_image_references(doc)
-        names = sorted(doc["assets"])
-        if data.get(RESOURCE_VIEW) != resource_records(names):
-            return
-        if not {"main.tex", "figure-layout.tex", "metadata/document.tex"} <= data.keys():
-            return
-        for name, raw in data.items():
-            if name in (LOCAL, RESOURCES, RESOURCE_VIEW):
-                continue
-            if name.endswith(".tex") and b"\r" in raw:
-                return
-            # All canonical metadata is produced by the checked encoder.
-            # Unchanged externally authored/extra metadata may not be
-            # consumed by the projection, so validate its record grammar.
-            if name.startswith("metadata/") and name not in generated:
-                _valid_metadata(raw)
-        portable = _portable_source_key(data, names)
-        # Private metadata is not part of Git synchronization. The local
-        # check can also reuse the result when its raw constraints hold.
-        local = data.get(LOCAL, b"")
-        if b"\r" not in local:
-            _remember_check(_check_key(data, data[RESOURCE_VIEW]), portable=portable, deferred=True)
-        else:
-            _remember_check(portable, deferred=True)
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError):
-        # A failed certification means a normal check is still required.
-        pass
-
-
-_TREE_KEYS = OrderedDict()
-_TREE_KEYS_LOCK = threading.Lock()
-
-
 def _tree_key(repo, entries):
     from tex_storage import ASSET_NAME, TEXT_NAME
     blobs, names, spellings = {}, [], {}
@@ -210,20 +166,6 @@ def _tree_key(repo, entries):
     return _portable_key(blobs, names)
 
 
-def remember_staged_tree(repo, tree, entries):
-    """Use the exact index entries that constructed this immutable tree."""
-    try:
-        key = _tree_key(repo, entries)
-        if key is None:return
-        slot = (_validator_fingerprint(), tree)
-        with _TREE_KEYS_LOCK:
-            _TREE_KEYS[slot] = key
-            _TREE_KEYS.move_to_end(slot)
-            while len(_TREE_KEYS)>256:_TREE_KEYS.popitem(last=False)
-    except Exception:
-        pass
-
-
 def verified_git_content(root, commit):
     """Recognize exact portable source already checked locally."""
     try:
@@ -234,10 +176,7 @@ def verified_git_content(root, commit):
             obj = repo[commit.encode("ascii")]
             tree = obj.tree if isinstance(obj, Commit) else obj.id if isinstance(obj, Tree) else None
             if tree is None or len(tree) != 40:return False
-            with _TREE_KEYS_LOCK:
-                key = _TREE_KEYS.get((_validator_fingerprint(), tree))
-            if key is None:
-                key = _tree_key(repo, ((item.path,item.sha,item.mode) for item in iter_tree_contents(repo.object_store,tree)))
+            key = _tree_key(repo, ((item.path,item.sha,item.mode) for item in iter_tree_contents(repo.object_store,tree)))
         return _checked(key) is not None
     except Exception:
         return False
@@ -262,24 +201,11 @@ def _cache_file():
     return user_dir() / "petex-check.sqlite3"
 
 
-# Only already validated editor snapshots are queued here. Synchronization
-# can consume their proof immediately; the optional disk cache is not part
-# of the source transaction. Scope entries by the exact profile path.
-_EDITOR_CHECK_LOCK = threading.Lock()
-_EDITOR_CHECKS = OrderedDict()
-_EDITOR_CHECK_PENDING = OrderedDict()
-
-
 def _checked(key):
     if key is None:
         return None
     try:
         path = _cache_file()
-        with _EDITOR_CHECK_LOCK:
-            value = _EDITOR_CHECKS.get((path,key))
-            if value is not None:
-                _EDITOR_CHECKS.move_to_end((path,key))
-                return True
         if not path.is_file():
             return None
         with closing(sqlite3.connect(path, timeout=.25)) as db:
@@ -291,7 +217,7 @@ def _checked(key):
     return None
 
 
-def _remember_check(key, *, portable=None, deferred=False):
+def _remember_check(key, *, portable=None):
     if key is None:
         return
     path = _cache_file()
@@ -299,17 +225,6 @@ def _remember_check(key, *, portable=None, deferred=False):
     entries = [(key, stamp)]
     if portable is not None and portable != key:
         entries.append((portable, stamp))
-    if deferred:
-        with _EDITOR_CHECK_LOCK:
-            for k, checked in entries:
-                slot = (path,k)
-                _EDITOR_CHECKS[slot] = checked
-                _EDITOR_CHECKS.move_to_end(slot)
-                _EDITOR_CHECK_PENDING[slot] = checked
-                _EDITOR_CHECK_PENDING.move_to_end(slot)
-            for cache in (_EDITOR_CHECKS,_EDITOR_CHECK_PENDING):
-                while len(cache)>1024:cache.popitem(last=False)
-        return
     _write_checks(path,entries)
 
 
@@ -323,16 +238,6 @@ def _write_checks(path, entries):
     except (OSError, ValueError, sqlite3.Error):
         # An unavailable cache never blocks real validation.
         pass
-
-
-def flush_editor_checks():
-    """Best-effort batch persistence, called outside document locks."""
-    path = _cache_file()
-    with _EDITOR_CHECK_LOCK:
-        slots = [slot for slot in _EDITOR_CHECK_PENDING if slot[0]==path][:128]
-        entries = [(slot[1],_EDITOR_CHECK_PENDING.pop(slot)) for slot in slots]
-    if entries:
-        _write_checks(path,entries)
 
 
 def check(entry):
