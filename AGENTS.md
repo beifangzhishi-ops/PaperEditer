@@ -34,7 +34,7 @@
 
 - 具体编辑器交互契约及回归行为见 [EDITOR-BEHAVIOR.md](thesis-workbench/EDITOR-BEHAVIOR.md)，修改相关功能时按需查阅；不要把已实现功能的逐项说明重复加入本文件。
 - 本地管理服务仅监听回环地址；不得公开管理入口。保留同源检查、实例发现和用户数据目录的权限隔离；不修改转发工具。
-- 使用当前 main 源码启动器及 [独立 PeTeX 用户配置](thesis-workbench/PE-TEX-DEVELOPMENT.md#native-git)。停止、重启通过 local_runtime.py 的 --stop / --background，不重装发行版。正常停服遇到未解决落盘错误时拒绝停止。
+- 使用当前 main 源码启动器及 [独立 PeTeX 用户配置](thesis-workbench/PE-TEX-DEVELOPMENT.md#native-git)。Windows 开发版通过 local_runtime.py 的 --stop 正常停服，再用 --background --desktop 从资源管理器启动。核对服务和监测进程均未加入 Windows 作业。不重装发行版。正常停服遇到未解决落盘错误时拒绝停止。
 - PeTeX 公网协作必须使用独立 Windows AppContainer，低权限进程仅接收有界、验证后的便携文档投影及图片字节；禁止访问本体文件、凭据或执行来自公网的 Git 对象/命令。本地管理员和公网账户均使用独立持久化 TeX/Git 副本，原项目由 Agent 直接维护；保存、提交和同步相互独立。无冲突时自动同步，冲突仅由管理员在版本校验后处理，保留原始历史及冲突记录。未绑定公网运行时的原生开发配置保持本地模式，不自动共享。旧实现归档于 [legacy-json-final 标签](https://github.com/beifangzhishi-ops/PaperEditer/blob/legacy-json-final/AGENTS.md)。
 
 ## PeTeX 文档后端

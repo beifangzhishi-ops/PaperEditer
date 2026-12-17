@@ -17,6 +17,43 @@ import server
 
 
 class RuntimeTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt" and os.getenv("PAPEREDITER_TEST_DESKTOP") == "1",
+                         "Requires an interactive Explorer desktop")
+    def test_desktop_service_and_observer_are_outside_jobs(self):
+        import ctypes
+        import _winapi
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        launcher = [sys.executable, str(rt.ROOT / "local_runtime.py"), "--background", "--desktop"]
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {
+            "PAPEREDITER_USER_DIR": str(Path(temp) / "桌面 test"), "PAPEREDITER_PORT": "0"
+        }):
+            try:
+                subprocess.run(launcher, check=True, timeout=160)
+                record = rt.discover()
+                self.assertIsNotNone(record)
+                path = rt.user_dir() / "logs" / "lifecycle.log"
+                rows = [json.loads(line) for line in path.read_text().splitlines()]
+                observer = next(row["observer"] for row in rows if row["event"] == "observing")
+                for pid in (record["pid"], observer):
+                    handle = _winapi.OpenProcess(0x1000, False, pid)
+                    try:
+                        in_job = ctypes.c_int()
+                        self.assertTrue(kernel.IsProcessInJob(ctypes.c_void_p(handle), None,
+                                                               ctypes.byref(in_job)))
+                        self.assertFalse(in_job.value)
+                    finally:
+                        _winapi.CloseHandle(handle)
+                self.assertEqual(rt.launch_from_desktop(), record["url"])
+                self.assertEqual(rt.discover()["pid"], record["pid"])
+                self.assertTrue(rt.stop())
+                for _ in range(100):
+                    if '"event": "exit"' in path.read_text():
+                        break
+                    time.sleep(.05)
+                self.assertIn('"event": "exit"', path.read_text())
+            finally:
+                rt.stop()
+
     @unittest.skipUnless(os.name == "nt", "Windows job policy")
     def test_host_can_deny_breakaway(self):
         denied = PermissionError(13, "Access denied", None, 5)

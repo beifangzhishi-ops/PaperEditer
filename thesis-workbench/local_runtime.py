@@ -421,12 +421,59 @@ def launch(background=False):
     return record["url"]
 
 
+def launch_from_desktop():
+    """Let Explorer own the development launcher across terminal session cleanup."""
+    if os.name != "nt" or FROZEN:
+        raise RuntimeError("Desktop launch requires the Windows source build")
+    check_profile()
+    record = discover()
+    if record:
+        return record["url"]
+
+    # Explorer supplies its own environment. Pass only the service configuration.
+    settings = {"PAPEREDITER_USER_DIR": str(user_dir())}
+    for name in ("PAPEREDITER_PORT", "PAPEREDITER_HISTORY_DIR", "PAPEREDITER_VENDOR_DIR",
+                 "PAPEREDITER_GIT", "PAPEREDITER_NATIVE_LOCAL_ONLY"):
+        if name in os.environ:
+            settings[name] = os.environ[name]
+    code = ("import os,sys;sys.path.insert(0,sys.argv[1]);"
+            "import json;os.environ.update(json.loads(sys.argv[2]));"
+            "import local_runtime;local_runtime.launch(background=True)")
+    params = subprocess.list2cmdline(["-c", code, str(ROOT), json.dumps(settings)])
+    env = dict(os.environ, PE_DESKTOP_EXE=str(Path(sys.executable).with_name("pythonw.exe")),
+               PE_DESKTOP_ARGS=params, PE_DESKTOP_DIR=str(ROOT))
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$windows = (New-Object -ComObject Shell.Application).Windows()
+$location = [int]0
+$root = $null
+$hwnd = 0
+$desktop = $windows.FindWindowSW([ref]$location, [ref]$root, 8, [ref]$hwnd, 1)
+$desktop.Document.Application.ShellExecute($env:PE_DESKTOP_EXE, $env:PE_DESKTOP_ARGS, $env:PE_DESKTOP_DIR, 'open', 0)
+"""
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
+                   env=env, creationflags=NO_WINDOW, timeout=30, check=True)
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        record = discover()
+        if record:
+            return record["url"]
+        time.sleep(.25)
+    raise RuntimeError("Desktop service failed to start; check user data logs")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--background", action="store_true")
+    parser.add_argument("--desktop", action="store_true", help="Launch from Windows Explorer")
     parser.add_argument("--stop", action="store_true", help="Stop the running local service")
     args = parser.parse_args()
-    if args.stop:
+    if args.desktop and (args.stop or not args.background):
+        parser.error("--desktop requires --background and cannot be used with --stop")
+    if args.desktop:
+        print(launch_from_desktop())
+    elif args.stop:
         print("Stopped" if stop() else "No verified local service")
     else:
         print(launch(args.background))
