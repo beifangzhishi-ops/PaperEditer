@@ -3235,8 +3235,9 @@ function renderNav(){
     const focusedTree=document.activeElement?.matches('.treeNavRow.selected')?document.activeElement.dataset.nodeId:null;
     const focusedRoot=document.activeElement?.matches('.documentRoot.selected');
     clearTreeDrop();
-    nav.replaceChildren();
     const h=view==='thesis'?panes[active]?.history:null;
+    const sidebarTop=h?$('sidebar').scrollTop:0;
+    nav.replaceChildren();
     $('newNode').hidden=view==='blocks'||!!h;$('newNode').disabled=!editingEnabled||!!h;
     if(view==='blocks'){
         $('sideTools').replaceChildren();$('newNode').title='新建批注';
@@ -3262,7 +3263,12 @@ function renderNav(){
     const rootTitle=documentTitle(h?historyTargetDoc(h):db),rootButton=btn(rootTitle,e=>{navigateSection(DOCUMENT_ROOT,active,e.ctrlKey||e.metaKey);$('sideTools').querySelector('.documentRoot.selected')?.focus({preventScroll:true})},'documentRoot');rootButton.title=rootTitle;rootButton.classList.toggle('selected',selectedId===DOCUMENT_ROOT);rootButton.setAttribute('aria-label','全文：'+rootTitle);context(rootButton,()=>[['分屏打开',()=>navigateSection(DOCUMENT_ROOT,active,true)]],null,true);$('sideTools').prepend(rootButton);
     if(!h)bindDirectoryKeys(rootButton,DOCUMENT_ROOT);
     if(focusedRoot&&rootButton.classList.contains('selected'))rootButton.focus({preventScroll:true});
-    if(h){renderHistoricalNav(h);syncDirectorySelection();if(focusedTree===selectedId)nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true});rememberPosition();return}
+    if(h){
+        renderHistoricalNav(h);syncDirectorySelection();
+        if(focusedTree===selectedId)nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true});
+        $('sidebar').scrollTop=sidebarTop;
+        rememberPosition();return
+    }
     const branches=db[view].filter(n=>children(view,n.id).length).map(n=>n.id);
     const collapsed=branches.every(id=>!open.has(id));
     const foldButton=btn(collapsed?'全部展开':'全部折叠',()=>{

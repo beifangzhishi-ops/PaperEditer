@@ -3209,6 +3209,7 @@ async function run(){
                 const first={id:'a'.repeat(40),time:'2026-11-30T12:00:00Z',message:'Older',source:'agent',tag:{name:'Old version'}},second={id:'b'.repeat(40),time:'2026-12-01T12:00:00Z',message:'Newer',source:'agent',tag:{name:'Named version'}};
                 const older=structuredClone(state),newer=structuredClone(state);
                 older.thesis[0].title='Old title';newer.thesis[0].title='Historical title';
+                for(let i=0;i<45;i++)newer.thesis.push({id:'long-nav-'+i,title:'Chapter '+i,body:'Text',parent:null,level:1,order:40+i});
                 newer.thesis.push({id:'historical-only',title:'Historical only chapter',body:'Historical content',parent:null,level:1,order:99});
                 older.thesis.push({id:'deleted-in-target',title:'Deleted chapter',body:'Deleted content',parent:null,level:1,order:98});
                 const shared={workspace,state,reading:{},recent:[workspace],history:[second,first],versions:{[first.id]:older,[second.id]:newer}};
@@ -3223,8 +3224,22 @@ async function run(){
                     assert.equal(await p.locator('.treeNavRow[data-node-id="demo-start"] .navlabel').textContent(),'1 Historical title');
                     assert.equal(await p.locator('.treeNavRow[data-node-id="deleted-in-target"].historyNavRemoved').count(),1);
                     if(mobile)await p.locator('#drawer').tap();
-                    await p.locator('.treeNavRow[data-node-id="historical-only"] .navlabel').click();
+                    const chapter=p.locator('.treeNavRow[data-node-id="historical-only"] .navlabel');
+                    await chapter.scrollIntoViewIfNeeded();
+                    // Force layout while the tree is empty so scroll clamping is deterministic.
+                    const top=await p.evaluate(()=>{
+                        const replace=nav.replaceChildren;
+                        nav.replaceChildren=function(...nodes){
+                            delete this.replaceChildren;
+                            replace.apply(this,nodes);
+                            void $('sidebar').offsetHeight;
+                        };
+                        return $('sidebar').scrollTop
+                    });
+                    assert(top>0);
+                    await chapter.click();
                     assert(await p.evaluate(()=>panes[0].id==='historical-only'&&panes[1].id==='demo-start'));
+                    assert.equal(await p.locator('#sidebar').evaluate(side=>side.scrollTop),top);
                     assert.match(await p.locator('#panes > .pane').nth(0).locator('.historyPageDiff').textContent(),/Historical content/);
                     await p.locator('#panes > .pane').nth(0).locator('[data-history-review-toggle]').click();
                     assert.equal(await p.locator('.treeNavRow[data-node-id="deleted-in-target"]').count(),0);
