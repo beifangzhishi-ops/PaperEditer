@@ -369,6 +369,24 @@ def run_logged_service():
     return 0
 
 
+def _start_background_process(command, *, env=None):
+    options = dict(cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if os.name != "nt":
+        return subprocess.Popen(command, start_new_session=True, **options)
+
+    # CREATE_NO_WINDOW alone still ties the process to a kill-on-close host job.
+    try:
+        return subprocess.Popen(command, creationflags=NO_WINDOW | subprocess.CREATE_BREAKAWAY_FROM_JOB,
+                                **options)
+    except PermissionError as exc:
+        if exc.winerror != 5:  # ERROR_ACCESS_DENIED when the host forbids breakaway
+            raise
+        child = subprocess.Popen(command, creationflags=NO_WINDOW, **options)
+        lifecycle("job_breakaway_denied", child.pid, parent=os.getpid())
+        return child
+
+
 def launch(background=False):
     from document import file_lock
     check_profile()
@@ -378,17 +396,14 @@ def launch(background=False):
         if not record:
             ensure_git()
             command, env = service_command()
-            child = subprocess.Popen(command, cwd=ROOT, env=env,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, creationflags=NO_WINDOW,
-                             start_new_session=os.name != "nt")
+            child = _start_background_process(command, env=env)
             if os.name == "nt" and not FROZEN:
                 # Keep the observer outside the service process tree. No polling or restart.
                 try:
-                    subprocess.Popen([sys.executable, "-c",
-                                      f"import local_runtime; local_runtime.observe_exit({child.pid})"],
-                                     cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+                    _start_background_process([
+                        sys.executable, "-c",
+                        f"import local_runtime; local_runtime.observe_exit({child.pid})",
+                    ])
                 except OSError as exc:
                     lifecycle("observer_error", child.pid, error=exc.winerror)
             deadline = time.monotonic() + 30

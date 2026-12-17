@@ -17,6 +17,16 @@ import server
 
 
 class RuntimeTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows job policy")
+    def test_host_can_deny_breakaway(self):
+        denied = PermissionError(13, "Access denied", None, 5)
+        with patch.object(subprocess, "Popen") as spawn, patch.object(rt, "lifecycle") as log:
+            child = spawn.return_value
+            spawn.side_effect = [denied, child]
+            self.assertIs(rt._start_background_process(["test"]), child)
+            self.assertEqual(spawn.call_args.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
+            log.assert_called_once_with("job_breakaway_denied", child.pid, parent=os.getpid())
+
     @unittest.skipUnless(os.name == "nt", "Windows source observer")
     def test_service_exit_diagnostics(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {
@@ -35,7 +45,19 @@ class RuntimeTests(unittest.TestCase):
                 self.fail((pid, event, rows))
 
             try:
-                subprocess.run(launcher, check=True, timeout=90)
+                # Only the launcher holds the job handle. Its exit kills any attached
+                # children, so both the HTTP probe and the observer must survive it.
+                host = """
+from export_process import k, c, checked, ExtendedLimits
+import local_runtime
+job = checked(k.CreateJobObjectW(None, None))
+limits = ExtendedLimits()
+limits.BasicLimitInformation.LimitFlags = 0x2000 | 0x0800  # KILL_ON_JOB_CLOSE | BREAKAWAY_OK
+checked(k.SetInformationJobObject(job, 9, c.byref(limits), c.sizeof(limits)))
+checked(k.AssignProcessToJobObject(job, -1))  # current process
+local_runtime.launch(background=True)
+"""
+                subprocess.run([sys.executable, "-c", host], cwd=rt.ROOT, check=True, timeout=90)
                 pid = rt.discover()["pid"]
                 wait_for(pid, "observing")
                 os.kill(pid, signal.SIGTERM)
