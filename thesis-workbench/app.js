@@ -1899,7 +1899,10 @@ function contextClipboard({doc=db,owner=null,object=null,part=null,selection='',
         }
     }
     lines.push('\n## 目录概览');walk(null,0);
-    return lines.join('\n');
+    const body=lines.join('\n');
+    const width=(body.match(/`{3,}/g)||[]).reduce((n,run)=>Math.max(n,run.length+1),3);
+    const fence='`'.repeat(width);
+    return [fence,body,fence].join('\n');
 }
 function copyContext(options){return copy(contextClipboard(options))}
 function contextCopyItem(e,explicit=null){
