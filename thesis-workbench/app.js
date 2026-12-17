@@ -5104,7 +5104,7 @@ const headerIdentityItems=['workspaceName','status','accountSyncIndicator'].map(
     control.before(marker);return {control,marker};
 });
 const headerStatusDetail=el('div');headerStatusDetail.id='headerStatusDetail';headerMorePanel.append(headerStatusDetail);
-const headerMoreItems=['openWorkspace','shareButton','importButton','nativeExportButton','saveVersion','exportButton','historyButton','dual','pageLock','refresh','shortcutSettings','themeToggle','installApp'].map(id=>{
+const headerMoreItems=['headerTabs','headerActions','fullscreenToggle','openWorkspace','shareButton','importButton','nativeExportButton','saveVersion','exportButton','historyButton','dual','pageLock','refresh','shortcutSettings','themeToggle','installApp'].map(id=>{
     const control=$(id),marker=document.createComment(id);
     control.before(marker);return {control,marker};
 });

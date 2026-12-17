@@ -664,7 +664,7 @@ async function checkModeSelection(browser){
     const original='Alpha start\n\n:::equation selection-eq\nx^2\n:::\n\nOmega end\n';
     await p.evaluate(raw=>{find('demo-start').body=raw;reindex();select('demo-start');if(editingEnabled)toggleEditMode()},original);
     const doc=p.locator('.pane .visualDocument').first(),areas=doc.locator('.part-text .richText'),mode=p.locator('#editModeToggle');
-    if(!await mode.isVisible())await p.locator('#headerActions').click();
+    if(!await mode.isVisible())await headerControl(p,'headerActions');
     const at=(i,offset)=>areas.nth(i).evaluate((a,i)=>{const r=document.createRange();r.setStart(a.querySelector('p').firstChild,i);r.collapse(true);const b=r.getBoundingClientRect();return {x:b.x,y:b.y+b.height/2}},offset);
     const drag=async(i,a,j,b)=>{const start=await at(i,a),end=await at(j,b);await p.mouse.move(start.x,start.y);await p.mouse.down();await p.mouse.move(end.x,end.y,{steps:15});await p.mouse.up()};
     await drag(0,5,0,0);
@@ -1107,7 +1107,7 @@ async function checkIndependentHomeLayout(browser,mobile){
     const shared={workspace,state,reading:{},recent:[workspace],history:[entry],versions:{[entry.id]:past}};
     const {p,context,errors}=await fixture(browser,mobile,shared);
     await p.evaluate(()=>{select('demo-start',0);$('dual').click();select('demo-method',1)});
-    await p.locator('#blockTab').click();
+    await headerControl(p,'blockTab');
     assert.equal(await p.locator('#panes > .pane').count(),1);
     assert.equal(await p.locator('[data-annotation-list]').count(),1);
     assert.equal(await p.locator('#dual').getAttribute('hidden'),'');
@@ -1118,17 +1118,17 @@ async function checkIndependentHomeLayout(browser,mobile){
     assert.deepEqual(shared.reading[workspace.id].home.panes.map(x=>x.id),['demo-start','demo-method']);
     await p.reload();await p.waitForFunction(()=>readingReady&&view==='blocks');
     assert.equal(await p.locator('#panes > .pane').count(),1);
-    await p.locator('#treeTab').click();
+    await headerControl(p,'treeTab');
     assert.deepEqual(await p.evaluate(()=>[active,...panes.map(x=>x.id)]),[1,'demo-start','demo-method']);
     await p.evaluate(([entry,past])=>openTestHistory(entry,past),[entry,past]);
-    await p.locator('#blockTab').click();
+    await headerControl(p,'blockTab');
     assert.equal(await p.locator('#panes > .pane').count(),1);
     assert.equal(await p.locator('.historicalPane').count(),0);
     await p.waitForTimeout(650);
     assert.equal(shared.reading[workspace.id].home.panes[1].history.entry.id,entry.id);
     await p.reload();await p.waitForFunction(()=>readingReady&&view==='blocks');
     assert.equal(await p.locator('.historicalPane').count(),0);
-    await p.locator('#treeTab').click();
+    await headerControl(p,'treeTab');
     assert.equal(await p.locator('.historicalPane').count(),1);
     assert.equal(await p.evaluate(()=>panes[1].history.entry.id),entry.id);
     await p.evaluate(()=>exitHistoricalDiff(1));
@@ -1140,7 +1140,7 @@ async function checkTreeReturn(browser,mobile){
     state.thesis.find(n=>n.id==='demo-method').body=Array.from({length:80},(_,i)=>'Reading paragraph '+i+' with enough text to scroll.').join('\n\n');
     const workspace={id:'tree-return',name:'example.json'},shared={workspace,reading:{},recent:[workspace],state};
     const first=await fixture(browser,mobile,shared),p=first.p;
-    const clickTab=async(page,id)=>mobile?page.locator(id).tap():page.locator(id).click();
+    const clickTab=async(page,id)=>headerControl(page,id.slice(1),mobile?'tap':'click');
     const scroll=()=>document.querySelector('.pane.activepane').scrollTop;
     await p.evaluate(()=>select('demo-method'));
     await p.evaluate(()=>{document.querySelector('.pane.activepane').scrollTop=1100});
@@ -1158,7 +1158,7 @@ async function checkTreeReturn(browser,mobile){
     await p.evaluate(()=>flushReading());
     assert.equal(shared.reading[workspace.id].home.panes[0].id,'demo-method');
     const second=await fixture(browser,!mobile,shared);
-    await second.p.locator('#treeTab').click();
+    await headerControl(second.p,'treeTab');
     await second.p.waitForFunction(()=>panes[active].id==='demo-method'&&document.querySelector('.pane.activepane').scrollTop>500);
     await second.p.waitForTimeout(1800);
     assert.equal(await second.p.evaluate(()=>panes[active].id),'demo-method');
@@ -1252,7 +1252,7 @@ async function checkAnnotationNavDoubleClick(browser){
     const {p,context,errors}=await fixture(browser);
     try{
         const row=id=>p.locator('#nav .annotationNavRow[data-node-id="'+id+'"]');
-        const openList=()=>p.locator('#blockTab').click();
+        const openList=()=>headerControl(p,'blockTab');
         await openList();
         await row('demo-note').locator('.navlabel').click();
         assert(await p.evaluate(()=>view==='blocks'&&panes[active].id==='demo-note'&&!dialog.open));
@@ -1326,13 +1326,13 @@ async function checkAnnotationSort(browser,mobile){
         await p.locator('#sidebar').evaluate(e=>e.scrollTop=0);
         await p.locator('#nav .annotationNavRow[data-node-id="demo-note"] .navlabel').click();
         assert.equal(await p.evaluate(()=>panes[active].id),'demo-note');
-        await p.locator('#blockTab').click();
+        await headerControl(p,'blockTab');
         assert.equal(await p.locator('.pane h1').innerText(),'批注一览');
         assert.deepEqual(errors,[]);
     }finally{await context.close()}
 }
 async function checkAnnotationListDelete(p){
-    await p.locator('#blockTab').click();
+    await headerControl(p,'blockTab');
     const row=id=>p.locator('.annotationRow[data-note-id="'+id+'"]');
     const navRow=id=>p.locator('#nav .annotationNavRow[data-node-id="'+id+'"]');
     assert(await p.evaluate(()=>db.blocks.every(n=>!Object.hasOwn(n,'title'))));
@@ -1373,7 +1373,7 @@ async function checkAnnotationListDelete(p){
     assert.equal(await p.evaluate(()=>!!find('demo-free')),true);
     await p.evaluate(()=>undo(false));
     await p.waitForFunction(()=>db.blocks.length===2&&!trashEntries().length);
-    await p.locator('#blockTab').click();
+    await headerControl(p,'blockTab');
     await row('demo-free').locator('.annotationExcerpt').click();
     assert.equal(await navRow('demo-free').evaluate(e=>document.activeElement===e),true);
     await p.locator('.pane .richText').first().click();
@@ -3582,7 +3582,7 @@ async function run(){
                         const frames=await p.evaluate(()=>window.headerFrames);
                         assert(frames.filter(f=>f.initializing).every(f=>f.ids.length===0),'No partial toolbar while loading');
                         const first=frames.find(f=>!f.initializing).ids;
-                        for(const id of ['navBack','navForward','headerActions','fullscreenToggle',mobile?'headerMore':'shortcutSettings'])assert(first.includes(id),'First frame missing '+id);
+                        for(const id of ['navBack','navForward',...(mobile?['headerMore']:['headerActions','fullscreenToggle','shortcutSettings'])])assert(first.includes(id),'First frame missing '+id);
                         assert.equal(first.includes('exportButton'),enabled&&!mobile);
                         assert.equal(first.includes('saveVersion'),!mobile);
                         if(!mobile)assert(first.includes('historyButton')&&first.includes('dual'));
@@ -5312,7 +5312,7 @@ async function run(){
                 await p.evaluate(()=>{workspaceChanged=false;dirty=false;conflict=false;syncStatus()});
                 await p.waitForFunction(()=>document.querySelector('#status').textContent==='已同步');
                 assert(await p.locator('#status').isVisible());
-                assert(await p.locator('header > #fullscreenToggle').isVisible());
+                assert.equal(await p.locator('header > button:visible,header nav button:visible').evaluateAll(nodes=>nodes.map(n=>n.id).join(',')),'drawer,navBack,navForward,headerMore');
                 assert(await p.locator('#headerMorePanel').isHidden());
                 const states=await p.evaluate(()=>['已加载','已同步','待保存','保存中','已保存','已保存版本','保存冲突'].map(value=>{
                     status(value);
@@ -5341,12 +5341,21 @@ async function run(){
                 assert.equal(metrics.header,54);
                 assert.equal(await p.locator('#headerStatusDetail').innerText(),await p.locator('#status').innerText());
                 assert(await p.locator('#openWorkspace').isVisible());
-                assert.equal(await p.locator('#headerMorePanel #fullscreenToggle').count(),0);
+                for(const id of ['treeTab','blockTab','headerActions','fullscreenToggle'])assert(await p.locator('#headerMorePanel #'+id).isVisible());
                 assert.equal(await p.locator('#historyButton').isVisible(),history);
                 assert.equal(await p.locator('#headerMorePanel #saveVersion').isVisible(),history);
                 await p.keyboard.press('Escape');assert(!await p.locator('#headerMorePanel').isVisible());
                 await p.locator('#headerMore').tap();
                 await p.locator('#workspaceName').tap();assert(!await p.locator('#headerMorePanel').isVisible());
+                if(width===390&&history){
+                    const pressed=await p.locator('#headerActions').getAttribute('aria-pressed');
+                    for(const id of ['blockTab','treeTab','headerActions','headerActions','fullscreenToggle','fullscreenToggle']){
+                        await headerControl(p,id,'tap');
+                        assert(await p.locator('#headerMorePanel').isHidden());
+                        if(id.endsWith('Tab'))assert(await p.locator('#'+id).evaluate(e=>e.classList.contains('active')));
+                    }
+                    assert.equal(await p.locator('#headerActions').getAttribute('aria-pressed'),pressed);
+                }
                 if(width===320&&history){
                     await p.evaluate(()=>document.body.classList.add('fullscreenHeaderHidden'));
                     const hidden=await p.evaluate(()=>({top:document.querySelector('#layout').getBoundingClientRect().top,height:document.querySelector('#layout').getBoundingClientRect().height,aside:getComputedStyle(document.querySelector('aside')).top}));
@@ -5362,7 +5371,8 @@ async function run(){
             await p.locator('#headerIdentity > #status').waitFor({state:'visible'});
             await p.setViewportSize({width:1280,height:900});
             await p.locator('header > #status').waitFor({state:'visible'});
-            await p.locator('#headerActions').click();
+            for(const id of ['treeTab','blockTab','headerActions','fullscreenToggle'])assert(await p.locator('#'+id).isVisible());
+            await headerControl(p,'headerActions');
             assert.equal(await p.locator('#floatingTools [aria-label="复制交叉引用"]').count(),0);
             assert.deepEqual(errors,[]);await context.close();
             console.log('PASS: mobile status visibility and header offsets at 320/390/600px, with and without history; floating toolbar omits cross-reference');return
@@ -5404,7 +5414,7 @@ async function run(){
                 if(mobile)await p.setViewportSize({width:screenWidth,height:844});
                 await p.evaluate(()=>select('demo-start'));
                 const bar=p.locator('#floatingTools');
-                if(!await bar.isVisible())await p.locator('#headerActions').click();
+                if(!await bar.isVisible())await headerControl(p,'headerActions');
                 if(mobile)await p.waitForFunction(w=>Math.abs(visualViewport.width-w)<1,screenWidth);
                 await p.evaluate(()=>positionFloatingTools());
                 const cdp=await context.newCDPSession(p);
@@ -6632,7 +6642,7 @@ async function run(){
         await p.waitForFunction(()=>trashEntries().length===1);
         assert.equal(await p.locator('#sideTools .trashButton').count(),0);
         assert.equal(await p.locator('.pane .trashButton').count(),0);
-        await p.locator('#blockTab').click();
+        await headerControl(p,'blockTab');
         await p.locator('.pane .blockOverviewActions').getByRole('button',{name:'回收站 (1)',exact:true}).click();
         await p.locator('#dialog').getByRole('button',{name:'恢复',exact:true}).click();
         await p.waitForFunction(()=>find('demo-note')&&find('demo-start').body.includes('[[embed:demo-note]]')&&!trashEntries().length);
@@ -6651,7 +6661,7 @@ async function run(){
         await menu(p,'删除批注').click();
         await p.waitForFunction(()=>activeAnnotations().length===0);
         assert.equal(await p.evaluate(()=>trashEntries().length),2);
-        await p.locator('#headerActions').click();
+        await headerControl(p,'headerActions');
         const desktopTool=p.locator('#floatingTools [data-tool="复制"]');
         await desktopTool.hover();
         await p.locator('#toolHint').waitFor({state:'visible'});
@@ -6675,13 +6685,13 @@ async function run(){
         assert.deepEqual(errors,[]);await context.close();
         console.log(process.argv.includes('--fullscreen-only')?'PASS: desktop native fullscreen and browser exit':'PASS: desktop editing and native fullscreen');
         const mobile=await fixture(browser,true),q=mobile.p;
-        const fullMobile=q.locator('header > #fullscreenToggle');
-        assert(await fullMobile.isVisible());
+        const fullMobile=q.locator('#headerMorePanel #fullscreenToggle');
+        assert(await fullMobile.isHidden());
         assert(await q.locator('#headerMorePanel').isHidden());
         assert.equal(await fullMobile.getAttribute('aria-pressed'),'false');
         const originalHeight=await q.locator('header').evaluate(e=>e.offsetHeight);
         await q.evaluate(()=>{document.documentElement.requestFullscreen=()=>Promise.reject(new Error('Denied'))});
-        await fullMobile.tap();
+        await headerControl(q,'fullscreenToggle','tap');
         await q.waitForFunction(()=>document.body.classList.contains('immersiveMode'));
         assert.equal(await q.locator('header').evaluate(e=>e.offsetHeight),originalHeight);
         assert.equal(await fullMobile.getAttribute('aria-pressed'),'true');
@@ -6720,7 +6730,7 @@ async function run(){
         assert(await q.locator('#layout').evaluate(e=>e.offsetHeight>=innerHeight-2));
         await swipePane(220,0,140);
         await h.waitFor({state:'visible'});
-        assert(await q.locator('#headerActions').isVisible());
+        assert(await q.locator('#headerMore').isVisible());
         await swipePane(350,0,-140);
         await h.waitFor({state:'hidden'});
         await reveal.tap();
@@ -6759,11 +6769,11 @@ async function run(){
         assert.equal(await tools.locator('button svg').count(),8);
         assert.equal((await tools.innerText()).trim(),'');
         assert.equal(await tools.getByRole('button',{name:'历史',exact:true}).count(),0);
-        await toggle.tap();await tools.waitFor({state:'hidden'});
+        await headerControl(q,'headerActions','tap');await tools.waitFor({state:'hidden'});
         assert.equal(await toggle.getAttribute('aria-pressed'),'false');
         await q.reload();await q.waitForFunction(()=>typeof db!=='undefined'&&db?.thesis?.length===2);
         await tools.waitFor({state:'hidden'});
-        await toggle.tap();await tools.waitFor({state:'visible'});
+        await headerControl(q,'headerActions','tap');await tools.waitFor({state:'visible'});
         const target=q.locator('.part-text .richText').first();
         const mode=q.locator('#editModeToggle');
         assert.equal(await mode.getAttribute('aria-pressed'),'false');
