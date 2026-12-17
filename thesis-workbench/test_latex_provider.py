@@ -14,6 +14,37 @@ import tables
 
 
 class LatexProviderTests(unittest.TestCase):
+    def test_equation_blank_lines_only_in_staged_math(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            section=root/'sections'/'part'/'demo.tex'
+            section.parent.mkdir(parents=True)
+            data=(b'A\r\n\r\n\\begin{equation*}\r\nx=\r\n \t\r\n1\r\n\r\n'
+                  b'\\end{equation*}\r\n\r\nB\r\n')
+            section.write_bytes(data)
+            lp.prepare_equations(root)
+            lp.prepare_equations(root)
+            self.assertEqual(section.read_bytes(),data.replace(b'x=\r\n \t\r\n1\r\n\r\n',b'x=\r\n% \t\r\n1\r\n%\r\n'))
+
+    @unittest.skipUnless(all(shutil.which(x) for x in ('latexmk','xelatex','biber','xdvipdfmx')),'TeX Live not installed')
+    def test_native_equation_export_and_first_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            source=root/'native-source'
+            (source/'sections').mkdir(parents=True)
+            (source/'main.tex').write_text(
+                r'\documentclass{article}\begin{document}\input{sections/demo.tex}\end{document}')
+            section=source/'sections'/'demo.tex'
+            section.write_text('\\begin{equation}\n\\label{eq:demo}\nx=1\n\n\\end{equation}\n')
+            snapshot=root/'snapshot.json'
+            snapshot.write_text(json.dumps({'nativeSource':str(source)}))
+            result=root/'result.pdf'
+            self.assertEqual(lp.main(['--snapshot',str(snapshot),'--format','pdf','--result',str(result)]),0)
+            self.assertTrue(result.read_bytes().startswith(b'%PDF'))
+            section.write_text('\\UnknownDemoCommand\n')
+            with self.assertRaisesRegex(RuntimeError,r'(?s)sections/demo.tex.*! Undefined control sequence.*l\.1'):
+                lp.compile_pdf(source)
+
     def fixture(self, root):
         pic=root/'demo.png'
         Image.new('RGB',(100,60),'white').save(pic)

@@ -437,6 +437,29 @@ def progress(n,stage,**extra):
     print(json.dumps(dict(progress=n,stage=stage,**extra),ensure_ascii=True),flush=True)
 
 
+def prepare_equations(source):
+    """Keep TeX from reading empty math lines as paragraphs in the staged copy."""
+    for path in (source/'sections').rglob('*.tex'):
+        data=path.read_bytes()
+        if b'\\begin{equation' not in data:
+            continue
+        lines=data.splitlines(keepends=True)
+        end=None
+        changed=False
+        for i,line in enumerate(lines):
+            token=line.strip()
+            if token in (b'\\begin{equation}',b'\\begin{equation*}'):
+                end=token.replace(b'begin',b'end')
+            elif token==end:
+                end=None
+            elif end and not token:
+                # Preserve source line numbers for diagnostics.
+                lines[i]=b'%'+line
+                changed=True
+        if changed:
+            path.write_bytes(b''.join(lines))
+
+
 def compile_pdf(out):
     latexmk=shutil.which('latexmk')
     xelatex=shutil.which('xelatex')
@@ -450,7 +473,14 @@ def compile_pdf(out):
         result=subprocess.run(cmd,cwd=out,env=env,stdout=output,stderr=subprocess.STDOUT,timeout=1200,
                               creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     if result.returncode:
-        raise RuntimeError(transcript.read_text(encoding='utf-8',errors='replace')[-1800:])
+        output=transcript.read_text(encoding='utf-8',errors='replace')
+        error=re.search(r'^! ',output,re.M)
+        if error:
+            start=error.start()
+            sections=re.findall(r'\(\./(sections/[^()\r\n]+?\.tex)',output[:start])
+            context='Last section opened: '+sections[-1]+'\n' if sections else ''
+            raise RuntimeError(context+output[start:start+1600])
+        raise RuntimeError(output[-1800:])
     require((out/'main.pdf').is_file(),'Compiler did not create PDF')
     log=(out/'main.log').read_text(encoding='utf-8',errors='replace')
     require('There were undefined citations' not in log,'LaTeX reported unresolved citations')
@@ -483,6 +513,7 @@ def main(argv=None):
         source=Path(snapshot['nativeSource']).resolve()
         require(source==args.snapshot.resolve().parent/'native-source','Invalid native compile input')
         progress(10,'preparing')
+        prepare_equations(source)
         compile_pdf(source)
         shutil.copyfile(source/'main.pdf',args.result)
         progress(100,'complete',warnings=[])
