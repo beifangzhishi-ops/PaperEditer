@@ -212,6 +212,12 @@ class PeTeXCommandTests(unittest.TestCase):
                 http.shutdown(); thread.join(timeout=5)
         self.assertEqual(len(requests), 3)
 
+    def test_project_sync_requires_success(self):
+        for status in ("synced","waiting","conflict"):
+            with patch.object(petex,"sync_request",return_value={"status":status}) as request, contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(petex.main(["sync","--project",str(self.root)]),int(status!="synced"))
+                request.assert_called_once_with({"action":"project","entry":str(self.entry)})
+
     def test_sync_requires_exact_versions_and_choices(self):
         target = ['sync','document','account','--side','local']
         with patch.object(petex, 'sync_request') as request, contextlib.redirect_stderr(io.StringIO()):

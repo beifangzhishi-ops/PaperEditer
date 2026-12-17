@@ -5,28 +5,19 @@
 ## 工作流程
 
 1. 阅读文档项目自身的 `AGENTS.md`。
-2. 以项目 `main.tex` 和它引用的章节、批注、图件、参考文献为权威源。可直接编辑文件，也可通过 CLI 编辑管理员网页的实时文档。用章节号定位时先运行 `petex outline`，不要从文件名猜章节号。不要修改 PaperEditer 软件源码、服务配置或运行数据来编辑论文。
-3. 直接编辑文件后在项目根目录运行 `petex check`，修正全部报错，再检查 Git diff、受影响引用及批注。检查通过后提交自己的修改。`check` 不写文件、不修改 Git、不编译 PDF。
-4. 保留原有稳定 ID、批注与图表结构，不重写无关文件。文件编码为 UTF-8（无 BOM），原生 TeX 源使用 LF 换行，保留有意义的空行。
-5. 使用文档目录自己的 Git 仓库；暂存自己的修改后独立提交。GUI 也会自动保存和提交；已有暂存修改时暂缓 GUI 历史提交。长时间并行编辑用独立 worktree，不覆盖他人改动。
-6. 使用 `petex sync` 查询和处理同步冲突，保留双方有效修改。
+2. 在已登记的原项目根目录运行 `petex sync --project .`。确认退出码为 0 且状态为 `synced` 后再读取原项目。同步会将服务端已接收的网页修改写入本地管理员副本、提交并与原项目合并。
+3. 以 `main.tex` 和它引用的章节、批注、图件、参考文献为权威源。Agent 直接编辑原项目文件，禁止使用 `petex edit` 或调用内存编辑接口。用 `petex outline --offline` 定位磁盘章节，检查关联批注与引用。保留稳定 ID、图表结构及有意义的空行，使用 UTF-8 无 BOM 和 LF 换行。
+4. 在项目根目录运行 `petex check`，修正报错，检查 Git diff、受影响的引用和批注。用文档自己的 Git 仓库只暂存并提交本次修改，使用单行中文标题写明对象与变化。长时间并行编辑使用独立 worktree，合回原项目后同步。
+5. 提交后立即运行 `petex sync --project .`，确认 `synced`。服务将合并结果应用到本地管理员副本，并在内容变化时通知网页。
+6. 任一次同步失败都要停止当前流程并报告原因。使用 `petex sync` 查询账户冲突，保留双方有效修改。禁止覆盖未提交的改动。
 
-## 在线读写
+## 在线查询
 
-在已登记的原项目根目录运行，也可用 `--project 目录` 或 `--doc 文档ID` 明确指定。在线命令访问本机管理员网页的同一份内存文档。用 `--json` 获取结构化结果，读取时留存完整的 `revision`。直接编辑原项目文件时用 `petex outline --offline` 查看磁盘目录。未登记或服务未启动时，普通目录可回退到磁盘，编辑不会回退。
+以下命令只用于辅助查询本机管理员网页的当前内容。可用 `--project 目录` 或 `--doc 文档ID` 指定项目，使用 `--json` 获取结构化结果。修改前核对原项目源码。
 
 - `petex outline --depth 2` 查看前两级目录。`petex outline 2.1` 按正文顺序列出该节及下级对象。可用 `--objects`、`--equations`、`--figures`、`--tables`。
-- `petex read 2.1 --recursive` 读取整节及下级。`petex read ID1 ID2 --context 2 --refs` 查看对象、邻文、关联批注及反向引用。`--raw` 只返回单个对象正文。编辑使用返回的 `body` 表示法，保留对象边界和引用标记，不要填入整份 TeX 文件或显示摘要。
-- `petex search 关键词 --section 2` 查找相关对象。`petex search --refs ID` 查看直接引用。`petex notes` 列出全部有效批注，`--section 2 --context 1` 限定章节并附邻文，`--brief` 省略关联正文。批注按普通正文编辑，保留原文和此前讨论。
-- `petex edit 稳定ID --body "新正文" --revision 读取版本 -m "补充低频近似的适用条件"` 修改单个对象。先检查关联批注及引用。版本冲突时重新阅读并合并，禁止只换版本强行覆盖。
-- 每次编辑必须用 `-m` 或文件内的 `message` 填写单行中文标题，写明修改对象与实际变化。每次产生修改的调用对应一条独立 AI 历史记录。将同一任务的相关操作合并到一个批次。
-- `petex edit --file 操作.json` 原子提交一批修改。文件为 UTF-8，支持 `update`、`replace`（唯一匹配）、`insert`（段落或对象前后，`side` 为 `before` 或 `after`）、`create`（章节或批注）、`move`（章节或批注）、`bind`、`delete`、`rename-document`。
-
-```json
-{"revision":"读取版本","message":"补充低频近似假设并回复批注","operations":[{"op":"replace","id":"段落ID","old":"原文","body":"新正文"},{"op":"update","id":"批注ID","body":"AI：已补充低频近似假设。\n原批注全文"}]}
-```
-
-成功表示内存接受了修改。用 `petex read 稳定ID --json` 复核正文与 `sourcePending`、`sourceError`、`historyPending`、`syncStatus`。后台负责管理员副本的落盘、提交与同步，无需对同一修改再手工写原项目。不要把内存确认当作已经落盘或同步完成。
+- `petex read 2.1 --recursive` 读取整节及下级。`petex read ID1 ID2 --context 2 --refs` 查看对象、邻文、关联批注及反向引用。`--raw` 只返回单个对象正文。
+- `petex search 关键词 --section 2` 查找相关对象。`petex search --refs ID` 查看直接引用。`petex notes` 列出全部有效批注，`--section 2 --context 1` 限定章节并附邻文，`--brief` 省略关联正文。修改批注时保留原文和此前讨论。
 
 ## 模板
 
@@ -75,7 +66,7 @@ Book 的一级标题是 `\chapter`，Article 的一级标题是 `\section`。下
 
 ID 使用 1–160 个 ASCII 字符 `[A-Za-z0-9_.:-]`，文档内唯一。既有 ID 不随标题、位置或编号改变。新章节建议用 `sec-` 加 UUID，不使用当前章节编号作为身份。
 
-章节顺序和父子关系由 `main.tex` 的输入顺序与标题级别共同决定，编号按大纲动态计算。使用 `petex outline` 查看当前编号、标题、路径；无编号章节显示 `-`，`petex outline --json` 还输出 ID、层级及父节点。两个命令均只读。
+章节顺序和父子关系由 `main.tex` 的输入顺序与标题级别共同决定，编号按大纲动态计算。使用 `petex outline --offline` 查看当前编号、标题、路径；无编号章节显示 `-`，`petex outline --offline --json` 还输出 ID、层级及父节点。两个命令均只读。
 
 新建、删除、移动和重命名章节时，同时维护：
 

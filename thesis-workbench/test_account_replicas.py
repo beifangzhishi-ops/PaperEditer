@@ -77,6 +77,29 @@ class AccountReplicaTests(unittest.TestCase):
             self.assertTrue(doc.flush_native_history(saved,force=True))
         self.assertTrue(doc.account_ready())
 
+    def test_project_sync_flushes_and_adopts_commits(self):
+        master=self.create()
+        request={"action":"project","entry":str(master.filename)}
+        with patch.multiple(server,NATIVE_LOCAL_ONLY=True,ACCOUNT_SYNC_PENDING=set()):
+            server.record_workspace(master.filename,activate=False,rid=master.id)
+            account=server.registered_document(master.id,local=True)
+            self.edit(account,0,"Before reading.")
+            self.assertEqual(server.manage_account_sync(request)["status"],"synced")
+            self.assertEqual(account.history.head(),master.history.head())
+            state=master.state()
+            self.assertIn("Before reading.",state["thesis"][0]["body"])
+            state["thesis"][1]["body"]+="\n\nAfter commit.\n"
+            self.assertEqual(master.save(state)[0],200)
+            with patch.object(server,"notify_change") as signal:
+                result=server.manage_account_sync(request)
+                self.assertTrue(signal.called)
+            self.assertEqual(result["head"],master.history.head())
+            self.assertIn("After commit.",account.state()["thesis"][1]["body"])
+            self.edit(account,0,"Pending.")
+            with patch.object(account,"flush_native_history",return_value=False), \
+                    self.assertRaisesRegex(ValueError,"副本提交未完成"):
+                server.manage_account_sync(request)
+
     def test_local_save_and_sync_keep_original_history(self):
         master=self.create()
         with patch.object(server,"NATIVE_LOCAL_ONLY",True):

@@ -451,7 +451,16 @@ def sync_request(payload=None, endpoint="/api/account-sync"):
 
 def sync_command(args, parser):
     payload = None
-    if args.document is None:
+    if args.project is not None:
+        if args.document or args.key or args.side or args.versions or args.choice:
+            parser.error("--project cannot be combined with conflict review")
+        entry = Path(args.project).resolve()
+        if entry.is_dir():
+            entry /= "main.tex"
+        if entry.name != "main.tex" or not entry.is_file():
+            parser.error("--project requires a project directory or main.tex")
+        payload = {"action": "project", "entry": str(entry)}
+    elif args.document is None:
         if args.key is not None or args.side is not None or args.versions is not None or args.choice:
             parser.error("specify DOCUMENT KEY --side local|public to review or apply choices")
     else:
@@ -474,7 +483,7 @@ def sync_command(args, parser):
         print(f"Sync failed: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    if payload is not None and "choices" in payload and result.get("status") != "synced":
+    if payload and (args.project is not None or "choices" in payload) and result.get("status") != "synced":
         return 1
     return 0
 
@@ -530,10 +539,11 @@ def main(argv=None):
     arguments(commands, outline)
     validate = commands.add_parser("check", help="Check a project's source without changing it")
     validate.add_argument("entry", nargs="?", default="main.tex", help="Path to main.tex (default: ./main.tex)")
-    sync = commands.add_parser("sync", help="List, inspect or handle account synchronization conflicts",
+    sync = commands.add_parser("sync", help="Synchronize a project or manage account conflicts",
         description="Without arguments, list account replicas. Specify DOCUMENT KEY --side to inspect three-way conflicts. "
                     "To merge, supply the two latest version IDs and a choice for every conflicting path. "
                     "For combined content, edit the original project, run petex check, commit, and inspect again before applying choices.")
+    sync.add_argument("--project", metavar="PATH", help="Flush accepted edits and synchronize the registered local project before reading or after committing")
     sync.add_argument("document", nargs="?", help="Document ID from the sync list")
     sync.add_argument("key", nargs="?", help="Account key from the sync list")
     sync.add_argument("--side", choices=("local", "public"), help="Replica side from the sync list")

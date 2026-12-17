@@ -336,7 +336,12 @@ local PeTeX service is running in the background, using the configured
 `petex --help` only prints help. `petex sync` discovers
 and verifies the local management service using the configured profile,
 then calls its existing account synchronization API. With no arguments
-it lists account replicas. `petex sync DOCUMENT KEY --side local|public`
+it lists account replicas. `petex sync --project .` runs before reading a registered
+project and after committing changes. It flushes accepted local edits and pending
+history, synchronizes the administrator replica with the original repository,
+and notifies connected editors when the projection changes. Only a synchronized
+result returns success. Browser drafts awaiting delivery remain on the device.
+`petex sync DOCUMENT KEY --side local|public`
 previews the conflict and returns the exact versions and three-way source.
 Add `--versions MASTER REPLICA` and one `--choice PATH=local|remote` per
 conflicting file to apply a decision. The service retains responsibility

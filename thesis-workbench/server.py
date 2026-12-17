@@ -1659,6 +1659,40 @@ def account_sync_review(payload, *, public=False):
     return result
 
 
+def sync_project(entry):
+    from account_replicas import sync_local
+    if not NATIVE_LOCAL_ONLY or not isinstance(entry,str):
+        raise ValueError("Local PeTeX project required")
+    key=path_key(entry)
+    ident=next((i for i,p in registered_history_paths().items() if path_key(p)==key),None)
+    if not ident:raise ValueError("项目未登记，请先在 PE 中打开原项目")
+    with account_sync_review_slot(ident), registered_scope(ident) as doc:
+        if not doc._account_replica or path_key(doc.filename)!=key:
+            raise ValueError("Project registration changed")
+        generation=doc._native_generation
+        try:
+            if not doc.account_ready():
+                with doc.transaction(True) as saved:
+                    if not doc.flush_native_history(saved,force=True):
+                        raise ValueError(f"副本提交未完成：{doc.history.pending_reason}")
+            result=sync_local(doc)
+            _account_status(doc,result)
+            status=result["status"]
+            if status=="synced" and not doc.account_ready():
+                status="waiting"
+            summary={"document":ident,"status":status}
+            if status=="synced":
+                summary["head"]=result["head"]
+            elif status=="conflict":
+                summary["conflicts"]=len(result["conflicts"])
+                summary["error"]="请使用 petex sync 查看冲突"
+            else:
+                summary["error"]="同步未完成，请检查未提交的改动及副本状态后重试"
+            return summary
+        finally:
+            if doc._native_generation!=generation:notify_change()
+
+
 def manage_account_sync(payload):
     action=payload.get("action")
     manager=PUBLIC_MANAGER
@@ -1674,6 +1708,7 @@ def manage_account_sync(payload):
             except (OSError,RuntimeError,ValueError,KeyError,TypeError):
                 return {"items":rows,"publicUnavailable":True}
         return {"items":rows}
+    if action=="project":return sync_project(payload.get("entry"))
     if action!="review":raise ValueError("Invalid synchronization action")
     side=payload.get("side")
     if side=="local":
