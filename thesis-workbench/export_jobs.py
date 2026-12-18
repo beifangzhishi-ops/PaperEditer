@@ -1,4 +1,6 @@
 """Background document export through the built-in LaTeX converter."""
+import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,7 +20,7 @@ import collaboration
 LOCK=threading.RLock()
 JOBS={}
 MAX_RUNNING=1
-PREPARING=set()
+
 
 def builtin_command():
     # The Windows source service is hosted by a renamed pythonw executable.
@@ -82,10 +84,28 @@ def retire_previous_output(job):
         else:
             JOBS.pop(ident,None)
 
+def stage_figure(target,data,cache,used):
+    # Only link private copies. Never share a writable inode with the project.
+    key=hashlib.sha256(data).hexdigest()
+    used.add(key)
+    cached=cache/key
+    try:
+        if cached.is_file() and not cached.is_symlink() and cached.read_bytes()==data:
+            os.link(cached,target)
+            return
+    except OSError:
+        pass
+    target.write_bytes(data)
+    try:
+        cached.unlink(missing_ok=True)
+        os.link(target,cached)
+    except OSError:
+        pass  # A filesystem without hard links still has a complete snapshot.
+
+
 def stage_native_compile(owner, snapshot, directory):
     """Compile a stable local source snapshot, including unreadable editor fragments."""
     from document import file_lock,revision
-    from workspace import replace_bytes
     store=owner._tex
     owner.flush_native_source()
     with owner.lock,file_lock(owner.lockpath):
@@ -96,19 +116,33 @@ def stage_native_compile(owner, snapshot, directory):
         files=store.compile_files()
         images=store.image_names()
         for name,data in files.items():
-            replace_bytes(directory/name,data)
+            target=directory/name
+            target.parent.mkdir(parents=True,exist_ok=True)
+            target.write_bytes(data)
         def stamp(path):
             info=path.stat()
             return info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns
         stamps={}
+        used=set()
+        cache=user_dir()/'pdf-figure-cache'
+        if images:
+            (directory/'figures').mkdir(parents=True,exist_ok=True)
+            cache.mkdir(parents=True,exist_ok=True)
         for name in images:
             path=store.path("figures/"+name)
             stamps[name]=stamp(path)
-            replace_bytes(directory/"figures"/name,path.read_bytes())
+            stage_figure(directory/"figures"/name,path.read_bytes(),cache,used)
         if images!=store.image_names() or any(stamp(store.path("figures/"+name))!=stamps[name] for name in images):
             raise ValueError("Image changed during compilation snapshot")
         if store.compile_files()!=files:
             raise ValueError("Native source changed while capturing compile input")
+
+    # One active export per profile. Keep only the last input set.
+    if cache.is_dir():
+        for item in cache.iterdir():
+            if re.fullmatch('[a-f0-9]{64}',item.name) and item.name not in used:
+                try:item.unlink()
+                except OSError:pass
 
 
 def start(workspace,document,snapshot,kind,owner=None):
@@ -116,43 +150,35 @@ def start(workspace,document,snapshot,kind,owner=None):
     if kind!='pdf' or owner is None or getattr(owner,'_tex',None) is None:
         raise ValueError('A PeTeX project and PDF format are required')
     command=builtin_command()
-    with LOCK:
-        if len(PREPARING)+sum(j['state'] in ('running','cancelling') for j in JOBS.values())>=MAX_RUNNING:
-            raise ValueError('An export is already running')
-        ident=uuid.uuid4().hex
-        PREPARING.add(ident)
+    ident=uuid.uuid4().hex
     directory=user_dir()/'exports'/ident
-    try:
-        directory.mkdir(parents=True,exist_ok=False)
-        snap=directory/'snapshot.json'
-        source=directory/'native-source'
-        stage_native_compile(owner,snapshot,source)
-        snapshot={'revision':snapshot['revision'],'nativeSource':str(source)}
-        snap.write_text(json.dumps(snapshot,ensure_ascii=False),encoding='utf-8')
-        result=directory/'result.pdf'
-        stamp=datetime.now().strftime('%Y%m%d_%H%M%S')
-        job=dict(id=ident,workspace=workspace,revision=snapshot['revision'],format=kind,
-                 state='running',progress=0,stage='queued',warnings=[],error='',
-                 created=datetime.now(timezone.utc).isoformat(),
-                 filename=f'{Path(document).parent.name}_{stamp}.pdf',
-                 result=result)
-        thread=threading.Thread(target=run,args=(job,command,snap),daemon=True)
-        with LOCK:
-            PREPARING.discard(ident)
-            JOBS[ident]=job
-            thread.start()
-            return public(job)
-    except BaseException:
-        with LOCK:JOBS.pop(ident,None)
-        shutil.rmtree(directory,ignore_errors=True)
-        raise
-    finally:
-        with LOCK:PREPARING.discard(ident)
+    stamp=datetime.now().strftime('%Y%m%d_%H%M%S')
+    job=dict(id=ident,workspace=workspace,revision=snapshot['revision'],format=kind,
+             state='running',progress=0,stage='snapshot',warnings=[],error='',
+             created=datetime.now(timezone.utc).isoformat(),
+             filename=f'{Path(document).parent.name}_{stamp}.pdf',
+             result=directory/'result.pdf')
+    thread=threading.Thread(target=run,args=(job,command,owner,copy.deepcopy(snapshot)),daemon=True)
+    with LOCK:
+        if sum(j['state'] in ('running','cancelling') for j in JOBS.values())>=MAX_RUNNING:
+            raise ValueError('An export is already running')
+        JOBS[ident]=job
+        try:thread.start()
+        except BaseException:
+            JOBS.pop(ident)
+            raise
+        return public(job)
 
-def run(job,command,snap):
+def run(job,command,owner,snapshot):
     final={'state':'complete','progress':100,'stage':'complete'}
     tree=None
+    snap=job['result'].parent/'snapshot.json'
     try:
+        snap.parent.mkdir(parents=True,exist_ok=False)
+        source=snap.parent/'native-source'
+        if job['state']=='cancelling':return
+        stage_native_compile(owner,snapshot,source)
+        snap.write_text(json.dumps({'revision':job['revision'],'nativeSource':str(source)}),encoding='utf-8')
         env=os.environ.copy()
         env['PYTHONIOENCODING']='utf-8'
         with LOCK:

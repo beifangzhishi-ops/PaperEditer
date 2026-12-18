@@ -5037,7 +5037,7 @@ const exportNotice=el('div','small');
 exportPanel.append(exportNotice,exportJobs);
 let exportWorkspace=null,exportEnabled=false,exportStarting=false,exportPolling=false,exportTimer=null,exportRows=[];
 let exportGeneration=0;
-const exportStages={queued:'已排队',snapshot:'读取已保存版本',converting:'转换 LaTeX',checking:'自动检查',compiling:'编译 PDF',bibliography:'生成参考文献',rendering:'生成 PDF',compressing:'压缩文件',copying:'保存文件',complete:'已完成',failed:'导出失败',cancelling:'正在取消',cancelled:'已取消'};
+const exportStages={queued:'已排队',snapshot:'正在准备编译文件',preparing:'正在准备排版',converting:'转换 LaTeX',checking:'自动检查',compiling:'编译 PDF',bibliography:'生成参考文献',rendering:'生成 PDF',compressing:'压缩文件',copying:'保存文件',complete:'已完成',failed:'导出失败',cancelling:'正在取消',cancelled:'已取消'};
 const exportActive=j=>j.state==='running'||j.state==='cancelling';
 const exportCancelling=new Set();
 const exportItems=new Map();
@@ -5051,7 +5051,8 @@ function exportRender(){
     if(progress)headerMore.dataset.compile=running.progress+'%';else delete headerMore.dataset.compile;
     if(publicEditor)return;
     exportPdf.disabled=!!running||exportStarting;
-    const notice=exportStarting?'正在保存当前版本…':running?'正在后台编译，可以关闭文件面板继续编辑。':'';
+    const notice=running?.state==='cancelling'?'正在取消编译…':
+        exportStarting||running?.stage==='snapshot'?'正在准备编译文件…':running?'正在后台编译，可以关闭文件面板继续编辑。':'';
     if(exportNotice.textContent!==notice&&!nativeUiSelection()?.containsNode(exportNotice,true))exportNotice.textContent=notice;
     const visible=exportRows.filter(j=>j.state!=='cancelled');
     const liveIds=new Set(visible.map(j=>j.id));

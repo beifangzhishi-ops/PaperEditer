@@ -32,40 +32,64 @@ class ExportTests(unittest.TestCase):
                 (directory/'main.tex').write_text('test source',encoding='utf-8')
                 raise ValueError('snapshot rejected')
             with patch.object(export_jobs,'user_dir',return_value=root),patch.object(export_jobs,'JOBS',{}),patch.object(export_jobs,'stage_native_compile',side_effect=fail):
-                with self.assertRaisesRegex(ValueError,'snapshot rejected'):
-                    export_jobs.start('fiction',root/'main.tex',{'revision':'r'},'pdf',SimpleNamespace(_tex=True))
-                self.assertEqual(list((root/'exports').iterdir()),[])
-                self.assertEqual(export_jobs.JOBS,{})
+                job=export_jobs.start('fiction',root/'main.tex',{'revision':'r'},'pdf',self.fixture_owner())
+                state=self.wait_for_job(job,'fiction')
+                self.assertEqual(state['state'],'failed')
+                self.assertIn('snapshot rejected',state['error'])
+                self.assertFalse((root/'exports'/job['id']/'native-source').exists())
 
-    def test_preparing_export_releases_registry_lock(self):
-        from types import SimpleNamespace
-        with TemporaryDirectory(prefix='native-export-parallel-',dir=Path(__file__).parent) as tmp:
+    def wait_for_job(self,job,workspace):
+        deadline=time.monotonic()+5
+        while time.monotonic()<deadline:
+            state=export_jobs.status(job['id'],workspace)
+            if state['state'] not in ('running','cancelling'):return state
+            time.sleep(.02)
+        self.fail('Job did not finish')
+
+    def test_preparing_export_is_visible_and_cancellable(self):
+        with TemporaryDirectory() as tmp:
             root=Path(tmp)
-            entered=threading.Event();release=threading.Event();finished=threading.Event()
+            entered=threading.Event();release=threading.Event()
             def stage(*args):
                 entered.set()
                 if not release.wait(5):raise RuntimeError("Snapshot test timeout")
-                raise ValueError("Snapshot rejected")
-            def start():
-                try:export_jobs.start('a',root/'main.tex',{'revision':'r'},'pdf',SimpleNamespace(_tex=True))
-                except ValueError:pass
-                finally:finished.set()
-            with patch.object(export_jobs,'user_dir',return_value=root),patch.object(export_jobs,'JOBS',{}),patch.object(export_jobs,'PREPARING',set()),patch.object(export_jobs,'stage_native_compile',side_effect=stage):
-                worker=threading.Thread(target=start,daemon=True)
-                worker.start()
+            with patch.object(export_jobs,'user_dir',return_value=root),patch.object(export_jobs,'JOBS',{}),patch.object(export_jobs,'stage_native_compile',side_effect=stage),patch.object(export_jobs,'ProcessTree') as provider:
+                job=export_jobs.start('a',root/'main.tex',{'revision':'r'},'pdf',self.fixture_owner())
                 try:
                     self.assertTrue(entered.wait(2))
-                    self.assertTrue(export_jobs.LOCK.acquire(timeout=.5))
-                    try:
-                        self.assertEqual(export_jobs.listing('b',root/'main.tex')['jobs'],[])
-                        with self.assertRaisesRegex(ValueError,'already running'):
-                            export_jobs.start('b',root/'main.tex',{'revision':'r'},'pdf',SimpleNamespace(_tex=True))
-                    finally:export_jobs.LOCK.release()
-                finally:
-                    release.set();worker.join(6)
-                self.assertTrue(finished.is_set())
-                self.assertEqual(export_jobs.PREPARING,set())
-                self.assertEqual(list((root/'exports').iterdir()),[])
+                    self.assertEqual(export_jobs.status(job['id'],'a')['stage'],'snapshot')
+                    self.assertEqual(export_jobs.listing('b',root/'main.tex')['jobs'],[])
+                    with self.assertRaisesRegex(ValueError,'already running'):
+                        export_jobs.start('b',root/'main.tex',{'revision':'r'},'pdf',self.fixture_owner())
+                    export_jobs.cancel(job['id'],'a')
+                finally:release.set()
+                self.assertEqual(self.wait_for_job(job,'a')['state'],'cancelled')
+                provider.assert_not_called()
+
+    def test_private_figure_reuse_and_invalidation(self):
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            cache=root/'cache'
+            cache.mkdir()
+            original=root/'original'
+            original.write_bytes(b'first')
+            used=set()
+            def stage(name):
+                export_jobs.stage_figure(root/name,original.read_bytes(),cache,used)
+            stage('one')
+            self.assertFalse(original.samefile(root/'one'))
+            stage('two')
+            self.assertTrue((root/'two').samefile(root/'one'))
+            original.write_bytes(b'other')
+            stage('three')
+            self.assertEqual((root/'one').read_bytes(),b'first')
+            self.assertEqual((root/'three').read_bytes(),b'other')
+            (root/'three').write_bytes(b'bad')
+            stage('four')
+            self.assertEqual((root/'four').read_bytes(),b'other')
+            with patch.object(export_jobs.os,'link',side_effect=OSError):
+                stage('five')
+            self.assertEqual((root/'five').read_bytes(),b'other')
 
     def test_reject_legacy_export(self):
         with self.assertRaisesRegex(ValueError,'PeTeX'):
