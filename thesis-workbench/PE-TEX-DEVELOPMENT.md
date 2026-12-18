@@ -20,9 +20,8 @@ nonprinting object and annotation anchors. The GUI should be able to preserve
 the user's source, rather than regenerate an entire project after each edit.
 
 `document_core.py` owns document-state and annotation-anchor validation; both
-`petex check` and the server use it. `merge.py` owns three-way semantic merge;
-the browser submits conflicting edits and resolution choices through the merge
-API. The browser does not implement a second merge algorithm. Large changed spans are divided at ordered unique unchanged fragments before bounded local comparison, so distant independent edits do not become one conflict.
+`petex check` and the server use it. `merge.py` merges resident edits with external TeX changes.
+Browsers follow the latest resident revision and retain displaced input as a downloadable draft.
 The former single-file and directory JSON backends and personal branch recovery
 have been removed. Local and public accounts use TeX working copies; the host
 coordinates isolated account replicas, not a shared editor bridge.

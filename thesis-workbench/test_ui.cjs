@@ -136,14 +136,6 @@ async function fixture(browser,mobile=false,shared=null,legacy=null,guest=false)
             shared.workspace={id:filename,name:filename.split(/[\\/]/).pop(),path:filename};shared.recent=[shared.workspace,...shared.recent.filter(x=>x.path!==filename)];
             return r.fulfill({json:shared.workspace})
         }
-        if(name==='/api/merge'){
-            const payload=r.request().postDataJSON();
-            // Mock the transport only; semantic merge uses the production core.
-            const json=JSON.parse(execFileSync('python',['-X','utf8','-c',
-                'import json,sys;from merge import merge_content;p=json.load(sys.stdin);print(json.dumps(merge_content(p["base"],p["local"],p["remote"],p.get("choices"))))'
-            ],{cwd:__dirname,encoding:'utf8',input:JSON.stringify(payload)}));
-            return r.fulfill({json});
-        }
         if(name==='/api/save'){
             if(shared?.projectionFailure)return r.fulfill({status:422,json:{error:'section read failed',projectionError:'sections/example.tex: unsupported command'}});
             if(shared?.unavailable)return r.fulfill({status:503,json:{error:'Service is stopping'}});
@@ -1830,15 +1822,7 @@ async function run(){
             await poll();assert.equal(await p.evaluate(()=>dialog.open),true);assert.match(await p.locator('#dialogBody').textContent(),/同步失败/);
             replicaTest.replica.documents[workspace.id]={status:'synced'};await poll();assert.equal(await p.evaluate(()=>replicaWarning),'');assert.equal(await p.evaluate(()=>dialog.open),false);
             replicaTest.replica.documents[workspace.id]={status:'paused'};await poll();assert.equal(await p.evaluate(()=>dialog.open),true);assert.match(await p.locator('#dialogBody').textContent(),/待处理冲突/);
-            const merged=await p.evaluate(()=>{
-                const n=(id,body)=>({id,body,title:'Test',file:(id==='sec'?'thesis/':'blocks/')+id+'.md',parent:null,level:1,order:0});
-                const base={thesis:[n('sec','First.')],blocks:[],trash:[]};
-                const a={...base,thesis:[n('sec','[[embed:block-a]]First.')],blocks:[n('block-a','A')]};
-                const b={...base,thesis:[n('sec','First[[embed:block-b]].')],blocks:[n('block-b','B')]};
-                return mergePlan(base,a,b);
-            });
-            assert.deepEqual(merged.conflicts,[]);assert.deepEqual(merged.state.blocks.map(n=>n.id),['block-a','block-b']);assert.equal(merged.state.thesis[0].body,'[[embed:block-a]]First[[embed:block-b]].');
-            assert.deepEqual(errors,[]);await context.close();console.log('PASS: automatic retry and history stay silent, persistent error and conflict prompt, independent annotations merge');return;
+            assert.deepEqual(errors,[]);await context.close();console.log('PASS: automatic retry and history stay silent, persistent error and conflict prompt');return;
         }finally{await browser.close()}
     }
     if(process.argv.includes('--full-document-only')){
@@ -5257,22 +5241,22 @@ async function run(){
                     document.body.classList.toggle('historyEnabled',enabled);
                     document.querySelector('#saveVersion').hidden=!enabled;document.querySelector('#historyButton').hidden=!enabled;
                     const status=document.querySelector('#status');
-                    status.textContent='保存失败：版本冲突，请重新加载并合并其他设备的修改后再试。';
+                    status.textContent='网络断开 · 暂停编辑';
                 },history);
-                await p.evaluate(()=>{workspaceChanged=false;dirty=false;conflict=false;syncStatus()});
+                await p.evaluate(()=>{workspaceChanged=false;dirty=false;syncStatus()});
                 await p.waitForFunction(()=>document.querySelector('#status').textContent==='已同步');
                 assert(await p.locator('#status').isVisible());
                 assert.equal(await p.locator('header > button:visible,header nav button:visible').evaluateAll(nodes=>nodes.map(n=>n.id).join(',')),'drawer,navBack,navForward,headerMore');
                 assert(await p.locator('#headerMorePanel').isHidden());
-                const states=await p.evaluate(()=>['已加载','已同步','待保存','保存中','已保存','已保存版本','保存冲突'].map(value=>{
+                const states=await p.evaluate(()=>['已加载','已同步','待保存','保存中','已保存','已保存版本','网络断开'].map(value=>{
                     status(value);
                     const e=document.querySelector('#status'),r=e.getBoundingClientRect(),name=document.querySelector('#workspaceName').getBoundingClientRect(),h=document.querySelector('header').getBoundingClientRect();
                     return {value,fits:e.scrollWidth<=e.clientWidth+1,ellipsized:getComputedStyle(e).textOverflow==='ellipsis',visible:r.width>0&&r.height>0&&r.top>=name.bottom&&r.bottom<=h.bottom};
                 }));
                 assert(states.every(s=>s.visible&&(s.fits||(width===320&&s.ellipsized))),JSON.stringify(states));
-                await p.evaluate(()=>{conflict=true;syncStatus()});
-                await p.waitForFunction(()=>document.querySelector('#status').textContent==='保存冲突 · 点击刷新处理');
-                await p.evaluate(()=>{document.querySelector('#status').textContent='保存失败：版本冲突，请重新加载并合并其他设备的修改后再试。'});
+                await context.setOffline(true);
+                await p.waitForFunction(()=>document.querySelector('#status').textContent==='网络断开 · 暂停编辑');
+
                 assert(await p.locator('#headerMore').evaluate(e=>e.classList.contains('statusError')));
                 assert(await p.locator('#status').isVisible());
                 assert(await p.locator('header > button:visible,header nav button:visible,header #workspaceName').evaluateAll(nodes=>nodes.every(e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1})));
@@ -6104,9 +6088,33 @@ async function run(){
                         return draft;
                     }
                     await exportDraft();
+                    await p.evaluate(()=>select('demo-start'));
+                    if(!mobile){
+                        // Server accepted the edit but its response never reached the tab.
+                        await p.evaluate(async()=>{
+                            const original=window.fetch;
+                            window.fetch=async(url,options)=>{
+                                const response=await original(url,options);
+                                if(!String(url).includes('/api/save'))return response;
+                                window.fetch=original;
+                                return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(options.signal.reason)));
+                            };
+                            find('demo-start').body+=' accepted';change(true);clearTimeout(timer);await save();
+                        });
+                        assert(await p.evaluate(()=>reconnecting&&$('layout').inert));
+                        await p.waitForFunction(()=>!dirty&&!reconnecting);
+                        assert(await p.evaluate(()=>!lostDraft&&find('demo-start').body.endsWith(' accepted')));
+                    }
+                    await context.setOffline(true);
+                    await p.waitForFunction(()=>reconnecting&&$('layout').inert);
+                    const before=await p.evaluate(()=>editableSnapshot());
+                    await p.keyboard.type('blocked');
+                    assert.deepEqual(await p.evaluate(()=>editableSnapshot()),before);
+                    await context.setOffline(false);
+                    await p.waitForFunction(()=>!reconnecting&&!$('layout').inert);
                     shared.unavailable=true;
                     await p.evaluate(async()=>{find('demo-start').body+='\nLocal offline edit.';change(true);clearTimeout(timer);await save()});
-                    await p.waitForFunction(()=>reconnecting&&dirty&&document.querySelector('#status').textContent.includes('等待重连'));
+                    await p.waitForFunction(()=>reconnecting&&dirty&&document.querySelector('#status').textContent.includes('网络断开'));
                     await p.evaluate(()=>draftQueue);
                     assert.equal(await p.evaluate(async()=>!!(await draftAccess(draftKey(),null,true))?.local.thesis.find(n=>n.id==='demo-start').body.includes('Local offline edit.')),true);
                     const downloaded=await exportDraft();
@@ -6154,59 +6162,27 @@ async function run(){
             await p.waitForFunction(remote=>find('demo-start').body===remote&&!syncNeeded,remoteBody,{timeout:3500});
             assert.equal(await p.evaluate(()=>document.activeElement.matches('.richText')&&getSelection().anchorOffset===4),true);
             await edit(q,'demo-start',a);await q.evaluate(()=>save());await p.waitForFunction(a=>find('demo-start').body===a,a);
-            // Separate paragraphs and formula in one section, same initial revision.
-            await edit(q,'demo-start',a.replace('x=1','x=2'));await edit(p,'demo-start',a.replace('Paragraph A.','Paragraph A edited.'));
-            await p.evaluate(()=>save());await q.evaluate(()=>save());
-            const merged=a.replace('x=1','x=2').replace('Paragraph A.','Paragraph A edited.');
-            await p.waitForFunction(merged=>find('demo-start').body===merged&&!dirty,merged);await q.waitForFunction(merged=>find('demo-start').body===merged&&!dirty,merged);
-            // Conflict only the overlapping paragraph; retain independent edits.
-            const plan=await p.evaluate(async()=>{
-                const doc=body=>({thesis:[{id:'sec',title:'Test',parent:null,level:1,order:0,file:'thesis/sec.md',body}],blocks:[],trash:[]});
-                const base=doc('One\n\nTwo\n\nThree\n'),local=doc('Local one\n\nTwo\n\nLocal three\n'),remote=doc('Remote one\n\nRemote two\n\nThree\n');
-                const first=await mergePlan(base,local,remote);
-                const resolved=await mergePlan(base,local,remote,Object.fromEntries(first.conflicts.map(c=>[c.key,'remote'])));
-                return {state:resolved.state.thesis[0].body,conflicts:first.conflicts.map(c=>[c.local,c.remote])};
-            });
-            assert.deepEqual(plan,{state:'Remote one\n\nRemote two\n\nLocal three\n',conflicts:[['Local one','Remote one']]});
-            // Concurrent separate sections and a reader update without refresh.
-            await edit(p,'demo-start',merged+'\nDesktop.');await edit(q,'demo-method','Mobile section.');await p.evaluate(()=>save());await q.evaluate(()=>save());
-            await p.waitForFunction(()=>find('demo-method').body==='Mobile section.'&&!dirty);await q.waitForFunction(()=>find('demo-start').body.endsWith('Desktop.')&&!dirty);
-            // Same object: reject overlap, keep draft through reload, resolve locally.
-            await edit(p,'demo-start','Desktop conflict.');await edit(q,'demo-start','Mobile conflict.');await p.evaluate(()=>save());await q.evaluate(()=>save());
-            await q.waitForFunction(()=>conflict);await q.evaluate(()=>draftQueue);await q.reload();await q.waitForFunction(()=>conflict&&dialog.open);
-            assert.equal(await q.evaluate(()=>find('demo-start').body),'Mobile conflict.');
-            const row=q.locator('.conflictItem');
-            await row.waitFor();
-            const local=row.locator('.conflictDiffPanel').nth(0),remote=row.locator('.conflictDiffPanel').nth(1);
-            assert.equal(await local.locator('pre').textContent(),'Mobile conflict.');
-            assert.equal(await remote.locator('pre').textContent(),'Desktop conflict.');
-            assert.ok(await local.locator('.conflictAdded').count());
-            assert.ok(await remote.locator('.conflictRemoved').count());
-            assert.equal(await q.getByRole('button',{name:'确认合并并保存',exact:true}).isEnabled(),false);
-            assert.equal(await row.locator('.conflictDiffGrid').evaluate(e=>getComputedStyle(e).gridTemplateColumns.split(' ').length),1);
-            const checks=await p.evaluate(()=>{
-                const c={local:'模型精度提高至95%',remote:'模型精度提高至90%'};
-                const t=conflictDiff(c),s=conflictDiff({local:{parent:'new',order:2},remote:{parent:'old',order:1}});
-                const empty=conflictDiff({local:'',remote:'原文'}),large='x'.repeat(200001),fallback=conflictDiff({local:large,remote:'server'});
-                return {local:t.views.local.pre.textContent,remote:t.views.remote.pre.textContent,
-                    changed:t.views.local.pre.querySelector('.conflictAdded')?.textContent,
-                    removed:t.views.remote.pre.querySelector('.conflictRemoved')?.textContent,
-                    structured:s.highlighted&&!!s.views.local.pre.querySelector('.conflictAdded')&&!!s.views.remote.pre.querySelector('.conflictRemoved'),
-                    empty:!!empty.views.local.pre.querySelector('.conflictEmpty'),
-                    complete:!fallback.highlighted&&fallback.views.local.pre.textContent===large&&fallback.views.remote.pre.textContent==='server'}
-            });
-            assert.deepEqual(checks,{local:'模型精度提高至95%',remote:'模型精度提高至90%',changed:'5',removed:'0',structured:true,empty:true,complete:true});
-            await q.getByRole('button',{name:'采用本地版本',exact:true}).click();await q.getByRole('button',{name:'确认合并并保存',exact:true}).click();
-            await p.waitForFunction(()=>find('demo-start').body==='Mobile conflict.'&&!dirty);await q.waitForFunction(()=>!dirty&&!conflict);
-            // Verify the other choice also saves exactly the selected version.
-            await edit(p,'demo-start','服务器修改 <b>原文</b>');await edit(q,'demo-start','本地修改 <script>文本</script>');await p.evaluate(()=>save());await q.evaluate(()=>save());
-            await q.waitForFunction(()=>conflict);await q.evaluate(()=>showSyncConflict());
-            await q.locator('.conflictItem .conflictAdded').first().waitFor();
-            assert.equal(await q.locator('.conflictItem pre script,.conflictItem pre b').count(),0);
-            await q.getByRole('button',{name:'采用服务器版本',exact:true}).click();
-            await q.getByRole('button',{name:'确认合并并保存',exact:true}).click();
-            await q.waitForFunction(()=>find('demo-start').body==='服务器修改 <b>原文</b>'&&!dirty&&!conflict);
-            assert.deepEqual(desktop.errors,[]);assert.deepEqual(mobile.errors,[]);await desktop.context.close();await mobile.context.close();console.log('PASS: desktop/mobile live refresh, independent sections and objects, highlighted conflict diff, draft reload and both resolution choices');return;
+            // A stale tab follows the server and offers its discarded input once.
+            for(const suffix of ['one','two']){
+                await q.waitForFunction(()=>!syncBusy&&!syncLoading);await q.evaluate(()=>{syncBusy=true});
+                await edit(q,'demo-start','mobile '+suffix);
+                await edit(p,'demo-start','desktop '+suffix);await p.evaluate(()=>save());
+                await p.waitForFunction(()=>!dirty&&!saving);
+                await q.evaluate(()=>{syncBusy=false;return save()});
+                await q.waitForFunction(()=>!syncBusy&&!saving);
+                await q.waitForFunction(text=>!dirty&&!dialog.open&&find('demo-start').body===text,'desktop '+suffix);
+                await q.evaluate(()=>draftQueue);
+                await q.reload();await q.locator('#lostDraft').waitFor();
+                const downloading=q.waitForEvent('download');await q.locator('#lostDraft').tap();
+                const draft=JSON.parse(fs.readFileSync(await (await downloading).path(),'utf8'));
+                assert.equal(draft.local.thesis.find(n=>n.id==='demo-start').body,'mobile '+suffix);
+            }
+            await q.evaluate(()=>{firstEditAt=Date.now()-11000;lastEditAt=Date.now()});
+            await edit(q,'demo-start','continued');await q.evaluate(()=>save());
+            await q.waitForFunction(()=>!dirty&&$('lostDraft').hidden);
+            await q.evaluate(()=>draftQueue);await q.reload();await q.waitForFunction(()=>db&&!syncLoading);
+            assert.equal(await q.locator('#lostDraft').isVisible(),false);
+            assert.deepEqual(desktop.errors,[]);assert.deepEqual(mobile.errors,[]);await desktop.context.close();await mobile.context.close();console.log('PASS: desktop/mobile live refresh, server authority, latest lost draft download, reload and expiry');return;
         }
         if(process.argv.includes('--independent-layout-only')){await checkIndependentHomeLayout(browser,false);await checkIndependentHomeLayout(browser,true);console.log('PASS: independent document/annotation layouts, dual and diff restored after reload on desktop/mobile');return}
         if(process.argv.includes('--reading-switch-only')){await checkTreeReturn(browser,false);await checkTreeReturn(browser,true);console.log('PASS: tree return and shared position across desktop/mobile; explicit network jump');return}

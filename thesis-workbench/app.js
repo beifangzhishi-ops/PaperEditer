@@ -149,12 +149,12 @@ function subfigureCaptionLine(index,value){
     if(value)line.append(el('span','subfigureCaptionText',value));
     return line
 }
-let db, view='thesis', panes=[makePane({id:null,edit:false})], active=0, homeLayout=null, open=new Set(), targets=new Map(), numbers=new Map(), aliases=new Map(), search='', dragging=null, timer, saving=false, dirty=false, conflict=false, version=0, toastTimer, longTimer;
+let db, view='thesis', panes=[makePane({id:null,edit:false})], active=0, homeLayout=null, open=new Set(), targets=new Map(), numbers=new Map(), aliases=new Map(), search='', dragging=null, timer, saving=false, dirty=false, version=0, toastTimer, longTimer;
 let undoStack=[], redoStack=[];
 let unopenedDraft=null,retryProjection=false;
-let syncBase=null,syncBusy=false,syncNeeded=false,syncConflict=null,syncLoading=false,workspaceChanged=false,reconnecting=false;
+let syncBase=null,syncBusy=false,syncNeeded=false,syncLoading=false,workspaceChanged=false,reconnecting=false;
 let syncSignalPending=false,syncRetryTimer=null,lastEditorInput=0,editorComposing=false,editorPointer=false;
-const SYNC_IDLE_MS=650;
+
 const paneBox=$('panes'), nav=$('nav'), dialog=$('dialog');
 // The separators live beside (not inside) the scroll panes, preserving
 // existing pane indices, focus and saved reading positions while dragging.
@@ -383,7 +383,7 @@ accountSyncIndicator.onclick=showAccountSyncStatus;
 function status(t){savedStatus=t;renderReplicaStatus()}
 function renderReplicaStatus(){
     const node=$('status'),account=!!(currentWorkspace?.native&&db?.syncStatus),value=savedStatus+(!account&&replicaWarning?' · '+replicaWarning:'');
-    const display=db?.projectionError&&!reconnecting&&!conflict&&!workspaceChanged&&!db.sourceError
+    const display=reconnecting?'网络断开 · 暂停编辑':db?.projectionError&&!reconnecting&&!workspaceChanged&&!db.sourceError
         ?(dirty||saving?value+' · 转换失败':'文档转换失败'):value;
     if(node.textContent!==display)node.textContent=display;
     node.title=db?.sourceError||db?.projectionError||(currentWorkspace?.native?'查看保存状态':'');
@@ -393,8 +393,8 @@ function renderReplicaStatus(){
     if(actionable)node.setAttribute('role','button');else node.setAttribute('role','status');
     accountSyncIndicator.hidden=!account;
     if(account){
-        const state=db.syncStatus.status,issue=['conflict','paused','interrupted','error','missing'].includes(state)||!!replicaWarning;
-        const label=replicaWarning||accountSyncText();
+        const state=db.syncStatus.status,issue=reconnecting||['conflict','paused','interrupted','error','missing'].includes(state)||!!replicaWarning;
+        const label=reconnecting?'网络断开':replicaWarning||accountSyncText();
         accountSyncIndicator.textContent=issue?'!':state==='synced'?'✓':state==='applying'||state==='syncing'?'↻':'◷';
         accountSyncIndicator.title=label;accountSyncIndicator.setAttribute('aria-label','副本同步：'+label);
         accountSyncIndicator.classList.toggle('statusError',issue);
@@ -404,7 +404,7 @@ function renderReplicaStatus(){
 function refreshNativeSaveDetails(){
     const panel=document.getElementById('nativeSaveDetails');if(!panel||!db)return;
     const reasons={opening:'正在检查历史',queued:'等待后台提交','staged-changes':'存在外部暂存变更','index-locked':'Git 索引被占用','git-operation':'Git 正在执行其他操作','detached-head':'Git HEAD 未指向分支','head-changed':'Git 版本已变化'};
-    panel.children[0].textContent='浏览器：'+(reconnecting?(dirty?'等待重连 · 存在未发送修改':'等待重连'):conflict?'保存冲突':workspaceChanged?'工作区已切换':dirty?(saving?'发送中':'存在未发送修改'):'已同步');
+    panel.children[0].textContent='浏览器：'+(reconnecting?'网络断开 · 暂停编辑':workspaceChanged?'工作区已切换':dirty?(saving?'发送中':'存在未发送修改'):'已同步');
     panel.children[1].textContent='TeX 源码：'+(db.sourceError?'落盘异常':db.sourcePending?'等待落盘':'已落盘');
     panel.children[2].textContent='Git 历史：'+(db.sourcePending||db.sourceError?'最新内容尚未提交':db.historyPending==='opening'?'正在检查':db.historyPending?'尚未提交（'+(reasons[db.historyPending]||db.historyPending)+'）':'已提交');
     const detail=$('saveProblem');
@@ -417,7 +417,7 @@ function refreshNativeSaveDetails(){
 }
 function showNativeSaveDetails(){
     if(!db&&!unopenedDraft)return;
-    const d=showDialog('保存状态'),panel=el('div');panel.id='nativeSaveDetails';
+    const d=showDialog('保存状态'),panel=el('div');d.inert=false;panel.id='nativeSaveDetails';
     const download=btn('导出草稿',exportBrowserDraft);
     download.id='exportBrowserDraft';download.title='下载当前浏览器中的文稿和批注（JSON）';
     if(!db){
@@ -551,18 +551,17 @@ function updateHistoryControls(){
 }
 async function flushDocument(){
     if(dialog._commitNote)closeWorkbenchDialog();
-    if(!db||workspaceChanged)return false;
+    if(!db||workspaceChanged||reconnecting)return false;
     for(let i=0;i<5;i++){
         while(saving||syncBusy)await new Promise(r=>setTimeout(r,40));
-        if(conflict){showSyncConflict();return false}
         if(workspaceChanged)return false;
         if(syncNeeded)await syncNow(true);
         else if(dirty)await save();
         else return true;
         if(reconnecting)return false;
     }
-    if(conflict)showSyncConflict();else if(dirty)showToast('请先完成当前修改的保存');
-    return !dirty&&!conflict&&!workspaceChanged;
+    if(dirty)showToast('请先完成当前修改的保存');
+    return !dirty&&!workspaceChanged;
 }
 async function markVersion(){
     if(markingVersion||!db)return;
@@ -1630,10 +1629,10 @@ async function load(force=false){
                 pageFoldStates=JSON.parse(localStorage.getItem(workspaceStorageKey(PAGE_FOLD_KEY))||'{}')||{}
             }catch{pageFoldStates={}}
         }
-        stripAnnotationTitles(result);db=clone(result);updateDocumentIdentity();db.trash=[];dirty=false;conflict=false;undoStack=[];redoStack=[];
+        stripAnnotationTitles(result);db=clone(result);updateDocumentIdentity();db.trash=[];dirty=false;undoStack=[];redoStack=[];
         updateHistoryControls();
         bootstrapExports(nextWorkspace,initialExports);
-        syncBase=editableSnapshot();draftProjection=null;syncConflict=null;syncNeeded=false;workspaceChanged=false;reconnecting=false;
+        syncBase=editableSnapshot();draftProjection=null;syncNeeded=false;workspaceChanged=false;setDisconnected(!navigator.onLine);showLostDraft(null);
         reindex();
         const r=result.readingPosition||readPosition();
         // Issue all distinct immutable snapshot requests concurrently. The
@@ -1685,7 +1684,21 @@ async function load(force=false){
         if(currentWorkspace?.native)syncStatus();else status('已加载');renderNav();renderPanes(false,false,initialOpen);readingReady=true;
         // Migrate a previously stored local position only if the server has none.
         if(!result.readingPosition&&r){readingInteracted=true;rememberPosition();readingInteracted=false}
-        try{const draft=await draftAccess(draftKey(),null,true);if(draft?.base&&draft?.local){if((result.restoreEpoch??null)!==(draft.restoreEpoch??null)){await draftAccess(draftKey(),null);showToast('历史恢复前的旧草稿已放弃')}else{stripAnnotationTitles(draft.base);stripAnnotationTitles(draft.local);Object.assign(db,clone(draft.local),{revision:draft.revision,restoreEpoch:draft.restoreEpoch??null,clipboardAssets:draft.clipboardAssets||{}});if(!draft.local.title)delete db.title;if(!draft.local.cover)delete db.cover;updateDocumentIdentity();syncBase=draft.base;dirty=true;reindex();renderNav();renderPanes();await reconcile(result,draft.base,draft.local);if(conflict)showSyncConflict();else showToast('已恢复本地未保存草稿。')}}}catch(e){console.warn(e);showToast('无法读取本地草稿。')}
+        try{
+            const [draft,lost]=await Promise.all([draftAccess(draftKey(),null,true),draftAccess(draftKey()+':lost',null,true)]);
+            showLostDraft(lost);
+            if(draft?.local){
+                stripAnnotationTitles(draft.local);
+                if(syncEqual(draft.local,syncBase))persistDraft();
+                else if(draft.revision!==result.revision||(result.restoreEpoch??null)!==(draft.restoreEpoch??null)){
+                    keepLostDraft(draft);persistDraft();
+                }else{
+                    Object.assign(db,clone(draft.local),{clipboardAssets:draft.clipboardAssets||{}});
+                    if(!draft.local.title)delete db.title;if(!draft.local.cover)delete db.cover;
+                    updateDocumentIdentity();dirty=true;reindex();renderNav();renderPanes();showToast('已恢复本地未保存草稿。');
+                }
+            }
+        }catch(e){console.warn(e);showToast('无法读取本地草稿。')}
     }catch(e){
         retryProjection=!!e.detail?.projectionError;
         if(!initialOpen&&db){
@@ -1698,7 +1711,7 @@ async function load(force=false){
             try{unopenedDraft=await draftAccess(draftKey(),null,true)}catch{}
         }
         detachHistoryRender();historyRenderCache.clear();readingReady=false;db=null;currentWorkspace=null;resetNavigationHistory();updateHistoryControls();bootstrapExports(null,null);readingRestored=false;nav.replaceChildren();$('sideTools').replaceChildren();$('workspaceName').textContent='PaperEditer';for(const id of ['treeTab','blockTab','dual','newNode','search'])$(id).disabled=true;status(retryProjection?'文档转换失败':'未打开文件');paneBox.replaceChildren(el('p','empty',e.message));if(!retryProjection)console.error(e)}
-    finally{paneBox.inert=false;syncSidebarLayout();revealInitialHeader();syncLoading=false;if(dirty&&!conflict&&!workspaceChanged){clearTimeout(timer);timer=setTimeout(save,100)}}
+    finally{paneBox.inert=false;syncSidebarLayout();revealInitialHeader();syncLoading=false;if(dirty&&!workspaceChanged){clearTimeout(timer);timer=setTimeout(save,100)}}
 }
 function mobileClose(){if(!drawerOpen)return;drawerOpen=false;syncSidebarLayout()}
 function switchView(v){
@@ -3393,7 +3406,7 @@ function showDialog(title,options={}){
     dialog.style.width='';dialog.style.height='';dialog.style.maxWidth='';dialog.style.maxHeight='';
     dialog.classList.remove('blankNoteDialog');
     releaseReviewNoteRanges();
-    const d=$('dialogBody'),h=el('h2','',title);d.replaceChildren(h);
+    const d=$('dialogBody'),h=el('h2','',title);d.inert=reconnecting;d.replaceChildren(h);
     const floating=!!options.floating;
     if(dialog.open&&dialog.classList.contains('floatingDialog')!==floating)dialog.close();
     dialog.classList.toggle('floatingDialog',floating);
@@ -4255,7 +4268,7 @@ $('search').oninput=e=>{clearSearchJump();search=e.target.value;renderNav();if(v
 $('clearSearch').onclick=()=>{const input=$('search');input.value='';input.dispatchEvent(new Event('input'));input.focus({preventScroll:true})};
 $('newNode').onclick=()=>newNode(view);
 $('dual').onclick=()=>{if(view==='blocks')return;captureReading();readingInteracted=true;if(panes.length===1){panes.push(makePane({id:(panes[0].id===DOCUMENT_ROOT||find(panes[0].id))?panes[0].id:defaultHomeLayout().panes[0].id,edit:false}));active=1}else{panes=[panes[active]];active=0}pageLocked=false;renderPanes();renderNav()};
-$('refresh').onclick=()=>{if(dialog._commitNote)closeWorkbenchDialog();if(conflict){showSyncConflict();return}if(workspaceChanged||!db){load();return}if(currentWorkspace?.native&&db?.sourceError){showNativeSourceReview();return}syncNow(true)};$('closeDialog').onclick=()=>closeWorkbenchDialog();
+$('refresh').onclick=()=>{if(dialog._commitNote)closeWorkbenchDialog();if(workspaceChanged||!db){load();return}if(currentWorkspace?.native&&db?.sourceError){showNativeSourceReview();return}syncNow(true)};$('closeDialog').onclick=()=>closeWorkbenchDialog();
 $('saveVersion').onclick=markVersion;$('historyButton').onclick=()=>showHistory();
 $('shortcutSettings').onclick=shortcutSettings;
 async function openWorkspaceDialog(initialCatalog=null){
@@ -4283,7 +4296,7 @@ async function openWorkspaceDialog(initialCatalog=null){
             clearTimeout(timer);
             while(saving||syncBusy)await new Promise(r=>setTimeout(r,50));
             if(dirty)await save();
-            if(dirty||conflict)throw new Error('当前工作区有未保存的内容，不能切换。');
+            if(dirty)throw new Error('当前工作区有未保存的内容，不能切换。');
             captureReading();await Promise.all([flushReading(),flushReviewWrite()]);
             const target=await api('/api/workspaces/'+mode,{path:path.trim(),...extra,...(publicEditor?{}:{browser:true})});
             window.location.assign(documentURL(target.id));
@@ -4711,7 +4724,7 @@ document.addEventListener('keydown',e=>{
     if(dialog.open&&!e.defaultPrevented&&editorEnterAction(e)==='save'&&!e.composedPath().some(x=>x.tagName==='MATH-FIELD')){
         if(!e.target.closest('button:not(.figureImageGap,.figureRowBreak)')&&dialog.contains(e.target)){e.preventDefault();closeWorkbenchDialog();return}
     }
-    if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();if(currentWorkspace?.history)markVersion();else if(conflict)showSyncConflict();else if(syncNeeded&&!dialog.open)syncNow(true);else save()}
+    if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();if(currentWorkspace?.history)markVersion();else if(syncNeeded&&!dialog.open)syncNow(true);else save()}
 });
 
 // Native fullscreen must be requested directly from a trusted click/tap.
@@ -5096,9 +5109,9 @@ function syncHeaderStatus(){
     $('refresh').title=sourceError?'处理 TeX 落盘异常':'重新读取文件';
     $('refresh').setAttribute('aria-label',$('refresh').title);
     $('status').classList.toggle('statusAttention',!normal);
-    $('status').classList.toggle('statusError',/失败|冲突|异常|切换|中断/.test(value));
+    $('status').classList.toggle('statusError',/失败|冲突|异常|切换|中断|断开/.test(value));
     headerMore.classList.toggle('statusAttention',!normal);
-    headerMore.classList.toggle('statusError',/失败|冲突|异常|切换|中断/.test(value));
+    headerMore.classList.toggle('statusError',/失败|冲突|异常|切换|中断|断开/.test(value));
     headerMore.title='更多页面操作 · '+value;
     headerMore.setAttribute('aria-label','更多页面操作 · '+value);
 }
@@ -5172,6 +5185,12 @@ if(collaborationSession.imeProbe&&nativeProfile&&!publicEditor&&mobileMathQuery.
 let syncEvents;
 if(typeof EventSource==='function'){syncEvents=new EventSource(appURL('/api/events'));syncEvents.addEventListener('change',signalSync)}
 setInterval(()=>syncNow(),1500); // Fallback for buffered proxies, offline edits and reconnects.
+window.addEventListener('offline',waitForReconnect);
+window.addEventListener('keydown',e=>{
+    if(reconnecting&&e.key!=='Escape'&&e.key!=='Tab'&&!e.target.closest?.('button,[role=button]')){
+        e.preventDefault();e.stopImmediatePropagation();
+    }
+},true);
 window.addEventListener('online',()=>syncNow());
 window.addEventListener('beforeunload',e=>{captureReading();flushReading();if(dirty){if(currentWorkspace?.native&&!saving)save();e.preventDefault();e.returnValue=''}});
 document.addEventListener('DOMContentLoaded',async()=>{

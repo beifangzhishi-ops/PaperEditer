@@ -1,6 +1,6 @@
 function applyRestoredState(remote){
     clearTimeout(timer);timer=null;clearTimeout(syncRetryTimer);syncRetryTimer=null;
-    syncSignalPending=false;syncNeeded=false;reconnecting=false;
+    syncSignalPending=false;syncNeeded=false;setDisconnected(false);
     undoStack=[];redoStack=[];endTypingUndo();db.clipboardAssets={};
     applySynced(remote,snapshotContent(remote));refreshNativeImages(remote.assetVersion);
     persistDraft();
@@ -18,7 +18,7 @@ async function restoreHistory(entry){
         else if(native){const remote=await api('/api/state');applyRestoredState(remote)}
         showToast('已恢复历史版本');
     }catch(e){showToast(e.message)}
-    finally{syncLoading=false;if(native&&dirty&&!conflict&&!workspaceChanged){clearTimeout(timer);timer=setTimeout(save,150)}else if(!native)await syncNow(true)}
+    finally{syncLoading=false;if(native&&dirty&&!workspaceChanged){clearTimeout(timer);timer=setTimeout(save,150)}else if(!native)await syncNow(true)}
 }
 let lastHistoryList=null;
 async function showHistory(){

@@ -761,14 +761,14 @@ async function rejectReview(){
         const units=currentReviewUnits(),i=units.findIndex(u=>u.key===selected);if(i<0)return;
         const u=units[i],before=reviewUndoSnapshot(),candidate=reviewCandidate(u);
         paneBox.inert=true;saving=true;status('保存中');
-        const r=await api('/api/save',captureSubmission(candidate,{reviewAction:'reject'}));
+        const r=await api('/api/save',captureSubmission(candidate,{reviewAction:'reject'}),AbortSignal.timeout(5000));
         if(workspace!==currentWorkspace?.id)return;
         endTypingUndo();pushEditHistory(undoStack,before,null,30);redoStack=[];
         Object.assign(db,r.reviewDocument||candidate,{revision:r.revision,restoreEpoch:r.restoreEpoch??db.restoreEpoch??null,paragraphs:r.paragraphs,sourcePending:!!r.sourcePending,sourceError:r.sourceError||null,historyPending:r.historyPending||null});if(!candidate.title)delete db.title;if(!candidate.cover)delete db.cover;updateDocumentIdentity();
         syncBase=editableSnapshot();dirty=false;version++;persistDraft();reindex();reviewReconcile('local');
         for(const p of panes)if(!p.history&&p.id&&p.id!==DOCUMENT_ROOT&&!find(p.id))p.id=reviewLocation(u);
         renderNav();renderPanes();syncStatus();nextReviewAfter(units,i)
-    }catch(e){showToast(e.message);if(e.status===409)syncNeeded=true}
+    }catch(e){if(e.temporary)waitForReconnect();else if(e.status===409)syncNeeded=true;else showToast(e.message)}
     finally{saving=false;paneBox.inert=false;reviewBusy=false;updateReviewToolbar();queueReviewWrite();scheduleToolbarUpdate();if(syncNeeded||syncSignalPending)syncNow()}
 }
 // Inline deletion ghosts have no light-DOM contents. Their isolated shadow

@@ -39,6 +39,32 @@ function persistDraft(owner=null){
     if(!db||!syncBase)return;
     if(!dirty)draftProjection={workspace:currentWorkspace?.id,version,state:syncBase};
     const key=draftKey(),value=dirty?browserDraft(draftContent(owner)):null;
+    queueDraft(key,value);
+}
+function queueDraft(key,value){
     draftPending.set(key,value);if(draftRunning)return;draftRunning=true;
     draftQueue=(async()=>{while(draftPending.size){const [key,value]=draftPending.entries().next().value;draftPending.delete(key);try{await draftAccess(key,value)}catch(e){console.warn(e);if(!draftWarning){draftWarning=true;showToast('浏览器无法保存本地草稿，请不要关闭页面。')}}}})().finally(()=>{draftRunning=false});
+}
+
+// One recovery copy per document and tab, independent of pending delivery.
+let lostDraft=null,firstEditAt=0,lastEditAt=0;
+const lostNotice=btn('存在修改丢失，点击下载草稿',()=>downloadSyncDraft('petex-lost-'+Date.now(),lostDraft));
+lostNotice.id='lostDraft';lostNotice.hidden=true;
+lostNotice.style.cssText='position:fixed;bottom:calc(16px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:10000;background:#943c16;color:white;padding:8px 14px;border-radius:8px;white-space:nowrap';
+document.body.append(lostNotice);
+function showLostDraft(value){
+    lostDraft=value;lostNotice.hidden=!value;firstEditAt=lastEditAt=0;
+}
+function keepLostDraft(draft){
+    showLostDraft({...draft,documentId:currentWorkspace.id,capturedAt:new Date().toISOString()});
+    queueDraft(draftKey()+':lost',lostDraft);
+}
+function noteSuccessfulEdit(){
+    if(!lostDraft)return;
+    const now=Date.now();
+    if(!firstEditAt||now-lastEditAt>3000)firstEditAt=now;
+    lastEditAt=now;
+    if(now-firstEditAt>=10000){
+        showLostDraft(null);queueDraft(draftKey()+':lost',null);
+    }
 }

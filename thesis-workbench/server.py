@@ -3,7 +3,6 @@ from pathlib import Path
 from urllib.parse import urlparse, unquote, parse_qs
 import json, hashlib, mimetypes, os, threading, re, datetime, base64, traceback, contextlib
 from document import Document, ProjectionError, content, object_value, create_tex_document, EXAMPLE_IMAGE, REF, path_status, path_key, registered_history_paths
-from merge import merge_content
 from document_core import validate_document_state, validate_virtual_paths
 from local_runtime import user_dir, service_settings, validate_port_settings, bind_server, write_json, runtime_path, ensure_git, check_profile, prepare_profile, FROZEN
 import secrets, hmac, socket, gzip
@@ -1084,11 +1083,8 @@ class Handler(BaseHTTPRequestHandler):
                                      (time.perf_counter()-started)*1000,phases.get("sourceWriteMs",0),
                                      phases.get("historyMs",0),result.get("historyPending") or "no")
                 return self.respond(code,result)
-            if self.path in ('/api/history/tag','/api/history/restore','/api/merge'):
+            if self.path in ('/api/history/tag','/api/history/restore'):
                 if not isinstance(current_package(),Document) or current_error() or self.headers.get('X-PaperEditer-Workspace')!=workspace_info()['id']:return self.respond(409,{'error':'工作区已切换或不支持历史'})
-                if self.path=='/api/merge':
-                    for key in ('base','local','remote'):validate_document_state(payload[key])
-                    return self.respond(200,merge_content(payload['base'],payload['local'],payload['remote'],payload.get('choices')))
                 if self.path=='/api/history/tag':
                     return self.respond(200,{'tag':current_package().tag(payload.get('id'),payload.get('name'),payload.get('clear',False),payload.get('revision'))})
                 code,result=current_package().restore(payload['id'],payload['revision'],payload.get('object'))
@@ -1383,7 +1379,7 @@ LOGIN_JS=b'''document.querySelector('form').onsubmit=async e=>{e.preventDefault(
 class PublicHandler(Handler):
     """Separate listener, explicit positive route list; no local management API."""
     GET_ROUTES={'/api/state','/api/events','/api/history','/api/history/item','/api/annotation-order','/api/shortcuts'}
-    POST_ROUTES={'/api/save','/api/merge','/api/reading','/api/review','/api/shortcuts','/api/history/tag','/api/history/restore',
+    POST_ROUTES={'/api/save','/api/reading','/api/review','/api/shortcuts','/api/history/tag','/api/history/restore',
                  '/api/upload'}
     STATIC={'/','/index.html','/workbench.js','/app.js','/visual.js','/style.css','/visual.css','/manifest.webmanifest','/app-icon-192.png','/app-icon-512.png'}
 
@@ -1521,7 +1517,7 @@ class PublicHandler(Handler):
                 self.set_session(token);return self.respond(200,{'ok':True})
             actor=self.web_account()
             if not actor:return self.respond(401,{'error':'请登录'})
-            if actor.get('guest') and path not in ('/api/save','/api/merge','/api/reading','/api/shortcuts','/api/auth/logout','/api/workspaces/open','/api/workspaces/favorite','/api/workspaces/reorder'):
+            if actor.get('guest') and path not in ('/api/save','/api/reading','/api/shortcuts','/api/auth/logout','/api/workspaces/open','/api/workspaces/favorite','/api/workspaces/reorder'):
                 return self.respond(403,{'error':'Login required'})
             if path=='/api/auth/logout':
                 accounts.logout(self.session_token());self.set_session(None);return self.respond(200,{'ok':True})
