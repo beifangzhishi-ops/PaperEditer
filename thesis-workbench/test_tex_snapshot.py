@@ -28,6 +28,17 @@ def fixture():
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_series_from_template(self):
+        source = r"""% PE-numbering: first arabic
+\prop_gput:Nnn \g_pe_thesis_roles_prop {app:a}{appendix}
+% \prop_gput:Nnn \g_pe_thesis_roles_prop {ignored}{appendix}
+% PE-numbering: next Alph
+% PE-numbering: last alph"""
+        self.assertEqual(codec.chapter_series(source),
+                         {"first":"arabic","app:a":"appendix","next":"Alph","last":"alph"})
+        with self.assertRaises(ValueError):
+            codec.chapter_series("% PE-numbering: first unknown")
+
     def test_complete_snapshot(self):
         original=fixture()
         files,local=codec.encode_snapshot(original)

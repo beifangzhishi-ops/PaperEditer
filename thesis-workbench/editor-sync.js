@@ -34,11 +34,11 @@ function reportProjectionError(message){
 }
 function applySynced(remote,next,preserveEditor=false){
     const before=editableSnapshot();syncBase=next;
-    const local=clone(next),redraw=!syncEqual(before,local);
+    const local=clone(next),redraw=!syncEqual(before,local)||!syncEqual(db.chapterSeries,remote.chapterSeries);
     const caret=redraw&&!preserveEditor?captureSyncCaret():null;
     if(redraw&&preserveEditor){for(const space of ['thesis','blocks'])for(let i=0;i<db[space].length;i++){const n=db[space][i],next=local[space][i];if(!syncEqual(n,next)){for(const k of Object.keys(n))if(!Object.hasOwn(next,k))delete n[k];Object.assign(n,next)}}db.trash=local.trash}
     else if(redraw){Object.assign(db,local);if(!local.title)delete db.title;if(!local.cover)delete db.cover;updateDocumentIdentity()}
-    Object.assign(db,{revision:remote.revision,restoreEpoch:remote.restoreEpoch||null,originalLabels:remote.originalLabels,importReport:remote.importReport,paragraphs:remote.paragraphs,annotationAuthors:remote.annotationAuthors||{},historyPending:remote.historyPending||null,sourcePending:!!remote.sourcePending,sourceError:remote.sourceError||null,projectionError:remote.projectionError||null,syncStatus:remote.syncStatus||null});
+    Object.assign(db,{revision:remote.revision,restoreEpoch:remote.restoreEpoch||null,chapterSeries:remote.chapterSeries,originalLabels:remote.originalLabels,importReport:remote.importReport,paragraphs:remote.paragraphs,annotationAuthors:remote.annotationAuthors||{},historyPending:remote.historyPending||null,sourcePending:!!remote.sourcePending,sourceError:remote.sourceError||null,projectionError:remote.projectionError||null,syncStatus:remote.syncStatus||null});
     acceptAssetPaths(remote.assetPaths);
     dirty=false;syncNeeded=false;version++;
     if(redraw){undoStack=[];redoStack=[];panes.forEach(p=>{if(!p.history&&p.id&&p.id!==DOCUMENT_ROOT&&(!find(p.id)||deletedAnnotation(p.id)))p.id=null});reindex();renderNav();if(preserveEditor){refreshObjectLabels();refreshObjectAnnotations();refreshFreeNotes();refreshAnnotationLists()}else{renderPanes();restoreSyncCaret(caret)}}

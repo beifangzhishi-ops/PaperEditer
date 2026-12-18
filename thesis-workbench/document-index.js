@@ -26,6 +26,17 @@ const objectList=n=>ownerProjection(n).objects.map(o=>({...o}));
 function objectIds(n){return objectList(n).flatMap(o=>[o.id,...(o.kind==='figure'?[...o.body.matchAll(figureImagePattern())].map((m,i)=>figureImageId(m[3],o.id,i)):[])])}
 function occupiedObjectIds(){return new Set(all().flatMap(n=>[n.id,...objectIds(n)]))}
 function sectionNumbered(n){return n.numbered??!/^(abstract|front|back)-/.test(n.id)}
+function chapterLabel(index,style){
+    if(style==='arabic')return String(index);
+    let label='';
+    const base=style==='alph'?97:65;
+    while(index>0){
+        index--;
+        label=String.fromCharCode(base+index%26)+label;
+        index=Math.floor(index/26);
+    }
+    return label;
+}
 function documentIndex(doc){
     const targets=new Map(),numbers=new Map(),aliases=new Map();
     const byParent={thesis:new Map(),blocks:new Map()};
@@ -34,14 +45,21 @@ function documentIndex(doc){
         if(!group.has(parent))group.set(parent,[]);
         group.get(parent).push(n)
     }
-    let chapter=0,counters={};
+    const series=new Map(Object.entries(doc.chapterSeries||{}));
+    let chapter=0,style='arabic',counters={};
     function walk(space,parent,prefix,chap,parentNumbered=true){
         let sec=0;
         for(const n of byParent[space].get(parent||null)||[]){
             const isRoot=!parent, formal=space==='thesis'&&parentNumbered&&sectionNumbered(n);
+            if(isRoot&&space==='thesis'&&series.has(n.id)){
+                const next=series.get(n.id);
+                // Repeated appendix roles share the template's single appendix switch.
+                if(next!=='appendix'||style!=='appendix')chapter=0;
+                style=next;
+            }
             let number='';
             if(formal){
-                if(isRoot){chapter++;number=String(chapter)}
+                if(isRoot){number=chapterLabel(++chapter,style)}
                 else {sec++;number=prefix+'.'+sec}
             }
             const objectChapter=isRoot?number:chap;

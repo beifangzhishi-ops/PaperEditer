@@ -121,3 +121,15 @@
 - Mobile floating annotations stay within the visible viewport above the system keyboard and floating toolbar; their requested anchor offset and size are retained when the keyboard opens or closes.
 
 - Mobile native text controls use the browser automatic virtual keyboard policy, with inputmode=none before an explicit keyboard request and text while requested. Do not apply manual virtualkeyboardpolicy to prose or annotation hosts: Android Chromium may skip reinitializing its input connection. Explicit opening refocuses an already focused native text host, preserving the selection. Composition does not run selection reconciliation. MathLive keeps its separate keyboard policy.
+
+### Chapter numbering
+
+The editor starts with decimal chapters. In `template/layout.tex`, mark each new series with a top-level section label and a style.
+
+```tex
+% PE-numbering: chap:intro arabic
+% PE-numbering: app:proofs Alph
+% PE-numbering: supplement alph
+```
+
+Each declaration resets the counter before the named chapter. Starred headings consume no number. Sections, figures, tables, equations and references use the chapter prefix. Pair these editor declarations with the corresponding TeX counter changes in the template. The SJTU template’s appendix role starts a shared uppercase series automatically. Use numbered chapters for individual appendices.

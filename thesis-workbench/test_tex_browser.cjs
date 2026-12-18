@@ -84,6 +84,22 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             return;
         }
         const page=await openDocument('cold');
+        if(process.argv.includes('--series')){
+            const row=page.locator('.treeNavRow[data-node-id="demo-start"]');
+            await row.click();
+            assert.match(await row.innerText(),/A/);
+            assert.equal(await page.locator('.pane.activepane .headingNumber').first().innerText(),'A');
+            const result=await page.evaluate(()=>{
+                const thesis=['one','two','app','skip','second','lower','restart'].map(id=>({id,body:'',numbered:id!=='skip'}));
+                const sample=documentIndex({thesis,blocks:[],chapterSeries:{app:'appendix',second:'appendix',lower:'alph',restart:'arabic'}});
+                return [[...sample.numbers.values()],numbers.get('demo-method'),...['demo-eq','demo-fig','demo-table'].map(id=>targets.get(id).number)];
+            });
+            assert.deepEqual(result,[['1','2','A','','B','a','1'],'A.1','A.1','A.1','A.1']);
+            await page.locator('.treeNavRow[data-node-id="demo-method"]').click();
+            assert.match(await page.locator('.pane.activepane').innerText(),/A\.1/);
+            assert.deepEqual(errors,[]);
+            return;
+        }
         if(process.argv.includes('--copy-context')){
             const before=await page.evaluate(()=>JSON.stringify([db.thesis,db.blocks]));
             const copied=()=>page.evaluate(()=>localClipboard);

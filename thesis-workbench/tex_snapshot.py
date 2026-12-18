@@ -77,11 +77,28 @@ def unmark_deleted(source):
     return rest
 
 
+def chapter_series(layout):
+    """Read the template's series boundaries without evaluating TeX."""
+    rules = {}
+    role = re.compile(r"\\prop_gput:Nnn\s+\\g_pe_thesis_roles_prop\s*\{([A-Za-z0-9_.:-]+)\}\s*\{appendix\}")
+    for line in layout.splitlines():
+        line = line.strip()
+        match = role.fullmatch(line.partition("%")[0].rstrip())
+        if match:
+            rules[match[1]] = "appendix"
+        elif line.startswith("% PE-numbering:"):
+            match = re.fullmatch(r"% PE-numbering:\s+([A-Za-z0-9_.:-]+)\s+(arabic|Alph|alph)", line)
+            if not match:
+                raise ValueError("Invalid PE-numbering declaration")
+            rules[match[1]] = match[2]
+    return rules
+
+
 def encode_snapshot(doc, *, template='legacy-book', layout='stable', entry_source=None, reuse=None, derived_files=False):
     """Return portable TeX sources and private local TeX metadata separately."""
     allowed={"format","version","id","title","cover","thesis","blocks","trash","originalLabels",
              "importReport","assets","sources","assetHashes","sourceHashes","uploadDirectory",
-             "paragraphs","annotationAuthors","remoteEdited"}
+             "paragraphs","annotationAuthors","remoteEdited","chapterSeries"}
     if set(doc)-allowed:raise ValueError("Unknown document fields: "+str(set(doc)-allowed))
     if doc["format"]!="paperediter" or doc["version"]!=3:raise ValueError("Unsupported JSON version")
     for space in ("thesis","blocks"):
@@ -177,6 +194,12 @@ def decode_snapshot(files,private,*,derived_files=False,cache=None):
     def metadata(name,source):
         return parsed(("metadata",name),source,lambda:tuple(records(source)))
     doc=dict(title=title,thesis=[],blocks=[],trash=[])
+    layout_path = "template/layout.tex"
+    if layout_path in files:
+        source = files[layout_path]
+        series = parsed(("series", layout_path), source, lambda: chapter_series(source))
+        if series:
+            doc["chapterSeries"] = series.copy()
     import tex_cover
     if tex_cover.PATH in files:
         values=parsed(("cover",),files[tex_cover.PATH],lambda:tex_cover.read(files[tex_cover.PATH]))

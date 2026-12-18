@@ -904,6 +904,8 @@ class SnapshotDocument:
 
 def document_state(doc):
     result = content(doc)
+    if "chapterSeries" in doc:
+        result["chapterSeries"] = doc["chapterSeries"].copy()
     result['revision'] = revision(doc)
     result['paragraphs'] = copy.deepcopy(doc['paragraphs'])
     result['annotationAuthors'] = copy.deepcopy(doc.get('annotationAuthors', {}))

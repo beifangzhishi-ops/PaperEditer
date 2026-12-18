@@ -853,7 +853,7 @@ class Handler(BaseHTTPRequestHandler):
                 # snapshots are immutable and need no global service lock.
                 started=time.perf_counter()
                 past=package.history_item(key)
-                if collaboration.ACTOR.get() is not None:past={**content(past),'paragraphs':past.get('paragraphs',{}),'originalLabels':past.get('originalLabels',{}),'annotationAuthors':past.get('annotationAuthors',{}),'assetPaths':past.get('assets',{})}
+                if collaboration.ACTOR.get() is not None:past={**content(past),'chapterSeries':past.get('chapterSeries',{}),'paragraphs':past.get('paragraphs',{}),'originalLabels':past.get('originalLabels',{}),'annotationAuthors':past.get('annotationAuthors',{}),'assetPaths':past.get('assets',{})}
                 elapsed=(time.perf_counter()-started)*1000
                 if elapsed>=100:self.log_message("History item: %.1fms",elapsed)
                 return self.respond(200,past)
