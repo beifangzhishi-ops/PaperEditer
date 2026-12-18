@@ -276,17 +276,23 @@ header .navHistoryButton{flex:none;min-width:30px;padding-inline:5px;font-size:1
 #accountSyncIndicator{flex:none;min-width:24px;padding:2px 5px;color:var(--pe-muted,#667780)}
 #accountSyncIndicator.statusError{color:var(--pe-danger,#a83232)}
 header>#status[role="button"]{flex-shrink:0}
-#exportButton[hidden],#exportPanel[hidden]{display:none!important}
-#exportButton{flex:none;font-variant-numeric:tabular-nums}
-#exportButton[aria-expanded="true"]{background:var(--pe-active,#e6edf5);color:var(--pe-link,#245481)}
-#exportPanel{position:fixed;z-index:47;width:min(360px,calc(100vw - 16px));max-height:calc(100dvh - 80px);overflow:auto;padding:10px;background:var(--pe-paper,white);border:1px solid var(--pe-border,#dce1e5);border-radius:10px;box-shadow:0 5px 25px #26303833;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
-.exportOptions{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:8px}
-.exportTemplateBox{display:grid;gap:6px;margin-bottom:10px}
-.exportTemplateBox[hidden],.exportTemplateBox details[hidden]{display:none}
-.exportTemplateBox select,.exportTemplateBox textarea{width:100%;box-sizing:border-box;font:inherit;padding:6px}
-.exportTemplateBox textarea{font:12px/1.5 monospace;resize:vertical;white-space:pre;overflow:auto}
-.exportTemplateBox summary{cursor:pointer}
-.exportOptions button{white-space:normal;text-align:center;min-height:36px}
+#workspaceName{cursor:pointer}
+#workspaceName:hover{color:var(--pe-link,#245481)}
+#headerMore[data-compile]::before{content:attr(data-compile);position:absolute;bottom:-3px;font-size:10px;line-height:12px;background:var(--pe-paper,white);color:var(--pe-link,#245481)}
+#dialog:has(.workspaceFiles){width:680px;overscroll-behavior:contain}
+#dialog:has(.workspaceFiles) h2{margin:0 0 14px}
+.fileCurrent{margin-bottom:18px;padding:14px;border:1px solid var(--pe-border,#dce1e5);border-radius:10px}
+.fileIdentity{display:grid;gap:2px;overflow-wrap:anywhere}
+.fileIdentity strong{font-size:17px}
+.fileTools{display:flex;flex-wrap:wrap;gap:8px}
+.fileTools button{margin-top:10px;min-height:36px}
+#compilePdf{background:var(--pe-link,#245481);color:var(--pe-paper,white)}
+#compilePdf[hidden],#shareButton[hidden],#exportPanel[hidden]{display:none}
+#exportPanel{overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
+@media(width <= 760px){
+    #dialog:has(.workspaceFiles){margin:0;width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border:0;border-radius:0;padding:calc(14px + var(--safe-top,0px)) 14px calc(14px + var(--safe-bottom,0px))}
+    #dialog:has(.workspaceFiles) #closeDialog{position:sticky;bottom:0}
+}
 .exportJob{border-top:1px solid var(--pe-border,#dce1e5);margin-top:9px;padding-top:8px}
 .exportJobTitle{display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:600}
 .exportJobTitle .small{font-weight:400}

@@ -21,7 +21,7 @@ async function main(){
             const st=await r.json();st.title=title;
             const save=await req('/api/save',st);assert(save.ok,await save.text());
         };
-        await page.locator('#shareButton').click();
+        await page.locator('#workspaceName').click();await page.locator('#shareButton').click();
         const toggle=page.getByLabel('共享文档',{exact:true});
         await page.getByRole('button',{name:'复制分享信息',exact:true}).waitFor();
         await page.waitForFunction(()=>!document.querySelector('.shareState input').disabled);

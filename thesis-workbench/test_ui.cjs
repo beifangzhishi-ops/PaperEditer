@@ -3529,11 +3529,10 @@ async function run(){
                         assert(frames.filter(f=>f.initializing).every(f=>f.ids.length===0),'No partial toolbar while loading');
                         const first=frames.find(f=>!f.initializing).ids;
                         for(const id of ['navBack','navForward',...(mobile?['headerMore']:['headerActions','fullscreenToggle','shortcutSettings'])])assert(first.includes(id),'First frame missing '+id);
-                        assert.equal(first.includes('exportButton'),enabled&&!mobile);
-                        assert.equal(first.includes('saveVersion'),!mobile);
+                        assert.equal(first.includes('openWorkspace'),!mobile);
                         if(!mobile)assert(first.includes('historyButton')&&first.includes('dual'));
-                        else{assert(await p.evaluate(()=>['navBack','navForward','headerMore'].every(id=>{const r=$(id).getBoundingClientRect();return r.left>=0&&r.right<=innerWidth})), 'Mobile header controls must fit the viewport');await p.locator('#headerMore').click();assert(await p.locator('#historyButton').isVisible());assert(await p.locator('#saveVersion').isVisible());assert.equal(await p.locator('#exportButton').isVisible(),enabled);await p.locator('#headerMore').click()}
-                        assert.equal(await p.locator('#exportButton').isVisible(),enabled&&!mobile);
+                        else{assert(await p.evaluate(()=>['navBack','navForward','headerMore'].every(id=>{const r=$(id).getBoundingClientRect();return r.left>=0&&r.right<=innerWidth})), 'Mobile header controls must fit the viewport');await p.locator('#headerMore').click();assert(await p.locator('#historyButton').isVisible());assert(await p.locator('#openWorkspace').isVisible());await p.locator('#headerMore').click()}
+                        await p.locator('#workspaceName').click();assert.equal(await p.locator('#compilePdf').isVisible(),enabled);assert(await p.locator('#saveVersion').isVisible());await p.keyboard.press('Escape');
                         assert.deepEqual(errors,[]);
                     }
                     await check(true);assert.equal(shared.bootstrapRequests,1);
@@ -3558,18 +3557,18 @@ async function run(){
                 shared.exportJobs.push({id:'previous-pdf',workspace:shared.workspace.id,revision:'previous-revision',format:'pdf',state:'complete',progress:100,stage:'complete',created:'2026-01-01T00:00:00Z',filename:'previous.pdf',warnings:[]});
                 const {p,context,errors}=await fixture(browser,mobile,shared);
                 try{
-                    await headerControl(p,'exportButton');
-                    assert.deepEqual(await p.locator('#exportPanel .exportOptions button:visible').allTextContents(),['\u5f00\u59cb\u7f16\u8bd1']);
+                    await headerControl(p,'openWorkspace');
+                    assert(await p.locator('#compilePdf').isVisible());
                     const previousPdf=p.getByRole('link',{name:'下载 PDF',exact:true});
                     await previousPdf.waitFor();
                     await previousPdf.evaluate(a=>{window.previousExportLink=a});
-                    await p.getByRole('button',{name:'开始编译',exact:true}).click();
+                    await p.getByRole('button',{name:'编译 PDF',exact:true}).click();
                     await p.locator('#exportPanel progress').waitFor();
                     assert.equal(shared.lastExportPayload.format,'pdf');
                     assert.deepEqual(Object.keys(shared.lastExportPayload).sort(),['format','revision']);
                     assert.equal(await p.locator('#exportPanel progress').getAttribute('value'),'20');
                     await p.getByRole('button',{name:'取消导出',exact:true}).click();
-                    await p.waitForFunction(()=>!document.querySelector('#exportPanel progress')&&document.querySelector('#exportButton').textContent==='编译 PDF');
+                    await p.waitForFunction(()=>!document.querySelector('#exportPanel progress')&&document.querySelector('#openWorkspace').textContent==='文件');
                     assert.equal(await p.locator('#exportPanel progress').count(),0);
                     assert.equal(await p.locator('#exportPanel .exportJobTitle').filter({hasText:'已取消'}).count(),0);
                     assert(await previousPdf.evaluate(a=>a===window.previousExportLink));
@@ -3580,7 +3579,7 @@ async function run(){
                     assert.equal(downloaded.suggestedFilename(),'previous.pdf');
                     assert.equal(await downloaded.failure(),null);
                     assert.deepEqual(fs.readFileSync(await downloaded.path()),pdfBytes);
-                    await p.getByRole('button',{name:'开始编译',exact:true}).click();
+                    await p.getByRole('button',{name:'编译 PDF',exact:true}).click();
                     await p.locator('#exportPanel progress').waitFor();
                     const missing='fig:test-missing-reference';
                     shared.exportJobs=shared.exportJobs.map(j=>j.id==='previous-pdf'?{...j,warnings:[missing]}:j);
@@ -3609,11 +3608,11 @@ async function run(){
                     assert(await warning.evaluate(node=>{const r=node.getBoundingClientRect();return document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===node}));
                     assert(await warning.evaluate(node=>node.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))));
                     await p.evaluate(()=>getSelection().removeAllRanges());
-                    if(mobile)await p.keyboard.press('Escape');else await headerControl(p,'exportButton');
+                    await p.keyboard.press('Escape');
                     assert.equal(await p.locator('#exportPanel').isVisible(),false);
                     await p.evaluate(()=>{find('demo-start').body+='\n\nLater edit';change();});
                     await p.waitForFunction(()=>document.querySelector('#status').textContent==='已保存');
-                    await headerControl(p,'exportButton');
+                    await headerControl(p,'openWorkspace');
                     await p.locator('#exportPanel progress').waitFor();
                     assert.equal(await previousPdf.count(),1);
                     const newest={...shared.exportJobs[0],state:'complete',progress:100,stage:'complete',filename:'new.pdf'};
@@ -3623,11 +3622,11 @@ async function run(){
                     assert.equal(await p.locator('#exportPanel .exportJob[data-job-id="previous-pdf"]').count(),0);
                     assert.deepEqual(errors,[]);
                     const bounds=await p.locator('#exportPanel').boundingBox();assert(bounds.x>=0&&bounds.x+bounds.width<= (mobile?390:1280));
-                    if(mobile){const anchor=await p.locator('#headerMore').boundingBox();assert(Math.abs(bounds.y-anchor.y-anchor.height-7)<2);assert(!await p.locator('#headerMorePanel').isVisible())}
-                    await p.reload();await p.waitForFunction(()=>!document.querySelector('header').hasAttribute('data-initializing'));await headerControl(p,'exportButton');await p.getByRole('link',{name:'下载 PDF'}).waitFor();
+                    if(mobile){assert.equal((await p.locator('#dialog').boundingBox()).width,390);assert(!await p.locator('#headerMorePanel').isVisible())}
+                    await p.reload();await p.waitForFunction(()=>!document.querySelector('header').hasAttribute('data-initializing'));await headerControl(p,'openWorkspace');await p.getByRole('link',{name:'下载 PDF'}).waitFor();
                     assert.equal(await previousPdf.count(),1);
                     assert.equal(await previousPdf.getAttribute('download'),'new.pdf');
-                    if(mobile)await p.keyboard.press('Escape');else await headerControl(p,'exportButton');
+                    await p.keyboard.press('Escape');
                     await headerControl(p,'shortcutSettings');
                     const description=p.locator('#dialogBody > p.small').first();
                     const text=await description.evaluate(node=>{const s=getSelection(),r=document.createRange();r.selectNodeContents(node);s.removeAllRanges();s.addRange(r);return s.toString()});
@@ -3641,7 +3640,7 @@ async function run(){
                 }finally{await context.close()}
             }
             }finally{downloadServer.closeAllConnections();await new Promise(resolve=>downloadServer.close(resolve))}
-            console.log('PASS: background export menu, progress, editing, download and refresh (desktop/mobile)');return;
+            console.log('PASS: file panel compilation, progress, editing, download and refresh (desktop/mobile)');return;
         }
         if(process.argv.includes('--block-boundaries-only')){
             for(const mobile of [false,true]){
@@ -5239,7 +5238,7 @@ async function run(){
                 await p.setViewportSize({width,height:844});
                 await p.evaluate(enabled=>{
                     document.body.classList.toggle('historyEnabled',enabled);
-                    document.querySelector('#saveVersion').hidden=!enabled;document.querySelector('#historyButton').hidden=!enabled;
+                    saveVersion.hidden=!enabled;document.querySelector('#historyButton').hidden=!enabled;
                     const status=document.querySelector('#status');
                     status.textContent='网络断开 · 暂停编辑';
                 },history);
@@ -5277,10 +5276,11 @@ async function run(){
                 assert(await p.locator('#openWorkspace').isVisible());
                 for(const id of ['treeTab','blockTab','headerActions','fullscreenToggle'])assert(await p.locator('#headerMorePanel #'+id).isVisible());
                 assert.equal(await p.locator('#historyButton').isVisible(),history);
-                assert.equal(await p.locator('#headerMorePanel #saveVersion').isVisible(),history);
+                assert.equal(await p.locator('#headerMorePanel #saveVersion').count(),0);
                 await p.keyboard.press('Escape');assert(!await p.locator('#headerMorePanel').isVisible());
                 await p.locator('#headerMore').tap();
                 await p.locator('#workspaceName').tap();assert(!await p.locator('#headerMorePanel').isVisible());
+                assert(await p.locator('.workspaceFiles').isVisible());await p.keyboard.press('Escape');
                 if(width===390&&history){
                     const pressed=await p.locator('#headerActions').getAttribute('aria-pressed');
                     for(const id of ['blockTab','treeTab','headerActions','headerActions','fullscreenToggle','fullscreenToggle']){
@@ -5758,8 +5758,8 @@ async function run(){
             await contextAt(p,p.locator('.annotationRow').first());
             assert(!(await p.locator('#menu button').allTextContents()).includes(historyLabel));
             await p.evaluate(()=>{setView('thesis');select('demo-start',0);$('menu').hidden=true});
-            await p.locator('#saveVersion').click();
-            await p.waitForFunction(()=>document.querySelector('#status').textContent==='已保存版本');
+            await p.locator('#workspaceName').click();await p.locator('#saveVersion').click();
+            await p.getByText('已保存版本：2026-11-26 10:00:00',{exact:true}).waitFor();
             assert.equal(shared.tagCalls,1);assert.equal(await p.locator('#dialog').isVisible(),false);
             await headerControl(p,'historyButton','click');
             await p.locator('.historyRow.named').first().waitFor();
@@ -5829,7 +5829,7 @@ async function run(){
             await p.waitForFunction(()=>find('demo-start').body.startsWith('Historical body.'));
             assert.equal(shared.restoreCalls,1);assert.deepEqual(errors,[]);await context.close();
             const mobile=await fixture(browser,true,shared);await headerControl(mobile.p,'historyButton','tap');
-            await mobile.p.locator('.historyRow.named').first().waitFor();assert(await mobile.p.locator('#headerMorePanel #saveVersion').count());
+            await mobile.p.locator('.historyRow.named').first().waitFor();assert.equal(await mobile.p.locator('#headerMorePanel #saveVersion').count(),0);
             await mobile.p.locator('.historyGroup summary').click({button:'right'});
             await menu(mobile.p,'展开版本组').tap();
             assert.equal(await mobile.p.locator('.historyGroup').evaluate(x=>x.open),true);
@@ -6709,7 +6709,7 @@ async function run(){
         console.log('Mobile: verifying editable annotation');
         await q.locator('#dialog .richText').waitFor({state:'visible'});
         assert.equal(await q.locator('#dialog .richText').first().getAttribute('contenteditable'),'true');
-        await q.locator('#workspaceName').tap();
+        await q.locator('#workspaceName').tap();if(await q.locator('.workspaceFiles').isVisible())await q.keyboard.press('Escape');
         await q.waitForFunction(()=>!document.querySelector('#dialog').open);
         await target.tap();
         assert.equal(await target.getAttribute('contenteditable'),'true');

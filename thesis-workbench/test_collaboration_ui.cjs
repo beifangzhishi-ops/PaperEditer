@@ -84,11 +84,11 @@ async function main(){
         assert.equal(await cards.last().locator('input').nth(0).inputValue(),'Charlie renamed');assert.equal(await cards.last().locator('input').nth(1).inputValue(),'New-Charlie-password-123');
         await cards.last().getByRole('button',{name:'复制登录信息',exact:true}).click();await owner.waitForFunction(()=>window.__copiedCredentials?.includes('New-Charlie-password-123'));
         await owner.evaluate(()=>dialog.close());
-        assert(await owner.locator('#exportButton').isVisible());
+        await owner.locator('#workspaceName').click();assert(await owner.locator('#compilePdf').isVisible());await owner.keyboard.press('Escape');
         async function login(p,name){await p.goto(remote+'/?doc='+first);await p.locator('#login #name').fill(name);await p.locator('#password').fill(name+'-password-123');await p.locator('#login button').click();await ready(p);assert(await p.evaluate(()=>publicEditor));assert.equal(await p.evaluate(()=>appBasePath),'/paperediter');}
         await login(alice,'Alice');await login(bob,'Bob');
         for(const p of [alice,bob]){
-            assert(!await p.locator('#exportButton').isVisible());
+            await p.locator('#workspaceName').click();assert(!await p.locator('#compilePdf').isVisible());assert.equal(await p.locator('.serverFolders').count(),0);await p.keyboard.press('Escape');
             assert.equal(await p.locator('#aiCollaborationButton').count(),0);
         }
         async function choose(p,id){await p.goto(remote+'/?doc='+encodeURIComponent(id));await ready(p);await p.waitForFunction(id=>currentWorkspace?.id===id,id);}
