@@ -1,5 +1,15 @@
 % Shared figure layout: measure actual rows and captions at the template width.
 \makeatletter
+\@ifclassloaded{sjtuthesis}{%
+  \newcommand{\pe@openfloat}{\begin{figure}}%
+  \newcommand{\pe@allowpage}{}%
+}{%
+  \newcommand{\pe@openfloat}{\begin{figure}[htb]}%
+  \newcommand{\pe@allowpage}{%
+    % Add the float-page placement bit for oversized figures.
+    \ifdim\dimexpr\pe@usedheight+\textfloatsep\relax>\dimexpr\textheight*4/5\relax
+      \global\advance\count\@currbox by 8\relax
+    \fi}%
 % Reserve room for prose on normal float pages. Do not let ordinary figures
 % compete for a dedicated float page while text is still available.
 \renewcommand{\topfraction}{.8}
@@ -9,6 +19,7 @@
 \setlength{\@fptop}{0pt}
 \setlength{\@fpsep}{12pt}
 \setlength{\@fpbot}{0pt plus 1fil}
+}
 \newbox\pe@rowbox
 \newbox\pe@captionbox
 \newdimen\pe@usedheight
@@ -16,7 +27,7 @@
 \newcount\pe@savedsub
 \newcommand{\pe@boxheight}[1]{\dimexpr\ht#1+\dp#1\relax}
 \newcommand{\pe@startfigure}[3]{%
-  \begin{figure}[htb]%
+  \pe@openfloat
   \centering
   #3%
   \captionsetup{position=bottom}%
@@ -27,12 +38,7 @@
   \pe@rowcount=0\relax
 }
 \newcommand{\pe@endfigure}{%
-  % A float too tall for the text-page budget must still be eligible for
-  % a dedicated page. LaTeX encodes the p placement flag as bit 8.
-  % The initial [htb] leaves this bit unset; enable it before queuing.
-  \ifdim\dimexpr\pe@usedheight+\textfloatsep\relax>\dimexpr\textheight*4/5\relax
-    \global\advance\count\@currbox by 8\relax
-  \fi
+  \pe@allowpage
   \par\nointerlineskip\box\pe@captionbox
   \end{figure}%
 }

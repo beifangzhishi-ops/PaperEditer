@@ -243,6 +243,16 @@ class LatexProviderTests(unittest.TestCase):
                 with self.subTest(template=ident):
                     out=root/ident;out.mkdir()
                     lp.generate(s,ident,self.mapping(ident),out)
+                    if ident=='sjtu-doctor':
+                        main=out/'main.tex'
+                        probe=(r'\edef\PEfloats{\topfraction,\bottomfraction,\textfraction,\floatpagefraction,'
+                               r'\the\@fptop,\the\@fpsep,\the\@fpbot}')
+                        main.write_text(main.read_text(encoding='utf-8').replace(
+                            r'\input{figure-layout}',
+                            r'\makeatletter'+probe+r'\let\PEdefaults\PEfloats\makeatother'+'\n'
+                            r'\input{figure-layout}'+'\n'+r'\makeatletter'+probe+
+                            r'\ifx\PEdefaults\PEfloats\else\errmessage{Changed SJTU float defaults}\fi\makeatother'),
+                            encoding='utf-8')
                     # Defer two medium figures from a partly occupied page. Together
                     # they fill a float page, but individually leave room for prose.
                     def figure(name,height):
@@ -261,6 +271,9 @@ class LatexProviderTests(unittest.TestCase):
                     aux=(out/'main.aux').read_text(encoding='utf-8',errors='replace')
                     pages={m[1]:m[2] for m in re.finditer(r'\\newlabel\{([^}]+)\}\{\{[^}]*\}\{([^}]*)\}',aux)}
                     prose_pages={page for name,page in pages.items() if name.startswith('prose-')}
+                    if ident=='sjtu-doctor':
+                        self.assertTrue({'medium-one','medium-two','large'} <= pages.keys())
+                        continue
                     self.assertNotEqual(pages['medium-one'],pages['medium-two'],pages)
                     self.assertIn(pages['medium-one'],prose_pages,pages)
                     self.assertIn(pages['medium-two'],prose_pages,pages)
