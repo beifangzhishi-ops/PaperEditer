@@ -427,7 +427,8 @@ function showNativeSaveDetails(){
     const detail=el('div','small');detail.id='saveProblem';
     detail.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:1em;color:var(--pe-danger,#be412f)';
     const review=btn('处理落盘异常',showNativeSourceReview);review.id='reviewSourceError';
-    d.append(panel,detail,download,review);
+    const lost=btn('下载丢失的草稿',downloadLostDraft);lost.id='downloadLostDraft';lost.hidden=!lostDraft;
+    d.append(panel,detail,download,lost,review);
     if(!publicEditor&&replicaWarning)d.append(btn('查看同步问题',showReplicaIssues));
     refreshNativeSaveDetails();
 }

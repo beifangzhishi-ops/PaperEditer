@@ -48,12 +48,24 @@ function queueDraft(key,value){
 
 // One recovery copy per document and tab, independent of pending delivery.
 let lostDraft=null,firstEditAt=0,lastEditAt=0;
-const lostNotice=btn('存在修改丢失，点击下载草稿',()=>downloadSyncDraft('petex-lost-'+Date.now(),lostDraft));
+function downloadLostDraft(){if(lostDraft)downloadSyncDraft('petex-lost-'+Date.now(),lostDraft)}
+const lostNotice=el('div'),lostDownload=btn('存在修改丢失，点击下载草稿',downloadLostDraft);
+const dismissLost=btn('×',()=>{
+    lostNotice.hidden=true;
+    lostDraft.dismissed=true;
+    queueDraft(draftKey()+':lost',lostDraft);
+});
+dismissLost.setAttribute('aria-label','关闭草稿提示');
+dismissLost.title='关闭提示，草稿仍可在保存状态中下载';
 lostNotice.id='lostDraft';lostNotice.hidden=true;
-lostNotice.style.cssText='position:fixed;bottom:calc(16px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:10000;background:#943c16;color:white;padding:8px 14px;border-radius:8px;white-space:nowrap';
+lostNotice.style.cssText='position:fixed;bottom:calc(16px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:10000;background:#943c16;color:white;border-radius:8px;white-space:nowrap';
+for(const button of [lostDownload,dismissLost])button.style.cssText='background:transparent;color:inherit;border:0;height:42px;padding:0 12px;vertical-align:middle';
+dismissLost.style.cssText+='font-size:21px;width:42px;border-left:1px solid #ffffff50';
+lostNotice.append(lostDownload,dismissLost);
 document.body.append(lostNotice);
 function showLostDraft(value){
-    lostDraft=value;lostNotice.hidden=!value;firstEditAt=lastEditAt=0;
+    lostDraft=value;lostNotice.hidden=!value||!!value.dismissed;firstEditAt=lastEditAt=0;
+    if($('downloadLostDraft'))$('downloadLostDraft').hidden=!value;
 }
 function keepLostDraft(draft){
     showLostDraft({...draft,documentId:currentWorkspace.id,capturedAt:new Date().toISOString()});

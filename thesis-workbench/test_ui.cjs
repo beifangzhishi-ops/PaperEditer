@@ -6173,9 +6173,18 @@ async function run(){
                 await q.waitForFunction(text=>!dirty&&!dialog.open&&find('demo-start').body===text,'desktop '+suffix);
                 await q.evaluate(()=>draftQueue);
                 await q.reload();await q.locator('#lostDraft').waitFor();
-                const downloading=q.waitForEvent('download');await q.locator('#lostDraft').tap();
+                if(suffix==='one'){
+                    await q.getByRole('button',{name:'关闭草稿提示'}).tap();
+                    assert(await q.locator('#lostDraft').isHidden());
+                    await q.evaluate(()=>draftQueue);await q.reload();await q.waitForFunction(()=>db&&!syncLoading);
+                    assert(await q.locator('#lostDraft').isHidden());
+                    await q.locator('#status').tap();
+                }
+                const downloading=q.waitForEvent('download');
+                await q.locator(suffix==='one'?'#downloadLostDraft':'#lostDraft button:first-child').tap();
                 const draft=JSON.parse(fs.readFileSync(await (await downloading).path(),'utf8'));
                 assert.equal(draft.local.thesis.find(n=>n.id==='demo-start').body,'mobile '+suffix);
+                if(suffix==='one')await q.locator('#closeDialog').tap();
             }
             await q.evaluate(()=>{firstEditAt=Date.now()-11000;lastEditAt=Date.now()});
             await edit(q,'demo-start','continued');await q.evaluate(()=>save());
