@@ -249,14 +249,14 @@ async function checkSectionCopy(p){
 }
 async function checkSectionMenu(p){
     await p.evaluate(()=>select('demo-start'));
-    const expected=['复制交叉引用','复制章节','粘贴章节','自动编号','新建同级目录','新建子目录','删除'];
+    const expected=['分屏打开','复制交叉引用','复制上下文','复制章节','粘贴章节','自动编号','重新编号…','无编号','新建同级目录','新建子目录','删除'];
     const heading=p.locator('.pane .editableHeading').first();
     const child=p.locator('details.child[data-section-id="demo-method"] > summary');
     const check=async()=>assert.deepEqual(await p.locator('#menu button').allTextContents(),expected);
     await heading.locator('.sectionMore').click();await check();
     const numbering=p.locator('#menu').getByRole('menuitemcheckbox',{name:'自动编号'});
     assert.equal(await numbering.getAttribute('aria-checked'),'true');
-    await numbering.click();
+    await p.locator('#menu').getByRole('menuitemcheckbox',{name:'无编号'}).click();
     assert.equal(await heading.locator('.headingNumber').count(),0);
     assert.equal(await child.locator('.headingNumber').count(),0);
     await heading.locator('.sectionMore').click();
@@ -323,7 +323,7 @@ async function checkTreeMenuDrag(p){
     await body.click();await p.keyboard.press('Control+Alt+r');
     assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),'body clipboard');
     await row.locator('button').last().click();
-    assert.deepEqual(await p.locator('#menu button').allTextContents(),['复制交叉引用','复制章节','粘贴章节','自动编号','新建同级目录','新建子目录','删除']);
+    assert.deepEqual(await p.locator('#menu button').allTextContents(),['分屏打开','复制交叉引用','复制上下文','复制章节','粘贴章节','自动编号','重新编号…','无编号','新建同级目录','新建子目录','删除']);
     await menu(p,'复制交叉引用').click();
     await p.waitForFunction(async()=>await navigator.clipboard.readText()==='[[ref:demo-start]]');
     await contextAt(p,row);
@@ -335,7 +335,7 @@ async function checkTreeMenuDrag(p){
     const sibling=await p.evaluate(()=>panes[active].id);
     assert(await p.evaluate(id=>find(id).title===''&&find(id).body===''&&find(id).parent===null&&!dialog.open&&children('thesis',null).at(-1).id===id,sibling));
     await contextAt(p,p.locator('#nav .navrow.selected'));
-    assert.deepEqual(await p.locator('#menu button').allTextContents(),['复制交叉引用','复制章节','粘贴章节','自动编号','新建同级目录','新建子目录','删除']);
+    assert.deepEqual(await p.locator('#menu button').allTextContents(),['分屏打开','复制交叉引用','复制上下文','复制章节','粘贴章节','自动编号','重新编号…','无编号','新建同级目录','新建子目录','删除']);
     await menu(p,'新建子目录').click();
     const child=await p.evaluate(()=>panes[active].id);
     assert(await p.evaluate(([id,parent])=>find(id).parent===parent&&find(id).title===''&&find(id).body===''&&!dialog.open,[child,sibling]));

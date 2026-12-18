@@ -25,7 +25,7 @@ MAX_STATE = 32 * 1024 * 1024
 MAX_IMAGE = 32 * 1024 * 1024
 ID = re.compile(r"[0-9a-f]{32}")
 HASH = re.compile(r"[0-9a-f]{64}")
-FIELDS = {"id", "title", "parent", "level", "order", "number", "numbered",
+FIELDS = {"id", "title", "parent", "level", "order", "number", "numbered", "restart",
           "file", "source", "body", "annotation", "textBindings",
           "objectBindings", "freePlacements", "deletedAt"}
 

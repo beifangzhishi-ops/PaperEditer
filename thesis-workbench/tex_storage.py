@@ -511,7 +511,10 @@ class TexStorage:
             elif previous and not SHARED_MATH.get():keep_layout(name,name)
             if ident in previous_paragraphs and previous_paragraphs.get(ident)==paragraphs.get(ident):
                 meta=name.replace("annotations/","metadata/",1);keep(meta,meta)
-        if target_layout==layout and old.get("title")==doc.get("title") and list(old_paths.values())==list(new_paths.values()) and not SHARED_MATH.get():keep("main.tex","main.tex")
+        def numbering_inputs(nodes):
+            return [(n["id"],n["level"],n.get("restart"),n.get("numbered",True)) for n in nodes]
+        same_numbering=numbering_inputs(old["thesis"])==numbering_inputs(doc["thesis"])
+        if same_numbering and target_layout==layout and old.get("title")==doc.get("title") and list(old_paths.values())==list(new_paths.values()) and not SHARED_MATH.get():keep("main.tex","main.tex")
         keys=("format","version","id","title","originalLabels","annotationAuthors")
         if (fields(old,keys)==fields(doc,keys) and ("paragraphs" in old)==("paragraphs" in doc)
                 and previous_notes.keys()=={n["id"] for n in doc["blocks"]}):

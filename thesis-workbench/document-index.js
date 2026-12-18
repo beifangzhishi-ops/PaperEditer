@@ -26,7 +26,32 @@ const objectList=n=>ownerProjection(n).objects.map(o=>({...o}));
 function objectIds(n){return objectList(n).flatMap(o=>[o.id,...(o.kind==='figure'?[...o.body.matchAll(figureImagePattern())].map((m,i)=>figureImageId(m[3],o.id,i)):[])])}
 function occupiedObjectIds(){return new Set(all().flatMap(n=>[n.id,...objectIds(n)]))}
 function sectionNumbered(n){return n.numbered??!/^(abstract|front|back)-/.test(n.id)}
+const numberFormats={arabic:'1, 2, 3',Alph:'A, B, C',alph:'a, b, c',Roman:'I, II, III',chinese:'一、二、三'};
+function numberingDescription(n){
+    if(!sectionNumbered(n))return '无编号';
+    if(!n.restart||n.restart==='auto')return '自动编号';
+    const [style,start]=n.restart.split(':');
+    return '重新编号 · '+chapterLabel(+start,style)+'（'+numberFormats[style]+'）';
+}
 function chapterLabel(index,style){
+    if(style==='Roman'){
+        let result='';
+        for(const [value,text] of [[1000,'M'],[900,'CM'],[500,'D'],[400,'CD'],[100,'C'],[90,'XC'],[50,'L'],[40,'XL'],[10,'X'],[9,'IX'],[5,'V'],[4,'IV'],[1,'I']]){
+            result+=text.repeat(Math.floor(index/value));index%=value;
+        }
+        return result;
+    }
+    if(style==='chinese'){
+        let result='';
+        for(const [i,unit] of [...'万千百十个'].entries()){
+            const divisor=10**(4-i),digit=Math.floor(index/divisor);index%=divisor;
+            if(digit){
+                if(!(digit===1&&unit==='十'&&!result))result+='零一二三四五六七八九'[digit];
+                if(i<4)result+=unit;
+            }else if(result&&index&&!result.endsWith('零'))result+='零';
+        }
+        return result;
+    }
     if(style==='arabic')return String(index);
     let label='';
     const base=style==='alph'?97:65;
@@ -46,29 +71,28 @@ function documentIndex(doc){
         group.get(parent).push(n)
     }
     const series=new Map(Object.entries(doc.chapterSeries||{}));
-    let chapter=0,style='arabic',counters={};
-    function walk(space,parent,prefix,chap,parentNumbered=true){
-        let sec=0;
+    const starts=new Map(),counters=new Map();
+    function walk(space,parent,prefix,chap,parentNumbered=true,rootId=null){
+        let sec=0,style='arabic',appendix=false;
         for(const n of byParent[space].get(parent||null)||[]){
             const isRoot=!parent, formal=space==='thesis'&&parentNumbered&&sectionNumbered(n);
-            if(isRoot&&space==='thesis'&&series.has(n.id)){
-                const next=series.get(n.id);
-                // Repeated appendix roles share the template's single appendix switch.
-                if(next!=='appendix'||style!=='appendix')chapter=0;
-                style=next;
+            const role=isRoot&&space==='thesis'?series.get(n.id):null;
+            let rule=n.restart;
+            if(!rule&&role&&(role!=='appendix'||!appendix))rule=(role==='appendix'?'Alph':role)+':1';
+            if(role==='appendix')appendix=true;
+            if(rule&&rule!=='auto'){
+                const [format,start]=rule.split(':');
+                style=format;sec=Number(start)-1;
+                if(formal)starts.set(n.id,rule);
             }
-            let number='';
-            if(formal){
-                if(isRoot){number=chapterLabel(++chapter,style)}
-                else {sec++;number=prefix+'.'+sec}
-            }
-            const objectChapter=isRoot?number:chap;
+            const number=formal?(isRoot?'':prefix+'.')+chapterLabel(++sec,style):'';
+            const objectChapter=isRoot?number:chap,chapId=isRoot&&number?n.id:rootId;
             numbers.set(n.id,number);
             if(space==='thesis')targets.set(n.id,{kind:'node',owner:n.id,id:n.id,number,title:n.title});
             for(const o of space==='thesis'?objectList(n):[]){
-                const key=space+'|'+objectChapter+'|'+o.kind;
-                counters[key]=(counters[key]||0)+(!o.flags.includes('unnumbered')?1:0);
-                o.number=o.flags.includes('unnumbered')?'':(objectChapter?objectChapter+'.':'')+counters[key];
+                const key=space+'|'+(chapId||'')+'|'+o.kind;
+                counters.set(key,(counters.get(key)||0)+(!o.flags.includes('unnumbered')?1:0));
+                o.number=o.flags.includes('unnumbered')?'':(objectChapter?objectChapter+'.':'')+counters.get(key);
                 o.title=o.kind==='equation'?'公式 '+o.number:o.body.split('\n')[0];
                 if(!targets.has(o.id))targets.set(o.id,o);
                 if(o.kind==='figure'){
@@ -78,7 +102,7 @@ function documentIndex(doc){
                     }
                 }
             }
-            walk(space,n.id,number,objectChapter,formal);
+            walk(space,n.id,number,objectChapter,formal,chapId);
         }
     }
     walk('thesis',null,'','');walk('blocks',null,'','');
@@ -91,11 +115,12 @@ function documentIndex(doc){
         const parent=[...targets.values()].find(t=>t.kind==='figure'&&original[t.id]?.number===m[1]);
         if(parent)aliases.set(id,{...parent,id,actualId:parent.id,number:parent.number});
     }
-    return {targets,numbers,aliases};
+    return {targets,numbers,aliases,starts};
 }
+let numberingStarts=new Map();
 let reviewModelEpoch=0,indexedOwners=new Map();
 function reindex(){
-    deletedAnnotationTargets=deletedTargets(db);reviewModelEpoch++;({targets,numbers,aliases}=documentIndex(db));
+    deletedAnnotationTargets=deletedTargets(db);reviewModelEpoch++;({targets,numbers,aliases,starts:numberingStarts}=documentIndex(db));
     indexedOwners=new Map(db.thesis.map(n=>[n.id,ownerProjection(n)]));
 }
 function updateOwnerIndex(owner){

@@ -39,6 +39,30 @@ class SnapshotTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             codec.chapter_series("% PE-numbering: first unknown")
 
+    def test_restart_at_nested_heading(self):
+        doc=fixture()
+        doc["thesis"][0].update(numbered=True,restart="Alph:3")
+        for i,(ident,parent,rule) in enumerate([("child","ch","Roman:4"),("again","ch",None),
+                                                ("next",None,None),("plain","next",None)],1):
+            node=dict(id=ident,title=ident,parent=parent,level=2 if parent else 1,order=i,body="",numbered=True)
+            if rule:node["restart"]=rule
+            doc["thesis"].append(node)
+        files,local=codec.encode_snapshot(doc)
+        back=codec.decode_snapshot(files,local)
+        self.assertEqual(back["thesis"],doc["thesis"])
+        counter=tex.SectionNumbers({})
+        labels={}
+        for node in back["thesis"]:
+            labels[node["id"]]=counter.advance(node,labels.get(node.get("parent")))
+        self.assertEqual(list(labels.values()),["C","C.IV","C.V","D","D.1"])
+        self.assertEqual(tex.number_text(27,"alph"),"aa")
+        self.assertEqual(tex.number_text(101,"chinese"),"一百零一")
+        altered={**files,"main.tex":files["main.tex"].replace("Alph:3","Alph:2")}
+        with self.assertRaises(ValueError):codec.decode_snapshot(altered,local)
+        for invalid in ["Alph:0","Roman:-1","other:3",{},1]:
+            doc["thesis"][0]["restart"]=invalid
+            with self.assertRaises(ValueError):codec.encode_snapshot(doc)
+
     def test_complete_snapshot(self):
         original=fixture()
         files,local=codec.encode_snapshot(original)

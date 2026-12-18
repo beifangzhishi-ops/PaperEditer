@@ -1084,7 +1084,7 @@ function renderHistoryDiff(host,h,pane=host.closest('.pane')){
             host.append(section);
             if(!a||!b){section.classList.add(a?'historyRemoved':'historyAdded');if(!isNote){title.textContent=(b||a).title||'未命名';section.append(title);}yield* historyDiffBodySteps(a?.body||'',b?.body||'',section,previousSections.get(sectionKey),notes?undefined:moved);changes=true}
             else{
-                if(!isNote){const changed=sectionNumbered(a)!==sectionNumbered(b);const text=n=>(n.title||'')+(changed?(sectionNumbered(n)?'（自动编号）':'（无编号）'):'');changes=historyDiffText(text(a),text(b),title)||changes;section.append(title);}
+                if(!isNote){const changed=numberingDescription(a)!==numberingDescription(b);const text=n=>(n.title||'')+(changed?'（'+numberingDescription(n)+'）':'');changes=historyDiffText(text(a),text(b),title)||changes;section.append(title);}
                 changes=(yield* historyDiffBodySteps(a.body,b.body,section,previousSections.get(sectionKey),notes?undefined:moved))||changes;
             }
             if(notes){if(!noteSections.has(key))noteSections.set(key,[]);noteSections.get(key).push({section,side,a,b})}
@@ -2874,7 +2874,7 @@ function sectionClipboard(n,doc=db){
     if(!nodes.length)return '';
     const index=documentIndex(doc),ids=new Set(nodes.flatMap(x=>[x.id,...objectIds(x)]));
     const aliasMap=Object.fromEntries([...index.aliases].filter(([,t])=>ids.has(t.actualId)).map(([id,t])=>[id,t.actualId]));
-    return SECTION_CLIPBOARD+JSON.stringify({workspace:currentWorkspace?.id,origin:location.origin+appBasePath,nodes:nodes.map(x=>({id:x.id,parent:x.parent||null,title:x.title||'',numbered:sectionNumbered(x),body:x.body})),aliases:aliasMap,assets:clipboardAssetPaths(nodes.map(x=>x.body).join('\n\n'),doc)});
+    return SECTION_CLIPBOARD+JSON.stringify({workspace:currentWorkspace?.id,origin:location.origin+appBasePath,nodes:nodes.map(x=>({id:x.id,parent:x.parent||null,title:x.title||'',numbered:sectionNumbered(x),restart:x.restart,body:x.body})),aliases:aliasMap,assets:clipboardAssetPaths(nodes.map(x=>x.body).join('\n\n'),doc)});
 }
 function sectionClipboardValue(text){
     if(typeof text!=='string'||!text.startsWith(SECTION_CLIPBOARD))return null;
@@ -2883,7 +2883,7 @@ function sectionClipboardValue(text){
         if(!Array.isArray(nodes)||!nodes.length||nodes.length>4000||typeof p.workspace!=='string'||typeof p.origin!=='string')return null;
         const ids=new Set();
         for(const [i,n] of nodes.entries()){
-            if(!n||typeof n.id!=='string'||ids.has(n.id)||typeof n.title!=='string'||n.title.length>500||('numbered' in n&&typeof n.numbered!=='boolean')||typeof n.body!=='string'||n.body.length>3000000||(i>0&&!ids.has(n.parent)))return null;
+            if(!n||typeof n.id!=='string'||ids.has(n.id)||typeof n.title!=='string'||n.title.length>500||('restart' in n&&(!n.numbered||typeof n.restart!=='string'||!/^(auto|(?:arabic|Alph|alph|Roman|chinese):[1-9]\d{0,3})$/.test(n.restart)))||('numbered' in n&&typeof n.numbered!=='boolean')||typeof n.body!=='string'||n.body.length>3000000||(i>0&&!ids.has(n.parent)))return null;
             ids.add(n.id)
         }
         return p
@@ -2925,7 +2925,7 @@ function copiedSectionNodes(payload,parent,assetMap=new Map()){
         });
         body=body.replace(figureImagePattern(),(m,alt,url,title)=>assetMap.has(url)?'!['+alt+']('+assetMap.get(url)+(title?' "'+title+'"':'')+')':m);
         body=rewriteRefs(body);
-        return {id,title:n.title,numbered:sectionNumbered(n),parent:i?map.get(n.parent):parent||null,level:1,number:'',file:'thesis/'+id+'.md',source:'',order:0,body}
+        return {id,title:n.title,numbered:sectionNumbered(n),...(n.restart&&n.restart!=='auto'?{restart:n.restart}:{}),parent:i?map.get(n.parent):parent||null,level:1,number:'',file:'thesis/'+id+'.md',source:'',order:0,body}
     });
     return {nodes,missing}
 }
@@ -2951,8 +2951,67 @@ async function pasteSection(after,text){
     }catch(e){showToast('粘贴章节失败：'+e.message)}
     finally{sectionPasting=false}
 }
-function setSectionNumbered(n,value){if(!requireEditAccess()||spaceOf(n.id)!=='thesis'||sectionNumbered(n)===value)return false;endTypingUndo();checkpoint(null,n.id);n.numbered=value;change(false);renderNav();return true}
-function treeNodeMenu(n){const t=resolve(n.id),inherited=!!n.parent&&!numbers.get(n.parent);return [['分屏打开',()=>navigateSection(n.id,active,true)],...(texTarget(t)?[['复制交叉引用',()=>copy(refToken(t))]]:[]),['复制上下文',()=>copyContext({owner:n.id})],['复制章节',()=>copySection(n)],['粘贴章节',()=>pasteSection(n)],['自动编号',()=>setSectionNumbered(n,!sectionNumbered(n)),inherited,!!numbers.get(n.id)],['新建同级目录',()=>createEmptyThesis(n.parent||null,n.id)],['新建子目录',()=>createEmptyThesis(n.id)],['删除',()=>deleteNode(n)]]}
+function setSectionNumbered(n,value,rule=null){
+    if(!requireEditAccess()||!db.thesis.includes(n))return false;
+    const restart=value?(rule||(Object.hasOwn(db.chapterSeries||{},n.id)?'auto':undefined)):undefined;
+    if(sectionNumbered(n)===value&&n.restart===restart)return false;
+    endTypingUndo();checkpoint(null,n.id);n.numbered=value;
+    if(restart)n.restart=restart;else delete n.restart;
+    change(false);renderNav();return true;
+}
+function restartNumbering(n){
+    if(!requireEditAccess())return;
+    const d=showDialog('重新编号'),form=el('form','numberingForm');
+    const format=el('select'),start=el('input'),preview=el('div','numberingPreview');
+    const [style,value]=(numberingStarts.get(n.id)||'arabic:1').split(':');
+    for(const [key,text] of Object.entries(numberFormats))format.add(new Option(text,key));
+    format.value=style;start.type='number';start.min='1';start.max='9999';start.required=true;start.value=value;
+    const fields=el('div','numberingFields'),actions=el('div','numberingActions');
+    for(const [text,input] of [['编号格式',format],['起始值',start]]){
+        const label=el('label','',text);label.append(input);fields.append(label);
+    }
+    const apply=el('button','primary','应用');apply.type='submit';
+    actions.append(btn('取消',()=>dialog.close()),apply);
+    preview.setAttribute('aria-live','polite');
+    form.append(fields,preview,el('div','small','后续同级章节沿用此格式，直到下一个编号起点。'),actions);
+    d.append(form);
+    const rule=()=>format.value+':'+start.valueAsNumber;
+    const siblings=children('thesis',n.parent||null),i=siblings.indexOf(n);
+    const child=children('thesis',n.id).find(sectionNumbered);
+    const outline=db.thesis.map(x=>({...x,body:''})),target=outline.find(x=>x.id===n.id);
+    const update=()=>{
+        apply.disabled=!start.validity.valid;
+        if(apply.disabled){preview.textContent='请输入 1 至 9999 之间的整数';return}
+        Object.assign(target,{numbered:true,restart:rule()});
+        const index=documentIndex({thesis:outline,blocks:[],chapterSeries:db.chapterSeries});
+        const line=(x,cls='')=>{if(x)preview.append(el('div',cls,[index.numbers.get(x.id),x.title||'未命名'].filter(Boolean).join('　')))};
+        preview.replaceChildren();line(siblings[i-1],'small');line(n,'numberingCurrent');
+        line(child,'numberingChild');
+        if(!n.parent){
+            const prefix=index.numbers.get(n.id);
+            preview.append(el('div','small numberingChild','图 '+prefix+'.1　表 '+prefix+'.1　式 ('+prefix+'.1)'));
+        }
+        line(siblings[i+1]);
+    };
+    form.oninput=update;format.onchange=update;
+    form.onsubmit=e=>{
+        e.preventDefault();
+        if(!start.validity.valid)return;
+        dialog.close();
+        if(!db.thesis.includes(n)){showToast('目录已更新，请重新选择章节');return}
+        setSectionNumbered(n,true,rule());
+        nav.querySelector('.treeNavRow[data-node-id="'+CSS.escape(n.id)+'"]')?.focus({preventScroll:true});
+    };
+    update();format.focus();
+}
+function numberingMenu(n,inherited){
+    const rule=numberingStarts.get(n.id),enabled=!!numbers.get(n.id);
+    const suffix=rule?'　'+numberFormats[rule.split(':')[0]]:'';
+    return [['自动编号',()=>setSectionNumbered(n,true),inherited,enabled&&!rule],
+            ['重新编号…'+suffix,()=>restartNumbering(n),inherited,!!rule],
+            ['无编号',()=>setSectionNumbered(n,false),inherited,!enabled]];
+}
+function treeNodeMenu(n){const t=resolve(n.id),inherited=!!n.parent&&!numbers.get(n.parent);return [['分屏打开',()=>navigateSection(n.id,active,true)],...(texTarget(t)?[['复制交叉引用',()=>copy(refToken(t))]]:[]),['复制上下文',()=>copyContext({owner:n.id})],['复制章节',()=>copySection(n)],['粘贴章节',()=>pasteSection(n)],...numberingMenu(n,inherited),['新建同级目录',()=>createEmptyThesis(n.parent||null,n.id)],['新建子目录',()=>createEmptyThesis(n.id)],['删除',()=>deleteNode(n)]]}
 function historicalSectionMenu(n,doc){return [['分屏打开',()=>navigateSection(n.id,active,true)],['复制上下文',()=>copyContext({doc,owner:n.id,version:versionText(panes[active])})],['复制章节',()=>copySection(n,doc)]]}
 const TREE_NEST_DELAY=600;
 let treeDrop=null;

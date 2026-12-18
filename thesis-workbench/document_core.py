@@ -97,12 +97,16 @@ def validate_virtual_paths(names,space):
 
 
 NODE_FIELDS = {
-    "thesis":frozenset(("id","title","level","parent","order","body","numbered","number","file","source")),
+    "thesis":frozenset(("id","title","level","parent","order","body","numbered","restart","number","file","source")),
     "blocks":frozenset(("id","parent","order","level","body","annotation","objectBindings","freePlacements","number","file","source","deletedAt","floatSize")),
 }
 
 
 def validate_node_fields(node,space):
+    if "restart" in node and (space != "thesis" or not node.get("numbered",True)
+            or not isinstance(node["restart"],str)
+            or not re.fullmatch(r"auto|(?:arabic|Alph|alph|Roman|chinese):[1-9][0-9]{0,3}",node["restart"])):
+        raise ValueError("Invalid section numbering start")
     if set(node)-NODE_FIELDS[space]:raise ValueError("Unsupported "+space+" fields")
 
 

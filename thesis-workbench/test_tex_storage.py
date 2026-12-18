@@ -408,6 +408,12 @@ class NativeStorageTests(unittest.TestCase):
             finally:
                 http.shutdown();thread.join(timeout=5)
 
+        from petex import project_outline
+        server.PACKAGE.flush_native_source()
+        rows=project_outline(entry)
+        self.assertEqual([row["number"] for row in rows],["C","C.IV"])
+        self.assertEqual(TexStorage(entry).read()[0]["thesis"][1]["restart"],"Roman:4")
+
     @unittest.skipUnless(os.environ.get('PE_NATIVE_BROWSER_MODULES'),'Optional browser test needs installed node modules')
     def test_copy_context_browser(self):
         entry=self.root/'copy-context'/'main.tex'

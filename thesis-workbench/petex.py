@@ -525,7 +525,9 @@ def project_outline(entry="main.tex"):
     main = store.path("main.tex").read_bytes().decode("utf-8")
     headings = tex.native_headings(main)
     stack, rows, seen = [], [], set()
-    root_counter = 0
+    layout=store.path("template/layout.tex")
+    counter=tex.SectionNumbers(snapshot.chapter_series(layout.read_text(encoding="utf-8")) if layout.is_file() else {})
+    restarts=tex.entry_restarts(main)
     for path in tex.included_paths(main):
         # Heading and label occupy the first two lines; no body or images
         # need to be parsed or loaded into the document projection.
@@ -540,18 +542,12 @@ def project_outline(entry="main.tex"):
         for macro, values in snapshot.records(meta):
             if macro=="PEsectionfield" and values==["numbered","absent"]:
                 node.pop("numbered",None)
-        number = None
         parent = stack[-1] if stack else None
-        if section_numbered(node) and (parent is None or parent["number"]):
-            if parent is None:
-                root_counter += 1
-                number = str(root_counter)
-            else:
-                parent["children"] += 1
-                number = parent["number"] + "." + str(parent["children"])
+        node.update(parent=parent["id"] if parent else None,numbered=section_numbered(node),restart=restarts.get(header.id))
+        number=counter.advance(node,parent["number"] if parent else None)
         rows.append(dict(number=number,title=header.title,path=path,id=header.id,
                          level=header.level,parent=parent["id"] if parent else None))
-        stack.append(dict(id=header.id,number=number,children=0))
+        stack.append(dict(id=header.id,number=number))
     return rows
 
 

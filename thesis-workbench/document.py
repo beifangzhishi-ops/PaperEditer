@@ -695,6 +695,8 @@ def apply_operations(doc, operations):
                         replacement = ":::" + m[1] + " " + m[2] + ((" " + m[3]) if m[3] else "") + "\n" + body.rstrip("\n") + "\n:::"
                     n["body"] = n["body"][:m.start()] + replacement + n["body"][m.end():]
                 else:
+                    if op.get("numbered") is False:
+                        n.pop("restart",None)
                     for k in ("title", "numbered", "body", "annotation", "objectBindings", "freePlacements"):
                         if k in op and (k != "title" or space == "thesis"):
                             value = copy.deepcopy(op[k])

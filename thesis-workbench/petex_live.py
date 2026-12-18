@@ -156,14 +156,14 @@ def query(doc, q):
     from paragraphs import prose_spans
     from tex_document import section_path
     cmd = q["command"]
-    sections, numbers, counts = {}, {}, {}
+    from tex_document import SectionNumbers
+    sections, numbers = {}, {}
+    counter=SectionNumbers(doc.get("chapterSeries",{}))
     for node in doc["thesis"]:
         oid, parent = node["id"], node.get("parent")
         ancestor = sections.get(parent, {})
-        num = None
-        if section_numbered(node) and (not parent or ancestor.get("number")):
-            counts[parent] = counts.get(parent, 0)+1
-            num = (ancestor["number"]+"." if parent else "") + str(counts[parent])
+        num=counter.advance({**node,"numbered":section_numbered(node)},ancestor.get("number"))
+        if num:
             numbers[num] = oid
         path = (ancestor.get("path","")+" / " if parent else "") + (num+" " if num else "") + node["title"]
         sections[oid] = dict(id=oid, kind="section", number=num, title=node["title"],

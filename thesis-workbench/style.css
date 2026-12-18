@@ -74,3 +74,13 @@ dialog.guestLogin{width:360px;max-width:calc(100vw - 32px)}dialog.guestLogin::ba
 
 .shareSettings select{width:100%;min-width:0;min-height:40px}.sharePreview{display:grid;gap:6px;padding:12px;border:1px solid var(--pe-border);border-radius:8px;min-width:0}.sharePreview p,.shareSettings p{margin:0}.shareAddress{overflow-wrap:anywhere;user-select:text;color:var(--pe-link)}
 .shareState{padding:10px 0;border-bottom:1px solid var(--pe-border)}.workspaceSharedMark{color:var(--pe-link);font-weight:normal}
+
+dialog:has(.numberingForm){width:min(420px,calc(100vw - 24px))}
+.numberingForm{display:grid;gap:16px;min-width:0}
+.numberingFields{display:grid;grid-template-columns:minmax(0,1fr) 96px;gap:12px}
+.numberingFields label{display:grid;gap:5px;min-width:0}
+.numberingFields :is(select,input){width:100%;min-width:0;padding:7px;border:1px solid var(--pe-border);border-radius:6px;background:var(--pe-paper);color:inherit;font:inherit}
+.numberingPreview{background:var(--pe-canvas);padding:12px 16px;border-radius:8px;line-height:2;overflow-wrap:anywhere}
+.numberingCurrent{font-weight:600}
+.numberingChild{padding-left:1.3em}
+.numberingActions{display:flex;justify-content:flex-end;gap:8px}

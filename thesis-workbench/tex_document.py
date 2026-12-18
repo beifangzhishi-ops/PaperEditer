@@ -898,7 +898,119 @@ def paths_by_id(files):
     return result
 
 
-def project_sources(title, sections, *, annotations=(), authors=None, template='legacy-book', layout='stable', entry_source=None, reuse=None):
+def number_text(value, style):
+    if style == "arabic":
+        return str(value)
+    if style == "Roman":
+        result = ""
+        for amount, symbol in zip((1000,900,500,400,100,90,50,40,10,9,5,4,1),
+                                  ("M","CM","D","CD","C","XC","L","XL","X","IX","V","IV","I")):
+            count, value = divmod(value, amount)
+            result += symbol * count
+        return result
+    if style == "chinese":
+        digits = "零一二三四五六七八九"
+        result = ""
+        for power, unit in enumerate("万千百十个"):
+            digit, value = divmod(value, 10**(4-power))
+            if digit:
+                if not (digit == 1 and unit == "十" and not result):
+                    result += digits[digit]
+                if power < 4:
+                    result += unit
+            elif result and value and not result.endswith("零"):
+                result += "零"
+        return result
+    result = ""
+    while value:
+        value, digit = divmod(value-1, 26)
+        result = chr(ord("a" if style == "alph" else "A")+digit) + result
+    return result
+
+
+class SectionNumbers:
+    def __init__(self, series):
+        self.series = series
+        self.counters = {}
+        self.appendix = False
+
+    def advance(self, node, parent_number=None):
+        parent = node.get("parent")
+        style, value = self.counters.get(parent, ("arabic", 0))
+        role = self.series.get(node["id"]) if not parent else None
+        rule = node.get("restart")
+        if role and not rule and (role != "appendix" or not self.appendix):
+            style, value = ("Alph" if role == "appendix" else role), 0
+            self.counters[parent] = style, value
+        if role == "appendix":
+            self.appendix = True
+        if not node.get("numbered",True) or (parent and not parent_number):
+            return None
+        if rule and rule != "auto":
+            style, start = rule.split(":")
+            value = int(start)-1
+        self.counters[parent] = style, value+1
+        return (parent_number+"." if parent else "") + number_text(value+1, style)
+
+
+START_RULES = "% PE-begin-numbering\n"
+END_RULES = "% PE-end-numbering\n"
+
+
+def entry_restarts(main):
+    if START_RULES not in main:
+        return {}
+    body = main.split(START_RULES,1)[1].split(END_RULES,1)[0]
+    rules = {}
+    for ident,rule in re.findall(r"^% PE-restart ([\w.:-]+) (\S+)$",body,re.M):
+        validate_node_fields({"restart":rule},"thesis")
+        if ident in rules:
+            raise ValueError("Duplicate numbering start")
+        rules[ident] = rule
+    return rules
+
+
+def numbering_source(sections, mapping, headings, series):
+    """Install counter changes at file entry, after template matter switches."""
+    if not any("restart" in n for n in sections):
+        return ""
+    rules = []
+    numbers = SectionNumbers(series)
+    labels = {}
+    overrides = {}
+    for n in sections:
+        validate_node_fields(n,"thesis")
+        ident, parent, level = n["id"], n.get("parent"), n["level"]
+        labels[ident] = numbers.advance(n, labels.get(parent))
+        rule = n.get("restart")
+        if rule:
+            rules.append(f"% PE-restart {ident} {rule}\n")
+        code = ""
+        for depth in sorted(overrides):
+            if depth >= level and (depth > level or overrides[depth] != parent):
+                name = headings[depth-1]
+                code += rf"\let\the{name}\PEoriginal{name}\let\theH{name}\PEoriginalH{name}"
+                del overrides[depth]
+        if rule and labels[ident]:
+            name = headings[level-1]
+            style, start = numbers.counters[parent]
+            if parent and level not in overrides:
+                code += rf"\let\PEoriginal{name}\the{name}\let\PEoriginalH{name}\theH{name}"
+                overrides[level] = parent
+            prefix = "" if not parent else rf"\the{headings[level-2]}."
+            label = (rf"\csname int_to_{style}:n\endcsname{{\value{{{name}}}}}"
+                     if style in ("Alph","alph") else rf"\{style}{{{name}}}")
+            code += rf"\setcounter{{{name}}}{{{start-1}}}\renewcommand{{\the{name}}}{{{prefix}{label}}}"
+            code += rf"\def\theH{name}{{pe{len(rules)}.\arabic{{{name}}}}}"
+            if name == "chapter":
+                code += r"\ifdefined\ctexset\ctexset{chapter/number=\thechapter}\fi"
+        if code:
+            filename = mapping[ident].split("/")[-1]
+            rules.append(rf"\AddToHook{{file/{filename}/before}}{{{code}}}"+"\n")
+    return START_RULES+"".join(rules)+END_RULES
+
+
+def project_sources(title, sections, *, series=None, annotations=(), authors=None, template='legacy-book', layout='stable', entry_source=None, reuse=None):
     reuse=reuse or {}
     prefix,headings,suffix=entry_parts(entry_source) if entry_source is not None else TEMPLATES[template]
     paths, files, stack = [], {}, []
@@ -918,6 +1030,7 @@ def project_sources(title, sections, *, annotations=(), authors=None, template='
     main = prefix + "\\title{" + encode_title(title) + "}\n\\maketitle\n"
     if layout=="stable":main+=LAYOUT_MARKER
     elif layout=="numbered":main+=NUMBERED_LAYOUT_MARKER
+    main += numbering_source(sections,mapping,headings,series or {})
     main += "".join("\\input{" + path + "}\n" for path in paths) + suffix
     authors=authors or {}
     notes=[]
@@ -949,6 +1062,10 @@ def decode_entry(main):
     layout=project_layout(main)
     if layout=="stable":rest=rest[len(LAYOUT_MARKER):]
     elif layout=="numbered":rest=rest[len(NUMBERED_LAYOUT_MARKER):]
+    if rest.startswith(START_RULES):
+        block, marker, rest = rest.partition(END_RULES)
+        if not marker:
+            raise ValueError("Incomplete numbering block")
     paths, seen, at = [], set(), 0
     for match in INCLUDE.finditer(rest):
         if match.start() != at or match[1].casefold() in seen or not section_file(match[1]):

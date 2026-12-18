@@ -107,7 +107,7 @@ def encode_snapshot(doc, *, template='legacy-book', layout='stable', entry_sourc
     annotations=doc["blocks"]
     if derived_files:
         annotations=[{k:v for k,v in n.items() if k!="file" or v!=virtual_file("blocks",n["id"])} for n in annotations]
-    files=t.project_sources(doc.get("title","PaperEditer"),doc["thesis"],annotations=annotations,authors=authors,template=template,layout=layout,entry_source=entry_source,reuse=reuse)
+    files=t.project_sources(doc.get("title","PaperEditer"),doc["thesis"],series=doc.get("chapterSeries"),annotations=annotations,authors=authors,template=template,layout=layout,entry_source=entry_source,reuse=reuse)
     if "cover" in doc:
         import tex_cover
         files[tex_cover.PATH]=tex_cover.render(doc["cover"])
@@ -204,6 +204,7 @@ def decode_snapshot(files,private,*,derived_files=False,cache=None):
     if tex_cover.PATH in files:
         values=parsed(("cover",),files[tex_cover.PATH],lambda:tex_cover.read(files[tex_cover.PATH]))
         if values:doc["cover"]=copy.deepcopy(values)
+    restarts=t.entry_restarts(main)
     stack=[];seen=set();notes=[];authors={};paragraphs={}
     for name in paths:
         if name not in files:raise ProjectionError(name,"Missing section source")
@@ -227,7 +228,14 @@ def decode_snapshot(files,private,*,derived_files=False,cache=None):
             elif macro=="PEparagraphs":paragraphs[s.id]=[]
             elif macro=="PEparagraph":paragraphs[s.id].append(dict(id=a[0],hash=a[1]))
             else:raise ValueError("Invalid section metadata")
+        if s.id in restarts:
+            n["restart"]=restarts[s.id]
+            validate_node_fields(n,"thesis")
         doc["thesis"].append(n)
+    if t.START_RULES in main:
+        expected=t.numbering_source(doc["thesis"],t.section_paths(doc["thesis"],layout),headings,doc.get("chapterSeries",{}))
+        if not expected or main.count(t.START_RULES)!=1 or expected not in main:
+            raise ValueError("Numbering block does not match section rules")
     if list(t.section_paths(doc["thesis"],layout).values())!=paths:raise ValueError("Invalid section layout")
     for name,source in files.items():
         if not name.startswith("annotations/"):continue
