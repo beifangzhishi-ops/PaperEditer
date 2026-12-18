@@ -3,6 +3,7 @@
 #define BuildVersion "1.0.0"
 #endif
 [Setup]
+SetupIconFile=app-icon.ico
 AppId={{7E84565E-6319-4A9B-913D-461C693B8ED1}
 AppName=PaperEditer
 LicenseFile=..\LICENSE

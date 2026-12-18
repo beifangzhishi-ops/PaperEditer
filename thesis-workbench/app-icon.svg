@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>PaperEditer</title>
+  <defs>
+    <linearGradient id="ink" x2=".8" y2="1">
+      <stop stop-color="#23649a"/>
+      <stop offset="1" stop-color="#102746"/>
+    </linearGradient>
+    <linearGradient id="paper" x2="0" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset="1" stop-color="#e1f2ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#ink)"/>
+  <path fill="url(#paper)" fill-rule="evenodd" d="M112 424V88h166a104 104 0 0 1 0 208h-94v56zM184 152v80h92a40 40 0 0 0 0-80z"/>
+  <path fill="#63e5ce" d="M224 328h128v32H224zm0 64h176v32H192z"/>
+</svg>

@@ -1417,7 +1417,7 @@ def manage_collaboration(payload):
     return collaboration_status()
 
 
-LOGIN_HTML=b'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PaperEditer</title><link rel="stylesheet" href="/login.css"><script defer src="/login.js"></script></head><body><main><h1>PaperEditer</h1><form id="login"><label for="name">&#29992;&#25143;&#21517;</label><input id="name" autocomplete="username" required autofocus><label for="password">&#23494;&#30721;</label><input id="password" type="password" autocomplete="current-password" required><button>&#30331;&#24405;</button><p role="alert" id="message"></p></form></main></body></html>'''
+LOGIN_HTML=b'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PaperEditer</title><link rel="icon" href="/app-icon-192.png"><link rel="stylesheet" href="/login.css"><script defer src="/login.js"></script></head><body><main><h1>PaperEditer</h1><form id="login"><label for="name">&#29992;&#25143;&#21517;</label><input id="name" autocomplete="username" required autofocus><label for="password">&#23494;&#30721;</label><input id="password" type="password" autocomplete="current-password" required><button>&#30331;&#24405;</button><p role="alert" id="message"></p></form></main></body></html>'''
 LOGIN_CSS=b'''html{color-scheme:light dark;font:16px system-ui}body{margin:0;min-height:100vh;display:grid;place-items:center}main{width:min(340px,85vw);padding:24px;border:1px solid #8886;border-radius:12px}form{display:grid;gap:10px}input,button{font:inherit;padding:10px;border-radius:6px;border:1px solid #8888}button{cursor:pointer}#message{margin:0;min-height:1.4em;color:#b44}'''
 LOGIN_JS=b'''document.querySelector('form').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button'),m=document.querySelector('#message');b.disabled=true;m.textContent='';try{const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:document.querySelector('#name').value,password:document.querySelector('#password').value})});if(r.ok){location.reload();return}m.textContent=(await r.json()).error||'Login failed'}catch{m.textContent='Connection failed'}finally{b.disabled=false}};'''
 
@@ -1444,7 +1444,6 @@ class PublicHandler(Handler):
 
     def mounted_html(self,data):
         prefix=self.base_path().encode('ascii')
-        data=data.replace(b'</head>',b'<link rel="icon" href="/app-icon-192.png"></head>')
         return data.replace(b'href="/',b'href="'+prefix+b'/').replace(b'src="/',b'src="'+prefix+b'/')
 
     def session_token(self):

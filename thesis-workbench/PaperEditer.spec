@@ -38,7 +38,7 @@ petex = Analysis([str(root / "petex.py")], pathex=[str(root)], datas=[], hiddeni
 app_pyz = PYZ(app.pure)
 worker_pyz = PYZ(worker.pure)
 petex_pyz = PYZ(petex.pure)
-gui = EXE(app_pyz, app.scripts, [], exclude_binaries=True, name="PaperEditer",
+gui = EXE(app_pyz, app.scripts, [], exclude_binaries=True, name="PaperEditer", icon=str(root / "app-icon.ico"),
           console=False, upx=False)
 console = EXE(worker_pyz, worker.scripts, [], exclude_binaries=True, name="PaperEditer-LaTeX-Worker",
               console=True, upx=False)
