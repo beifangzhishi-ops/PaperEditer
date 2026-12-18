@@ -235,7 +235,7 @@ function scopeCursor(pane){
         cursor={...loc,control:math?'math-field':'input',controlIndex:controls.indexOf(focus),selection:math?clone(focus.selection):[focus.selectionStart,focus.selectionEnd,focus.selectionDirection]};
         target=heading||card;rect=focus.getBoundingClientRect()
     }else if(selection?.rangeCount&&pane.contains(selection.focusNode)&&
-        (inside&&focus.closest('.visualDocument')||!editingEnabled&&(!inside||focus===pane))){
+        (inside&&focus.closest('.visualDocument')||guestEditor&&(!inside||focus===pane))){
         const point=scopePoint(selection.focusNode,selection.focusOffset);
         if(!point)return null;
         const anchor=scopePoint(selection.anchorNode,selection.anchorOffset);
@@ -345,9 +345,9 @@ document.addEventListener('selectionchange',()=>{
     if(old?.node===node&&old.offset===s.focusOffset&&old.anchor===s.anchorNode&&old.start===s.anchorOffset)return;
     lastScopeSelection={node,offset:s.focusOffset,anchor:s.anchorNode,start:s.anchorOffset};
     if(!(node?.nodeType===1?node:node?.parentElement)?.closest('.richText'))return;
-    if(editingEnabled&&!pane.contains(document.activeElement))return;
+    if(!guestEditor&&!pane.contains(document.activeElement))return;
     const element=node.nodeType===1?node:node.parentElement;
-    if(editingEnabled&&!document.activeElement.closest('.richText')?.contains(node))return;
+    if(!guestEditor&&!document.activeElement.closest('.richText')?.contains(node))return;
     scopePointerTarget(pane,element);
     const cursor=scopeCursor(pane);if(cursor)pane._scopeAnchor={...cursor.reading.anchor};
     if(pane._readingPane?.id===DOCUMENT_ROOT)syncDirectorySelection([...paneBox.children].indexOf(pane))
@@ -468,7 +468,7 @@ function restoreNavigation(location){
     if(state.reading?.anchor&&!panes[pi].history)unfoldPageAnchor(pi,state.reading.anchor);
     if(state.id){const h=panes[pi].history;(h?historyAncestors(h,state.id):ancestors(find(state.id))).forEach(id=>open.add(id))}
     resetReviewNavigation(pi);renderNav();renderPanes(false,true);
-    if(location.caret&&!panes[pi].history&&editingEnabled)restoreSyncCaret({...location.caret,pane:pi});
+    if(location.caret&&!panes[pi].history&&!guestEditor)restoreSyncCaret({...location.caret,pane:pi});
     rememberPosition()
 }
 function stepNavigation(delta){

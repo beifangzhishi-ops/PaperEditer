@@ -43,13 +43,11 @@ body:has(#sidebar.open)>#floatingTools{display:none}
 #toolHint{position:fixed;z-index:46;pointer-events:none;color:white;background:#263038;border-radius:6px;padding:5px 9px;font-size:12px;line-height:1.45;max-width:calc(100vw - 8px);white-space:normal;box-shadow:0 2px 8px #26303830}
 #toolHint[hidden]{display:none}
 /* Viewing locks thesis content; annotation editors remain interactive. */
-#floatingTools #editModeToggle{border-right:1px solid var(--pe-border,#dce5ec);border-radius:5px;color:var(--pe-link,#345166)}
-#floatingTools #editModeToggle.active{color:var(--pe-link,#245481);background:var(--pe-active,#dceaf5)}
 #floatingTools [data-tool="新建批注"],#floatingTools [data-tool="撤销"]{border-left:1px solid var(--pe-border,#e1e7ec);border-radius:0}
-.viewMode .richText:not([data-note-editor]){cursor:text;user-select:text;-webkit-user-select:text;caret-color:transparent}
-.viewMode .editableTitle:not([data-note-editor] *){cursor:text;caret-color:transparent}
-.viewMode :is(.emptyFigureAdd,.resizeHandle,.visualHandle,.createBlockButton):not([data-note-editor] *){display:none!important}
-.viewMode .visualCard.selectedObject:not(.part-text),.viewMode .selectedImage{outline:1px solid var(--pe-strong-border,#b9cbd8)}
+.guestEditor .richText:not([data-note-editor]){cursor:text;user-select:text;-webkit-user-select:text;caret-color:transparent}
+.guestEditor .editableTitle:not([data-note-editor] *){cursor:text;caret-color:transparent}
+.guestEditor :is(.emptyFigureAdd,.resizeHandle,.visualHandle,.createBlockButton):not([data-note-editor] *){display:none!important}
+.guestEditor .visualCard.selectedObject:not(.part-text),.guestEditor .selectedImage{outline:1px solid var(--pe-strong-border,#b9cbd8)}
 /* Whole objects in a prose range are atomic, including their captions. */
 ::highlight(paper-range){background:#315fc6;color:white}
 ::highlight(paper-annotation){background-color:var(--pe-note-bg,#fff0b3);text-decoration:underline;text-decoration-color:var(--pe-note-line,#d5a536);text-decoration-thickness:1px}
@@ -69,7 +67,7 @@ body:has(#sidebar.open)>#floatingTools{display:none}
     .visualMath[read-only]::part(container){pointer-events:auto;touch-action:pan-x pan-y}
     .visualMath[read-only]::part(content){overflow-x:auto;scrollbar-width:none;touch-action:pan-x pan-y}
 }
-.viewMode math-field:not([data-note-editor])::part(virtual-keyboard-toggle){display:none!important}
+.guestEditor math-field:not([data-note-editor])::part(virtual-keyboard-toggle){display:none!important}
 /* A single formula toolbar, shared by inline and numbered formula fields.
    It lives outside editable content and never becomes part of the document. */
 .mathPalette{display:flex;position:fixed;z-index:10010;box-sizing:border-box;flex-wrap:nowrap;overflow-x:auto;max-height:68px;margin:0;padding:5px;gap:4px;background:var(--pe-paper,#fff);border:1px solid var(--pe-strong-border,#b9cbd9);border-radius:8px;box-shadow:0 3px 14px #20395024;align-items:center;touch-action:pan-x}
@@ -88,7 +86,7 @@ body:has(#sidebar.open)>#floatingTools{display:none}
 }
 .inlineMathAtom.rangeMathSelected{outline:2px solid #315fc6;outline-offset:0;border-radius:4px;background:var(--pe-range-tint,#315fc614)}
 .selectedInlineObject{outline:2px solid var(--pe-accent,#3977b5);outline-offset:1px;border-radius:4px}
-.viewMode .inlineMathAtom.selectedInlineObject{outline:1px solid var(--pe-strong-border,#b9cbd8)}
+.guestEditor .inlineMathAtom.selectedInlineObject{outline:1px solid var(--pe-strong-border,#b9cbd8)}
 .inlineMathAtom.annotationMathHighlight{background:var(--pe-note-bg,#fff0b3);box-shadow:inset 0 -1px var(--pe-note-line,#d5a536)}
 .inlineMathAtom.annotationMathSelected{background:var(--pe-active,#c8e2fa);box-shadow:inset 0 -2px var(--pe-accent,#3977b5)}
 .inlineMathAtom.annotationMathHighlight>math-field:not(:focus-within){background:transparent}
@@ -230,12 +228,12 @@ body:has(#sidebar.open)>#floatingTools{display:none}
 .viewportLineGutter{position:absolute;inset:0;overflow:hidden;pointer-events:none;user-select:none;z-index:2}
 .viewportLineNumber{position:absolute;width:28px;text-align:right;transform:translateY(-50%);font:10px/1.1 system-ui,sans-serif;font-variant-numeric:tabular-nums;color:var(--pe-muted,#71808a);opacity:.75;white-space:nowrap}
 .viewportLineMeasure{position:absolute;top:0;left:0;visibility:hidden;pointer-events:none;font:inherit}
-.emptySectionBody>.visualBody>.visualCard:not(:focus-within),.viewMode .emptySectionBody>.visualBody>.visualCard{height:0;min-height:0;margin:0;padding:0;border:0;overflow:hidden}
-.emptySectionBody>.visualBody>.visualCard:not(:focus-within) .richText,.viewMode .emptySectionBody>.visualBody>.visualCard .richText{height:0;min-height:0;overflow:hidden}
+.emptySectionBody>.visualBody>.visualCard:not(:focus-within),.guestEditor .emptySectionBody>.visualBody>.visualCard{height:0;min-height:0;margin:0;padding:0;border:0;overflow:hidden}
+.emptySectionBody>.visualBody>.visualCard:not(:focus-within) .richText,.guestEditor .emptySectionBody>.visualBody>.visualCard .richText{height:0;min-height:0;overflow:hidden}
 .emptyBodyAdd{padding:0 6px;min-width:24px;border:0;background:transparent;color:var(--pe-muted,#71808a);font-weight:400;line-height:1.5}
-body:not(.viewMode) .visualDocument.trailingBlock{padding-bottom:22px;cursor:text}
-body:not(.viewMode) .visualDocument.trailingBlock .visualCard{cursor:auto}
-.viewMode .emptyBodyAdd,.emptyBodyAdd[hidden]{display:none}
+body:not(.guestEditor) .visualDocument.trailingBlock{padding-bottom:22px;cursor:text}
+body:not(.guestEditor) .visualDocument.trailingBlock .visualCard{cursor:auto}
+.guestEditor .emptyBodyAdd,.emptyBodyAdd[hidden]{display:none}
 @media(max-width:760px){.emptyBodyAdd{min-width:29px;min-height:29px}}
 @media(max-width:760px){.pane>.page{padding-left:32px}}
 @media(width <= 960px){
@@ -261,7 +259,7 @@ body.fullscreenHeaderHidden header{display:none}
 .child[open] > summary > .editableHeading{display:inline-flex}
 .child > summary .headingNumber,.child > summary .editableTitle{font-size:16px;line-height:1.5}
 .child > summary .editableTitle{padding:1px 3px}
-.viewMode .child > summary .editableTitle{pointer-events:none}
+.guestEditor .child > summary .editableTitle{pointer-events:none}
 .inlineAnnotation.selectedNoteLabel,.objectNoteMarkers>.objectNoteMarker.selectedNoteLabel,.freeNoteMarker.selectedNoteLabel{outline:2px solid var(--pe-accent,#3977b5);outline-offset:2px;background:var(--pe-active,#dbeaf6);border-radius:3px}
 .blankNoteDialog:has(.noteWindowHandle.selectedNoteLabel){outline:2px solid var(--pe-accent,#3977b5);outline-offset:1px}.noteWindowHandle.selectedNoteLabel{background:var(--pe-active,#dbeaf6);border-radius:3px;outline:none}.blankNoteDialog #dialogBody>h2.noteWindowHandle{height:14px}
 .annotationList{display:flex;flex-direction:column;gap:8px;margin-top:16px}.annotationRow{cursor:default;padding:12px 14px}.annotationExcerpt{display:block;white-space:normal;text-align:left;border:0;padding:0;background:none;font-weight:600;margin-bottom:6px}.annotationLocationRow{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px}.annotationLocation{font-size:13px;white-space:normal;text-align:left}.annotationDelete{font-size:12px;color:var(--pe-danger,#9b4743)}.legacyNoteRef{color:inherit;text-decoration:none;cursor:default}
@@ -346,7 +344,7 @@ header>#status[role="button"]{flex-shrink:0}
 .figureImageRow{display:flex;align-items:center;justify-content:center;column-gap:10px;width:100%;min-width:0}
 .figureEmptyRow{min-height:1.9em;box-sizing:border-box;border:1px solid transparent;outline:0;cursor:text}
 .figureEmptyRow:focus{border-color:var(--pe-accent,#3977b5);border-radius:3px;background:var(--pe-hover,#edf2f5)}
-.viewMode .figureEmptyRow:focus{border-color:transparent;background:transparent}
+.guestEditor .figureEmptyRow:focus{border-color:transparent;background:transparent}
 .figureImageRow>.resizeImage,.figureImageRow>.historicalFigureImage,.figureImageRow>.historicalFigureDiffSlot{flex:0 0 auto;min-width:0;max-width:100%;margin:0}
 .historicalFigureDiffSlot{display:flex;flex-direction:column;gap:8px;min-width:0}
 .historicalFigureDiffSlot>.historicalFigureImage{min-width:0;max-width:100%}
@@ -375,8 +373,8 @@ header>#status[role="button"]{flex-shrink:0}
 .figureImageRow .resizeImage img{cursor:grab}
 .figureDragging{opacity:.45}
 .figureDropMarker{position:absolute;z-index:8;background:var(--pe-accent,#3977b5);border-radius:2px;pointer-events:none}
-.viewMode .visualDocument:not([data-note-editor]) .figureImageGap,.viewMode .visualDocument:not([data-note-editor]) .figureRowBreak,.viewMode .visualDocument:not([data-note-editor]) .figureDragHandle{visibility:hidden;pointer-events:none}
-.viewMode .visualDocument:not([data-note-editor]) .figureImageRow img{cursor:pointer}
+.guestEditor .visualDocument:not([data-note-editor]) .figureImageGap,.guestEditor .visualDocument:not([data-note-editor]) .figureRowBreak,.guestEditor .visualDocument:not([data-note-editor]) .figureDragHandle{visibility:hidden;pointer-events:none}
+.guestEditor .visualDocument:not([data-note-editor]) .figureImageRow img{cursor:pointer}
 /* Immersive image preview: only the image itself is opaque. */
 #dialog:has(.imagePreviewActions){width:max-content;max-width:96vw;max-height:96dvh;padding:12px;border:0;border-radius:0;background:transparent;color:white;box-shadow:none;overflow:auto}
 #dialog:has(.imagePreviewActions)::backdrop{background:rgba(0,0,0,.76)}
@@ -435,7 +433,7 @@ header>#status[role="button"]{flex-shrink:0}
 .tableResize{display:block;position:absolute;z-index:2;touch-action:none}.tableResizeCol{width:9px;right:-4px;top:0;bottom:0;cursor:col-resize;border-right:1px solid var(--pe-border,#dce1e5)}.tableResizeRow{height:9px;bottom:-4px;left:0;right:0;cursor:row-resize;border-bottom:1px solid var(--pe-border,#dce1e5)}
 .tableResize.tableCellResize{display:none;border:0}.academicTableActive .tableCellResize{display:block}.tableCellResize.tableResizeCol{right:-4px;top:0;bottom:5px}.tableCellResize.tableResizeRow{bottom:-4px;left:0;right:5px}.tableCellResize:hover,.tableCellResize:active{background:color-mix(in srgb,var(--pe-accent,#3977b5) 45%,transparent)}
 .tableWidthControl{display:none;align-items:center;justify-content:center;gap:8px;margin-top:5px;flex-basis:100%}.academicTableActive .tableWidthControl{display:flex}.tableWidthControl input{width:min(160px,50%);padding:0}.academicTableNote,.visualCard.part-table>.visualCardContent>.academicTableNote{text-align:left;font-size:12px;line-height:1.5;color:var(--pe-text,#263038);margin:4px 0}.academicTableCard:not(.academicTableActive) .tableNoteEmpty{display:none}.academicTableActive .tableNoteEmpty::before{content:'表注（可选）';color:var(--pe-muted,#71808a);pointer-events:none}
-.viewMode .visualDocument:not([data-note-editor]) .academicTableTools,.viewMode .visualDocument:not([data-note-editor]) .tableColHandles,.viewMode .visualDocument:not([data-note-editor]) .tableRowHandles,.viewMode .visualDocument:not([data-note-editor]) .tableWidthControl,.viewMode .visualDocument:not([data-note-editor]) .tableCellResize,.viewMode .visualDocument:not([data-note-editor]) .tableNoteEmpty{display:none}.viewMode .visualDocument:not([data-note-editor]) .academicTableFrame td::after,.viewMode .visualDocument:not([data-note-editor]) .academicTableFrame th::after{display:none}
+.guestEditor .visualDocument:not([data-note-editor]) .academicTableTools,.guestEditor .visualDocument:not([data-note-editor]) .tableColHandles,.guestEditor .visualDocument:not([data-note-editor]) .tableRowHandles,.guestEditor .visualDocument:not([data-note-editor]) .tableWidthControl,.guestEditor .visualDocument:not([data-note-editor]) .tableCellResize,.guestEditor .visualDocument:not([data-note-editor]) .tableNoteEmpty{display:none}.guestEditor .visualDocument:not([data-note-editor]) .academicTableFrame td::after,.guestEditor .visualDocument:not([data-note-editor]) .academicTableFrame th::after{display:none}
 .academicTableRead{padding:4px 0}.newTablePicker{padding:10px;border:1px solid var(--pe-border,#dce1e5);border-radius:6px;background:var(--pe-paper,#fff);width:max-content;max-width:100%}.newTableGrid{display:grid;grid-template-columns:repeat(8,minmax(20px,28px));gap:4px;margin:8px 0}.newTableGrid button{height:26px;min-width:0;padding:0}
 .chapterLoading{box-sizing:border-box;padding:12px;color:var(--pe-muted,#71828f);font-size:13px;user-select:none;pointer-events:none;overflow-anchor:none}
 .searchField{position:relative;flex:1;min-width:0}

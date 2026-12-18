@@ -525,7 +525,7 @@ function updateReviewToolbar(){
         updateReviewCount(c.querySelector('.reviewCount'),units.length,index,mode==='review');
         for(const b of nav.querySelectorAll('button')){
             const action=b.dataset.reviewAction;b.hidden=['accept','reject'].includes(action)&&mode!=='review';
-            b.disabled=reviewBusy||!units.length||(['accept','reject'].includes(action)&&index<0)||(action==='reject'&&!editingEnabled)
+            b.disabled=reviewBusy||!units.length||(['accept','reject'].includes(action)&&index<0)||(action==='reject'&&guestEditor)
         }
         const comparison=paneLiveComparison(pi)||liveDiff;c.title='对照版本：'+(comparison.entry.tag?.name||new Date(comparison.entry.time).toLocaleString())
     }
@@ -753,7 +753,7 @@ function reviewCandidate(unit){
     return result
 }
 async function rejectReview(){
-    if(reviewBusy||reviewPaneMode()!=='review'||!reviewTaskMatches()||!requireEditMode())return;
+    if(reviewBusy||reviewPaneMode()!=='review'||!reviewTaskMatches()||!requireEditAccess())return;
     const selected=reviewSelectedFor(active);if(!selected)return;
     reviewBusy=true;updateReviewToolbar();const workspace=currentWorkspace.id;
     try{

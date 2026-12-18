@@ -130,7 +130,7 @@ const {chromium}=require(path.join(modules,'playwright-core'));
         }
         if(process.argv.includes('--nonblocking-image')){
             const bytes=fs.readFileSync(process.argv[process.argv.indexOf('--nonblocking-image')+1]).toString('base64');
-            await page.evaluate(()=>{select(db.thesis[0].id);if(!editingEnabled)toggleEditMode()});
+            await page.evaluate(()=>{select(db.thesis[0].id)});
             const editor=page.locator('.pane.activepane .visualDocument .part-text .richText').first();
             await editor.waitFor();
             let release,started;
@@ -175,7 +175,7 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             assert.deepEqual(errors,[]);console.log('PASS: immediate image reference, independent saving/editing, in-place image refresh and missing resource after reload');return;
         }
         if(process.argv.includes('--cover-fields')){
-            await page.evaluate(()=>{select(DOCUMENT_ROOT);if(!editingEnabled)toggleEditMode()});
+            await page.evaluate(()=>{select(DOCUMENT_ROOT)});
             const field=page.locator('.pane.activepane .coverFieldInput[data-cover-key="en/title"]');
             await field.click();
             assert.equal(await field.inputValue(),'Original & test');
@@ -193,12 +193,12 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             await page.waitForFunction(()=>db.cover?.date==='2027-03');
             assert(await page.evaluate(()=>flushDocument()));
             await page.reload();await page.waitForFunction(()=>db?.cover?.['en/title']==='Updated English title'&&readingReady);
-            await page.evaluate(()=>{select(DOCUMENT_ROOT);if(editingEnabled)toggleEditMode()});
+            await page.evaluate(()=>{select(DOCUMENT_ROOT)});
             assert.equal(await field.inputValue(),'Updated English title');
             assert(await field.evaluate(e=>e.readOnly));
             assert.equal(await page.evaluate(()=>db.cover['zh/author']),'Updated author');
             assert.equal(await page.evaluate(()=>db.cover.date),'2027-03');
-            assert.deepEqual(errors,[]);console.log('PASS: cover editing, undo/redo, date, reload and view permissions');return;
+            assert.deepEqual(errors,[]);console.log('PASS: cover editing, undo/redo, date, reload and inactive field state');return;
         }
         if(process.argv.includes('--document-note')){
             const finishNote=()=>page.locator('.fullDocumentPage').click({position:{x:4,y:8}});
@@ -314,7 +314,7 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             await page.locator('#dual').tap();
             assert.equal(await visiblePanes(),1);
             await page.locator('.pane.activepane .paneSwitch').tap();
-            await page.evaluate(()=>{window.tabletPanes=[...paneBox.children];window.tabletModels=[...panes];window.tabletActive=active;window.tabletEditing=editingEnabled});
+            await page.evaluate(()=>{window.tabletPanes=[...paneBox.children];window.tabletModels=[...panes];window.tabletActive=active});
             await page.setViewportSize({width:1180,height:820});
             await page.waitForFunction(()=>splitDesktop.matches&&drawer.getAttribute('aria-expanded')==='true'&&document.querySelectorAll('#panes>.pane').length===2&&[...paneBox.children].every(p=>p.clientWidth>0));
             assert.equal(await visiblePanes(),2);
@@ -337,7 +337,7 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             assert.equal(await drawer.getAttribute('aria-expanded'),'false');
             await page.setViewportSize({width:1180,height:820});
             await page.waitForFunction(()=>splitDesktop.matches&&[...paneBox.children].every(p=>p.clientWidth>0));
-            assert(await page.evaluate(()=>tabletPanes.every((p,i)=>p===paneBox.children[i])&&tabletModels.every((p,i)=>p===panes[i])&&tabletActive===active&&tabletEditing===editingEnabled));
+            assert(await page.evaluate(()=>tabletPanes.every((p,i)=>p===paneBox.children[i])&&tabletModels.every((p,i)=>p===panes[i])&&tabletActive===active));
             await page.setViewportSize({width:1280,height:900});
             await page.waitForFunction(()=>!compactHeaderQuery.matches&&document.querySelector('#headerMore').hidden);
             assert.equal(await fitHeader(),true);
@@ -351,7 +351,7 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             return;
         }
         if(process.argv.includes('--symbols')){
-            await page.evaluate(()=>{select(db.thesis[0].id);if(!editingEnabled)toggleEditMode()});
+            await page.evaluate(()=>{select(db.thesis[0].id)});
             const rows=page.locator('.pane .richText .symbolRow');
             await rows.nth(1).waitFor();
             const alignment=await rows.evaluateAll(rs=>rs.map(p=>{
@@ -372,7 +372,6 @@ const {chromium}=require(path.join(modules,'playwright-core'));
                 host.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText'}));
             });
             await page.waitForFunction(()=>db.thesis[0].body.includes('$A$\u2003Area revised.')&&!dirty&&!saving,{},{timeout:30000});
-            await page.evaluate(()=>{if(editingEnabled)toggleEditMode()});
             assert.equal(await rows.count(),2);
             assertNoIndent(await checkFormulaIndent());
             await page.evaluate(()=>{
@@ -390,7 +389,7 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             assert.equal(await note.getAttribute('inputmode'),'none','keyboard is initially suppressed');
             assert.equal(await note.getAttribute('virtualkeyboardpolicy'),null,'native prose must not use manual VK policy');
             await page.locator('#systemKeyboardToggle').tap();
-            assert.equal(await page.evaluate(()=>editingEnabled),false,'opening note keyboard does not enable thesis editing');
+            assert(await note.evaluate(e=>e===document.activeElement));
             assert.equal(await note.getAttribute('inputmode'),'text');
             assert.equal(await note.getAttribute('virtualkeyboardpolicy'),null);
             // Emulate the visual viewport shrink without changing the layout
@@ -632,7 +631,7 @@ const {chromium}=require(path.join(modules,'playwright-core'));
         await page.locator('#shortcutSettings').click();
         assert.equal(await page.getByRole('button',{name:'AI \u89c4\u5219',exact:true}).count(),await page.evaluate(()=>nativeProfile)?1:0);
         await page.evaluate(()=>dialog.close());
-        await page.evaluate(()=>{select(db.thesis[0].id);if(!editingEnabled)toggleEditMode()});
+        await page.evaluate(()=>{select(db.thesis[0].id)});
         const editor=page.locator('.pane.activepane .visualDocument .part-text .richText').first();
         await editor.click();
         assert(await editor.evaluate(e=>e.isContentEditable));

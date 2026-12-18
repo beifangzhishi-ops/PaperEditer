@@ -104,7 +104,7 @@ async function main(){
         assert.equal(await alice.evaluate(()=>currentWorkspace.id),first);
         await sibling.reload();await ready(sibling);assert.equal(await sibling.evaluate(()=>view),'blocks');
         await sibling.close();await alice.evaluate(()=>dialog.close());
-        await alice.evaluate(()=>{select('demo-start');if(!editingEnabled)toggleEditMode()});
+        await alice.evaluate(()=>{select('demo-start')});
         const image=alice.locator('.pane img[src*="/paperediter/assets/"]').first();await image.scrollIntoViewIfNeeded();await image.evaluate(img=>img.decode());assert(await image.evaluate(img=>img.naturalWidth>0));
         const area=alice.locator('.pane .visualDocument .part-text .richText').first();await area.waitFor();await area.click();await alice.keyboard.press('End');await alice.keyboard.type(' Browser collaboration smoke.');
         await alice.waitForFunction(()=>!dirty&&!saving&&find('demo-start').body.includes('Browser collaboration smoke.'),null,{timeout:25000});
@@ -143,7 +143,7 @@ async function main(){
         await owner.evaluate(()=>dialog.close());
         const guest=await browser.newPage({viewport:{width:1440,height:900}});guest.on('pageerror',e=>errors.push(String(e)));
         await guest.goto(remote+'/?doc='+first);await ready(guest);await guest.getByRole('button',{name:'匿名查看并批注',exact:true}).waitFor();
-        assert(await guest.evaluate(()=>guestEditor&&!editingEnabled&&!!db.thesis.length));
+        assert(await guest.evaluate(()=>guestEditor&&!canEditControl(null)&&!!db.thesis.length));
         await guest.getByRole('button',{name:'匿名查看并批注',exact:true}).click();
         const initial=await guest.evaluate(()=>currentWorkspace.id),other=initial===first?second:first;
         await guest.evaluate(()=>openWorkspaceDialog());const nextFile=guest.locator('.workspaceRecentList a.workspaceRecent[href$="doc='+other+'"]');await nextFile.waitFor();

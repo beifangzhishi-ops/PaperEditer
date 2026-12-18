@@ -1934,7 +1934,7 @@ function contextCopyItem(e,explicit=null){
     return ['复制上下文',()=>copyContext({doc,owner,object,part,selection,note,anchors,version:h?versionText(panes[pi]):null})];
 }
 function menuAt(e,items,anchor=null){
-    items=modeMenuItems(items,e.target||toolbarContext()?.event.target);
+    items=permissionMenuItems(items,e.target||toolbarContext()?.event.target);
     const m=$('menu');(dialog.open?dialog:document.body).append(m);m.replaceChildren();for(const [s,fn,disabled,checked] of items){const b=btn(s,()=>{m.hidden=true;fn()});b.disabled=!!disabled;if(typeof checked==='boolean'){b.setAttribute('role','menuitemcheckbox');b.setAttribute('aria-checked',String(checked));b.classList.add('checkableMenuItem')}m.append(b)}m.hidden=!items.length;if(!items.length)return;
     m._toolbarAnchor=anchor;
     if(anchor){positionToolbarMore();return}
@@ -2208,14 +2208,11 @@ function editorClipboardMenu(e){
 }
 const FLOATING_TOOLS_KEY='wb:floating-tools:v2';
 let floatingToolsEnabled=(()=>{try{const stored=localStorage.getItem(FLOATING_TOOLS_KEY);if(stored!==null)return stored==='1'}catch{}return matchMedia('(pointer:coarse)').matches||innerWidth<=760})();
-// A fresh mobile page opens for reading. Editing always requires an explicit switch.
-let editingEnabled=!guestEditor&&!(matchMedia('(pointer:coarse)').matches||innerWidth<=760);
-const MODE_TOOL='切换查看/编辑模式';
 const MORE_TOOL='更多操作';
 const MORE_ACTIONS=new Set(['分屏打开','复制上下文','复制为图片','复制章节','粘贴章节','添加公式','添加独立公式','插入交叉引用','插入空行','删除空行','添加子图题','编辑子图题','仅显示子图编号','删除子图题']);
 const mobileMathQuery=matchMedia('(pointer:coarse), (max-width:760px)');
 // The system IME is an explicit mobile tool, not a side effect of a caret,
-// logical range, edit-mode switch or MathLive focus.
+// logical range or MathLive focus.
 let mobileKeyboardRequested=false,systemKeyboardOwner=null;
 const systemKeyboardControls='.richText,.editableTitle,.subfigureCaptionInput,.rangeInput,math-field';
 function systemKeyboardPolicy(node,editable=true){
@@ -2271,10 +2268,7 @@ function syncSystemKeyboardControls(){
 }
 function showSystemKeyboard(){
     if(!mobileMathQuery.matches)return;
-    if(!dialog.open&&!editingEnabled&&!canEditControl(document.activeElement)){
-        if(guestEditor||(!dialog.open&&panes[active]?.history)){requireEditMode();return}
-        toggleEditMode()
-    }
+    if(!dialog.open&&!requireEditAccess(document.activeElement))return;
     clearTimeout(keyboardGeometryTimer);
     const vk=navigator.virtualKeyboard,focus=document.activeElement,previousInputMode=focus?.inputMode,opening=!mobileKeyboardRequested;
     mobileKeyboardRequested=true;syncSystemKeyboardControls();
@@ -2367,7 +2361,7 @@ function canEditAnnotation(id=null,target=null){
 function canEditControl(node){
     if(node?.closest?.('.historyPreview,.historicalPane'))return false;
     if(annotationControl(node))return guestOwnsNote(node?.closest?.('.visualDocument')?._owner??dialog?._noteId);
-    return !guestEditor&&editingEnabled
+    return !guestEditor
 }
 function annotationActionAllowed(label,target){
     if(label==='新建批注')return canEditAnnotation(null,target);
@@ -2376,24 +2370,24 @@ function annotationActionAllowed(label,target){
     if(label==='删除批注')return !!id&&canEditAnnotation(id,target);
     return !!id&&!!target?.closest?.(noteLabelSelector)&&['剪切','解除绑定','移除此处标记'].includes(label)&&canEditAnnotation(id,target)
 }
-function modeMenuItems(items,target){
+function permissionMenuItems(items,target){
     return items.map(([name,fn,disabled,checked])=>[name,fn,!!disabled||
         !(readOnlyActions.has(name)||annotationActionAllowed(name,target)||
-          (['撤销','重做'].includes(name)?dialog.open&&canEditControl(target)||canUndoInMode(name==='重做'):canEditControl(target)&&name!=='删除批注'&&name!=='新建批注')),checked])
+          (['撤销','重做'].includes(name)?dialog.open&&canEditControl(target)||canUndoEntry(name==='重做'):canEditControl(target)&&name!=='删除批注'&&name!=='新建批注')),checked])
 }
-function requireEditMode(target=null){
+function requireEditAccess(target=null){
     if(!dialog.open&&panes[active]?.history){showToast('历史版本只读，请切换到当前文档');return false}
     if(canEditControl(target))return true;
-    showToast('当前为查看模式，请先切换到编辑模式');return false
+    showToast('没有编辑此内容的权限');return false
 }
-// The mode grants permission; only the current native input receives it.
-const modeControls='.richText,.editableTitle,.subfigureCaptionInput,math-field';
+// Only the active body input receives native editing privileges.
+const editorControls='.richText,.editableTitle,.subfigureCaptionInput,math-field';
 let activeEditorControl=null,activeMixedDocument=null,activeAcademicTable=null;
 function nativeControlEditable(node){
     return canEditControl(node)&&(node===activeEditorControl||annotationControl(node)&&!node.matches('math-field'))
 }
 function activateEditorControl(node){
-    if(!node?.matches?.(modeControls)||!canEditControl(node))return false;
+    if(!node?.matches?.(editorControls)||!canEditControl(node))return false;
     if(activeEditorControl!==node){
         const previous=activeEditorControl;activeEditorControl=node;
         if(previous?.isConnected)setEditorControlMode(previous)
@@ -2411,7 +2405,7 @@ function focusEditorControl(node,options){
 }
 for(const type of ['pointerdown','focusin'])document.addEventListener(type,e=>{
     if(type==='pointerdown'&&e.button!==0)return;
-    const field=e.target.closest?.(modeControls);
+    const field=e.target.closest?.(editorControls);
     if(field&&canEditControl(field))activateEditorControl(field);
     else if(!isActionSurface(e.target)&&!e.target.closest?.('.documentScopeButton')&&activeEditorControl)releaseEditorControl()
 },true);
@@ -2446,49 +2440,6 @@ function setEditorControlMode(node){
 splitDesktop.addEventListener('change',()=>{
     if(splitDesktop.matches&&[...paneBox.children].some(p=>p._startupDeferred))renderPanes(false,true)
 });
-function syncEditMode(){
-    const b=$('editModeToggle');
-    if(b){
-        setToolIcon(b,editingEnabled?'edit':'eye');
-        b.setAttribute('aria-label',editingEnabled?'编辑模式（切换到查看模式）':'查看模式（切换到编辑模式）');
-        b.setAttribute('aria-pressed',String(editingEnabled));b.classList.toggle('active',editingEnabled);
-    }
-    document.body.classList.toggle('viewMode',!editingEnabled);
-    $('newNode').disabled=!editingEnabled||!!panes[active]?.history;
-    scheduleToolbarUpdate()
-}
-function toggleEditMode(){
-    if(guestEditor){guestLoginDialog();return}
-    const pane=paneBox.children[active],s=getSelection(),range=s?.rangeCount?s.getRangeAt(0).cloneRange():null;
-    const area=localRangeArea(range),bodyRange=area&&pane?.contains(area)&&!annotationControl(area);
-    const backward=range&&!range.collapsed&&s.anchorNode===range.endContainer&&s.anchorOffset===range.endOffset;
-    const mixed=activeMixedDocument?.isConnected&&pane?.contains(activeMixedDocument)?activeMixedDocument:null;
-    const leaving=editingEnabled;
-    const previous=activeEditorControl,root=previous?.closest('.visualDocument');
-    if(leaving&&previous&&!annotationControl(previous)&&previous===document.activeElement)previous.blur();
-    editingEnabled=!leaving;
-    if(leaving){
-        if(previous&&!annotationControl(previous)){
-            releaseEditorControl();
-            if(previous.matches('math-field')){hideMathPalette();if(window.mathVirtualKeyboard?.visible)window.mathVirtualKeyboard.hide()}
-        }
-        if(activeAcademicTable&&!annotationControl(activeAcademicTable))activeAcademicTable._tableDeactivate?.()
-    }
-    $('menu').hidden=true;hideToolHint();syncEditMode();
-    if(!dialog.open&&!panes[active]?.history){
-        if(!leaving&&mixed?._mixedRange?.())mixed._focusMixedForEdit?.();
-        else if(!leaving&&bodyRange&&(!range.collapsed||mobileMathQuery.matches)){
-            focusEditorControl(area,{preventScroll:true});
-            if(backward)s.setBaseAndExtent(range.endContainer,range.endOffset,range.startContainer,range.startOffset);
-            else s.setBaseAndExtent(range.startContainer,range.startOffset,range.endContainer,range.endOffset)
-        }else if(leaving&&bodyRange&&area.isConnected&&range.startContainer.isConnected){
-            if(backward)s.setBaseAndExtent(range.endContainer,range.endOffset,range.startContainer,range.startOffset);
-            else s.setBaseAndExtent(range.startContainer,range.startOffset,range.endContainer,range.endOffset)
-        }
-        (mixed||area?.closest('.visualDocument')||root)?._syncScrollRange?.()
-    }
-    showToast(editingEnabled?'编辑模式：点击正文或公式输入':'查看模式：已关闭正文编辑')
-}
 // These guards also cover native paste/drop/delete shortcuts and touch gestures.
 for(const type of ['beforeinput','cut','paste','drop','dragstart'])document.addEventListener(type,e=>{
     if(canEditControl(e.target)||!e.target.closest?.('.visualDocument,.editableTitle,.navrow'))return;
@@ -2498,8 +2449,6 @@ let toolbarTarget=null,toolbarPoint=null;
 let toolbarShortcutText='';
 const toolPaths={
     keyboard:'<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h1m4 0h1m4 0h1M6 12h1m4 0h1m4 0h1M7 16h10"/>',
-    eye:'<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
-    edit:'<path d="m15 5 4 4M4 20l4-1 12-12a2.8 2.8 0 0 0-4-4L4 15zM4 20h16"/>',
     cut:'<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="m8.2 8.2 12 12M8.2 15.8 20 4"/>',
     copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
     paste:'<rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="3" width="6" height="4" rx="1" fill="white"/><path d="M9 13h6m-6 4h6"/>',
@@ -2564,7 +2513,7 @@ function installToolHint(button){
         clearTimeout(hintTimer);const fired=press.fired;press=null;
         if(fired){suppressClick=true;hintDismiss=setTimeout(hideToolHint,1400)}
         else if(type!=='pointerup'){suppressClick=true;hideToolHint()}
-        else if(button.getAttribute('aria-disabled')!=='true'&&(button.id==='systemKeyboardToggle'||button.id==='editModeToggle'||['剪切','复制','粘贴','新建批注'].includes(button.dataset.tool)&&([...document.querySelectorAll('.visualDocument')].some(d=>d._mixedRange?.())||toolbarContext()?.event.target.closest('.selectedInlineObject,.selectedObject,.selectedImage')))){
+        else if(button.getAttribute('aria-disabled')!=='true'&&(button.id==='systemKeyboardToggle'||['剪切','复制','粘贴','新建批注'].includes(button.dataset.tool)&&([...document.querySelectorAll('.visualDocument')].some(d=>d._mixedRange?.())||toolbarContext()?.event.target.closest('.selectedInlineObject,.selectedObject,.selectedImage')))){
             // Chromium may suppress the compatibility click after dragging
             // a touch selection. Execute the short tap once on pointerup.
             button.click();suppressClick=true
@@ -2623,7 +2572,7 @@ function currentToolbarItems(preview=false,c=toolbarContext()){
     const treeRow=!dialog.open&&document.activeElement?.closest('.treeNavRow.selected');
     if(treeRow&&nav.contains(treeRow)&&!panes[active]?.history){
         const n=find(treeRow.dataset.nodeId);
-        if(n)return modeMenuItems(treeNodeMenu(n),treeRow);
+        if(n)return permissionMenuItems(treeNodeMenu(n),treeRow);
     }
     if(c)c.event.preview=preview;
     if(!c)return [];
@@ -2633,16 +2582,16 @@ function currentToolbarItems(preview=false,c=toolbarContext()){
     return items
 }
 function toolbarAction(label){
-    if(!canEditControl(toolbarContext()?.event.target)&&!readOnlyActions.has(label)&&!annotationActionAllowed(label,toolbarContext()?.event.target)){requireEditMode();return}
+    if(!canEditControl(toolbarContext()?.event.target)&&!readOnlyActions.has(label)&&!annotationActionAllowed(label,toolbarContext()?.event.target)){requireEditAccess();return}
     const item=currentToolbarItems().find(i=>i[0]===label);
     if(item&&!item[2])item[1]();
     else showToast(['剪切','复制'].includes(label)?'请先选中文本或对象':'请先定位正文或对象');
 }
-function canUndoInMode(redo){const entry=(redo?redoStack:undoStack).at(-1);return !!entry&&(editingEnabled||entry.annotationOnly||reviewOnlyUndo(redo))}
+function canUndoEntry(redo){const entry=(redo?redoStack:undoStack).at(-1);return !!entry&&(!guestEditor||entry.annotationOnly||reviewOnlyUndo(redo))}
 function toolbarUndo(redo){
     if(!dialog.open&&panes[active]?.history)return;
     const root=dialog.open&&dialog.querySelector('.visualDocument');
-    if(root?!canEditControl(root):!canUndoInMode(redo))return;
+    if(root?!canEditControl(root):!canUndoEntry(redo))return;
     if(root?._draftHistory)root._draftHistory(redo);
     else if(!dialog.open)undo(redo)
 }
@@ -2720,12 +2669,12 @@ function scheduleToolbarUpdate(){
         for(const b of bar.querySelectorAll('[data-tool]')){
             const label=b.dataset.tool;
             if((dialog.open?dialog.querySelector('.historyPreview'):panes[active]?.history)&&label!=='复制'){b.setAttribute('aria-disabled','true');continue}
-            if(label===MODE_TOOL||b.id==='systemKeyboardToggle'){b.setAttribute('aria-disabled','false');continue}
+            if(b.id==='systemKeyboardToggle'){b.setAttribute('aria-disabled','false');continue}
             if(label===MORE_TOOL){b.setAttribute('aria-disabled',String(!toolbarMoreItems(items,context).some(i=>!i[2])));continue}
-            if(!editable&&!readOnlyActions.has(label)&&!annotationActionAllowed(label,context?.event.target)&&!(['撤销','重做'].includes(label)&&canUndoInMode(label==='重做'))){b.setAttribute('aria-disabled','true');continue}
+            if(!editable&&!readOnlyActions.has(label)&&!annotationActionAllowed(label,context?.event.target)&&!(['撤销','重做'].includes(label)&&canUndoEntry(label==='重做'))){b.setAttribute('aria-disabled','true');continue}
             if(label==='撤销'||label==='重做'){
                 const draft=dialog.open&&dialog.querySelector('.visualDocument');
-                b.setAttribute('aria-disabled',String(draft?!(draft._canDraftHistory?.(label==='重做')):(!canUndoInMode(label==='重做'))||dialog.open||!(label==='撤销'?undoStack:redoStack).length));
+                b.setAttribute('aria-disabled',String(draft?!(draft._canDraftHistory?.(label==='重做')):(!canUndoEntry(label==='重做'))||dialog.open||!(label==='撤销'?undoStack:redoStack).length));
             }else{const item=items.find(i=>i[0]===label);b.setAttribute('aria-disabled',String(!item||!!item[2]))}
         }
         positionFloatingTools()
@@ -2760,14 +2709,14 @@ function showFloatingTools(e,items){
 }
 function initFloatingTools(){
     const bar=$('floatingTools');
-    const mode=toolIcon(btn('',toggleEditMode),'eye',MODE_TOOL);mode.id='editModeToggle';bar.append(mode);
     const keyboard=toolIcon(btn('',showSystemKeyboard),'keyboard','弹出键盘');keyboard.id='systemKeyboardToggle';bar.append(keyboard);syncSystemKeyboardControls();
     for(const [name,label] of [['cut','剪切'],['copy','复制'],['paste','粘贴'],['note','新建批注'],['noteDelete','删除批注']])bar.append(toolIcon(btn('',()=>toolbarAction(label)),name,label));
     bar.append(toolIcon(btn('',()=>toolbarUndo(false)),'undo','撤销'),toolIcon(btn('',()=>toolbarUndo(true)),'redo','重做'));
     const more=toolIcon(btn('',toolbarMore),'more',MORE_TOOL);more.id='toolbarMore';more.setAttribute('aria-haspopup','menu');bar.append(more);
     for(const b of bar.querySelectorAll('button'))b.dataset.tool=b.getAttribute('aria-label');
     toolIcon($('headerActions'),'toolbar','显示工具栏');
-    syncEditMode();
+    document.body.classList.toggle('guestEditor',guestEditor);
+    scheduleToolbarUpdate();
     refreshFloatingTools()
 }
 function hideFloatingTools(){if(!floatingToolsEnabled)$('floatingTools').hidden=true;else refreshFloatingTools()}
@@ -2816,7 +2765,7 @@ function annotationBinding(e,pane){
     let r=logical?.cloneRange()||(prior&&Date.now()-prior.time<2000&&Math.hypot(e.clientX-prior.x,e.clientY-prior.y)<32?prior.range:s?.rangeCount?s.getRangeAt(0).cloneRange():null);
     const rangeDoc=e.target.closest('.visualDocument');
     if(!r||r.collapsed||!pane.contains(r.startContainer)||!pane.contains(r.endContainer)){
-        // Empty lines have no glyph range, and in reading mode Chromium may
+        // Empty lines have no glyph range, and Chromium may
         // not establish a caret at all. Anchor to the actual blank paragraph.
         const area=e.target.closest('.part-text .richText');
         const blank=area&&[...area.children].find(p=>p.matches('p,div')&&!p.textContent.replace(/\u200b/g,'').trim()&&!p.querySelector('math-field,[data-token],img')&&near(p.getBoundingClientRect(),4));
@@ -2864,9 +2813,9 @@ function simpleContextMenu(e,explicit){
     const history=e.target.closest('.historyPreview');
     if(history)return historicalClipboardMenu(history);
     const noteLabel=e.target.closest(noteLabelSelector);
-    if(noteLabel?._openNote)return modeMenuItems(noteLabelMenu(noteLabel),noteLabel);
+    if(noteLabel?._openNote)return permissionMenuItems(noteLabelMenu(noteLabel),noteLabel);
     const rangeDoc=e.target.closest('.visualDocument');
-    if(rangeDoc?._mixedRange?.()&&!localRangeArea(rangeDoc._mixedRange()))return modeMenuItems([...rangeDoc._clipboardMenu(e),contextCopyItem(e,explicit)].filter(Boolean),e.target);
+    if(rangeDoc?._mixedRange?.()&&!localRangeArea(rangeDoc._mixedRange()))return permissionMenuItems([...rangeDoc._clipboardMenu(e),contextCopyItem(e,explicit)].filter(Boolean),e.target);
     const pane=e.target.closest('.pane'),pi=pane?[...paneBox.children].indexOf(pane):active;
     const distance=d=>{const r=d.getBoundingClientRect();return Math.max(r.top-e.clientY,0,e.clientY-r.bottom)};
     const doc=e.target.closest('.visualDocument')||(pane?[...pane.querySelectorAll('.visualDocument')].filter(d=>d.getClientRects().length).sort((a,b)=>distance(a)-distance(b))[0]:null);
@@ -2896,7 +2845,7 @@ function simpleContextMenu(e,explicit){
     else if(texTarget(source)&&!draft&&spaceOf(owner?.id)!=='blocks')result.push(['复制交叉引用',()=>copy(refToken(source))]);
     const noteId=draft?dialog._noteId:(source?.kind==='node'&&spaceOf(source.id)==='blocks'?source.id:pane&&owner&&spaceOf(owner.id)==='blocks'?owner.id:null);
     if(noteId&&find(noteId))result.push(['删除批注',()=>deleteNode(find(noteId))]);
-    return modeMenuItems(result,e.target);
+    return permissionMenuItems(result,e.target);
 }
 function newAnnotation(binding,e){
     const freePlacement=!binding?freeNoteLocation(e):null;
@@ -2911,7 +2860,7 @@ function refToken(t){return '[['+(t.kind==='equation'?'eqref':'ref')+':'+(t.actu
 function refMenu(t){return [...(texTarget(t)?[['复制交叉引用',()=>copy(refToken(t))],['复制上下文',()=>copyContext({owner:t.owner,object:t.kind==='node'?null:t.id})]]:[]),['当前页定位',()=>jump(t.id)],['分屏打开',()=>jump(t.id,true)]]}
 function nodeMenu(n){return spaceOf(n.id)==='blocks'?[['复制上下文',()=>copyContext({note:n.id})],...annotationLocationMenu(n),['删除批注',()=>deleteNode(n)]]:treeNodeMenu(n)}
 function createEmptyThesis(parent=null,after=null){
-    if(!requireEditMode())return;
+    if(!requireEditAccess())return;
     checkpoint();const id='sec-'+uid(),n={id,title:'',numbered:true,parent,level:1,number:'',file:'thesis/'+id+'.md',source:'',order:db.thesis.length,body:''};
     const list=db.thesis;
     if(after){const sibling=find(after),last=descendants('thesis',after).at(-1)||sibling;list.splice(list.indexOf(last)+1,0,n)}else list.push(n);
@@ -2920,7 +2869,7 @@ function createEmptyThesis(parent=null,after=null){
 function bindDirectoryKeys(row,id){
     row.addEventListener('keydown',e=>{
         if(!['Enter','Backspace','Delete'].includes(e.key)||e.defaultPrevented||e.isComposing||e.keyCode===229||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey||e.target!==row||!row.classList.contains('selected')||dialog.open||!$('menu').hidden)return;
-        if(view!=='thesis'||!editingEnabled||panes[active]?.history)return;
+        if(view!=='thesis'||guestEditor||panes[active]?.history)return;
         e.preventDefault();e.stopPropagation();
         if(e.repeat)return;
         const root=id===DOCUMENT_ROOT,n=root?null:db.thesis.find(x=>x.id===id);
@@ -2994,7 +2943,7 @@ function copiedSectionNodes(payload,parent,assetMap=new Map()){
 }
 let sectionPasting=false;
 async function pasteSection(after,text){
-    if(sectionPasting||!requireEditMode())return;
+    if(sectionPasting||!requireEditAccess())return;
     const workspace=currentWorkspace?.id,anchor=after?.id;
     sectionPasting=true;
     try{
@@ -3002,7 +2951,7 @@ async function pasteSection(after,text){
         if(!payload){showToast('剪贴板中没有章节');return}
         const cross=crossObjectTransfer(payload);
         const assets=cross?transferClipboardAssets(payload.nodes.map(n=>n.body).join('\n\n'),payload):new Map();
-        if(workspace!==currentWorkspace?.id||!editingEnabled||panes[active]?.history||!db.thesis.some(n=>n.id===anchor))throw new Error('粘贴位置已变化，请重新选择章节');
+        if(workspace!==currentWorkspace?.id||guestEditor||panes[active]?.history||!db.thesis.some(n=>n.id===anchor))throw new Error('粘贴位置已变化，请重新选择章节');
         if(db.thesis.length+payload.nodes.length>4000)throw new Error('章节数量超过上限');
         const n=find(anchor),{nodes,missing}=copiedSectionNodes(payload,n.parent,assets),last=descendants('thesis',n.id).at(-1)||n;
         checkpoint(null,n.id);
@@ -3014,7 +2963,7 @@ async function pasteSection(after,text){
     }catch(e){showToast('粘贴章节失败：'+e.message)}
     finally{sectionPasting=false}
 }
-function setSectionNumbered(n,value){if(!requireEditMode()||spaceOf(n.id)!=='thesis'||sectionNumbered(n)===value)return false;endTypingUndo();checkpoint(null,n.id);n.numbered=value;change(false);renderNav();return true}
+function setSectionNumbered(n,value){if(!requireEditAccess()||spaceOf(n.id)!=='thesis'||sectionNumbered(n)===value)return false;endTypingUndo();checkpoint(null,n.id);n.numbered=value;change(false);renderNav();return true}
 function treeNodeMenu(n){const t=resolve(n.id),inherited=!!n.parent&&!numbers.get(n.parent);return [['分屏打开',()=>navigateSection(n.id,active,true)],...(texTarget(t)?[['复制交叉引用',()=>copy(refToken(t))]]:[]),['复制上下文',()=>copyContext({owner:n.id})],['复制章节',()=>copySection(n)],['粘贴章节',()=>pasteSection(n)],['自动编号',()=>setSectionNumbered(n,!sectionNumbered(n)),inherited,!!numbers.get(n.id)],['新建同级目录',()=>createEmptyThesis(n.parent||null,n.id)],['新建子目录',()=>createEmptyThesis(n.id)],['删除',()=>deleteNode(n)]]}
 function historicalSectionMenu(n,doc){return [['分屏打开',()=>navigateSection(n.id,active,true)],['复制上下文',()=>copyContext({doc,owner:n.id,version:versionText(panes[active])})],['复制章节',()=>copySection(n,doc)]]}
 const TREE_NEST_DELAY=600;
@@ -3025,7 +2974,7 @@ function clearTreeDrop(){
 }
 function updateTreeDrop(row,n,e){
     const source=find(dragging);
-    if(!editingEnabled||!source||source.id===n.id||spaceOf(source.id)!==spaceOf(n.id)||ancestors(n).includes(source.id)){clearTreeDrop();return null}
+    if(guestEditor||!source||source.id===n.id||spaceOf(source.id)!==spaceOf(n.id)||ancestors(n).includes(source.id)){clearTreeDrop();return null}
     const rect=row.getBoundingClientRect(),pos=(e.clientY-rect.top)/rect.height;
     const center=pos>=.25&&pos<=.75,side=pos<.5?'before':'after';
     if(!treeDrop||treeDrop.row!==row||treeDrop.center!==center){
@@ -3238,7 +3187,7 @@ function renderNav(){
     const h=view==='thesis'?panes[active]?.history:null;
     const sidebarTop=h?$('sidebar').scrollTop:0;
     nav.replaceChildren();
-    $('newNode').hidden=view==='blocks'||!!h;$('newNode').disabled=!editingEnabled||!!h;
+    $('newNode').hidden=view==='blocks'||!!h;$('newNode').disabled=guestEditor||!!h;
     if(view==='blocks'){
         $('sideTools').replaceChildren();$('newNode').title='新建批注';
         $('sideTools').append(annotationSortControls());
@@ -3290,7 +3239,7 @@ function renderNav(){
         if(hit){const excerpt=searchExcerpt(source,query);if(excerpt)t.append(el('span','searchhit',excerpt))}
         row.addEventListener('click',e=>{const other=e.ctrlKey||e.metaKey;if(hit)openSearchHit(n.id,query,null,other);else navigateSection(n.id,active,other);nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true})});context(row,rowMenu,()=>resolve(n.id),true);
         bindDirectoryKeys(row,n.id);
-        row.addEventListener('dragstart',e=>{if(!editingEnabled){e.preventDefault();return}clearTreeDrop();dragging=n.id;e.dataTransfer.setData('text/plain',n.id);row.classList.add('dragging')});
+        row.addEventListener('dragstart',e=>{if(guestEditor){e.preventDefault();return}clearTreeDrop();dragging=n.id;e.dataTransfer.setData('text/plain',n.id);row.classList.add('dragging')});
         row.addEventListener('dragend',()=>{clearTreeDrop();dragging=null;row.classList.remove('dragging')});
         row.addEventListener('dragover',e=>{if(updateTreeDrop(row,n,e))e.preventDefault()});
         row.addEventListener('dragleave',e=>{if(treeDrop?.row===row&&!row.contains(e.relatedTarget))clearTreeDrop()});
@@ -3324,7 +3273,7 @@ function renderNav(){
 }
 function normalizeOrder(space){db[space]=flat(space);db[space].forEach((n,i)=>{n.order=i;n.level=ancestors(n).length+1})}
 function moveTo(id,other,where){
-    if(!requireEditMode())return;
+    if(!requireEditAccess())return;
     const n=find(id),t=find(other);if(!n||!t||id===other||spaceOf(id)!==spaceOf(other))return;
     const s=spaceOf(id);if(ancestors(t).includes(id)){showToast('不能移动到自己的下级');return}
     checkpoint();n.parent=where==='inside'?other:(t.parent||null);
@@ -3351,7 +3300,7 @@ function changeSoftAnnotationVisibility(){
 }
 function deleteNode(n){
     if(!n)return;
-    const s=spaceOf(n.id);if(s==='blocks'?!canEditAnnotation(n.id):!requireEditMode())return;
+    const s=spaceOf(n.id);if(s==='blocks'?!canEditAnnotation(n.id):!requireEditAccess())return;
     const kids=s==='blocks'?[]:descendants(s,n.id);
     const nodeIds=new Set([n.id,...kids.map(x=>x.id)]);
     if(s==='blocks'&&dialog.open&&nodeIds.has(dialog._noteId))closeWorkbenchDialog();
@@ -3701,7 +3650,7 @@ function restoreSoftAnnotationUndo(current,snapshot){
     changeSoftAnnotationVisibility();return true
 }
 function undo(redo){
-    endTypingUndo();if(reviewBusy||!canUndoInMode(redo)||(!dialog.open&&panes[active]?.history))return;const only=reviewOnlyUndo(redo);
+    endTypingUndo();if(reviewBusy||!canUndoEntry(redo)||(!dialog.open&&panes[active]?.history))return;const only=reviewOnlyUndo(redo);
     const a=redo?redoStack:undoStack,b=redo?undoStack:redoStack;if(!a.length){showToast('无可'+(redo?'重做':'撤销')+'的操作');return}
     const s=a.pop(),current=reviewUndoSnapshot();b.push({...current,undoOrigin:s.undoOrigin,annotationOnly:s.annotationOnly});
     const location=only?null:undoLocation(current,s,s.undoOrigin);
@@ -4442,7 +4391,6 @@ document.addEventListener('click',e=>{if(isActionSurface(e.target))return;$('men
 const SHORTCUT_KEY='wb:tool-shortcuts:v2';
 const combo=(key,alt=false,shift=false)=>({ctrl:true,alt,shift,key});
 const defaultShortcuts={
-    [MODE_TOOL]:combo('e',true),
     '剪切':combo('x'),'复制':combo('c'),'粘贴':combo('v'),
     '新建批注':combo('f'),
     '添加公式':{ctrl:false,alt:true,shift:false,key:'='},
@@ -4736,10 +4684,6 @@ document.addEventListener('keydown',e=>{
     if(label==='添加公式'){
         if(e.target.closest?.('input,textarea,select,math-field')||dialog.open&&!dialog.querySelector('.visualDocument')||(!dialog.open&&panes[active]?.history))return;
         e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)toolbarAction(label);return
-    }
-    if(label===MODE_TOOL){
-        if(dialog.open&&!dialog.querySelector('.visualDocument'))return;
-        e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)toggleEditMode();return
     }
     const control=e.target.closest?.('input,textarea,select,math-field'),rich=e.target.closest?.('.richText,.visualDocument');
     if(['剪切','复制','粘贴'].includes(label)&&matches(defaultShortcuts[label])&&(control||rich)&&!e.target.closest?.('.selectedNoteLabel'))return;

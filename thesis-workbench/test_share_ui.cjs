@@ -37,7 +37,7 @@ async function main(){
         const guestDoc=await page();
         await guestDoc.goto(remote+'/?doc='+first);await ready(guestDoc,first);
         await guestDoc.getByRole('button',{name:'匿名查看并批注',exact:true}).click();
-        assert(await guestDoc.evaluate(()=>guestEditor&&!editingEnabled&&currentWorkspace.id===new URLSearchParams(location.search).get('doc')));
+        assert(await guestDoc.evaluate(()=>guestEditor&&!canEditControl(null)&&currentWorkspace.id===new URLSearchParams(location.search).get('doc')));
         await guestDoc.locator('#shareButton').click();await guestDoc.getByRole('button',{name:'复制分享信息',exact:true}).waitFor();
         assert.equal(await guestDoc.getByLabel('协作账号',{exact:true}).count(),0);
         assert.equal(await guestDoc.locator('#aiCollaborationButton').count(),0);
