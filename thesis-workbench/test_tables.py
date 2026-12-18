@@ -48,7 +48,7 @@ class TableTests(unittest.TestCase):
                 model['cells'][0]['rs']=2
                 model['cells'].pop()
             result=tables.latex(model,cap,'tab:test',str)
-            self.assertIn(r'\pagegoal-\pagetotal',result)
+            self.assertNotIn(r'\newpage',result)
             self.assertIn(r'续表~\thetable',result)
             self.assertNotIn('A',result.split(r'\endhead')[0])
             self.assertIn('A',result.split(r'\endhead')[1])

@@ -229,6 +229,9 @@ class CodecTests(unittest.TestCase):
             source+=r"Start\label{before}\par\vspace*{315pt}"+"\n"
             short=":::table tab:short\nShort demo\n| A | B |\n| --- | --- |\n"+"| c | d |\n"*6+":::\n"
             source+=paginate_source(tex.encode_body(short).encode()).decode()+r"\label{after}\clearpage"+"\n"
+            source+=r"Start\par\vspace*{360pt}\noindent One\\Two\\Three\\Four\\Last\label{tail}\par"+"\n"
+            across=short.replace("tab:short","tab:across")
+            source+=paginate_source(tex.encode_body(across).encode()).decode()+r"\clearpage"+"\n"
             (root/"main.tex").write_text(source+encoded+r"\end{document}",encoding="utf-8")
             for _ in range(2):
                 result=subprocess.run(["xelatex","-no-shell-escape","-interaction=nonstopmode",
@@ -241,6 +244,7 @@ class CodecTests(unittest.TestCase):
                 return aux.split(r"\newlabel{"+label+"}{{")[1].split("}{")[1].split("}")[0]
             self.assertNotEqual(page("before"),page("tab:short"))
             self.assertEqual(page("tab:short"),page("after"))
+            self.assertEqual(page("tail"),page("tab:across"))
 
     def test_read_uses_pe_fields_independently_of_table_box_widths(self):
         body=":::table tab:demo\n示例\n| A | B |\n| --- | --- |\n| C | D |\n:::\n"

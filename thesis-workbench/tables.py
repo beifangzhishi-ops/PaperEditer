@@ -96,7 +96,11 @@ def _reserve(lines, extra, note):
     estimate=3+1.5*lines+(2 if note else 0)
     if estimate>40:return []
     space=rf'\dimexpr{estimate}\baselineskip+{extra:.2f}pt\relax'
-    return [r'\par\ifdim'+space+r'<.85\textheight\ifdim\dimexpr\pagegoal-\pagetotal\relax<'+space+r'\newpage\fi\fi']
+    # Let TeX weigh the break together with the preceding paragraph. Its
+    # final lines can still be pending when \pagetotal is read.
+    return [r'\par\begingroup\dimen0='+space+r'\ifdim\dimen0<.85\textheight'
+            r'\vskip0pt plus\dimen0\penalty-100\vskip0pt plus-\dimen0'
+            r'\vskip\dimen0\penalty9999\vskip-\dimen0\fi\endgroup']
 
 
 def _heads(start,title,head,nc):
