@@ -176,7 +176,7 @@ syncSidebarLayout();
 const splitKey='wb:split-widths:v1';
 let splitWidths=(()=>{try{const v=JSON.parse(localStorage.getItem(splitKey)||'{}');return {nav:Number.isFinite(v?.nav)?v.nav:294,pane:Number.isFinite(v?.pane)?v.pane:.5}}catch{return {nav:294,pane:.5}}})();
 const splitClamp=(v,min,max)=>Math.max(min,Math.min(max,v));
-function splitNavBounds(){return [160,Math.max(160,Math.min(splitLayout.clientWidth*.5,splitLayout.clientWidth-(panes.length>1?640:320)))]}
+function splitNavBounds(){const width=splitLayout.clientWidth-$('historyPanel').offsetWidth;return [160,Math.max(160,Math.min(width*.5,width-(panes.length>1?640:320)))]}
 function splitPaneBounds(){const w=paneBox.clientWidth||1,min=Math.min(280,w*.4)/w;return [min,1-min]}
 function applySplitWidths(){
     const navWidth=splitClamp(splitWidths.nav,...splitNavBounds());
@@ -521,6 +521,7 @@ function change(structural=false,localTextDoc=null,annotationVisibility=false){d
 let markingVersion=false;
 function updateHistoryControls(){
     const enabled=!guestEditor&&!!currentWorkspace?.history&&!!db;
+    if(!enabled)closeHistoryPanel();
     saveVersion.hidden=!enabled;$('historyButton').hidden=!enabled;
     document.body.classList.toggle('historyEnabled',enabled);
 }
@@ -652,7 +653,7 @@ function openHistoricalVersion(entry,past,comparison=null,pi=active,sectionId=nu
     const doc=comparison?past:db,validId=id===DOCUMENT_ROOT||[...doc.thesis,...doc.blocks,...(comparison?.doc.thesis||[])].some(n=>n.id===id)?id:doc.thesis[0]?.id||DOCUMENT_ROOT;
     const snapshot={entry,doc:past};
     panes[pi]=makePane({id:validId,edit:false,...(panes[pi]?{navigationSlot:panes[pi].navigationSlot}:{})},comparison?paneVersion(snapshot,comparison,mode):paneVersion('live',snapshot,mode,true));pageLocked=pageLocked&&canLockPages();
-    if(dialog.open)dialog.close();$('menu').hidden=true;mobileClose();active=pi;renderNav();renderPanes(true);
+    $('menu').hidden=true;mobileClose();active=pi;renderNav();renderPanes(true);
 }
 function selectHistoricalPage(id,object=null,pi=active){
     const p=panes[pi],h=p?.history;if(!h)return;
@@ -1599,6 +1600,7 @@ async function load(force=false){
         readingReady=false;readingInteracted=false;readingLast='';
         if(nextWorkspace?.id!==currentWorkspace?.id){
             resetNavigationHistory();
+            closeHistoryPanel();
             currentWorkspace=nextWorkspace;readingReady=false;readingRestored=false;panes=[makePane({id:null,edit:false})];active=0;pageLocked=false;homeLayout=null;open=new Set();view='thesis';search='';$('search').value='';
             try{
                 pageFoldStates=JSON.parse(localStorage.getItem(workspaceStorageKey(PAGE_FOLD_KEY))||'{}')||{}
@@ -4305,7 +4307,7 @@ $('dual').onclick=()=>{if(view==='blocks')return;captureReading();readingInterac
 $('closeDialog').onclick=()=>closeWorkbenchDialog();
 const saveVersion=btn('保存',()=>{closeWorkbenchDialog();markVersion()});
 saveVersion.id='saveVersion';saveVersion.hidden=true;
-$('historyButton').onclick=()=>showHistory();
+$('historyButton').onclick=()=>$('historyPanel').hidden?showHistory():closeHistoryPanel();
 $('shortcutSettings').onclick=shortcutSettings;
 async function openWorkspaceDialog(initialCatalog=null){
     if(dialog._commitNote)closeWorkbenchDialog();

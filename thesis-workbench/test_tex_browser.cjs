@@ -702,7 +702,7 @@ const {chromium}=require(path.join(modules,'playwright-core'));
         assert.equal(await page.getByText('\u6e90\u6587\u4ef6\u5dee\u5f02',{exact:true}).count(),0);
         assert.equal(await page.getByText('\u67e5\u770b\u5dee\u5f02',{exact:true}).count(),1);
         await page.keyboard.press('Escape');
-        await page.evaluate(()=>dialog.close());
+        await page.getByRole('button',{name:'关闭历史'}).click();
         assert.equal(await page.locator('#aiCollaborationButton').count(),0);
         await page.locator('#shortcutSettings').click();
         assert.equal(await page.getByRole('button',{name:'AI \u89c4\u5219',exact:true}).count(),await page.evaluate(()=>nativeProfile)?1:0);

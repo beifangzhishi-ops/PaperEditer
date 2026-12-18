@@ -13,7 +13,7 @@ async function restoreHistory(entry){
     try{
         while(saving||syncBusy)await new Promise(r=>setTimeout(r,40));
         const result=await api('/api/history/restore',{id:entry.id,revision:db.revision});
-        dialog.close();
+        closeHistoryPanel();
         if(result.restoredState)applyRestoredState(result.restoredState);
         else if(native){const remote=await api('/api/state');applyRestoredState(remote)}
         showToast('已恢复历史版本');
@@ -21,12 +21,44 @@ async function restoreHistory(entry){
     finally{syncLoading=false;if(native&&dirty&&!workspaceChanged){clearTimeout(timer);timer=setTimeout(save,150)}else if(!native)await syncNow(true)}
 }
 let lastHistoryList=null;
+function setHistoryPanelOpen(open){
+    const panel=$('historyPanel');
+    if(panel.hidden===!open)return;
+    if(splitDesktop.matches)for(const pane of paneBox.children)capturePane(pane);
+    panel.hidden=!open;
+    if(!open)panel.replaceChildren();
+    $('historyButton').setAttribute('aria-expanded',String(open));
+    applySplitWidths();
+    if(splitDesktop.matches)restoreLayoutReading();
+}
+function closeHistoryPanel(){setHistoryPanelOpen(false)}
+document.addEventListener('keydown',e=>{
+    if(e.key==='Escape'&&!e.defaultPrevented&&!dialog.open&&$('menu').hidden&&!$('historyPanel').hidden){
+        closeHistoryPanel();
+    }
+});
+document.addEventListener('pointerdown',e=>{
+    if(!splitDesktop.matches&&!$('historyPanel').hidden&&!dialog.open&&!e.target.closest('#historyPanel,#historyButton,#menu,#headerMore,#headerMorePanel'))closeHistoryPanel();
+});
 async function showHistory(){
-    if(!currentWorkspace?.history||!db)return;
-    const workspace=currentWorkspace.id,d=showDialog('历史版本');
+    if(guestEditor||!currentWorkspace?.history||!db)return;
+    if(dialog.open)closeWorkbenchDialog();
+    mobileClose();
+    const workspace=currentWorkspace.id,d=$('historyPanel');
+    if(!d.hidden)return;
+    setHistoryPanelOpen(true);
+    const top=el('div','historyControls'),close=btn('×',closeHistoryPanel);
+    close.setAttribute('aria-label','关闭历史');
+    top.append(el('strong','','历史版本'),btn('标记当前版本',markVersion),close);d.append(top);
     const heading=el('div','historyControls');
     const expand=btn('全部展开',()=>{const groups=[...list.querySelectorAll('details.historyGroup')];const opened=groups.every(x=>x.open);groups.forEach(x=>{x.open=!opened;renderGroup(x)});expand.textContent=opened?'全部展开':'全部折叠'});
-    const authorFilter=el('select');authorFilter.setAttribute('aria-label','\u4fee\u6539\u8005');authorFilter.append(el('option','','\u5168\u90e8\u4fee\u6539\u8005'));authorFilter.firstChild.value='';authorFilter.onchange=()=>draw(true);heading.append(authorFilter,expand);d.append(heading);
+    const authorFilter=el('select');authorFilter.setAttribute('aria-label','\u4fee\u6539\u8005');authorFilter.append(el('option','','\u5168\u90e8\u4fee\u6539\u8005'));authorFilter.firstChild.value='';authorFilter.onchange=()=>draw(true);
+    const marked=btn('只看标记',()=>{
+        marked.setAttribute('aria-pressed',String(!markedOnly()));draw(true);
+    });
+    const markedOnly=()=>marked.getAttribute('aria-pressed')==='true';
+    marked.setAttribute('aria-pressed','false');
+    heading.append(authorFilter,marked,expand);d.append(heading);
     const native=!!currentWorkspace.native;
     let historyNotice=null,historyRefresh=null;
     if(native){
@@ -59,13 +91,13 @@ async function showHistory(){
     let entries=cached?[...cached.items]:[],more=cached?!!cached.more:true,loading=null,loadError='',viewSequence=0,listHead=cached?.head||null,listVersion=cached?.version||null,listTotal=cached?.total||0;
     let refreshing=false,previewing=false,rendered=0,day='',group=null,last=null;
     const rowCache=new Map(),dateCache=new Map(),clockCache=new Map();
-    const valid=()=>dialog.open&&d.contains(list)&&list.isConnected&&workspace===currentWorkspace?.id;
+    const valid=()=>!d.hidden&&d.contains(list)&&list.isConnected&&workspace===currentWorkspace?.id;
     function date(t){if(!dateCache.has(t))dateCache.set(t,new Date(t).toLocaleDateString());return dateCache.get(t)}
     function clock(t){if(!clockCache.has(t))clockCache.set(t,new Date(t).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'}));return clockCache.get(t)}
     const auto=entry=>!entry.tag&&!entry.exportTags?.length&&['editor','migration','initial'].includes(entry.source);
     const sameGroup=(newer,older)=>auto(newer)&&auto(older)&&newer.authorId===older.authorId&&date(newer.time)===date(older.time)&&Math.abs(new Date(newer.time)-new Date(older.time))<=5*60*1000;
     async function preview(entry,grouped=false,compareTarget=false,other=false){
-        const token=++viewSequence;previewing=true;
+        const token=++viewSequence;previewing=true;list.setAttribute('aria-busy','true');
         try{
             const source=view==='blocks'?homeLayout?.panes[homeLayout.active]:panes[active],target=source?.history;
             if(compareTarget&&target?.comparison){
@@ -85,7 +117,7 @@ async function showHistory(){
                 }
                 const [newer,newDoc,older,oldDoc]=selectedNewer?[entry,past,target.entry,target.past]:[target.entry,target.past,entry,past];
                 if(view==='blocks')switchView('thesis');
-                const destination=navigationDestination(false);openHistoricalVersion(newer,newDoc,{entry:older,doc:oldDoc},destination.pi);return;
+                const destination=navigationDestination(false);openHistoricalVersion(newer,newDoc,{entry:older,doc:oldDoc},destination.pi);if(!splitDesktop.matches)closeHistoryPanel();return;
             }
             let base=null;
             if(!compareTarget){
@@ -99,13 +131,14 @@ async function showHistory(){
             }
             const [past,baseDoc]=await Promise.all([historySnapshot(workspace,entry.id),base?historySnapshot(workspace,base.id):null]);
             if(!valid()||token!==viewSequence)return;
-            if(compareTarget){recordNavigation();openLiveDiff(entry,past);}
+            if(compareTarget){recordNavigation();if(!openLiveDiff(entry,past))return;}
             else {
                 if(view==='blocks')switchView('thesis');
                 const sectionId=panes[active]?.id,destination=navigationDestination(other,{inherit:false});
                 openHistoricalVersion(entry,past,{entry:base,doc:baseDoc||{thesis:[],blocks:[]}},destination.pi,sectionId);finishNavigation(destination);
             }
-        }catch(e){if(valid())showToast(e.message)}finally{if(token===viewSequence)previewing=false}
+            if(!splitDesktop.matches)closeHistoryPanel();
+        }catch(e){if(valid())showToast(e.message)}finally{if(token===viewSequence){previewing=false;list.removeAttribute('aria-busy')}}
     }
     function row(entry){
         if(rowCache.has(entry))return rowCache.get(entry);
@@ -146,7 +179,7 @@ async function showHistory(){
         }
         for(;rendered<entries.length;rendered++){
             const entry=entries[rendered];
-            if(authorFilter.value&&entry.authorId!==authorFilter.value){group=null;last=null;continue}
+            if((authorFilter.value&&entry.authorId!==authorFilter.value)||(markedOnly()&&!entry.tag&&!entry.exportTags?.length)){group=null;last=null;continue}
             const nextDay=date(entry.time);
             if(day!==nextDay){day=nextDay;group=null;body.append(el('h4','historyDate',day))}
             if(!auto(entry)){group=null;body.append(row(entry))}
@@ -164,11 +197,13 @@ async function showHistory(){
             }
             last=entry;
         }
+        expand.disabled=!body.querySelector('.historyGroup');
+        expand.textContent=!expand.disabled&&!body.querySelector('.historyGroup:not([open])')?'全部折叠':'全部展开';
         footer.replaceChildren();
         if(loading)footer.append(el('p','small','加载历史…'));
         else if(loadError){footer.append(el('p','small','历史加载失败：'+loadError),btn('重试',fetchMore))}
         else{
-            if(!entries.length)footer.append(el('p','muted','没有历史版本'));
+            if(!body.childElementCount)footer.append(el('p','muted',more?'已加载的版本中没有匹配项':'没有匹配的历史版本'));
             if(more)footer.append(btn('加载更多',fetchMore));
         }
     }
