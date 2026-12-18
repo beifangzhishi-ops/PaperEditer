@@ -5058,7 +5058,7 @@ function exportRender(){
     if(publicEditor)return;
     exportPdf.disabled=!!running||exportStarting;
     const notice=running?.state==='cancelling'?'正在取消编译…':
-        exportStarting||running?.stage==='snapshot'?'正在准备编译文件…':running?'正在后台编译，可以关闭文件面板继续编辑。':'';
+        exportStarting||running?.stage==='snapshot'?'正在准备编译文件…':running?'正在后台编译 · 已用 '+Math.max(0,Math.floor((Date.now()-Date.parse(running.created))/1000))+' 秒 · 进度为估算值':'';
     if(exportNotice.textContent!==notice&&!nativeUiSelection()?.containsNode(exportNotice,true))exportNotice.textContent=notice;
     const visible=exportRows.filter((j,index)=>j.state==='failed'
         ?index===0&&showExportError(j):j.state!=='cancelled');
@@ -5080,7 +5080,7 @@ function exportRender(){
         if(exportActive(j)){
             const bar=el('progress');bar.max=100;bar.value=j.progress;
             bar.setAttribute('aria-label','导出进度');
-            item.append(bar,el('div','small',j.progress+'% · '+(exportStages[j.stage]||j.stage)));
+            item.append(bar,el('div','small','约 '+j.progress+'%'));
             const cancel=btn(j.state==='cancelling'||exportCancelling.has(j.id)?'正在取消…':'取消导出',()=>cancelExport(j),'exportCancel');
             cancel.disabled=j.state==='cancelling'||exportCancelling.has(j.id);item.append(cancel);
         }else if(j.state==='complete'){

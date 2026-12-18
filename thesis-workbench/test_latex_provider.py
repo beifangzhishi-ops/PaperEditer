@@ -39,6 +39,18 @@ class LatexProviderTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,r'(?s)sections/demo.tex.*! Undefined control sequence.*l\.1'):
                 lp.compile_pdf(source)
 
+    def test_compile_progress(self):
+        with patch.object(lp,'progress') as emit:
+            lp.report_compile([b"Run number 1 of rule 'xelatex'",b"[1] [2]",
+                               b"Run number 1 of rule 'biber main'",
+                               b"Run number 2 of rule 'xelatex'",b"[1]",
+                               b"Run number 1 of rule 'xdvipdfmx'"])
+        values,stages=zip(*(call.args for call in emit.call_args_list))
+        self.assertEqual(list(values),sorted(values))
+        self.assertEqual(stages[1:3],('XeLaTeX · 第 1 轮 · 页码 2','bibliography'))
+        self.assertEqual(stages[-1],'rendering')
+        self.assertLess(values[-1],100)
+
     def fixture(self, root):
         pic=root/'demo.png'
         Image.new('RGB',(100,60),'white').save(pic)

@@ -21,6 +21,44 @@ LOCK=threading.RLock()
 JOBS={}
 MAX_RUNNING=1
 
+# One successful build in memory. Never restore XDV or PDF, so XeLaTeX
+# always reads the fresh snapshot, even for same-second source edits.
+AUX_FILES=('main.aux','main.toc','main.lof','main.lot','main.out','main.bbl',
+           'main.bcf','main.run.xml','main.fdb_latexmk')
+last_build=None
+
+
+def build_key(owner,files):
+    inputs=[(name,hashlib.sha256(data).digest() if not name.startswith('sections/') else None)
+            for name,data in sorted(files.items())]
+    return user_dir(),owner._tex.root,inputs
+
+
+def remember_build(key,source):
+    global last_build
+    try:
+        files={}
+        size=0
+        for name in AUX_FILES:
+            path=source/name
+            if path.is_symlink() or not path.is_file():continue
+            size+=path.stat().st_size
+            if size>32*1024*1024:return
+            files[name]=path.read_bytes()
+        last_build=key,files
+    except OSError:
+        pass
+
+
+def restore_build(key,source):
+    global last_build
+    if not key or not last_build or key!=last_build[0]:return
+    # A failed warm build leaves the next attempt with a clean start.
+    _,files=last_build
+    last_build=None
+    for name,data in files.items():
+        (source/name).write_bytes(data)
+
 
 def builtin_command():
     # The Windows source service is hosted by a renamed pythonw executable.
@@ -143,6 +181,7 @@ def stage_native_compile(owner, snapshot, directory):
             if re.fullmatch('[a-f0-9]{64}',item.name) and item.name not in used:
                 try:item.unlink()
                 except OSError:pass
+    return build_key(owner,files)
 
 
 def start(workspace,document,snapshot,kind,owner=None):
@@ -177,7 +216,8 @@ def run(job,command,owner,snapshot):
         snap.parent.mkdir(parents=True,exist_ok=False)
         source=snap.parent/'native-source'
         if job['state']=='cancelling':return
-        stage_native_compile(owner,snapshot,source)
+        key=stage_native_compile(owner,snapshot,source)
+        restore_build(key,source)
         snap.write_text(json.dumps({'revision':job['revision'],'nativeSource':str(source)}),encoding='utf-8')
         env=os.environ.copy()
         env['PYTHONIOENCODING']='utf-8'
@@ -206,6 +246,7 @@ def run(job,command,owner,snapshot):
                 code=proc.wait()
         if code or not job['result'].is_file() or not job['result'].stat().st_size:
             raise RuntimeError(job['error'] or f'Export provider failed ({code})')
+        if key and job['state']=='running':remember_build(key,source)
     except Exception as e:
         final={'state':'failed','stage':'failed','error':str(e)[:2000]}
     finally:

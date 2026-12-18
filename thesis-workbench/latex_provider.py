@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
@@ -433,6 +434,48 @@ def progress(n,stage,**extra):
     print(json.dumps(dict(progress=n,stage=stage,**extra),ensure_ascii=True),flush=True)
 
 
+def report_compile(lines):
+    # latexmk decides how many passes are needed. Reserve the final 10% for PDF output.
+    passes=0
+    stage=''
+    percent=12
+    for line in lines:
+        rule=re.match(rb"Run number \d+ of rule '([^ ']+)",line)
+        if rule:
+            stage=rule[1]
+            if stage==b'xelatex':
+                passes+=1
+                percent=max(percent,88-68//passes)
+                progress(percent,f'XeLaTeX · 第 {passes} 轮')
+            elif stage==b'biber':
+                percent=max(percent,45)
+                progress(percent,'bibliography')
+            elif stage==b'xdvipdfmx':
+                percent=90
+                progress(percent,'rendering')
+        elif stage==b'xelatex':
+            pages=re.findall(rb'\[(\d{1,5})(?=[\] {\r\n])',line)
+            if pages:
+                page=int(pages[-1])
+                percent=max(percent,88-6800//(100*passes+min(page,100)))
+                progress(percent,f'XeLaTeX · 第 {passes} 轮 · 页码 {page}')
+
+
+def compiler_lines(proc,log):
+    deadline=time.monotonic()+1200
+    pending=b''
+    while True:
+        done=proc.poll() is not None
+        lines=(pending+log.read()).split(b'\n')
+        pending=lines.pop()
+        yield from lines
+        if done:
+            if pending:yield pending
+            return
+        if time.monotonic()>=deadline:raise subprocess.TimeoutExpired(proc.args,1200)
+        time.sleep(.35)
+
+
 def compile_pdf(out):
     latexmk=shutil.which('latexmk')
     xelatex=shutil.which('xelatex')
@@ -440,12 +483,15 @@ def compile_pdf(out):
     require(latexmk and xelatex and biber and shutil.which('xdvipdfmx'),'Install Latexmk, XeLaTeX, Biber and xdvipdfmx (TeX Live)')
     env={**os.environ,'openin_any':'p','openout_any':'p'}
     cmd=[latexmk,'-norc','-xelatex','-latexoption=-no-shell-escape','-interaction=nonstopmode','-halt-on-error','main.tex']
-    progress(35,'compiling')
+    progress(12,'compiling')
     transcript=out/'latexmk.log'
-    with transcript.open('wb') as output:
-        result=subprocess.run(cmd,cwd=out,env=env,stdout=output,stderr=subprocess.STDOUT,timeout=1200,
-                              creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-    if result.returncode:
+    with transcript.open('wb') as output,transcript.open('rb') as log:
+        with subprocess.Popen(cmd,cwd=out,env=env,stdout=output,stderr=subprocess.STDOUT,
+                              creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)) as proc:
+            try:report_compile(compiler_lines(proc,log))
+            finally:
+                if proc.poll() is None:proc.kill()
+    if proc.returncode:
         output=transcript.read_text(encoding='utf-8',errors='replace')
         error=re.search(r'^! ',output,re.M)
         if error:
@@ -484,6 +530,7 @@ def main(argv=None):
         source=Path(snapshot['nativeSource']).resolve()
         require(source==args.snapshot.resolve().parent/'native-source','Invalid native compile input')
         compile_pdf(source)
+        progress(98,'copying')
         shutil.copyfile(source/'main.pdf',args.result)
         progress(100,'complete',warnings=[])
         return 0

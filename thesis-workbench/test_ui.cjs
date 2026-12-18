@@ -3613,6 +3613,9 @@ async function run(){
                     assert.equal(shared.lastExportPayload.format,'pdf');
                     assert.deepEqual(Object.keys(shared.lastExportPayload).sort(),['format','revision']);
                     assert.equal(await p.locator('#exportPanel progress').getAttribute('value'),'20');
+                    Object.assign(shared.exportJobs[0],{progress:55,stage:'XeLaTeX · 第 2 轮 · 页码 17'});
+                    await p.locator('#exportPanel progress[value="55"]').waitFor();
+                    assert.match(await p.locator('#exportPanel').innerText(),/第 2 轮 · 页码 17/);
                     await p.getByRole('button',{name:'取消导出',exact:true}).click();
                     await p.waitForFunction(()=>!document.querySelector('#exportPanel progress')&&document.querySelector('#openWorkspace').textContent==='文件');
                     assert.equal(await p.locator('#exportPanel progress').count(),0);

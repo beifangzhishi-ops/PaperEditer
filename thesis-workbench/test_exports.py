@@ -91,6 +91,24 @@ class ExportTests(unittest.TestCase):
                 stage('five')
             self.assertEqual((root/'five').read_bytes(),b'other')
 
+    def test_warm_build_is_scoped_and_consumed(self):
+        from types import SimpleNamespace
+        with TemporaryDirectory() as tmp,patch.object(export_jobs,'last_build',None):
+            root=Path(tmp)
+            owner=SimpleNamespace(_tex=SimpleNamespace(root=root))
+            def key(body=b'one',bib=b'a'):
+                return export_jobs.build_key(owner,{'sections/a.tex':body,'refs.bib':bib})
+            for name in ('main.aux','main.pdf','main.xdv'):
+                (root/name).write_bytes(b'old')
+            export_jobs.remember_build(key(),root)
+            out=root/'next'
+            out.mkdir()
+            export_jobs.restore_build(key(bib=b'b'),out)
+            self.assertFalse(list(out.iterdir()))
+            export_jobs.restore_build(key(body=b'two'),out)
+            self.assertEqual(list(out.iterdir()),[out/'main.aux'])
+            self.assertIsNone(export_jobs.last_build)
+
     def test_reject_legacy_export(self):
         with self.assertRaisesRegex(ValueError,'PeTeX'):
             export_jobs.start('old',Path('old.json'),{'revision':'r'},'pdf')
