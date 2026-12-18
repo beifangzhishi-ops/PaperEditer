@@ -5041,6 +5041,12 @@ const exportStages={queued:'已排队',snapshot:'正在准备编译文件',prepa
 const exportActive=j=>j.state==='running'||j.state==='cancelling';
 const exportCancelling=new Set();
 const exportItems=new Map();
+const dismissedExportErrors=new Set();
+function showExportError(job){
+    if(dismissedExportErrors.has(job.id))return false;
+    try{return localStorage.getItem(workspaceStorageKey('wb:dismissed-export-error'))!==job.id}
+    catch{return true}
+}
 function exportRender(){
     shareButton.hidden=!currentWorkspace||!db||!collaborationAvailable;
     exportPdf.hidden=exportPanel.hidden=publicEditor||!exportEnabled;
@@ -5054,7 +5060,8 @@ function exportRender(){
     const notice=running?.state==='cancelling'?'正在取消编译…':
         exportStarting||running?.stage==='snapshot'?'正在准备编译文件…':running?'正在后台编译，可以关闭文件面板继续编辑。':'';
     if(exportNotice.textContent!==notice&&!nativeUiSelection()?.containsNode(exportNotice,true))exportNotice.textContent=notice;
-    const visible=exportRows.filter(j=>j.state!=='cancelled');
+    const visible=exportRows.filter((j,index)=>j.state==='failed'
+        ?index===0&&showExportError(j):j.state!=='cancelled');
     const liveIds=new Set(visible.map(j=>j.id));
     for(const [id,entry] of exportItems)if(!liveIds.has(id)){entry.item.remove();exportItems.delete(id)}
     for(const [index,j] of visible.entries()){
@@ -5081,7 +5088,14 @@ function exportRender(){
             a.href=appURL('/api/exports/download/'+encodeURIComponent(j.id)+'?workspace='+encodeURIComponent(j.workspace),j.workspace);
             a.download=j.filename;a.addEventListener('click',()=>showToast('已发起下载，请查看浏览器下载进度'));item.append(a);
             if(j.warnings?.length)item.append(el('div','small danger','审阅版 · '+j.warnings.length+' 处悬空引用：'+j.warnings.join('、')));
-        }else if(j.state==='failed')item.append(el('div','small danger',j.error||'导出失败'));
+        }else if(j.state==='failed'){
+            const clear=btn('清除错误',()=>{
+                dismissedExportErrors.add(j.id);
+                try{localStorage.setItem(workspaceStorageKey('wb:dismissed-export-error'),j.id)}catch{}
+                exportRender();
+            },'exportCancel');
+            item.append(clear,el('div','small danger',j.error||'导出失败'));
+        }
         item.append(el('div','small',j.created?new Date(j.created).toLocaleString()+' · '+String(j.revision).slice(0,8):''));
         if(existing)existing.item.remove();
         exportItems.set(j.id,{signature,item});

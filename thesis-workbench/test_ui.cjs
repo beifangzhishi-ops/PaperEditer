@@ -3588,6 +3588,8 @@ async function run(){
             for(const mobile of [false,true]){
                 const shared={workspace:{...data.state.workspace,history:true,native:true},state:structuredClone(data.state),reading:{},recent:[],exportTest:true,exportJobs:[]};
                 shared.exportJobs.push({id:'previous-pdf',workspace:shared.workspace.id,revision:'previous-revision',format:'pdf',state:'complete',progress:100,stage:'complete',created:'2026-01-01T00:00:00Z',filename:'previous.pdf',warnings:[]});
+                const failed={...shared.exportJobs[0],id:'failed-pdf',state:'failed',stage:'failed',error:'test compile error'};
+                shared.exportJobs.push({...failed,id:'obsolete-error'});
                 const {p,context,errors}=await fixture(browser,mobile,shared);
                 try{
                     await headerControl(p,'openWorkspace');
@@ -3595,8 +3597,19 @@ async function run(){
                     const previousPdf=p.getByRole('link',{name:'下载 PDF',exact:true});
                     await previousPdf.waitFor();
                     await previousPdf.evaluate(a=>{window.previousExportLink=a});
+                    const clearError=p.getByRole('button',{name:'清除错误',exact:true});
+                    assert.equal(await clearError.count(),0);
+                    shared.exportJobs.unshift(failed);
+                    await p.evaluate(()=>pollExports());
+                    await clearError.click();
+                    await p.evaluate(()=>pollExports());
+                    assert.equal(await p.locator('#exportPanel .danger').count(),0);
+                    shared.exportJobs.unshift({...failed,id:'next-error'});
+                    await p.evaluate(()=>pollExports());
+                    await clearError.waitFor();
                     await p.getByRole('button',{name:'编译 PDF',exact:true}).click();
                     await p.locator('#exportPanel progress').waitFor();
+                    assert.equal(await clearError.count(),0);
                     assert.equal(shared.lastExportPayload.format,'pdf');
                     assert.deepEqual(Object.keys(shared.lastExportPayload).sort(),['format','revision']);
                     assert.equal(await p.locator('#exportPanel progress').getAttribute('value'),'20');
@@ -3604,6 +3617,7 @@ async function run(){
                     await p.waitForFunction(()=>!document.querySelector('#exportPanel progress')&&document.querySelector('#openWorkspace').textContent==='文件');
                     assert.equal(await p.locator('#exportPanel progress').count(),0);
                     assert.equal(await p.locator('#exportPanel .exportJobTitle').filter({hasText:'已取消'}).count(),0);
+                    assert.equal(await clearError.count(),0);
                     assert(await previousPdf.evaluate(a=>a===window.previousExportLink));
                     const download=p.waitForEvent('download',{timeout:5000});
                     await p.evaluate(()=>{touchMenuAt=Date.now()});
@@ -3612,6 +3626,8 @@ async function run(){
                     assert.equal(downloaded.suggestedFilename(),'previous.pdf');
                     assert.equal(await downloaded.failure(),null);
                     assert.deepEqual(fs.readFileSync(await downloaded.path()),pdfBytes);
+                    // End the simulated long press before clicking outside the download panel.
+                    await p.evaluate(()=>{touchMenuAt=0});
                     await p.getByRole('button',{name:'编译 PDF',exact:true}).click();
                     await p.locator('#exportPanel progress').waitFor();
                     const missing='fig:test-missing-reference';
