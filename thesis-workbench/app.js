@@ -3291,6 +3291,7 @@ function changeSoftAnnotationVisibility(){
     change(false,null,true);
     if(view==='blocks')renderNav();
     if(invalid)renderPanes(false,true);
+    if(dialog.open&&dialog._trashView)showTrash();
     for(const {pane,card,top,left,offset} of positions){
         if(!pane.isConnected)continue;
         pane.scrollTop=card?.isConnected&&!card.hidden?pane.scrollTop+card.getBoundingClientRect().top-offset:top;
@@ -3320,7 +3321,16 @@ function deleteNode(n){
 function restoreTrash(entry){
     if(!canEditAnnotation(entry.id))return;
     const n=find(entry.id);if(!n?.deletedAt)return;
-    checkpoint(null,n.id);delete n.deletedAt;changeSoftAnnotationVisibility();showTrash()
+    checkpoint(null,n.id);delete n.deletedAt;
+    const query=search.trim().toLowerCase();
+    if(view==='blocks'&&query&&!searchBodyText(n.body).toLowerCase().includes(query)){
+        clearSearchJump();search='';$('search').value=''
+    }
+    changeSoftAnnotationVisibility();
+    if(view==='blocks'){
+        const row=[...paneBox.querySelectorAll('.activepane .annotationRow')].find(row=>row.dataset.noteId===n.id);
+        row?.scrollIntoView({block:'nearest'})
+    }
 }
 function purgeTrashEntries(entries){
     const nodes=entries.map(e=>find(e.id)).filter(n=>n?.deletedAt&&canEditAnnotation(n.id));

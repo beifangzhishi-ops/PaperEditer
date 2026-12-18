@@ -201,7 +201,7 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             assert.deepEqual(errors,[]);console.log('PASS: cover editing, undo/redo, date, reload and inactive field state');return;
         }
         if(process.argv.includes('--document-note')){
-            const finishNote=()=>page.locator('.fullDocumentPage').click({position:{x:4,y:8}});
+            const finishNote=()=>page.evaluate(()=>closeWorkbenchDialog());
             const create=async text=>{
                 await page.locator('#menu').getByRole('button',{name:'新建批注',exact:true}).click();
                 const editor=page.locator('#dialog .richText').first();
@@ -227,9 +227,13 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             await page.locator('#menu').getByRole('button',{name:'删除批注',exact:true}).click();
             assert(await page.evaluate(()=>flushDocument()));
             await page.locator('#blockTab').click();
+            await page.locator('#search').fill('unrelated-filter');
             await page.locator('.trashButton').click();
             await page.locator('.trashRow').filter({hasText:'Root note'}).getByRole('button',{name:'恢复',exact:true}).click();
+            assert.equal(await page.locator('#search').inputValue(),'');
+            assert.equal(await page.locator('.annotationNavRow[data-node-id="'+free.id+'"]').count(),1);
             await page.locator('#closeDialog').click();
+            assert(await page.locator('.annotationRow[data-note-id="'+free.id+'"]').isVisible());
             await page.getByRole('button',{name:'定位批注 · 全文',exact:true}).click();
             await page.waitForFunction(id=>dialog.open&&dialog._noteId===id&&panes[active].id===DOCUMENT_ROOT,free.id);
             await finishNote();
@@ -259,8 +263,13 @@ const {chromium}=require(path.join(modules,'playwright-core'));
                 const owner=db.thesis[0];
                 for(const id of ['trash-a','trash-b','keep-note'])db.blocks.push({id,parent:null,order:db.blocks.length,level:1,number:'',file:'blocks/'+id+'.md',source:'',body:'Note '+id,...(id==='keep-note'?{}:{deletedAt:'2026-12-11T00:00:00Z'})});
                 owner.body+='\n\n[[embed:trash-a]]First[[endembed:trash-a]] [[embed:trash-b]]second [[embed:keep-note]]word.';
-                change(true);showTrash();
+                change(true);setView('blocks');showTrash();
             });
+            await page.locator('.trashRow').filter({hasText:'Note trash-a'}).getByRole('button',{name:'恢复',exact:true}).click();
+            assert.equal(await page.locator('.annotationRow[data-note-id="trash-a"]').count(),1);
+            assert.equal(await page.locator('.trashRow').count(),1);
+            await page.evaluate(()=>undo(false));
+            assert.equal(await page.locator('.trashRow').count(),2);
             page.once('dialog',d=>d.accept());
             await page.getByRole('button',{name:'清空回收站',exact:true}).click();
             await page.waitForFunction(()=>db.blocks.every(n=>!['trash-a','trash-b'].includes(n.id)));
