@@ -2611,6 +2611,7 @@ async function run(){
                         assert.equal(await p.locator('#panes .networkJumpHighlight').count(),0)
                     };
                     await p.evaluate(async e=>{select('demo-start',0);openLiveDiff(e,await historySnapshot(currentWorkspace.id,e.id));},entry);
+                    assert.equal(await toggle(0).getAttribute('title'),'对照版本：aaaaaaaa · 当前 Diff · 切换为增量');
                     await action(0,'next').click();assert.equal(await chosen(),'New alpha.');await assertSingle();
                     await action(0,'next').click();assert.equal(await chosen(),'New omega.');await assertSingle();
                     await action(0,'prev').click();assert.equal(await chosen(),'New alpha.');await assertSingle();
@@ -2707,6 +2708,8 @@ async function run(){
                     const historyChosen=()=>p.evaluate(()=>historyReviewUnits(panes[1].history).find(u=>u.key===panes[1].history.reviewSelected)?.newParts?.[0]?.raw);
                     for(const mode of ['diff','additions']){
                         if(mode==='additions')await pane(1).locator('[data-history-review-toggle]').click();
+                        const hint=await pane(1).locator('[data-history-review-toggle]').getAttribute('title');
+                        assert.equal(hint,'对照版本：aaaaaaaa · '+(mode==='additions'?'当前增量 · 切换为 Diff':'当前 Diff · 切换为增量'));
                         await p.evaluate(()=>selectHistoricalPage('demo-start',null,1));
                         await historyAction('next').click();assert.equal(await historyChosen(),'New alpha.');
                         await historyAction('prev').click();assert.equal(await historyChosen(),'New child last.');
