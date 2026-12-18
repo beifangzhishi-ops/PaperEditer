@@ -133,6 +133,7 @@ class StarIntegrationTests(unittest.TestCase):
                     ca,cb=login("Alice"),login("Bob")
                     def state(cookie):return req("/api/state?doc="+ident,cookie=cookie)[0]
                     def drive(predicate,timeout=180):
+                        print("Waiting for",predicate.__name__,flush=True)
                         deadline=time.monotonic()+timeout
                         while time.monotonic()<deadline:
                             if predicate():return
@@ -161,12 +162,30 @@ class StarIntegrationTests(unittest.TestCase):
                         sa,sb=state(ca),state(cb)
                         return all("Alice direct edit." in x["thesis"][0]["body"] and "Bob direct edit." in x["thesis"][1]["body"] and x["syncStatus"]["status"]=="synced" for x in (sa,sb))
                     drive(peers_ready)
+                    def sync(cookie,**op):
+                        response=req("/api/document-sync",op,cookie)[0]
+                        print("Current document",op["action"],response["status"],flush=True)
+                        return response
+                    self.assertEqual(sync(ca,action="sync")["status"],"synced")
+                    va,vb=state(ca),state(cb)
+                    for v,cookie,text in ((va,ca,"Alice version."),(vb,cb,"Bob version.")):
+                        v["thesis"][0]["body"]=v["thesis"][0]["body"].replace("Alice direct edit.",text)
+                        req("/api/save",v,cookie)
+                    self.assertEqual(sync(ca,action="sync")["status"],"synced")
+                    self.assertEqual(sync(cb,action="sync")["status"],"conflict")
+                    conflict=sync(cb,action="review")
+                    self.assertTrue(conflict["conflicts"])
+                    self.assertTrue(all(c["portable"] and "local" not in c for c in conflict["conflicts"]))
+                    op=dict(action="review",versions=conflict["versions"],choices={c["key"]:"remote" for c in conflict["conflicts"]})
+                    self.assertEqual(sync(cb,previewOnly=True,**op)["status"],"ready")
+                    self.assertEqual(sync(cb,**op)["status"],"synced")
+                    self.assertIn("Bob version.",master.state()["thesis"][0]["body"])
                     self.assertFalse((profile/"account-replicas"/ident).exists())
                     self.assertEqual(len(control.call("star-info",id=ident)["keys"]),2)
                     # The local admin, when first opened, inherits the actual
                     # canonical Git and imported author histories.
                     admin=open_local(master.filename,server.validate_document_state)
-                    self.assertIn("Alice direct edit.",admin.state()["thesis"][0]["body"])
+                    self.assertIn("Bob version.",admin.state()["thesis"][0]["body"])
                     self.assertIn("Bob direct edit.",admin.state()["thesis"][1]["body"])
                     from replica_versions import Mirror
                     self.assertTrue({a,b}<={row["authorId"] for row in Mirror(admin.history).visible()})

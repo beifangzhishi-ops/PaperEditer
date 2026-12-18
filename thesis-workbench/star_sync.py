@@ -41,8 +41,8 @@ def _validate(entry):
         raise ValueError("; ".join(f"{name}: {message}" for name, _, message in errors[:10]))
 
 
-def _validate_public_tree(repo, commit):
-    """Check the exact incoming public tree before crossing the trust boundary."""
+def validate_merge_tree(repo, commit):
+    """Check the combined TeX tree before either worktree is updated."""
     from petex import verified_git_content
     if verified_git_content(repo.root, commit):
         return
@@ -109,12 +109,14 @@ class CanonicalProject:
         if expected != self.local.raw:
             raise StaleReplica("Candidate changed")
         data=self._tex.save(doc, self.local.doc, self.local.data, asset_updates=asset_updates)
+        self.local.changed_text={name for name,value in data.items()
+                                 if name not in self.local.data or value!=self.local.data[name]}
         self.history.remember_projection(data,doc)
 
     def record(self, doc, message, source, **kwargs):
         if not self.candidate:
             raise RuntimeError("Canonical writes require an isolated candidate")
-        commit = self.history.append(doc, message, source)
+        commit = self.history.append(doc, message, source, candidate_changes=self.local.changed_text)
         if not commit or self.history.pending_reason:
             raise StaleReplica("Candidate commit is pending")
         return commit
@@ -453,7 +455,7 @@ class StarCoordinator:
             if choices is not None and not prepared["paths"]:
                 return {"status":"waiting","versions":versions,"detail":"Conflict set changed"}
             try:
-                _validate_public_tree(staging,head)
+                validate_merge_tree(staging,head)
                 desired=portable_commit(staging,candidate.history,self.validator,head)
             except (ValueError,GitFailure,KeyError) as exc:
                 return {"status":"conflict","versions":versions,"detail":str(exc),"conflicts":[]}

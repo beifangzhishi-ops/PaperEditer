@@ -141,7 +141,17 @@ class StarCoordinatorTests(unittest.TestCase):
         self.assertTrue(result["conflicts"])
         view=self.sync(preview=True)
         self.assertTrue(any("Public conflicting paragraph." in str(c["rendered"]["remote"]) for c in view["conflicts"]))
+        from replica_manager import editor_sync_reply
+        from replica_transport import validate_sync_operation
+        public=editor_sync_reply(view,True)
+        self.assertTrue(all("local" not in c and "remote" not in c and c["portable"] for c in public["conflicts"]))
+        with self.assertRaises(ValueError):validate_sync_operation({"action":"sync","key":"another account"})
+        with self.assertRaises(ValueError):validate_sync_operation({"action":"review","versions":view["versions"],"choices":{"x":{"text":"secret"}}})
         choices={c["key"]:"remote" for c in view["conflicts"]}
+        custom={c["key"]:{"text":c["remote"].replace("Public conflicting paragraph.","Combined text.")} for c in view["conflicts"]}
+        combined=self.sync(choices=custom,expected=view["versions"],preview=True)
+        self.assertEqual(combined["status"],"ready",combined.get("detail"))
+        self.assertIn("Combined text.",str(combined["resolved"]))
         checked=self.sync(choices=choices,expected=view["versions"],preview=True)
         self.assertEqual(checked["status"],"ready",checked.get("detail"))
         self.assertEqual(self.repo.version().commit,left)

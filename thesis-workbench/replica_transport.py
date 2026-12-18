@@ -135,3 +135,17 @@ class RemoteEndpoint:
                               data=base64.b64encode(data).decode("ascii"))
         values = {"native": True} if self.native else {}
         self.control.call("apply", id=self.ident, name=self.name, expected=expected, snapshot=snapshot, **values)
+
+def validate_sync_operation(op):
+    if op=={"action":"sync"} or op=={"action":"review"}:return
+    if (not isinstance(op,dict) or op.get("action")!="review" or
+            set(op)-{"action","versions","choices","previewOnly"} or
+            type(op.get("previewOnly",False)) is not bool):
+        raise ValueError("Invalid synchronization request")
+    choices=op.get("choices")
+    versions=op.get("versions")
+    if (not isinstance(choices,dict) or not 0<len(choices)<=4096 or
+            any(not isinstance(k,str) or len(k)>1024 or v not in ("local","remote") for k,v in choices.items()) or
+            not isinstance(versions,list) or len(versions) not in (2,3) or
+            any(not isinstance(v,str) or not 1<=len(v)<=128 for v in versions)):
+        raise ValueError("Invalid conflict selection")

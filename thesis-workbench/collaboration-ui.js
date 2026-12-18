@@ -82,7 +82,7 @@ function accountConflictSource(c){
     details.append(summary);
     details.addEventListener('toggle',()=>{if(details.open&&details.children.length===1){
         const raw=conflictDiff(c);
-        raw.views.local.panel.querySelector('h4').textContent='共享版本';
+        raw.views.local.panel.querySelector('h4').textContent='正本';
         raw.views.remote.panel.querySelector('h4').textContent='账户副本';
         details.append(raw.grid);
     }});
@@ -257,7 +257,7 @@ function renderedAccountConflict(c){
         }});
         controls.append(original);
     }
-    controls.append(accountConflictSource(c));
+    if(!c.portable)controls.append(accountConflictSource(c));
     return result;
 }
 function selectedConflictPreview(c,side,host,resolved,exact=false){
@@ -267,7 +267,7 @@ function selectedConflictPreview(c,side,host,resolved,exact=false){
     const title=el('h4','',exact?'最终合并结果':'当前选项的合并结果'),result=el('div','renderedConflictBody');
     accountConflictDelta(outcome,outcome,result,{all:true,showTitle:true});
     host.append(title,result);
-    for(const [which,label] of [['local','共享版本'],['remote','账户副本']]){
+    for(const [which,label] of [['local','正本'],['remote','账户副本']]){
         const details=el('details','conflictLoss'),summary=el('summary','',label+' → 合并结果（红色为移除，绿色为加入）');
         const delta=el('div','renderedConflictBody');
         const changed=accountConflictDelta(accountConflictView(c,which),outcome,delta);
@@ -279,7 +279,7 @@ async function reviewAccountSync(item){
     const d=showDialog('账户同步冲突'),body=el('div'),msg=el('p','small');d.append(msg,body);
     msg.setAttribute('role','status');msg.textContent='正在读取冲突…';
     const valid=()=>d.isConnected&&dialog.open;
-    const request=(extra={})=>api('/api/account-sync',{action:'review',side:item.side,id:item.document,key:item.key,...extra});
+    const request=(extra={})=>item.own?api('/api/document-sync',{action:'review',...extra}):api('/api/account-sync',{action:'review',side:item.side,id:item.document,key:item.key,...extra});
     try{
         const preview=await request();if(!valid())return;
         if(!preview.conflicts?.length){msg.textContent=preview.detail||accountSyncLabels[preview.status]||preview.status;return}
@@ -307,19 +307,19 @@ async function reviewAccountSync(item){
             busy=true;state();save.textContent='正在合并…';save.setAttribute('aria-busy','true');
             feedback.textContent='已提交合并请求，正在校验版本并同步，请勿重复操作。';
             try{const result=await request({versions:preview.versions,choices});
-                if(result.status==='synced'){if(valid())dialog.close();showToast('合并完成');return}
+                if(result.status==='synced'){if(valid())dialog.close();showToast('合并完成');if(item.own)await syncNow(true);return}
                 if(valid()){feedback.textContent=result.detail||'版本已变化或仍有冲突，请重新检查';body.append(btn('重新检查',()=>reviewAccountSync(item)));}
             }catch(e){if(valid()){feedback.textContent='合并未确认：'+e.message;body.append(btn('重新检查',()=>reviewAccountSync(item)));}}
             finally{save.removeAttribute('aria-busy');save.textContent='确认合并';}
         });
-        msg.textContent=item.name+' · '+item.actor.name+' · 双方分别与共同基线比较；红色表示删除，绿色表示新增。';
+        msg.textContent=item.name+(item.own?'':' · '+item.actor.name)+' · 双方分别与共同基线比较；红色表示删除，绿色表示新增。';
         for(const c of preview.conflicts){
             const row=el('div','conflictItem'),diff=renderedAccountConflict(c),outcome=el('div','conflictOutcome');
             const scope=c.resolutionMode==='hunks'?'（非冲突修改自动保留）':c.resolutionMode==='fragment'?'（仅此冲突片段）':'（整个冲突文件或对象）';
             const group='account-conflict-'+uid();
             rows.push([c,outcome]);
             diff.grid.setAttribute('role','group');diff.grid.setAttribute('aria-label',(c.label||c.key)+'：选择保留版本');
-            for(const [side,name] of [['local','共享版本'],['remote','账户副本']]){
+            for(const [side,name] of [['local','正本'],['remote','账户副本']]){
                 const panel=diff.views[side].panel,heading=panel.querySelector('h4'),label=el('label','conflictVersionChoice');
                 const radio=el('input');radio.type='radio';radio.name=group;radio.value=side;
                 radio.setAttribute('aria-label','保留'+name);
@@ -351,7 +351,7 @@ function accountSyncPanel(){
             if(!r.items.length)list.append(el('p','small','暂无账户副本'));
         }catch(e){msg.textContent=e.message}
     };
-    panel.append(el('h3','','账户副本同步'),el('p','small','各账户独立保存，无冲突自动同步；冲突由管理员处理。'),btn('刷新',refresh),msg,list);refresh();return panel;
+    panel.append(el('h3','','账户副本同步'),el('p','small','各账户独立保存，无冲突自动同步；编辑者可处理自己的冲突。'),btn('刷新',refresh),msg,list);refresh();return panel;
 }
 async function serviceSettingsDialog(){
     const d=showDialog('设置');

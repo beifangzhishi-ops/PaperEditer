@@ -501,7 +501,7 @@ class NativeHistory(History):
                 parent_tree=current
             return previous,parent_tree==tree.encode("ascii")
 
-    def append(self,doc,message,source="editor",date=None,*,prepared=None,earlier=()):
+    def append(self,doc,message,source="editor",date=None,*,prepared=None,earlier=(),candidate_changes=()):
         if self.git_operation():return self.defer("git-operation")
         index=self.path/"index"
         lock=self.path/"index.lock"
@@ -542,6 +542,13 @@ class NativeHistory(History):
             if paths:
                 self.run(*work,"--literal-pathspecs","add","-A","--pathspec-from-file=-",
                          "--pathspec-file-nul",data=b"\0".join(sorted(paths))+b"\0",env=env)
+            # A just-checked-out staging clone can have identical file sizes
+            # and timestamps across a rewrite. Rehash known changed sources
+            # from the encoder even when the index stat cache reports clean.
+            changed=[name.encode() for name in candidate_changes if TEXT_NAME.fullmatch(name) and name in files]
+            if changed:
+                self.run(*work,"--literal-pathspecs","add","--renormalize","--pathspec-from-file=-",
+                         "--pathspec-file-nul",data=b"\0".join(changed)+b"\0",env=env)
             # Unknown external changes use the original full native path.
             # Deletions of managed text are safe: the real index and current
             # projection already describe them. Other files (including

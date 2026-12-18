@@ -212,6 +212,16 @@ class PeTeXCommandTests(unittest.TestCase):
                 http.shutdown(); thread.join(timeout=5)
         self.assertEqual(len(requests), 3)
 
+    def test_public_preview_and_filter(self):
+        target=["sync","doc","account","--side","public"]
+        with patch.object(petex,"sync_request") as request, contextlib.redirect_stdout(io.StringIO()):
+            request.return_value={"status":"ready"}
+            self.assertEqual(petex.main(target+["--preview","--versions","a","b","c","--choice","x=remote"]),0)
+            self.assertEqual(request.call_args.args[0]["versions"],["a","b","c"])
+            self.assertTrue(request.call_args.args[0]["previewOnly"])
+            request.return_value={"items":[dict(document="doc",key="account",side="public",status="conflict")]}
+            self.assertEqual(petex.main(target+["--conflicts"]),0)
+
     def test_project_sync_requires_success(self):
         for status in ("synced","waiting","conflict"):
             with patch.object(petex,"sync_request",return_value={"status":status}) as request, contextlib.redirect_stdout(io.StringIO()):

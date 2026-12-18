@@ -86,13 +86,45 @@ def request_account_sync(ident):
         ACCOUNT_SYNC_WAKE.notify_all()
 
 
+# The isolated worker has no management connection. The host collects one
+# bounded, session-scoped operation with each event poll.
+SYNC_REQUESTS={}
+
+def request_host_sync(doc, operation):
+    ticket=secrets.token_hex(16)
+    with ACCOUNT_SYNC_WAKE:
+        if len(SYNC_REQUESTS)>=16:raise ValueError("同步请求繁忙")
+        key=account_identity.account_key(doc._account_actor)
+        request={"ticket":ticket,"id":doc.id,"key":key,"operation":operation}
+        item=SYNC_REQUESTS[ticket]={"request":request}
+        ACCOUNT_SYNC_WAKE.notify_all()
+        try:
+            ACCOUNT_SYNC_WAKE.wait_for(lambda:"reply" in item or STOPPING,timeout=90)
+            if "reply" not in item:raise ValueError("未收到正本同步确认，请重新检查")
+            return item["reply"]
+        finally:SYNC_REQUESTS.pop(ticket,None)
+
+
+def finish_host_sync(ticket,reply):
+    with ACCOUNT_SYNC_WAKE:
+        if ticket in SYNC_REQUESTS:
+            SYNC_REQUESTS[ticket]["reply"]=reply
+            ACCOUNT_SYNC_WAKE.notify_all()
+    return {"ok":True}
+
+
 def account_sync_events(cursor):
     if type(cursor) is not int or not 0<=cursor<=2**63-1:raise ValueError("Invalid event cursor")
     with ACCOUNT_SYNC_WAKE:
         if cursor==ACCOUNT_SYNC_GENERATION:
-            ACCOUNT_SYNC_WAKE.wait_for(lambda:ACCOUNT_SYNC_GENERATION!=cursor or STOPPING,timeout=5)
+            ACCOUNT_SYNC_WAKE.wait_for(lambda:ACCOUNT_SYNC_GENERATION!=cursor or STOPPING or any("request" in x for x in SYNC_REQUESTS.values()),timeout=5)
         ids=sorted(i for i,g in ACCOUNT_SYNC_EVENTS.items() if g>cursor or cursor>ACCOUNT_SYNC_GENERATION)
-        return {"cursor":ACCOUNT_SYNC_GENERATION,"documents":ids}
+        result={"cursor":ACCOUNT_SYNC_GENERATION,"documents":ids}
+        for item in SYNC_REQUESTS.values():
+            if "request" in item:
+                result["operation"]=item.pop("request")
+                break
+        return result
 
 
 @contextlib.contextmanager
@@ -695,7 +727,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200,{'instance':RUNTIME['instance'],'proof':proof})
             if STOPPING and p.startswith('/api/'):
                 return self.respond(503,{'error':'Service is stopping'})
-            if not collaboration_available() and p in ('/api/share','/api/collaboration','/api/collaboration/credentials','/api/settings/replica-status'):
+            if not collaboration_available() and p in ('/api/share','/api/collaboration','/api/collaboration/credentials'):
                 return self.respond(404,{'error':'Not found'})
             if p=='/api/settings/service':
                 with LOCK:return self.respond(200,service_status(self))
@@ -703,9 +735,6 @@ class Handler(BaseHTTPRequestHandler):
                 if not NATIVE_LOCAL_ONLY or not self.is_admin():return self.respond(404,{'error':'Not found'})
                 from petex import ai_rules
                 with LOCK:return self.respond(200,ai_rules())
-            if p=='/api/settings/replica-status':
-                if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
-                return self.respond(200,replica_status())
             if p=='/api/account-sync':
                 if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
                 return self.respond(200,manage_account_sync({"action":"list"}))
@@ -955,6 +984,11 @@ class Handler(BaseHTTPRequestHandler):
                         return self.respond(400,{"error":str(exc)})
                     if code==200 and result.get("changed"):notify_change()
                 return self.respond(code,result)
+            if self.path=='/api/document-sync':
+                doc=current_package()
+                if not isinstance(doc,Document) or self.headers.get('X-PaperEditer-Workspace')!=doc.id:
+                    return self.respond(409,{'error':'工作区已切换'})
+                return self.respond(200,sync_current_document(doc,payload))
             if self.path=='/api/account-sync':
                 if not self.is_admin():return self.respond(403,{'error':'Administrator required'})
                 return self.respond(200,manage_account_sync(payload))
@@ -1314,15 +1348,6 @@ def managed_share_url():
     return collaboration.config()['publicUrl'] or managed_observed_url()
 
 
-def replica_status():
-    manager=PUBLIC_MANAGER
-    with LOCK:documents=[{'id':i,'name':workspace_name(p),'shared':i in shared_ids()} for i,p in replica_documents().items()]
-    return {'enabled':collaboration.config()['enabled'],
-            'running':bool(manager.supervisor.running() and manager.supervisor.public_enabled) if manager else False,
-            'documents':documents,
-            'replica':{'paused':manager.paused,'error':manager.error,'documents':{local_identity(i):v for i,v in manager.statuses.items()}} if manager else None}
-
-
 def collaboration_status():
     cfg=collaboration.config()
     manager=PUBLIC_MANAGER
@@ -1379,7 +1404,7 @@ LOGIN_JS=b'''document.querySelector('form').onsubmit=async e=>{e.preventDefault(
 class PublicHandler(Handler):
     """Separate listener, explicit positive route list; no local management API."""
     GET_ROUTES={'/api/state','/api/events','/api/history','/api/history/item','/api/annotation-order','/api/shortcuts'}
-    POST_ROUTES={'/api/save','/api/reading','/api/review','/api/shortcuts','/api/history/tag','/api/history/restore',
+    POST_ROUTES={'/api/document-sync','/api/save','/api/reading','/api/review','/api/shortcuts','/api/history/tag','/api/history/restore',
                  '/api/upload'}
     STATIC={'/','/index.html','/workbench.js','/app.js','/visual.js','/style.css','/visual.css','/manifest.webmanifest','/app-icon-192.png','/app-icon-512.png'}
 
@@ -1517,7 +1542,7 @@ class PublicHandler(Handler):
                 self.set_session(token);return self.respond(200,{'ok':True})
             actor=self.web_account()
             if not actor:return self.respond(401,{'error':'请登录'})
-            if actor.get('guest') and path not in ('/api/save','/api/reading','/api/shortcuts','/api/auth/logout','/api/workspaces/open','/api/workspaces/favorite','/api/workspaces/reorder'):
+            if actor.get('guest') and path not in ('/api/document-sync','/api/save','/api/reading','/api/shortcuts','/api/auth/logout','/api/workspaces/open','/api/workspaces/favorite','/api/workspaces/reorder'):
                 return self.respond(403,{'error':'Login required'})
             if path=='/api/auth/logout':
                 accounts.logout(self.session_token());self.set_session(None);return self.respond(200,{'ok':True})
@@ -1633,8 +1658,9 @@ def account_sync_review(payload, *, public=False):
         raise ValueError("Invalid account")
     choices=payload.get("choices")
     versions=payload.get("versions")
-    preview=choices is None or payload.get("previewOnly") is True
-    if choices is not None and (not isinstance(choices,dict) or any(v not in ("local","remote") for v in choices.values())):
+    from account_identity import valid_resolution
+    preview=payload.get("action")!="sync" and (choices is None or payload.get("previewOnly") is True)
+    if choices is not None and (not isinstance(choices,dict) or any(not valid_resolution(v) for v in choices.values())):
         raise ValueError("Invalid conflict choices")
     if public:
         shared=registered_document(ident)
@@ -1653,6 +1679,29 @@ def account_sync_review(payload, *, public=False):
         result=sync_local(doc,choices=choices,expected=versions,preview=preview)
     if not preview:_account_status(doc,result)
     return result
+
+
+def sync_current_document(doc,payload):
+    from account_replicas import sync_local,sync_public
+    from replica_transport import validate_sync_operation
+    validate_sync_operation(payload)
+    actor=collaboration.ACTOR.get()
+    if not doc._account_replica or (actor and actor["id"]!=doc._account_actor["id"]):
+        raise ValueError("当前账户没有此副本")
+    review=payload["action"]=="review"
+    if review and actor and actor.get("guest"):raise ValueError("需要正文编辑权限")
+    if not doc.account_ready():
+        with doc.transaction(True) as saved:
+            if not doc.flush_native_history(saved,force=True):raise ValueError("副本尚未保存")
+    if actor and public_star_metadata(doc.id):return request_host_sync(doc,payload)
+    with account_sync_review_slot(doc.id):
+        preview=review and ("choices" not in payload or payload.get("previewOnly") is True)
+        kwargs=dict(preview=preview,choices=payload.get("choices"),expected=payload.get("versions"))
+        result=sync_public(registered_document(doc.id),doc,**kwargs) if actor else sync_local(doc,**kwargs)
+        if not preview:
+            _account_status(doc,result)
+            if not actor:account_identity.record_resolution(doc.id,"local",account_identity.account_key(doc._account_actor),payload,result)
+        return result if preview else {"status":result["status"]}
 
 
 def sync_project(entry):
@@ -1693,7 +1742,14 @@ def manage_account_sync(payload):
     action=payload.get("action")
     manager=PUBLIC_MANAGER
     if action=="list":
+        from account_replicas import account_folder
         rows=[dict(row,side="local") for row in account_sync_rows()]
+        actor=collaboration.administrator()
+        known={row["document"] for row in rows}
+        for ident,path in registered_history_paths().items():
+            if ident not in known and (account_folder(ident,actor)/"project"/".git").is_dir():
+                rows.append(dict(document=ident,side="local",name=workspace_name(path),actor=actor,
+                                 key=account_identity.account_key(actor),status="synced" if ident in COLD_ACCOUNT_SYNC else "waiting"))
         if manager is not None and manager.supervisor.running():
             try:
                 remote=manager.supervisor.control.call("account-sync-list")
@@ -1705,19 +1761,30 @@ def manage_account_sync(payload):
                 return {"items":rows,"publicUnavailable":True}
         return {"items":rows}
     if action=="project":return sync_project(payload.get("entry"))
-    if action!="review":raise ValueError("Invalid synchronization action")
+    if action=="log":
+        return {"items":account_identity.resolution_history()}
+    if action not in ("review","sync"):raise ValueError("Invalid synchronization action")
+    if action=="sync" and set(payload)!={"action","id","key","side"}:raise ValueError("Invalid sync fields")
     side=payload.get("side")
     if side=="local":
         ident=payload.get("id")
         if not isinstance(ident,str) or ident not in registered_history_paths():raise ValueError("Unknown document")
-        with account_sync_review_slot(ident):return account_sync_review(payload)
+        if action=="sync":
+            if payload.get("key")!=account_identity.account_key(collaboration.administrator()):raise ValueError("Unknown account")
+            return sync_project(str(registered_history_paths()[ident]))
+        with account_sync_review_slot(ident):
+            result=account_sync_review(payload)
+            account_identity.record_resolution(ident,"local",payload["key"],payload,result)
+            return result
     if side!="public" or manager is None or not manager.supervisor.running():
         raise ValueError("Unknown account synchronization side")
     if payload.get("id") not in registered_history_paths():raise ValueError("Unknown document")
     fields={k:payload[k] for k in ("id","key","choices","versions","previewOnly") if k in payload}
     fields["id"]=public_identity(fields["id"])
     with account_sync_review_slot(payload["id"]):
-        return manager.review_native_account(fields["id"],fields["key"],fields.get("choices"),fields.get("versions"),preview_only=fields.get("previewOnly") is True)
+        result=manager.review_native_account(fields["id"],fields["key"],fields.get("choices"),fields.get("versions"),
+            preview_only=fields.get("previewOnly") is True,synchronize=action=="sync")
+        return result if action=="review" and (not fields.get("choices") or fields.get("previewOnly")) else {"status":result["status"]}
 
 
 def sync_account_document(ident, *, periodic=False):

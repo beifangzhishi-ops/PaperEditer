@@ -135,6 +135,26 @@ def _listener(port):
         raise
 
 
+def editor_sync_reply(result,preview):
+    """Send projected comparisons only. Never forward Git blobs or the journal."""
+    reply={"status":result["status"]}
+    if not preview:return reply
+    def projected(view):
+        if view is not None and ("source" in view or view.get("kind")=="source"):
+            raise ValueError("Unprojectable conflict")
+        return view
+    if "versions" in result:reply["versions"]=result["versions"]
+    if "resolved" in result:
+        reply["resolved"]={k:projected(v) for k,v in result["resolved"].items()}
+    if result.get("conflicts"):
+        reply["conflicts"]=[{"key":c["key"],"label":c["label"],"portable":True,
+            "resolutionMode":c["resolutionMode"],
+            **{field:{k:projected(v) for k,v in c[field].items()} for field in ("rendered","resolutions")}}
+            for c in result["conflicts"]]
+    if len(json.dumps(reply,ensure_ascii=False).encode())>32*1024*1024:raise ValueError("Preview too large")
+    return reply
+
+
 class Supervisor:
     def __init__(self, root=None):
         self.root = Path(root) if root is not None else user_dir()/"runtime"/"public-isolation"
@@ -297,7 +317,7 @@ class Manager:
         self.thread.start()
 
     def _native_events(self):
-        """Host-owned long poll. Only document IDs cross the event channel."""
+        """Host-owned long poll. Collect document changes and scoped editor requests."""
         control=None
         cursor=0
         while not self.stop_event.is_set():
@@ -322,11 +342,31 @@ class Manager:
                 cursor=value["cursor"]
                 allowed=self.catalog()
                 for ident in set(ids)&allowed.keys():self.request_sync(self.local_identity(ident))
+                if "operation" in value:self._editor_request(control,value["operation"],allowed)
                 self.error=None
             except Exception as exc:
                 self.error=type(exc).__name__+": "+str(exc)
                 control=None
                 self.stop_event.wait(1)
+
+    def _editor_request(self,control,request,allowed):
+        from replica_transport import validate_sync_operation
+        ticket=request["ticket"]
+        if not isinstance(ticket,str) or not re.fullmatch("[0-9a-f]{32}",ticket):raise ValueError("Invalid ticket")
+        try:
+            ident,key,op=request["id"],request["key"],request["operation"]
+            validate_sync_operation(op)
+            if (control is not self.supervisor.control or ident not in allowed or ident not in self.visibility() or
+                    not isinstance(key,str) or not re.fullmatch("[0-9a-f]{64}",key)):
+                raise ValueError("Unknown account")
+            review=op["action"]=="review"
+            result=self.review_native_account(ident,key,op.get("choices"),op.get("versions"),
+                preview_only=op.get("previewOnly",False),synchronize=not review)
+            reply=editor_sync_reply(result,review and ("choices" not in op or op.get("previewOnly")))
+        except Exception as exc:
+            print("Editor sync:",type(exc).__name__,str(exc),flush=True)
+            reply={"status":"error"}
+        control.call("sync-reply",ticket=ticket,reply=reply)
 
     def _star_info(self, control, ident):
         value=control.call("star-info",id=ident)
@@ -419,9 +459,9 @@ class Manager:
             self.statuses[ident]={"status":"error","error":type(exc).__name__}
             print("Native document sync:",type(exc).__name__,str(exc),flush=True)
 
-    def review_native_account(self, ident, key, choices=None, versions=None, *, preview_only=False):
+    def review_native_account(self, ident, key, choices=None, versions=None, *, preview_only=False, synchronize=False):
         from star_sync import document_merge_lock
-        if self.paused and choices is not None:raise RuntimeError("Synchronization paused")
+        if self.paused and (synchronize or choices is not None):raise RuntimeError("Synchronization paused")
         control=self.supervisor.control
         with document_merge_lock(self.local_identity(ident)):
             info=self._star_info(control,ident)
@@ -429,8 +469,11 @@ class Manager:
                 raise ValueError("No account replica registration")
             if key not in info["keys"]:raise ValueError("Unknown account replica")
             master=self._canonical(ident)
-            result=self._native_peer(control,ident,key,master,choices=choices,expected=versions,preview=choices is None or preview_only)
-        if choices is not None and not preview_only:self.request_sync(self.local_identity(ident))
+            result=self._native_peer(control,ident,key,master,choices=choices,expected=versions,preview=not synchronize and (choices is None or preview_only),include_history=False)
+        if choices is not None and not preview_only:
+            from account_identity import record_resolution
+            record_resolution(self.local_identity(ident),"public",key,{"choices":choices,"versions":versions},result)
+            self.request_sync(self.local_identity(ident))
         return result
 
     def update_visibility(self):

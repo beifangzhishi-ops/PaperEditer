@@ -164,6 +164,10 @@ def create_replica(ident, name, snapshot, *, native=False):
 
 class ReplicaPublicHandler(server.PublicHandler):
     def do_POST(self):
+        # A sync waits for host RPCs that also need SYNC_LOCK. It has its
+        # own document/actor scope and version checks at merge time.
+        if self.path.split("?",1)[0].endswith("/api/document-sync"):
+            return super().do_POST()
         # Serialize public saves with revision-checked revocation.
         with SYNC_LOCK:
             return super().do_POST()
@@ -238,6 +242,8 @@ class ControlHandler(BaseHTTPRequestHandler):
 
     def dispatch(self, payload):
         action = payload["action"]
+        if action == "sync-reply":
+            return server.finish_host_sync(payload["ticket"],payload["reply"])
         if action == "account-events":
             return server.account_sync_events(payload.get("cursor"))
         if action == "star-info":

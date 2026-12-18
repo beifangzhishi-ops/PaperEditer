@@ -19,7 +19,7 @@ function refreshNativeImages(versions){
         if(next!==url.pathname+url.search)img.src=next;
     }
 }
-function syncStatus(){status(workspaceChanged?'工作区已切换 · 请刷新':reconnecting?'网络断开 · 暂停编辑':dirty?(currentWorkspace?.native?'待发送':'待保存'):db?.syncStatus?(db.sourceError?'保存失败 · 内存保留':db.sourcePending?'保存中':'已保存'):currentWorkspace?.native?(db?.sourceError?'落盘异常 · 内存保留':db?.sourcePending?'已接收':'\u5df2\u4fdd\u5b58'):'已同步')}
+function syncStatus(){status(dirty?'待发送':currentWorkspace?.native?'已保存':'已同步')}
 function setDisconnected(value){
     if(value===reconnecting)return;
     reconnecting=value;

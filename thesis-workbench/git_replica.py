@@ -5,6 +5,7 @@ or committed by this coordinator. Public transport reconstructs a trusted
 input commit from validated portable data, then uses the same merge engine;
 Git object transfer remains confined to trusted local repositories.
 """
+from account_identity import valid_resolution
 from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -414,13 +415,47 @@ class Coordinator:
             repo.command("read-tree", tree, env=env)
             for path in paths:
                 entries,_=self._resolution_entries(repo,path,a,b,base)
-                entry=entries[choices[path]]
+                choice=choices[path]
+                if isinstance(choice,dict):
+                    from tex_storage import TEXT_NAME
+                    if not TEXT_NAME.fullmatch(path) or not path.endswith(".tex") or "\0" in choice["text"]:
+                        raise ValueError("Custom resolutions require TeX text")
+                    oid=repo.command("hash-object","-w","--stdin",data=choice["text"].encode()).stdout.decode("ascii").strip()
+                    entry=("100644",oid)
+                else:entry=entries[choice]
                 if entry is None:
                     repo.command("update-index", "--force-remove", "--", path, env=env)
                 else:
                     mode, oid = entry
                     repo.command("update-index", "--add", "--cacheinfo", mode, oid, path, env=env)
-            return repo.command("write-tree", env=env).stdout.decode("ascii").strip()
+            tree=repo.command("write-tree", env=env).stdout.decode("ascii").strip()
+            if any(isinstance(v,dict) for v in choices.values()):
+                self._update_paragraphs(repo,tree,a,env)
+                tree=repo.command("write-tree", env=env).stdout.decode("ascii").strip()
+            return tree
+
+    @staticmethod
+    def _update_paragraphs(repo,tree,parent,env):
+        """Keep paragraph identities in the merged tree aligned with custom prose."""
+        from tex_history import NativeHistory
+        from tex_snapshot import section_meta_path,rec
+        from tex_document import annotation_path
+        from paragraphs import paragraph_index_valid,rebuild
+        history=NativeHistory(repo.root/"main.tex",read_only=True)
+        files=history._text_files(tree)
+        doc=history.storage.project_doc(files)
+        if paragraph_index_valid(doc):return
+        index=rebuild(history._snapshot(parent),doc)
+        sections={n["id"] for n in doc["thesis"]}
+        for owner,rows in index.items():
+            old=doc.get("paragraphs",{}).get(owner,[])
+            if [p["hash"] for p in old]==[p["hash"] for p in rows] and owner in doc.get("paragraphs",{}):continue
+            path=section_meta_path(owner) if owner in sections else annotation_path(owner).replace("annotations/","metadata/",1)
+            lines=files.get(path,b"").decode().splitlines(keepends=True)
+            text="".join(l for l in lines if not l.startswith(("\\PEparagraph{","\\PEparagraphs")))
+            text+=rec("PEparagraphs")+"".join(rec("PEparagraph",r["id"],r["hash"]) for r in rows)
+            blob=repo.command("hash-object","-w","--stdin",data=text.encode()).stdout.decode().strip()
+            repo.command("update-index","--add","--cacheinfo","100644",blob,path,env=env)
 
     def prepare_merge(self, repo, a, b, choices=None):
         """Both inputs are trusted Git commits already in repo.
@@ -452,7 +487,7 @@ class Coordinator:
                     return {"status":"conflict","detail":merged.stdout.decode("utf-8","replace"),"conflicts":[]}
                 bases=repo.output("merge-base","--all",a,b).splitlines()
                 base=bases[0] if len(bases)==1 else None
-                if choices is None or set(choices)!=set(paths) or any(v not in ("local","remote") for v in choices.values()):
+                if choices is None or set(choices)!=set(paths) or any(not valid_resolution(v) for v in choices.values()):
                     return {"status":"conflict","conflicts":self._conflicts(repo,paths,a,b,base)}
                 tree=self._resolve_tree(repo,tree,paths,a,b,base,choices)
             candidate=repo.output("commit-tree",tree,"-p",a,"-p",b,
@@ -527,6 +562,9 @@ class Coordinator:
                     self.conflict_cache["result"]=response
                 return response
             candidate=prepared["head"]
+            if choices and any(isinstance(v,dict) for v in choices.values()):
+                from star_sync import validate_merge_tree
+                validate_merge_tree(replica,candidate)
             if preview:
                 if not unchanged():return result("waiting")
                 if choices is not None:

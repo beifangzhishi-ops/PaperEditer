@@ -272,9 +272,6 @@ header .navHistoryButton{flex:none;min-width:30px;padding-inline:5px;font-size:1
 @media(max-width:760px){header .navHistoryButton{min-width:26px;width:26px;padding:0;font-size:17px}}
 /* Compact header: the overflow panel overlays rather than displaces the document. */
 #headerIdentity[hidden],#headerMore[hidden],#headerMorePanel[hidden]{display:none!important}
-#accountSyncIndicator[hidden]{display:none!important}
-#accountSyncIndicator{flex:none;min-width:24px;padding:2px 5px;color:var(--pe-muted,#667780)}
-#accountSyncIndicator.statusError{color:var(--pe-danger,#a83232)}
 header>#status[role="button"]{flex-shrink:0}
 #exportButton[hidden],#exportPanel[hidden]{display:none!important}
 #exportButton{flex:none;font-variant-numeric:tabular-nums}
@@ -299,7 +296,6 @@ header>#status[role="button"]{flex-shrink:0}
     header .spacer{display:none}
     #headerIdentity{display:grid;grid-template-columns:minmax(0,1fr) auto;align-content:center;align-items:center;flex:1 1 0;min-width:0;gap:2px 4px;line-height:1.25}
     #headerIdentity #workspaceName{grid-column:1/-1}
-    #headerIdentity #accountSyncIndicator{grid-column:2;grid-row:2;min-height:16px;height:16px;padding:0 4px;font-size:11px}
     header #workspaceName,header #headerIdentity #status{display:block;min-width:0;max-width:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     header #workspaceName{font-size:13px}
     header #headerIdentity #status{font-size:11px;color:var(--pe-muted,#667780)}
@@ -315,8 +311,8 @@ header>#status[role="button"]{flex-shrink:0}
     #headerMorePanel{position:absolute;top:calc(100% + 4px);right:6px;width:min(280px,calc(100% - 12px));max-height:calc(100dvh - var(--header-height) - var(--safe-top) - var(--safe-bottom) - 12px);overflow:auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;padding:8px;background:var(--pe-paper,white);border:1px solid var(--pe-border,#dce1e5);border-radius:10px;box-shadow:0 5px 25px #26303833}
     #headerStatusDetail{grid-column:1/-1;min-width:0;white-space:normal;overflow-wrap:anywhere;font-size:12px;line-height:1.4;padding:5px 3px;color:var(--pe-muted,#667780)}
     #headerMorePanel button{width:100%;min-width:0;height:auto;min-height:40px;font-size:13px;white-space:normal}
-    #headerMorePanel :is(#headerActions,#fullscreenToggle,#refresh){display:flex;align-items:center;justify-content:center;gap:5px;order:0}
-    #headerMorePanel :is(#headerActions,#fullscreenToggle,#refresh):after{content:attr(aria-label)}
+    #headerMorePanel :is(#headerActions,#fullscreenToggle){display:flex;align-items:center;justify-content:center;gap:5px;order:0}
+    #headerMorePanel :is(#headerActions,#fullscreenToggle):after{content:attr(aria-label)}
     .pane>.toolbar{padding:5px 8px}
 }
 @media(max-width:440px){
@@ -463,3 +459,6 @@ header>#workspaceName{min-width:0;overflow:hidden;text-overflow:ellipsis}
 }
 
 .coverProperties{margin:12px 0 20px;padding:8px 0;border-bottom:1px solid var(--pe-border,#d5d9df)}.coverProperties>summary{cursor:pointer;font-size:14px}.coverField,.coverHistoryField{display:flex;align-items:baseline;gap:12px;margin:6px 0;min-width:0}.coverFieldLabel{font-size:13px;flex:0 0 7em;opacity:.75}.coverField .editableTitle{flex:1;min-width:0;font-size:15px;font-weight:400}.coverEnglishTitle{display:block;margin:6px 0 12px}.coverEnglishTitle .editableTitle{display:block;width:100%;font-size:22px;font-weight:600}.coverEnglishTitle .coverFieldLabel{display:block}.coverHistoryValue{flex:1;min-width:0;overflow-wrap:anywhere}
+
+#dialogBody #refresh{float:right}
+#nativeSaveDetails{padding-bottom:8px}

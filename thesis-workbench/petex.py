@@ -451,6 +451,30 @@ def sync_request(payload=None, endpoint="/api/account-sync"):
 
 def sync_command(args, parser):
     payload = None
+    if args.conflicts or args.all or args.log:
+        if args.project or args.choice or args.versions or args.merged or args.preview or args.now or sum((args.conflicts,args.all,args.log))!=1:
+            parser.error("Choose one list or batch operation")
+        try:
+            result=sync_request({"action":"log"}) if args.log else sync_request()
+            rows=[row for row in result["items"] if
+                  (not args.conflicts or row["status"] in ("paused","conflict","interrupted")) and
+                  (not args.document or args.document==row["document"]) and
+                  (not args.key or args.key==row["key"]) and (not args.side or args.side==row["side"])]
+            if args.all:
+                for row in rows:
+                    try:
+                        reply=sync_request({"action":"sync","id":row["document"],"key":row["key"],"side":row["side"]})
+                        row.update(reply)
+                    except (OSError,ValueError,RuntimeError) as exc:
+                        row.update(status="error",detail=str(exc))
+            print(json.dumps({**result,"items":rows},ensure_ascii=False,indent=2))
+            return int(bool(args.all and (not rows or result.get("publicUnavailable") or any(r["status"]!="synced" for r in rows))))
+        except (OSError,ValueError,RuntimeError) as exc:
+            print(f"Sync failed: {exc}",file=sys.stderr)
+            return 1
+    if args.preview and not (args.choice or args.merged):parser.error("--preview needs conflict choices")
+    if args.now and (args.choice or args.merged or args.versions):parser.error("--now cannot apply conflict choices")
+    if (args.now or args.merged) and not args.document:parser.error("Specify DOCUMENT KEY --side")
     if args.project is not None:
         if args.document or args.key or args.side or args.versions or args.choice:
             parser.error("--project cannot be combined with conflict review")
@@ -467,8 +491,9 @@ def sync_command(args, parser):
         if args.key is None or args.side is None:
             parser.error("review requires DOCUMENT KEY --side local|public from the sync list")
         payload = {"action": "review", "id": args.document, "key": args.key, "side": args.side}
-        if args.choice or args.versions is not None:
-            if args.versions is None or not args.choice:
+        if args.now:payload["action"]="sync"
+        if args.choice or args.merged or args.versions is not None:
+            if len(args.versions or [])!=(3 if args.side=="public" else 2) or not (args.choice or args.merged):
                 parser.error("applying choices requires --versions and at least one --choice")
             choices = {}
             for choice in args.choice:
@@ -476,14 +501,20 @@ def sync_command(args, parser):
                 if not sep or not path or side not in ("local", "remote") or path in choices:
                     parser.error("--choice must be a unique PATH=local or PATH=remote")
                 choices[path] = side
+            for spec in args.merged:
+                path,sep,filename=spec.partition("=")
+                if not sep or not path or path in choices:parser.error("--merged requires unique PATH=FILE")
+                try:choices[path]={"text":Path(filename).read_bytes().decode("utf-8")}
+                except (OSError,UnicodeError) as exc:parser.error(str(exc))
             payload.update(versions=args.versions, choices=choices)
+            if args.preview:payload["previewOnly"]=True
     try:
         result = sync_request(payload)
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"Sync failed: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    if payload and (args.project is not None or "choices" in payload) and result.get("status") != "synced":
+    if payload and (args.now or args.project is not None or "choices" in payload) and result.get("status") != ("ready" if args.preview else "synced"):
         return 1
     return 0
 
@@ -541,13 +572,18 @@ def main(argv=None):
     validate.add_argument("entry", nargs="?", default="main.tex", help="Path to main.tex (default: ./main.tex)")
     sync = commands.add_parser("sync", help="Synchronize a project or manage account conflicts",
         description="Without arguments, list account replicas. Specify DOCUMENT KEY --side to inspect three-way conflicts. "
-                    "To merge, supply the two latest version IDs and a choice for every conflicting path. "
-                    "For combined content, edit the original project, run petex check, commit, and inspect again before applying choices.")
+                    "Supply every returned version ID and choose each conflicting file.")
+    sync.add_argument("--conflicts",action="store_true",help="List conflicts, optionally filtered by document, account and side")
+    sync.add_argument("--log",action="store_true",help="List confirmed conflict resolutions")
+    sync.add_argument("--all",action="store_true",help="Synchronize every matching account")
+    sync.add_argument("--now",action="store_true",help="Synchronize one account")
+    sync.add_argument("--preview",action="store_true",help="Validate the combined choices without applying them")
+    sync.add_argument("--merged",action="append",default=[],metavar="PATH=FILE",help="Resolve a TeX conflict with a complete UTF-8 file")
     sync.add_argument("--project", metavar="PATH", help="Flush accepted edits and synchronize the registered local project before reading or after committing")
     sync.add_argument("document", nargs="?", help="Document ID from the sync list")
     sync.add_argument("key", nargs="?", help="Account key from the sync list")
     sync.add_argument("--side", choices=("local", "public"), help="Replica side from the sync list")
-    sync.add_argument("--versions", nargs=2, metavar=("MASTER", "REPLICA"), help="Exact version IDs returned by the latest inspection")
+    sync.add_argument("--versions", nargs="+", metavar="VERSION", help="Exact version IDs returned by the latest inspection")
     sync.add_argument("--choice", action="append", default=[], metavar="PATH=local|remote",
                       help="Keep the original (local) or account replica (remote) file; repeat for every conflict")
     argv = sys.argv[1:] if argv is None else argv

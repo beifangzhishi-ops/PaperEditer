@@ -369,110 +369,84 @@ function alignLockedPeer(pi,anchor,onlyIfHidden=false){
 }
 for(const type of ['pointerdown','wheel','touchstart','keydown'])document.addEventListener(type,readingInteraction,{capture:true,passive:true});
 function showToast(t){$('toast').textContent=t;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,3000)}
-let savedStatus='加载中',replicaStatusData=null,replicaWarning='',replicaPollBusy=false,replicaShown=new Set(),replicaIssueSince=new Map(),replicaIssueDialogGeneration=null;
-const accountSyncIndicator=el('button');accountSyncIndicator.id='accountSyncIndicator';accountSyncIndicator.hidden=true;
-$('status').after(accountSyncIndicator);
-const accountSyncLabels={synced:'已同步',waiting:'等待同步',retrying:'等待同步',applying:'同步中',syncing:'同步中',paused:'同步冲突',conflict:'同步冲突',interrupted:'同步中断',missing:'副本缺失',uninitialized:'等待初始化',error:'同步异常'};
-function accountSyncText(){return accountSyncLabels[db?.syncStatus?.status]||'等待同步'}
-function showAccountSyncStatus(){
-    if(!publicEditor&&replicaWarning)return showReplicaIssues();
-    if(!publicEditor){const d=showDialog('账户副本同步');d.append(accountSyncPanel())}
-    else showNativeSaveDetails()
-}
-accountSyncIndicator.onclick=showAccountSyncStatus;
+let savedStatus='加载中',manualSync=false;
+const accountSyncLabels={synced:'已同步',waiting:'待同步',retrying:'待同步',applying:'同步中',syncing:'同步中',paused:'同步冲突',conflict:'同步冲突',interrupted:'同步中断',missing:'副本缺失',uninitialized:'等待初始化',error:'同步异常'};
+function accountSyncText(){return accountSyncLabels[db?.syncStatus?.status]||'待同步'}
 function status(t){savedStatus=t;renderReplicaStatus()}
+function documentStatus(){
+    if(workspaceChanged)return '工作区已切换 · 请刷新';
+    if(reconnecting)return (db?(dirty?'未发送':'已发送')+' · ':'')+'网络断开';
+    if(db?.projectionError&&!db.sourceError)return dirty?'未发送 · 文档转换失败':'文档转换失败';
+    if(!db||!currentWorkspace?.native)return savedStatus;
+    if(dirty)return /失败|异常/.test(savedStatus)?'未发送 · '+savedStatus:saving?'发送中':'待发送';
+    if(db.sourceError)return '已发送 · 保存失败';
+    if(/文档异常|重新加载失败/.test(savedStatus))return savedStatus;
+    if(db.sourcePending)return '已发送';
+    if(!db.syncStatus)return '已保存';
+    if(manualSync)return '同步中';
+    const label=accountSyncText();
+    return label==='已同步'?'已同步':'已保存 · '+label;
+}
 function renderReplicaStatus(){
-    const node=$('status'),account=!!(currentWorkspace?.native&&db?.syncStatus),value=savedStatus+(!account&&replicaWarning?' · '+replicaWarning:'');
-    const display=reconnecting?'网络断开 · 暂停编辑':db?.projectionError&&!reconnecting&&!workspaceChanged&&!db.sourceError
-        ?(dirty||saving?value+' · 转换失败':'文档转换失败'):value;
+    const node=$('status'),display=documentStatus();
     if(node.textContent!==display)node.textContent=display;
-    node.title=db?.sourceError||db?.projectionError||(currentWorkspace?.native?'查看保存状态':'');
-    const actionable=!!(replicaWarning||db||unopenedDraft);
-    node.classList.toggle('replicaStatusWarning',!!(!account&&replicaWarning)||!!(currentWorkspace?.native&&db?.sourceError));node.style.cursor=actionable?'pointer':'';
+    const actionable=!!(db||unopenedDraft||workspaceChanged);
+    node.style.cursor=actionable?'pointer':'';
     node.tabIndex=actionable?0:-1;
-    if(actionable)node.setAttribute('role','button');else node.setAttribute('role','status');
-    accountSyncIndicator.hidden=!account;
-    if(account){
-        const state=db.syncStatus.status,issue=reconnecting||['conflict','paused','interrupted','error','missing'].includes(state)||!!replicaWarning;
-        const label=reconnecting?'网络断开':replicaWarning||accountSyncText();
-        accountSyncIndicator.textContent=issue?'!':state==='synced'?'✓':state==='applying'||state==='syncing'?'↻':'◷';
-        accountSyncIndicator.title=label;accountSyncIndicator.setAttribute('aria-label','副本同步：'+label);
-        accountSyncIndicator.classList.toggle('statusError',issue);
-    }
+    node.setAttribute('role',actionable?'button':'status');
     refreshNativeSaveDetails();
 }
 function refreshNativeSaveDetails(){
-    const panel=document.getElementById('nativeSaveDetails');if(!panel||!db)return;
-    const reasons={opening:'正在检查历史',queued:'等待后台提交','staged-changes':'存在外部暂存变更','index-locked':'Git 索引被占用','git-operation':'Git 正在执行其他操作','detached-head':'Git HEAD 未指向分支','head-changed':'Git 版本已变化'};
-    panel.children[0].textContent='浏览器：'+(reconnecting?'网络断开 · 暂停编辑':workspaceChanged?'工作区已切换':dirty?(saving?'发送中':'存在未发送修改'):'已同步');
-    panel.children[1].textContent='TeX 源码：'+(db.sourceError?'落盘异常':db.sourcePending?'等待落盘':'已落盘');
-    panel.children[2].textContent='Git 历史：'+(db.sourcePending||db.sourceError?'最新内容尚未提交':db.historyPending==='opening'?'正在检查':db.historyPending?'尚未提交（'+(reasons[db.historyPending]||db.historyPending)+'）':'已提交');
-    const detail=$('saveProblem');
-    if(detail){
-        detail.textContent=[db.projectionError&&'文档转换失败\n'+db.projectionError,db.sourceError&&'落盘异常\n'+db.sourceError].filter(Boolean).join('\n');
-        detail.hidden=!detail.textContent;
-        $('reviewSourceError').hidden=publicEditor||!db.sourceError;
-    }
-    if(panel.children[3])panel.children[3].textContent='账户副本：'+accountSyncText()+(['paused','conflict','interrupted'].includes(db.syncStatus?.status)?' · 等待管理员处理':'');
+    const panel=$('nativeSaveDetails');if(!panel||!db)return;
+    const pending=dirty||db.sourcePending||db.sourceError;
+    $('deliveryState').textContent='浏览器：'+(dirty?(reconnecting?'未发送':saving?'发送中':'待发送'):'已发送');
+    $('sourceState').textContent=(db.syncStatus?'账户副本':'TeX 源码')+'：'+(db.sourceError?'保存失败':dirty?'等待发送':db.sourcePending?'保存中':'已保存');
+    const conflict=['paused','conflict'].includes(db.syncStatus?.status);
+    $('masterState').hidden=!db.syncStatus;
+    $('masterState').textContent='正本：'+(reconnecting||workspaceChanged||db.projectionError?'待确认':manualSync?'同步中':pending?'等待保存':accountSyncText());
+    $('reviewOwnConflict').hidden=!conflict||guestEditor;
+    $('reviewOwnConflict').disabled=!!(pending||manualSync||reconnecting||workspaceChanged);
+    $('saveProblem').textContent=[(workspaceChanged||reconnecting)&&documentStatus(),db.projectionError,db.sourceError].filter(Boolean).join('\n');
+    $('reviewSourceError').hidden=publicEditor||!db.sourceError;
+    $('refresh').disabled=manualSync;
+    $('downloadLostDraft').hidden=!lostDraft;
+    $('refresh').textContent=manualSync?'刷新中…':'↻ 刷新';
+    $('saveVersion').disabled=!!(manualSync||reconnecting||workspaceChanged||db.sourceError);
+}
+async function refreshDocument(){
+    if(manualSync)return;
+    if(workspaceChanged||!db){dialog.close();return load()}
+    if(db.sourceError&&!publicEditor)return showNativeSourceReview();
+    const id=currentWorkspace.id;
+    manualSync=true;renderReplicaStatus();
+    try{
+        if(reconnecting||!db.syncStatus)await syncNow(true);
+        if(!db.syncStatus||!await flushDocument()||id!==currentWorkspace.id)return;
+        const r=await api('/api/document-sync',{action:'sync'});
+        if(id!==currentWorkspace.id)return;
+        await syncNow(true);
+        if(r.status==='error')showToast('同步失败，请重试');
+    }catch(e){showToast(e.message)}
+    finally{manualSync=false;renderReplicaStatus()}
 }
 function showNativeSaveDetails(){
-    if(!db&&!unopenedDraft)return;
-    const d=showDialog('保存状态'),panel=el('div');d.inert=false;panel.id='nativeSaveDetails';
+    const d=showDialog('保存与同步'),panel=el('div');d.inert=false;panel.id='nativeSaveDetails';
     const download=btn('导出草稿',exportBrowserDraft);
     download.id='exportBrowserDraft';download.title='下载当前浏览器中的文稿和批注（JSON）';
-    if(!db){
-        d.append(el('p','small','文档未打开，可导出本标签页保留的草稿。'),download);return
-    }
-    for(let i=0;i<(db.syncStatus?4:3);i++)panel.append(el('p'));
+    const refresh=btn('↻ 刷新',refreshDocument);refresh.id='refresh';d.append(refresh);
+    if(!db){if(unopenedDraft)d.append(download);return}
+    for(const id of ['deliveryState','sourceState','masterState']){const row=el('p');row.id=id;panel.append(row)}
     const detail=el('div','small');detail.id='saveProblem';
-    detail.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:1em;color:var(--pe-danger,#be412f)';
+    detail.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;color:var(--pe-danger,#be412f)';
     const review=btn('处理落盘异常',showNativeSourceReview);review.id='reviewSourceError';
+    const resolve=btn('查看并解决冲突',()=>reviewAccountSync({own:true,name:currentWorkspace.name,document:currentWorkspace.id}));
+    resolve.id='reviewOwnConflict';
     const lost=btn('下载丢失的草稿',downloadLostDraft);lost.id='downloadLostDraft';lost.hidden=!lostDraft;
-    d.append(panel,detail,download,lost,review);
-    if(!publicEditor&&replicaWarning)d.append(btn('查看同步问题',showReplicaIssues));
+    const mark=btn('标记版本',async()=>{dialog.close();await markVersion()});mark.id='saveVersion';
+    mark.hidden=guestEditor||!currentWorkspace?.history;
+    d.append(panel,detail,review,resolve,lost,download,mark);
+    if(!mark.hidden)d.append(btn('查看历史',()=>showHistory()));
     refreshNativeSaveDetails();
-}
-function replicaIssues(data){
-    if(!data?.enabled||!data.replica||data.replica.paused)return [];
-    const labels={paused:'待处理冲突',interrupted:'同步中断',missing:'副本缺失',uninitialized:'等待初始化',error:'同步失败'};
-    const issues=[];
-    if(data.replica.error)issues.push({key:'service:error',name:'公网服务',label:'同步异常'});
-    for(const doc of data.documents||[]){const state=data.replica.documents[doc.id];if(labels[state?.status])issues.push({key:doc.id+':'+state.status,id:doc.id,name:doc.name,label:labels[state.status],status:state.status})}
-    return issues;
-}
-function actionableReplicaIssues(issues,now=Date.now()){
-    return issues.filter(i=>['paused','interrupted'].includes(i.status)||now-(replicaIssueSince.get(i.key)??now)>=30000);
-}
-function showReplicaIssues(){
-    const issues=actionableReplicaIssues(replicaIssues(replicaStatusData));
-    if(!issues.length)return serviceSettingsDialog();
-    for(const issue of issues)replicaShown.add(issue.key);
-    const d=showDialog('公网同步异常');
-    replicaIssueDialogGeneration=dialogPlacementVersion;
-    d.append(el('p','small','文档仍可在两侧保存。请处理以下同步问题，以恢复内网与公网之间的更新。'));
-    for(const issue of issues){
-        const row=el('div','networkAddressRow');row.append(el('span','',issue.name+' · '+issue.label));
-        row.append(btn('处理',()=>serviceSettingsDialog()));d.append(row);
-    }
-    d.append(btn('稍后处理',()=>dialog.close()));
-}
-async function pollReplicaStatus(){
-    if(!collaborationAvailable||publicEditor||document.hidden||replicaPollBusy)return;
-    replicaPollBusy=true;
-    try{
-        replicaStatusData=await api('/api/settings/replica-status');
-        const observed=replicaIssues(replicaStatusData),now=Date.now();
-        const observedKeys=new Set(observed.map(i=>i.key));
-        for(const key of replicaIssueSince.keys())if(!observedKeys.has(key))replicaIssueSince.delete(key);
-        for(const issue of observed)if(!replicaIssueSince.has(issue.key))replicaIssueSince.set(issue.key,now);
-        const issues=actionableReplicaIssues(observed,now),keys=new Set(issues.map(i=>i.key));
-        replicaShown=new Set([...replicaShown].filter(k=>keys.has(k)));
-        replicaWarning=issues.length?'公网同步异常（'+issues.length+'）':'';
-        renderReplicaStatus();
-        if(!issues.length&&dialog.open&&replicaIssueDialogGeneration===dialogPlacementVersion)dialog.close();
-        if(issues.some(i=>!replicaShown.has(i.key))&&!dialog.open&&!document.querySelector('dialog[open]'))showReplicaIssues();
-    }catch(e){/* Local save/reconnect status is independent of replica polling. */}
-    finally{replicaPollBusy=false}
 }
 async function api(url,body,signal){
     let r;try{r=await fetch(body===undefined?appURL(url):mountedURL(url),body===undefined?{signal}:{method:'POST',headers:{'Content-Type':'application/json',...documentHeaders(/^\/api\/(?:workspaces\/|settings\/|collaboration|shortcuts|auth\/|account\/|access\/)/.test(url)?null:currentWorkspace?.id)},body:JSON.stringify(body),signal})}catch(e){throw Object.assign(e,{temporary:true})}
@@ -547,7 +521,7 @@ function change(structural=false,localTextDoc=null,annotationVisibility=false){d
 let markingVersion=false;
 function updateHistoryControls(){
     const enabled=!guestEditor&&!!currentWorkspace?.history&&!!db;
-    $('saveVersion').hidden=!enabled;$('historyButton').hidden=!enabled;
+    $('historyButton').hidden=!enabled;
     document.body.classList.toggle('historyEnabled',enabled);
 }
 async function flushDocument(){
@@ -4269,8 +4243,8 @@ $('search').oninput=e=>{clearSearchJump();search=e.target.value;renderNav();if(v
 $('clearSearch').onclick=()=>{const input=$('search');input.value='';input.dispatchEvent(new Event('input'));input.focus({preventScroll:true})};
 $('newNode').onclick=()=>newNode(view);
 $('dual').onclick=()=>{if(view==='blocks')return;captureReading();readingInteracted=true;if(panes.length===1){panes.push(makePane({id:(panes[0].id===DOCUMENT_ROOT||find(panes[0].id))?panes[0].id:defaultHomeLayout().panes[0].id,edit:false}));active=1}else{panes=[panes[active]];active=0}pageLocked=false;renderPanes();renderNav()};
-$('refresh').onclick=()=>{if(dialog._commitNote)closeWorkbenchDialog();if(workspaceChanged||!db){load();return}if(currentWorkspace?.native&&db?.sourceError){showNativeSourceReview();return}syncNow(true)};$('closeDialog').onclick=()=>closeWorkbenchDialog();
-$('saveVersion').onclick=markVersion;$('historyButton').onclick=()=>showHistory();
+$('closeDialog').onclick=()=>closeWorkbenchDialog();
+$('historyButton').onclick=()=>showHistory();
 $('shortcutSettings').onclick=shortcutSettings;
 async function openWorkspaceDialog(initialCatalog=null){
     if(dialog._commitNote)closeWorkbenchDialog();
@@ -5067,16 +5041,16 @@ setToolIcon(headerMore,'more');
 const headerMorePanel=el('div');headerMorePanel.id='headerMorePanel';headerMorePanel.hidden=true;
 const headerIdentity=el('div');headerIdentity.id='headerIdentity';headerIdentity.hidden=true;
 $('workspaceName').before(headerIdentity);
-const headerIdentityItems=['workspaceName','status','accountSyncIndicator'].map(id=>{
+const headerIdentityItems=['workspaceName','status'].map(id=>{
     const control=$(id),marker=document.createComment(id);
     control.before(marker);return {control,marker};
 });
 const headerStatusDetail=el('div');headerStatusDetail.id='headerStatusDetail';headerMorePanel.append(headerStatusDetail);
-const headerMoreItems=['headerTabs','headerActions','fullscreenToggle','openWorkspace','shareButton','importButton','nativeExportButton','saveVersion','exportButton','historyButton','dual','pageLock','refresh','shortcutSettings','themeToggle','installApp'].map(id=>{
+const headerMoreItems=['headerTabs','headerActions','fullscreenToggle','openWorkspace','shareButton','importButton','nativeExportButton','exportButton','historyButton','dual','pageLock','shortcutSettings','themeToggle','installApp'].map(id=>{
     const control=$(id),marker=document.createComment(id);
     control.before(marker);return {control,marker};
 });
-$('refresh').setAttribute('aria-label','重新读取文件');
+
 compactHeader.append(headerMore,headerMorePanel);
 function setHeaderMore(open){
     open=!!open&&compactHeaderQuery.matches&&!headerHidden();
@@ -5099,37 +5073,29 @@ function syncCompactHeader(){
 function syncHeaderStatus(){
     const value=$('status').textContent;
     const normal=/^(已加载|已同步|已保存|已保存版本)$/.test(value);
-    $('status').title=db?.sourceError||db?.projectionError||(db||unopenedDraft?'查看保存状态':value);
+    $('status').title=db?.sourceError||db?.projectionError||(db||unopenedDraft?'查看保存与同步':value);
     headerStatusDetail.textContent=value;
-    const actionable=!!(db||unopenedDraft||replicaWarning);
+    const actionable=!!(db||unopenedDraft||workspaceChanged);
     headerStatusDetail.tabIndex=actionable?0:-1;
     headerStatusDetail.style.cursor=actionable?'pointer':'';
     if(actionable)headerStatusDetail.setAttribute('role','button');else headerStatusDetail.removeAttribute('role');
-    const sourceError=!!(currentWorkspace?.native&&db?.sourceError);
-    $('refresh').classList.toggle('statusError',sourceError);
-    $('refresh').title=sourceError?'处理 TeX 落盘异常':'重新读取文件';
-    $('refresh').setAttribute('aria-label',$('refresh').title);
     $('status').classList.toggle('statusAttention',!normal);
-    $('status').classList.toggle('statusError',/失败|冲突|异常|切换|中断|断开/.test(value));
+    $('status').classList.toggle('statusError',/失败|冲突|异常|切换|中断|断开|离线/.test(value));
     headerMore.classList.toggle('statusAttention',!normal);
-    headerMore.classList.toggle('statusError',/失败|冲突|异常|切换|中断|断开/.test(value));
+    headerMore.classList.toggle('statusError',/失败|冲突|异常|切换|中断|断开|离线/.test(value));
     headerMore.title='更多页面操作 · '+value;
     headerMore.setAttribute('aria-label','更多页面操作 · '+value);
 }
 new MutationObserver(syncHeaderStatus).observe($('status'),{childList:true,characterData:true,subtree:true});
 syncHeaderStatus();syncCompactHeader();
 function handleStatus(){
-    if(db||unopenedDraft)showNativeSaveDetails();
-    else if(replicaWarning)showReplicaIssues()
+    if(db||unopenedDraft||workspaceChanged)showNativeSaveDetails();
+
 }
 for(const node of [$('status'),headerStatusDetail]){
     const openStatus=()=>{setHeaderMore(false);handleStatus()};
     node.addEventListener('click',openStatus);
     node.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openStatus()}});
-}
-if(!publicEditor){
-    setInterval(pollReplicaStatus,5000);pollReplicaStatus();
-    document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollReplicaStatus()});
 }
 compactHeaderQuery.addEventListener('change',syncCompactHeader);
 headerMorePanel.addEventListener('click',e=>{if(e.target.closest('button'))setHeaderMore(false)},true);

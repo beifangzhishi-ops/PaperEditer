@@ -469,12 +469,9 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             return;
         }
         if(process.argv.includes('--account-conflict')){
-            await page.evaluate(async()=>{
-                const result=await api('/api/account-sync');
-                const item=result.items.find(i=>i.side==='local'&&i.status==='conflict');
-                if(!item)throw new Error('Missing account conflict');
-                await reviewAccountSync(item);
-            });
+            await page.locator('#status').click();
+            await page.locator('#refresh').click();
+            await page.locator('#reviewOwnConflict:enabled').click();
             const allRows=page.locator('.conflictItem');
             // Non-body metadata also has a collapsed preview. Find the
             // actual prose conflict rather than assuming only one panel.
@@ -502,7 +499,7 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             assert.equal(await choices.count(),2*await allRows.count());
             assert.equal(await page.locator('.conflictItem input:checked').count(),0);
             assert(await page.getByRole('button',{name:'预览合并',exact:true}).isDisabled());
-            const left=row.getByRole('radio',{name:'保留共享版本',exact:true});
+            const left=row.getByRole('radio',{name:'保留正本',exact:true});
             const right=row.getByRole('radio',{name:'保留账户副本',exact:true});
             assert.equal(await left.locator('xpath=ancestor::div[contains(@class,"conflictDiffPanel")]').locator('.renderedConflictBody').count(),1);
             await left.check();
@@ -521,7 +518,7 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             assert(await page.getByRole('button',{name:'确认合并',exact:true}).isEnabled());
             let release;
             const gate=new Promise(resolve=>{release=resolve});
-            await page.route('**/api/account-sync',async route=>{
+            await page.route('**/api/document-sync',async route=>{
                 if(route.request().method()==='POST'&&route.request().postDataJSON()?.choices)await gate;
                 await route.continue();
             });
@@ -539,14 +536,10 @@ const {chromium}=require(path.join(modules,'playwright-core'));
         }
         if(process.argv.includes('--resume-only')){
             const base=process.argv[2],id=process.argv[3],other=process.argv[process.argv.indexOf('--resume-only')+1];
-            await page.locator('#accountSyncIndicator').waitFor({state:'visible'});
-            assert.equal(await page.locator('#status').textContent(),'已保存');
-            await page.locator('#accountSyncIndicator').click();
-            await page.getByText('各账户独立保存，无冲突自动同步；冲突由管理员处理。',{exact:true}).waitFor();
-            await page.locator('#closeDialog').click();
+            assert.equal(await page.locator('#accountSyncIndicator').count(),0);
             await page.locator('#status').click();
             await page.locator('#nativeSaveDetails').waitFor();
-            assert.equal(await page.locator('#nativeSaveDetails p').count(),4);
+            assert.equal(await page.locator('#nativeSaveDetails p').count(),3);
             await page.locator('#closeDialog').click();
             await page.waitForFunction(async id=>(await (await fetch('/api/workspaces')).json()).lastDocument===id,id);
             const another=await browser.newPage();another.on('pageerror',e=>errors.push(e.message));
@@ -590,9 +583,9 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             await page.getByRole('heading',{name:'管理服务',exact:true}).waitFor();
             assert.equal(await page.getByRole('heading',{name:'协作服务',exact:true}).count(),0);
             await page.locator('#closeDialog').click();
-            assert.equal((await page.request.get(new URL('/api/settings/replica-status',url).href)).status(),404);
             await page.waitForFunction(()=>!!db?.sourceError);
-            await page.locator('#refresh').click();
+            await page.locator('#status').click();
+            await page.locator('#reviewSourceError').click();
             await page.getByText('处理 TeX 落盘异常',{exact:true}).waitFor();
             const backup=page.waitForResponse(r=>r.url().endsWith('/api/native-memory-snapshot')&&r.request().method()==='POST');
             const download=page.waitForEvent('download');
@@ -647,7 +640,7 @@ const {chromium}=require(path.join(modules,'playwright-core'));
         await editor.fill('Native browser edit.');
         await page.waitForFunction(()=>db.thesis[0].body.includes('Native browser edit.')&&!dirty&&!saving,{},{timeout:30000});
         // The test server has no scan loop: the ACK must be from memory.
-        assert.equal(await page.evaluate(()=>savedStatus),'\u5df2\u63a5\u6536');
+        assert.equal(await page.locator('#status').textContent(),'已发送');
         assert.equal(await page.evaluate(()=>db.sourcePending),true);
         assert.equal(await page.evaluate(()=>db.historyPending),'queued');
         await page.locator('#status').click({timeout:5000});
@@ -656,8 +649,8 @@ const {chromium}=require(path.join(modules,'playwright-core'));
         const localDraft=JSON.parse(fs.readFileSync(await (await draftDownload).path(),'utf8'));
         assert(localDraft.local.thesis[0].body.includes('Native browser edit.'));
         assert.equal(localDraft.documentId,process.argv[3]);
-        assert.equal(await page.locator('#nativeSaveDetails p').nth(1).textContent(),'TeX 源码：等待落盘');
-        assert.equal(await page.locator('#nativeSaveDetails p').nth(2).textContent(),'Git 历史：最新内容尚未提交');
+        assert.equal(await page.locator('#nativeSaveDetails p').nth(1).textContent(),'TeX 源码：保存中');
+        assert(await page.locator('#masterState').isHidden());
         await page.keyboard.press('Escape');
         await page.locator('#blockTab').click();
         await page.locator('#sideTools .annotationSortControls button:nth-child(2)').click();

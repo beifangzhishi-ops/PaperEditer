@@ -50,7 +50,6 @@ async function fixture(browser,mobile=false,shared=null,legacy=null,guest=false)
     p.on('dialog',d=>{if(d.message().startsWith('未完成审阅：')&&shared?.reviewTest){shared.reviewPrompts=(shared.reviewPrompts||0)+1;return shared.cancelReviewPrompt?d.dismiss():d.accept()}if(d.type()!=='beforeunload'&&!(shared?.allowRestore&&d.message().startsWith('恢复整个文档至此版本？')))errors.push('Unexpected dialog: '+d.message());d.accept()});
     await p.route(origin+'/**',async r=>{
         const u=new URL(r.request().url()),name=u.pathname;
-        if(name==='/api/settings/replica-status'&&shared?.replicaTest)return r.fulfill({json:shared.replicaTest});
         if(shared?.exportTest&&name.startsWith('/api/exports')){
             const request=r.request(),id=shared.workspace.id;
             if(request.method()==='POST'){
@@ -94,7 +93,7 @@ async function fixture(browser,mobile=false,shared=null,legacy=null,guest=false)
         if(name==='/api/state'){
             if(shared?.unavailable)return r.fulfill({status:503,json:{error:'Service is stopping'}});
             if(shared?.projectionFailure)return r.fulfill({status:422,json:{error:'section read failed',projectionError:'sections/example.tex: unsupported command'}});
-            const state=currentState(u.searchParams.get('doc'));if(u.searchParams.get('since')===state.revision&&u.searchParams.get('workspace')===state.workspace.id)return r.fulfill({json:{unchanged:true,revision:state.revision,workspace:state.workspace,reviewState:state.reviewState}});
+            const state=currentState(u.searchParams.get('doc'));if(u.searchParams.get('since')===state.revision&&u.searchParams.get('workspace')===state.workspace.id)return r.fulfill({json:{unchanged:true,revision:state.revision,workspace:state.workspace,syncStatus:state.syncStatus,sourcePending:state.sourcePending,reviewState:state.reviewState}});
             if(u.searchParams.get('bootstrap')==='1'){
                 if(shared?.headerTest){shared.bootstrapRequests=(shared.bootstrapRequests||0)+1;await new Promise(r=>setTimeout(r,250))}
             return r.fulfill({json:{...state,exports:{enabled:!!shared?.exportTest&&shared.exportEnabled!==false,jobs:shared?.exportJobs||[]}}});
@@ -1810,19 +1809,24 @@ async function run(){
     if(process.argv.includes('--replica-sync-only')){
         try{
             const workspace={...data.state.workspace,history:true},shared={workspace,state:structuredClone(data.state),reading:{},recent:[workspace]};
-            const replicaTest=shared.replicaTest={enabled:true,documents:[{id:workspace.id,name:'Example'}],replica:{paused:false,documents:{[workspace.id]:{status:'retrying'}}}};
+            workspace.native=true;
+            shared.state.syncStatus={status:'synced'};
             const {p,context,errors}=await fixture(browser,false,shared);
-            const poll=async()=>{await p.waitForFunction(()=>!replicaPollBusy);await p.evaluate(()=>pollReplicaStatus())};
-            await poll();assert.equal(await p.locator('#status').evaluate(n=>n.classList.contains('replicaStatusWarning')),false);assert.equal(await p.evaluate(()=>dialog.open),false);
-            replicaTest.replica.documents[workspace.id]={status:'synced',history:{done:false,remaining:2,total:3}};
-            await poll();assert.equal(await p.evaluate(()=>replicaWarning),'');assert.equal(await p.evaluate(()=>dialog.open),false);
-            replicaTest.replica.documents[workspace.id]={status:'error'};
-            await poll();assert.equal(await p.evaluate(()=>replicaWarning),'');assert.equal(await p.evaluate(()=>dialog.open),false);
-            await p.evaluate(id=>replicaIssueSince.set(id+':error',Date.now()-31000),workspace.id);
-            await poll();assert.equal(await p.evaluate(()=>dialog.open),true);assert.match(await p.locator('#dialogBody').textContent(),/同步失败/);
-            replicaTest.replica.documents[workspace.id]={status:'synced'};await poll();assert.equal(await p.evaluate(()=>replicaWarning),'');assert.equal(await p.evaluate(()=>dialog.open),false);
-            replicaTest.replica.documents[workspace.id]={status:'paused'};await poll();assert.equal(await p.evaluate(()=>dialog.open),true);assert.match(await p.locator('#dialogBody').textContent(),/待处理冲突/);
-            assert.deepEqual(errors,[]);await context.close();console.log('PASS: automatic retry and history stay silent, persistent error and conflict prompt');return;
+            await p.evaluate(()=>{syncLoading=true});
+            assert.equal(await p.locator('#status').textContent(),'已同步');
+            await p.locator('#status').click();
+            assert.equal(await p.locator('#masterState').textContent(),'正本：已同步');
+            for(const [flags,text] of [[{dirty:true},'待发送'],[{dirty:false,sourcePending:true},'已发送'],[{sourcePending:false,status:'conflict'},'已保存 · 同步冲突']]){
+                await p.evaluate(flags=>{
+                    if('dirty' in flags)dirty=flags.dirty;
+                    if('sourcePending' in flags)db.sourcePending=flags.sourcePending;
+                    if(flags.status)db.syncStatus.status=flags.status;
+                    syncStatus();
+                },flags);
+                assert.equal(await p.locator('#status').textContent(),text);
+            }
+            assert(await p.locator('#reviewOwnConflict').isVisible());
+            assert.deepEqual(errors,[]);await context.close();console.log('PASS: delivery, persistence and own sync status');return;
         }finally{await browser.close()}
     }
     if(process.argv.includes('--full-document-only')){
@@ -3530,9 +3534,9 @@ async function run(){
                         const first=frames.find(f=>!f.initializing).ids;
                         for(const id of ['navBack','navForward',...(mobile?['headerMore']:['headerActions','fullscreenToggle','shortcutSettings'])])assert(first.includes(id),'First frame missing '+id);
                         assert.equal(first.includes('exportButton'),enabled&&!mobile);
-                        assert.equal(first.includes('saveVersion'),!mobile);
+                        assert.equal(first.includes('saveVersion'),false);
                         if(!mobile)assert(first.includes('historyButton')&&first.includes('dual'));
-                        else{assert(await p.evaluate(()=>['navBack','navForward','headerMore'].every(id=>{const r=$(id).getBoundingClientRect();return r.left>=0&&r.right<=innerWidth})), 'Mobile header controls must fit the viewport');await p.locator('#headerMore').click();assert(await p.locator('#historyButton').isVisible());assert(await p.locator('#saveVersion').isVisible());assert.equal(await p.locator('#exportButton').isVisible(),enabled);await p.locator('#headerMore').click()}
+                        else{assert(await p.evaluate(()=>['navBack','navForward','headerMore'].every(id=>{const r=$(id).getBoundingClientRect();return r.left>=0&&r.right<=innerWidth})), 'Mobile header controls must fit the viewport');await p.locator('#headerMore').click();assert(await p.locator('#historyButton').isVisible());assert.equal(await p.locator('header #saveVersion').count(),0);assert.equal(await p.locator('#exportButton').isVisible(),enabled);await p.locator('#headerMore').click()}
                         assert.equal(await p.locator('#exportButton').isVisible(),enabled&&!mobile);
                         assert.deepEqual(errors,[]);
                     }
@@ -5239,7 +5243,7 @@ async function run(){
                 await p.setViewportSize({width,height:844});
                 await p.evaluate(enabled=>{
                     document.body.classList.toggle('historyEnabled',enabled);
-                    document.querySelector('#saveVersion').hidden=!enabled;document.querySelector('#historyButton').hidden=!enabled;
+                    document.querySelector('#historyButton').hidden=!enabled;
                     const status=document.querySelector('#status');
                     status.textContent='网络断开 · 暂停编辑';
                 },history);
@@ -5255,7 +5259,7 @@ async function run(){
                 }));
                 assert(states.every(s=>s.visible&&(s.fits||(width===320&&s.ellipsized))),JSON.stringify(states));
                 await context.setOffline(true);
-                await p.waitForFunction(()=>document.querySelector('#status').textContent==='网络断开 · 暂停编辑');
+                await p.waitForFunction(()=>document.querySelector('#status').textContent.includes('网络断开'));
 
                 assert(await p.locator('#headerMore').evaluate(e=>e.classList.contains('statusError')));
                 assert(await p.locator('#status').isVisible());
@@ -5277,7 +5281,7 @@ async function run(){
                 assert(await p.locator('#openWorkspace').isVisible());
                 for(const id of ['treeTab','blockTab','headerActions','fullscreenToggle'])assert(await p.locator('#headerMorePanel #'+id).isVisible());
                 assert.equal(await p.locator('#historyButton').isVisible(),history);
-                assert.equal(await p.locator('#headerMorePanel #saveVersion').isVisible(),history);
+                assert.equal(await p.locator('#headerMorePanel #saveVersion').isVisible(),false);
                 await p.keyboard.press('Escape');assert(!await p.locator('#headerMorePanel').isVisible());
                 await p.locator('#headerMore').tap();
                 await p.locator('#workspaceName').tap();assert(!await p.locator('#headerMorePanel').isVisible());
@@ -5758,8 +5762,8 @@ async function run(){
             await contextAt(p,p.locator('.annotationRow').first());
             assert(!(await p.locator('#menu button').allTextContents()).includes(historyLabel));
             await p.evaluate(()=>{setView('thesis');select('demo-start',0);$('menu').hidden=true});
-            await p.locator('#saveVersion').click();
-            await p.waitForFunction(()=>document.querySelector('#status').textContent==='已保存版本');
+            await p.locator('#status').click();await p.locator('#saveVersion').click();
+            await p.waitForFunction(()=>document.querySelector('#toast').textContent.startsWith('已保存版本：'));
             assert.equal(shared.tagCalls,1);assert.equal(await p.locator('#dialog').isVisible(),false);
             await headerControl(p,'historyButton','click');
             await p.locator('.historyRow.named').first().waitFor();
@@ -5829,7 +5833,7 @@ async function run(){
             await p.waitForFunction(()=>find('demo-start').body.startsWith('Historical body.'));
             assert.equal(shared.restoreCalls,1);assert.deepEqual(errors,[]);await context.close();
             const mobile=await fixture(browser,true,shared);await headerControl(mobile.p,'historyButton','tap');
-            await mobile.p.locator('.historyRow.named').first().waitFor();assert(await mobile.p.locator('#headerMorePanel #saveVersion').count());
+            await mobile.p.locator('.historyRow.named').first().waitFor();assert.equal(await mobile.p.locator('#headerMorePanel #saveVersion').count(),0);
             await mobile.p.locator('.historyGroup summary').click({button:'right'});
             await menu(mobile.p,'展开版本组').tap();
             assert.equal(await mobile.p.locator('.historyGroup').evaluate(x=>x.open),true);
