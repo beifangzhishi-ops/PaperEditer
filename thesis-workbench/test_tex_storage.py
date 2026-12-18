@@ -1397,7 +1397,7 @@ class NativeStorageTests(unittest.TestCase):
         self.assertFalse((staging/"refs.bib").exists())
         self.assertEqual(doc._tex.text_map(),before)
 
-    def test_export_paginates_source_without_changing_layout(self):
+    def test_export_preserves_native_table_pagination(self):
         import export_jobs
         entry=self.root/"table"/"main.tex"
         initial=server.example_content()
@@ -1406,12 +1406,11 @@ class NativeStorageTests(unittest.TestCase):
         path=tex.section_paths(initial["thesis"])[node["id"]]
         section=entry.parent/path
         current=section.read_bytes()
-        self.assertNotIn(rb"\endfirsthead",current)
+        self.assertIn(rb"\endfirsthead",current)
         doc=Document(entry,server.validate_document_state)
         staging=self.root/"compiled"
         export_jobs.stage_native_compile(doc,{"revision":doc.state()["revision"]},staging)
         self.assertEqual((staging/path).read_bytes(),current)
-        export_jobs.latex_provider.prepare_native_source(staging)
         rendered=(staging/path).read_text(encoding="utf-8")
         self.assertIn(r"\endfirsthead",rendered)
         self.assertIn(r"续表~\thetable",rendered)

@@ -65,6 +65,7 @@ SPECS = {
         "PEemptyplacement","hspace",
     )},
     "PEfigure":"{{{","PEimage":"{{{{","includegraphics":"[{",
+    "newcommand":"{{",
     "PEtablemeta":"{{{{","PErow":"{{","PEcol":"{{","PEcell":"{{{{{{{{{",
     "PEannotation":"{{{{","PEauthor":"{{{","PElegacyfield":"{{",
     "PEtextplacement":"{{{","PEobjectplacement":"{{{","PEfreeplacement":"{{{{{{",
@@ -75,6 +76,7 @@ SPECS = {
     **{name:"" for name in (
         "centering","noindent","par","small","dimexpr","linewidth","textheight","relax",
         "raggedright","raggedleft","arraybackslash","tabcolsep","LTleft","LTright","fill",
+        "PEtablehead","endfirsthead","thetable","dimen","baselineskip","ifdim","vskip","penalty","fi",
         "begingroup","endgroup","endhead","vrule","footnotesize",
         "\\","{","}","$","%","&","#","_",
     )},

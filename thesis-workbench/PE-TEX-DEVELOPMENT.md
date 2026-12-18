@@ -212,8 +212,8 @@ button does not choose an export template. Bibliography lives in
 refs.bib (existing source bibliography entries are collected at
 migration). Existing v1 books remain readable. Compile PDF takes a stable copy of the local project sources and figures.
 The restricted LaTeX toolchain reports errors from the build transcript.
-The build copy uses the native longtable header boundary for continuation
-pages and retains cell text, column dimensions and user layout.
+The compiler runs latexmk on a byte-for-byte snapshot of the saved sources.
+The table writer emits first-page and continuation headers in the project TeX.
 Native project name defaults to its folder, with the
 editable document title preferred for the editor heading.
 Synthetic editor and codec tests use the tracked example data; new projects use the user template directory.

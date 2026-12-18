@@ -216,8 +216,7 @@ class CodecTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("xelatex"), "requires XeLaTeX")
     def test_multipage_table_registers_only_the_first_page(self):
         body=":::table tab:long\nLong demo\n| Heading | Value |\n| --- | --- |\n"+"| a | b |\n"*80+":::\n"
-        from tables import paginate_source
-        encoded=paginate_source(tex.encode_body(body).encode()).decode()
+        encoded=tex.encode_body(body)
         self.assertEqual(encoded.count("Heading"),1)
         first, repeat=encoded.split(r"\endfirsthead")
         self.assertIn(r"\caption{Long demo}\label{tab:long}",first)
@@ -228,10 +227,10 @@ class CodecTests(unittest.TestCase):
             source+=r"\setlength{\textheight}{440pt}\begin{document}\listoftables\clearpage"+"\n"
             source+=r"Start\label{before}\par\vspace*{315pt}"+"\n"
             short=":::table tab:short\nShort demo\n| A | B |\n| --- | --- |\n"+"| c | d |\n"*6+":::\n"
-            source+=paginate_source(tex.encode_body(short).encode()).decode()+r"\label{after}\clearpage"+"\n"
+            source+=tex.encode_body(short)+r"\label{after}\clearpage"+"\n"
             source+=r"Start\par\vspace*{360pt}\noindent One\\Two\\Three\\Four\\Last\label{tail}\par"+"\n"
             across=short.replace("tab:short","tab:across")
-            source+=paginate_source(tex.encode_body(across).encode()).decode()+r"\clearpage"+"\n"
+            source+=tex.encode_body(across)+r"\clearpage"+"\n"
             (root/"main.tex").write_text(source+encoded+r"\end{document}",encoding="utf-8")
             for _ in range(2):
                 result=subprocess.run(["xelatex","-no-shell-escape","-interaction=nonstopmode",

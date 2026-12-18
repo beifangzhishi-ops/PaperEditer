@@ -405,7 +405,7 @@ def encode_table(ident,body):
     if layout is not None:lines.append(command("PElegacygrid",layout))
     lines.extend(command("PErow",safe_id(r["id"]),r["height"]) for r in model["rows"])
     lines.extend(command("PEcol",safe_id(c["id"]),c["width"]) for c in model["cols"])
-    lines.append(tables.latex(model,cap,safe_id(ident),encode_prose,codec=TableCodec(),paginate=False))
+    lines.append(tables.latex(model,cap,safe_id(ident),encode_prose,codec=TableCodec()))
     lines.append(r"\end{PEtable}")
     return "\n".join(lines)
 

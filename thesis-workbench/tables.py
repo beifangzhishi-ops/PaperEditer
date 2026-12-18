@@ -110,34 +110,7 @@ def _heads(start,title,head,nc):
             r'\PEtablehead',r'\endhead']
 
 
-def paginate_source(data):
-    """Decorate the existing longtable in the compile copy without rebuilding its cells."""
-    if rb'\begin{PEtable}' not in data:return data
-    def decorate(match):
-        block=match[0].decode('utf-8',errors='surrogateescape')
-        start=re.search(r'(?m)^\\begin\{longtable\}[^\n]*\n',block)
-        columns=block.count(r'\PEcol{')
-        if not start or not columns or r'\endfirsthead' in block:return match[0]
-        title=re.match(r'\\caption\{.*?\\label\{[^{}\n]+\}\\\\\r?\n',block[start.end():],re.S)
-        if not title:return match[0]
-        body=block[start.end()+title.end():]
-        head,sep,rest=body.partition('\\endhead')
-        if not sep:
-            # No repeatable header (e.g. a cell crosses the header boundary).
-            rules=re.match(r'(?:\\(?:toprule|specialrule|cmidrule)[^\n]*\n)*',body)[0]
-            head,rest=rules,body[len(rules):]
-        heights=re.findall(r'\\PErow\{[^{}]*\}\{(\d{1,4}(?:\.\d+)?)\}',block)
-        prefix=[]
-        if 0<len(heights)<=20:
-            lines=len(heights)+block.count(r'\PEcellbreak{}')+block.count(r'\PEcellhtmlbreak{}')
-            prefix=_reserve(lines,sum(map(float,heights))*.75,r'\PEtablenote{' in block)
-        header=_heads(start[0].rstrip('\r\n'),title[0].rstrip('\r\n'),head.rstrip('\r\n'),columns)
-        source=block[:start.start()]+'\n'.join(prefix+header)+'\n'+rest.lstrip('\r\n')
-        return source.encode('utf-8',errors='surrogateescape')
-    return re.sub(rb'\\begin\{PEtable\}.*?\\end\{PEtable\}',decorate,data,flags=re.S)
-
-
-def latex(model, caption, label, prose, *, codec=None, paginate=True):
+def latex(model, caption, label, prose, *, codec=None):
     """Editable cells -> real LaTeX longtable; widths are relative to text width.
 
     Uses array, booktabs, multirow and longtable. The caller supplies the
@@ -205,7 +178,7 @@ def latex(model, caption, label, prose, *, codec=None, paginate=True):
     out=[r'\begingroup',r'\setlength{\LTleft}{\fill}',r'\setlength{\LTright}{\fill}']
     # Reserve space for compact tables, but leave wrapping and oversized
     # rows breakable. Never force a fresh page for a large estimate.
-    if paginate and nr <= 20:
+    if nr <= 20:
         lines = [1] * nr
         for cell in model['cells']:
             r = cell['r']
@@ -220,12 +193,7 @@ def latex(model, caption, label, prose, *, codec=None, paginate=True):
     for r in range(header):head.extend([row(r),*line(r+1)])
     start=r'\begin{longtable}{'+specs+'}'
     title=r'\caption{'+prose(caption)+'}'+r'\label{'+label+r'}\\'
-    if paginate:
-        out.extend(_heads(start,title,'\n'.join(head),nc))
-    else:
-        # Native PE source stores the header boundary and each row once.
-        out.extend([start,title,*head])
-        if header:out.append(r'\endhead')
+    out.extend(_heads(start,title,'\n'.join(head),nc))
     for r in range(header,nr):out.extend([row(r),*line(r+1)])
     if model['note'].strip() or (codec is not None and model['note']):out.append(r'\multicolumn{'+str(nc)+r'}{@{}p{'+width(0,nc)+r'}@{}}{\footnotesize '+(codec.note(cell_prose(model['note'])) if codec is not None else cell_prose(model['note']))+r'}\\')
     out.extend([r'\end{longtable}',r'\endgroup'])

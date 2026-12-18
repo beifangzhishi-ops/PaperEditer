@@ -39,6 +39,9 @@
 
 ## PeTeX 文档后端
 
+- PE 编译直接调用 LaTeX 工具链编译项目原始源码，可使用原样副本。编译阶段不处理源码，直接返回 LaTeX 的编译结果。
+- 博论 PDF 的编译方式和排版以上游学校模板为准。PE 适配仅可新增用于承载编辑器标记的自定义宏，保持上游模板原文件不变。不得通过宏、钩子或附加文件改变模板的编译流程、版式、编号、目录、题注或分页行为。
+
 - Keep PeTeX as the sole supported document architecture. Remove obsolete format compatibility rather than extending it; preserve user documents and Git history. Share validation across CLI, server and browser. Account synchronization uses the same trusted Git merge engine for local and public peers; portable public data is encoded on a proven common Git commit, never merged as editor JSON. Semantic merge for concurrent in-memory source saves is a separate operation. Background work must not extend browser residency or hold the global registry lock during document I/O.
 
 - PE TeX projects use a project-local Git repository; TeX source is authoritative. Store only necessary document semantics as native TeX extensions; do not create a parallel JSON document. Preserve unsupported source or reject explicitly rather than lose information.

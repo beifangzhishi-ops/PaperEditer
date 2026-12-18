@@ -433,31 +433,6 @@ def progress(n,stage,**extra):
     print(json.dumps(dict(progress=n,stage=stage,**extra),ensure_ascii=True),flush=True)
 
 
-def prepare_native_source(source):
-    """Apply pagination and equation spacing only to the build copy."""
-    for path in (source/'sections').rglob('*.tex'):
-        original=path.read_bytes()
-        data=tables.paginate_source(original)
-        if b'\\begin{equation' not in data:
-            if data!=original:path.write_bytes(data)
-            continue
-        lines=data.splitlines(keepends=True)
-        end=None
-        changed=data!=original
-        for i,line in enumerate(lines):
-            token=line.strip()
-            if token in (b'\\begin{equation}',b'\\begin{equation*}'):
-                end=token.replace(b'begin',b'end')
-            elif token==end:
-                end=None
-            elif end and not token:
-                # Preserve source line numbers for diagnostics.
-                lines[i]=b'%'+line
-                changed=True
-        if changed:
-            path.write_bytes(b''.join(lines))
-
-
 def compile_pdf(out):
     latexmk=shutil.which('latexmk')
     xelatex=shutil.which('xelatex')
@@ -508,8 +483,6 @@ def main(argv=None):
         snapshot=json.loads(args.snapshot.read_text(encoding='utf-8'))
         source=Path(snapshot['nativeSource']).resolve()
         require(source==args.snapshot.resolve().parent/'native-source','Invalid native compile input')
-        progress(10,'preparing')
-        prepare_native_source(source)
         compile_pdf(source)
         shutil.copyfile(source/'main.pdf',args.result)
         progress(100,'complete',warnings=[])
