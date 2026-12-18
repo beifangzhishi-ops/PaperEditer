@@ -97,7 +97,7 @@ body:has(#sidebar.open)>#floatingTools{display:none}
 #fullscreenToggle[aria-pressed="true"]{background:var(--pe-active,#e6edf5);color:var(--pe-link,#245481)}
 #installApp[hidden],#revealFullscreenHeader[hidden]{display:none!important}
 #saveVersion[hidden],#historyButton[hidden],#dual[hidden]{display:none!important}
-#historyPanel:not([hidden]){display:flex;flex:0 0 clamp(320px,22vw,410px);flex-direction:column;min-width:0;background:var(--pe-sidebar,#f6f8fa);border-left:1px solid var(--pe-border,#dce1e5);overflow:auto}
+#historyPanel:not([hidden]){display:flex;flex:0 0 var(--history-width,320px);flex-direction:column;min-width:0;background:var(--pe-sidebar,#f6f8fa);border-left:1px solid var(--pe-border,#dce1e5);overflow:auto}
 .historyControls{display:flex;align-items:center;gap:6px;padding:0 12px 10px;font-size:13px}
 .historyControls:first-child{padding-top:12px}
 .historyControls strong{flex:1;font-size:16px}

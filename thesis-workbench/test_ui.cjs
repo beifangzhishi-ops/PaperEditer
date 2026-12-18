@@ -2201,6 +2201,22 @@ async function run(){
                 const {p,context,errors}=await fixture(browser,mobile,shared);
                 await headerControl(p,'historyButton',mobile?'tap':'click');
                 await p.locator('.historyRow').first().waitFor();
+                const handle=p.locator('#historySplitHandle'),panel=p.locator('#historyPanel');
+                assert.equal(await handle.isVisible(),!mobile);
+                if(!mobile){
+                    const before=await panel.boundingBox(),edge=await handle.boundingBox();
+                    assert(Math.abs(edge.x+edge.width/2-before.x)<1);
+                    await p.mouse.move(before.x,before.y+100);await p.mouse.down();
+                    await p.mouse.move(before.x-100,before.y+100,{steps:5});await p.mouse.up();
+                    assert.equal((await panel.boundingBox()).width,before.width+100);
+                    await handle.press('ArrowRight');
+                    assert.equal((await panel.boundingBox()).width,before.width+84);
+                    await p.reload();await headerControl(p,'historyButton');
+                    await p.locator('.historyRow').first().waitFor();
+                    assert.equal((await panel.boundingBox()).width,before.width+84);
+                    await handle.dblclick();
+                    assert.equal((await panel.boundingBox()).width,before.width);
+                }
                 await p.evaluate(()=>window.firstHistoryRow=document.querySelector('.historyRow'));
                 await p.getByRole('button',{name:'加载更多',exact:true}).click();
                 await p.waitForFunction(()=>document.querySelectorAll('.historyRow').length===2);

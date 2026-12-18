@@ -174,11 +174,21 @@ function syncSidebarLayout(){
 drawer.setAttribute('aria-controls','sidebar');
 syncSidebarLayout();
 const splitKey='wb:split-widths:v1';
-let splitWidths=(()=>{try{const v=JSON.parse(localStorage.getItem(splitKey)||'{}');return {nav:Number.isFinite(v?.nav)?v.nav:294,pane:Number.isFinite(v?.pane)?v.pane:.5}}catch{return {nav:294,pane:.5}}})();
+let splitWidths=(()=>{try{const v=JSON.parse(localStorage.getItem(splitKey)||'{}');return {history:Number.isFinite(v?.history)?v.history:null,nav:Number.isFinite(v?.nav)?v.nav:294,pane:Number.isFinite(v?.pane)?v.pane:.5}}catch{return {nav:294,pane:.5}}})();
 const splitClamp=(v,min,max)=>Math.max(min,Math.min(max,v));
-function splitNavBounds(){const width=splitLayout.clientWidth-$('historyPanel').offsetWidth;return [160,Math.max(160,Math.min(width*.5,width-(panes.length>1?640:320)))]}
+const historyPanel=$('historyPanel');
+function splitHistoryBounds(){
+    const width=splitLayout.clientWidth;
+    const reserve=(sidebarCollapsed?0:160)+(panes.length>1?560:320);
+    return [260,Math.max(260,Math.min(width*.55,width-reserve))];
+}
+function splitNavBounds(){const width=splitLayout.clientWidth-historyPanel.offsetWidth;return [160,Math.max(160,Math.min(width*.5,width-(panes.length>1?640:320)))]}
 function splitPaneBounds(){const w=paneBox.clientWidth||1,min=Math.min(280,w*.4)/w;return [min,1-min]}
 function applySplitWidths(){
+    if(splitDesktop.matches&&!historyPanel.hidden){
+        const preferred=splitWidths.history??splitClamp(innerWidth*.22,320,410);
+        historyPanel.style.setProperty('--history-width',splitClamp(preferred,...splitHistoryBounds())+'px');
+    }
     const navWidth=splitClamp(splitWidths.nav,...splitNavBounds());
     splitLayout.style.setProperty('--split-nav-width',navWidth+'px');
     const ratio=splitClamp(splitWidths.pane,...splitPaneBounds());
@@ -189,31 +199,44 @@ function applySplitWidths(){
 }
 function saveSplitWidths(){try{localStorage.setItem(splitKey,JSON.stringify(splitWidths))}catch{}}
 function makeSplitHandle(kind,label){
-    const h=el('div','layoutSplitHandle');h.id=kind==='nav'?'navSplitHandle':'paneSplitHandle';
+    const h=el('div','layoutSplitHandle');h.id=kind+'SplitHandle';
+    const bounds={nav:splitNavBounds,pane:splitPaneBounds,history:splitHistoryBounds}[kind];
+    const width=()=>kind==='pane'?paneBox.firstElementChild.getBoundingClientRect().width/(paneBox.clientWidth||1)
+        :(kind==='history'?historyPanel:splitSidebar).getBoundingClientRect().width;
+    const delta=dx=>kind==='pane'?dx/(paneBox.clientWidth||1):kind==='history'?-dx:dx;
     h.setAttribute('role','separator');h.setAttribute('aria-orientation','vertical');h.setAttribute('aria-label',label);h.title=label;h.tabIndex=0;
-    function set(value){splitWidths[kind]=splitClamp(value,...(kind==='nav'?splitNavBounds():splitPaneBounds()));applySplitWidths()}
+    function set(value){splitWidths[kind]=splitClamp(value,...bounds());applySplitWidths()}
     h.addEventListener('pointerdown',e=>{
         if(e.button!==0||!splitDesktop.matches)return;e.preventDefault();e.stopPropagation();
-        const x=e.clientX,start=kind==='nav'?splitSidebar.getBoundingClientRect().width:paneBox.firstElementChild.getBoundingClientRect().width/paneBox.clientWidth;
+        const x=e.clientX,start=width();
         h.setPointerCapture(e.pointerId);document.body.classList.add('layoutSplitting');
-        const move=ev=>{if(ev.pointerId!==e.pointerId)return;set(start+(ev.clientX-x)/(kind==='nav'?1:paneBox.clientWidth))};
+        const move=ev=>{if(ev.pointerId!==e.pointerId)return;set(start+delta(ev.clientX-x))};
         const end=ev=>{if(ev.pointerId!==e.pointerId)return;h.removeEventListener('pointermove',move);h.removeEventListener('pointerup',end);h.removeEventListener('pointercancel',end);h.removeEventListener('lostpointercapture',end);document.body.classList.remove('layoutSplitting');saveSplitWidths()};
         h.addEventListener('pointermove',move);for(const type of ['pointerup','pointercancel','lostpointercapture'])h.addEventListener(type,end)
     });
     h.addEventListener('keydown',e=>{
-        const [min,max]=kind==='nav'?splitNavBounds():splitPaneBounds(),step=kind==='nav'?16:16/(paneBox.clientWidth||1);
+        const [min,max]=bounds(),step=delta(16);
         if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();e.stopPropagation();
-        const value=kind==='nav'?splitSidebar.getBoundingClientRect().width:paneBox.firstElementChild.getBoundingClientRect().width/(paneBox.clientWidth||1);
+        const value=width();
         set(e.key==='Home'?min:e.key==='End'?max:value+(e.key==='ArrowLeft'?-step:step));saveSplitWidths()
     });
-    h.addEventListener('dblclick',e=>{e.preventDefault();set(kind==='nav'?294:.5);saveSplitWidths()});
+    h.addEventListener('dblclick',e=>{e.preventDefault();if(kind==='history'){splitWidths.history=null;applySplitWidths()}else set(kind==='nav'?294:.5);saveSplitWidths()});
     splitLayout.append(h);return h
 }
 const navSplitHandle=makeSplitHandle('nav','调整导航栏宽度'),paneSplitHandle=makeSplitHandle('pane','调整左右页宽度');
+const historySplitHandle=makeSplitHandle('history','调整历史栏宽度');
 function positionSplitHandles(){
+    historySplitHandle.hidden=!splitDesktop.matches||historyPanel.hidden;
     navSplitHandle.hidden=!splitDesktop.matches||sidebarCollapsed;paneSplitHandle.hidden=!splitDesktop.matches||panes.length!==2||paneBox.children.length!==2;
     if(!splitDesktop.matches)return;
     const left=splitLayout.getBoundingClientRect().left,navWidth=splitSidebar.getBoundingClientRect().width;
+    if(!historySplitHandle.hidden){
+        const rect=historyPanel.getBoundingClientRect(),[min,max]=splitHistoryBounds();
+        historySplitHandle.style.left=(rect.left-left)+'px';
+        historySplitHandle.setAttribute('aria-valuemin',min);
+        historySplitHandle.setAttribute('aria-valuemax',Math.round(max));
+        historySplitHandle.setAttribute('aria-valuenow',Math.round(rect.width));
+    }
     navSplitHandle.style.left=(splitSidebar.getBoundingClientRect().right-left)+'px';
     const [nmin,nmax]=splitNavBounds();navSplitHandle.setAttribute('aria-valuemin',Math.round(nmin));navSplitHandle.setAttribute('aria-valuemax',Math.round(nmax));navSplitHandle.setAttribute('aria-valuenow',Math.round(navWidth));
     if(!paneSplitHandle.hidden){const first=paneBox.firstElementChild,rect=first.getBoundingClientRect(),[min,max]=splitPaneBounds();paneSplitHandle.style.left=(rect.right-left)+'px';paneSplitHandle.setAttribute('aria-valuemin',Math.round(min*100));paneSplitHandle.setAttribute('aria-valuemax',Math.round(max*100));paneSplitHandle.setAttribute('aria-valuenow',Math.round(rect.width/paneBox.clientWidth*100))}
