@@ -6362,7 +6362,7 @@ async function run(){
             const desktop=await fixture(browser,false,shared);
             await headerControl(desktop.p,'openWorkspace','click');
             await desktop.p.getByRole('textbox',{name:'服务器文件路径'}).fill(network);
-            await desktop.p.locator('.workspacePathForm button').click();
+            await desktop.p.locator('.workspacePathForm button[type=submit]').click();
             await desktop.p.waitForFunction(()=>typeof currentWorkspace!=='undefined'&&currentWorkspace?.name==='network.json');assert.equal(shared.requested,network);
             await desktop.p.locator('#blockTab').click();
             await desktop.p.waitForTimeout(650);assert.equal(shared.reading[network].view,'blocks');
@@ -6370,7 +6370,7 @@ async function run(){
             assert.equal(await mobile.p.evaluate(()=>view),'blocks');
             await headerControl(mobile.p,'openWorkspace','tap');
             await mobile.p.getByRole('textbox',{name:'服务器文件路径'}).fill('C:\\Projects\\missing.json');
-            await mobile.p.locator('.workspacePathForm button').tap();
+            await mobile.p.locator('.workspacePathForm button[type=submit]').tap();
             await mobile.p.getByText('文件不存在',{exact:true}).waitFor();assert.equal(await mobile.p.evaluate(()=>currentWorkspace.name),'network.json');
             await mobile.p.locator('.workspaceRecent').filter({hasText:'example.json'}).tap();
             await mobile.p.waitForFunction(()=>typeof currentWorkspace!=='undefined'&&currentWorkspace?.name==='example.json');assert.equal(new URL(mobile.p.url()).searchParams.get('doc'),initial);
@@ -6383,7 +6383,7 @@ async function run(){
                 const shared={workspace:{id:initial,name:'existing.json',path:initial},recent:[],reading:{}};shared.recent=[shared.workspace];
                 const {p,context,errors}=await fixture(browser,mobile,shared);
                 await headerControl(p,'openWorkspace','click');
-                await p.locator('.workspacePathForm button').click();assert.equal(shared.requested,undefined);
+                await p.locator('.workspacePathForm button[type=submit]').click();assert.equal(shared.requested,undefined);
                 await p.getByRole('textbox',{name:'服务器文件路径'}).fill(initial);
                 await p.getByRole('button',{name:'新建文件',exact:true}).click();await p.getByText('文件已存在',{exact:true}).waitFor();
                 assert.equal(await p.evaluate(()=>currentWorkspace.name),'existing.json');

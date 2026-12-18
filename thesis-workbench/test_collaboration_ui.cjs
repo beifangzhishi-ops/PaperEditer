@@ -88,7 +88,7 @@ async function main(){
         async function login(p,name){await p.goto(remote+'/?doc='+first);await p.locator('#login #name').fill(name);await p.locator('#password').fill(name+'-password-123');await p.locator('#login button').click();await ready(p);assert(await p.evaluate(()=>publicEditor));assert.equal(await p.evaluate(()=>appBasePath),'/paperediter');}
         await login(alice,'Alice');await login(bob,'Bob');
         for(const p of [alice,bob]){
-            assert(!await p.locator('#exportButton').isVisible());assert(!await p.locator('#importButton').isVisible());
+            assert(!await p.locator('#exportButton').isVisible());
             assert.equal(await p.locator('#aiCollaborationButton').count(),0);
         }
         async function choose(p,id){await p.goto(remote+'/?doc='+encodeURIComponent(id));await ready(p);await p.waitForFunction(id=>currentWorkspace?.id===id,id);}

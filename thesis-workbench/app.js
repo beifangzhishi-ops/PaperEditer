@@ -4282,8 +4282,7 @@ async function openWorkspaceDialog(initialCatalog=null){
     const template=el('select');template.setAttribute('aria-label','\u65b0\u5efa\u9879\u76ee\u6a21\u677f');
 
     const create=btn('\u65b0\u5efa\u9879\u76ee',()=>openPath(input.value,'new',catalogData?.nativeProfile?{template:template.value,blank:true}:{}));
-    const nativeImport=btn('\u5bfc\u5165\u901a\u7528 LaTeX',()=>showToast('\u901a\u7528 LaTeX \u5bfc\u5165\u6682\u672a\u5b9e\u73b0'));
-    const actions=el('div','workspaceFileActions');actions.append(template,create,nativeImport);d.append(actions);if(publicEditor){form.hidden=true;actions.hidden=true}
+    const actions=el('div','workspaceFileActions');actions.append(template,create);d.append(actions);if(publicEditor){form.hidden=true;actions.hidden=true}
     const message=el('p','small');d.append(message);
     const filter=el('input','workspacePath');filter.type='search';filter.placeholder='\u641c\u7d22\u6587\u4ef6\u540d\u6216\u8def\u5f84';filter.setAttribute('aria-label','\u641c\u7d22\u6587\u4ef6');d.append(filter);
     const list=el('div','workspaceRecentList');d.append(list);
@@ -4303,6 +4302,49 @@ async function openWorkspaceDialog(initialCatalog=null){
             window.location.assign(documentURL(target.id));
         }catch(e){message.textContent=e.message;input.disabled=submit.disabled=create.disabled=false;for(const button of list.querySelectorAll('button'))button.disabled=false}
     }
+    if(!publicEditor){
+        const panel=el('div','serverFolders'),rows=el('div','serverFolderRows');
+        const back=btn('↑ 上一级',()=>browse(parentPath));
+        const close=btn('收起',()=>{generation++;panel.hidden=true;input.focus()});
+        const launch=btn('浏览',()=>browse(input.value));
+        let parentPath=null,generation=0;
+        panel.hidden=true;panel.append(back,close,rows);form.after(panel);form.insertBefore(launch,submit);
+        async function browse(path){
+            const request=++generation;
+            message.textContent='';panel.hidden=false;back.disabled=true;
+            rows.replaceChildren(el('span','small','正在读取服务器目录…'));
+            try{
+                const data=await api('/api/workspaces/directory',{path});
+                if(request!==generation||!panel.isConnected)return;
+                parentPath=data.parent;back.disabled=!parentPath;
+                input.value=data.path;input.scrollLeft=input.scrollWidth;
+                rows.replaceChildren();
+                for(const item of data.entries){
+                    const row=btn(item.name,()=>item.directory?browse(item.path):openPath(item.path),'serverEntry');
+                    row.dataset.kind=item.directory?'folder':'file';
+                    rows.append(row);
+                }
+                if(!rows.childElementCount)rows.append(el('span','small','没有子目录或 main.tex'));
+                rows.scrollTop=0;
+                (rows.querySelector('button')||close).focus({preventScroll:true});
+            }catch(e){if(request===generation)rows.replaceChildren(el('span','danger',e.message))}
+        }
+        input.addEventListener('input',()=>{generation++;panel.hidden=true});
+        input.addEventListener('keydown',e=>{
+            if(e.key==='ArrowDown'){e.preventDefault();browse(input.value)}
+        });
+        panel.addEventListener('keydown',e=>{
+            if(e.key==='Backspace'){e.preventDefault();if(!back.disabled)browse(parentPath)}
+            if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+                e.preventDefault();
+                const row=e.target.closest('.serverEntry');
+                (row?(e.key==='ArrowDown'?row.nextElementSibling:row.previousElementSibling):rows.querySelector('button'))?.focus();
+            }
+        });
+        for(const target of [form,panel])target.addEventListener('keydown',e=>{
+            if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();form.requestSubmit(submit)}
+        });
+    }
     form.addEventListener('submit',e=>{e.preventDefault();openPath(input.value)});
     async function changeRecords(endpoint,payload){
         if(submit.disabled)return;
@@ -4315,7 +4357,7 @@ async function openWorkspaceDialog(initialCatalog=null){
         catalogData=catalog;list.replaceChildren();
         if(!publicEditor){
             const native=!!catalog.nativeProfile;
-            template.hidden=nativeImport.hidden=!native;
+            template.hidden=!native;
             if(native){
                 const selected=template.value;
                 template.replaceChildren();
@@ -4324,8 +4366,8 @@ async function openWorkspaceDialog(initialCatalog=null){
                 create.disabled=!template.options.length;
             }
             create.textContent=native?'\u65b0\u5efa\u9879\u76ee':'\u65b0\u5efa\u6587\u4ef6';
-            input.placeholder=native?'C:\\projects\\paper\\main.tex':'C:\\projects\\paper.json';
-            pathHelp.textContent=native?'\u8f93\u5165\u9879\u76ee\u76ee\u5f55\u6216 main.tex \u7edd\u5bf9\u8def\u5f84\u3002\u65b0\u5efa\u65f6\u53ef\u7559\u7a7a\uff0c\u521b\u5efa\u7a7a\u767d\u9879\u76ee\u3002':'\u8f93\u5165 .json \u6587\u4ef6\u7edd\u5bf9\u8def\u5f84\u3002';
+            input.placeholder='项目目录或 main.tex 的绝对路径';
+            pathHelp.textContent='输入服务器路径，或浏览服务器目录。新建时填写新项目目录。';
         }
         const q=filter.value.trim().toLocaleLowerCase();
         const visible=catalog.files.filter(f=>(!publicEditor&&f.path.toLocaleLowerCase().includes(q))||(f.title||f.name).toLocaleLowerCase().includes(q));
@@ -4919,8 +4961,6 @@ const exportPanel=el('section');exportPanel.id='exportPanel';exportPanel.hidden=
 exportPanel.setAttribute('aria-label','导出任务');
 const exportPdf=btn('\u5f00\u59cb\u7f16\u8bd1',()=>startExport('pdf'));
 const exportOptions=el('div','exportOptions');exportOptions.append(exportPdf);
-const nativeExport=btn('\u5bfc\u51fa\u4e3a\u901a\u7528 LaTeX',()=>showToast('\u901a\u7528 LaTeX \u5bfc\u51fa\u6682\u672a\u5b9e\u73b0'));nativeExport.id='nativeExportButton';nativeExport.hidden=true;exportButton.before(nativeExport);
-const importButton=btn('导入',()=>showToast('\u901a\u7528 LaTeX \u5bfc\u5165\u6682\u672a\u5b9e\u73b0'));importButton.id='importButton';importButton.hidden=true;exportButton.before(importButton);
 const exportJobs=el('div','exportJobs');
 const exportNotice=el('div','small');
 exportPanel.append(exportOptions,exportNotice,exportJobs);
@@ -4941,12 +4981,10 @@ function hideExportPanel(){exportPanel.hidden=true;exportButton.setAttribute('ar
 function exportRender(){
     const native=!!currentWorkspace?.native;
     shareButton.hidden=!currentWorkspace||!db||!collaborationAvailable;
-    if(publicEditor){exportButton.hidden=importButton.hidden=nativeExport.hidden=true;return}
-    exportButton.hidden=!exportEnabled;importButton.hidden=!native;
+    if(publicEditor){exportButton.hidden=true;return}
+    exportButton.hidden=!exportEnabled;
     if(exportButton.hidden)hideExportPanel();
     exportPdf.hidden=!exportEnabled;
-    nativeExport.hidden=!native;
-    importButton.textContent=native?'\u5bfc\u5165 LaTeX':'\u5bfc\u5165';
     const running=exportRows.find(exportActive);
     const verb='\u7f16\u8bd1';
     const buttonText=running?(running.state==='cancelling'?'\u6b63\u5728\u53d6\u6d88':verb+' '+running.progress+'%'):(verb+' PDF');
@@ -5072,7 +5110,7 @@ const headerIdentityItems=['workspaceName','status','accountSyncIndicator'].map(
     control.before(marker);return {control,marker};
 });
 const headerStatusDetail=el('div');headerStatusDetail.id='headerStatusDetail';headerMorePanel.append(headerStatusDetail);
-const headerMoreItems=['headerTabs','headerActions','fullscreenToggle','openWorkspace','shareButton','importButton','nativeExportButton','saveVersion','exportButton','historyButton','dual','pageLock','refresh','shortcutSettings','themeToggle','installApp'].map(id=>{
+const headerMoreItems=['headerTabs','headerActions','fullscreenToggle','openWorkspace','shareButton','saveVersion','exportButton','historyButton','dual','pageLock','refresh','shortcutSettings','themeToggle','installApp'].map(id=>{
     const control=$(id),marker=document.createComment(id);
     control.before(marker);return {control,marker};
 });
