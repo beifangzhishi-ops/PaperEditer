@@ -12,7 +12,7 @@ async function main(){
         const owner=await page();
         await owner.goto(local+'/?doc='+second);await ready(owner,second);
         await owner.evaluate(()=>{copy=async value=>{window.__copiedCredentials=value}});
-        await owner.locator('#shareButton').click();
+        await owner.locator('#workspaceName').click();await owner.locator('#shareButton').click();
         await owner.getByRole('button',{name:'复制分享信息',exact:true}).click();
         await owner.waitForFunction(id=>window.__copiedCredentials?.includes('https://papers.example.test/paperediter/?doc='+id)&&!window.__copiedCredentials.includes('密码：'),second);
         await owner.getByLabel('协作账号',{exact:true}).selectOption({label:'Alice'});
@@ -26,7 +26,7 @@ async function main(){
         await loginHome.close();
         const loginDoc=await page();
         await loginDoc.goto(remote+'/?doc='+first);await loginDoc.locator('#name').fill('Alice');await loginDoc.locator('#password').fill('Alice-password-123');await loginDoc.locator('#login button').click();await ready(loginDoc,first);
-        await loginDoc.locator('#shareButton').click();
+        await loginDoc.locator('#workspaceName').click();await loginDoc.locator('#shareButton').click();
         await loginDoc.getByRole('button',{name:'复制分享信息',exact:true}).waitFor();
         assert.equal(await loginDoc.getByLabel('协作账号',{exact:true}).count(),0);
         await loginDoc.close();
@@ -38,7 +38,7 @@ async function main(){
         await guestDoc.goto(remote+'/?doc='+first);await ready(guestDoc,first);
         await guestDoc.getByRole('button',{name:'匿名查看并批注',exact:true}).click();
         assert(await guestDoc.evaluate(()=>guestEditor&&!canEditControl(null)&&currentWorkspace.id===new URLSearchParams(location.search).get('doc')));
-        await guestDoc.locator('#shareButton').click();await guestDoc.getByRole('button',{name:'复制分享信息',exact:true}).waitFor();
+        await guestDoc.locator('#workspaceName').click();await guestDoc.locator('#shareButton').click();await guestDoc.getByRole('button',{name:'复制分享信息',exact:true}).waitFor();
         assert.equal(await guestDoc.getByLabel('协作账号',{exact:true}).count(),0);
         assert.equal(await guestDoc.locator('#aiCollaborationButton').count(),0);
         assert.deepEqual(errors,[]);

@@ -411,7 +411,7 @@ function refreshNativeSaveDetails(){
     $('refresh').disabled=manualSync;
     $('downloadLostDraft').hidden=!lostDraft;
     $('refresh').textContent=manualSync?'刷新中…':'↻ 刷新';
-    $('saveVersion').disabled=!!(manualSync||reconnecting||workspaceChanged||db.sourceError);
+    $('markCurrentVersion').disabled=!!(manualSync||reconnecting||workspaceChanged||db.sourceError);
 }
 async function refreshDocument(){
     if(manualSync)return;
@@ -442,7 +442,7 @@ function showNativeSaveDetails(){
     const resolve=btn('查看并解决冲突',()=>reviewAccountSync({own:true,name:currentWorkspace.name,document:currentWorkspace.id}));
     resolve.id='reviewOwnConflict';
     const lost=btn('下载丢失的草稿',downloadLostDraft);lost.id='downloadLostDraft';lost.hidden=!lostDraft;
-    const mark=btn('标记版本',async()=>{dialog.close();await markVersion()});mark.id='saveVersion';
+    const mark=btn('标记版本',async()=>{dialog.close();await markVersion()});mark.id='markCurrentVersion';
     mark.hidden=guestEditor||!currentWorkspace?.history;
     d.append(panel,detail,review,resolve,lost,download,mark);
     if(!mark.hidden)d.append(btn('查看历史',()=>showHistory()));
@@ -521,7 +521,7 @@ function change(structural=false,localTextDoc=null,annotationVisibility=false){d
 let markingVersion=false;
 function updateHistoryControls(){
     const enabled=!guestEditor&&!!currentWorkspace?.history&&!!db;
-    $('historyButton').hidden=!enabled;
+    saveVersion.hidden=!enabled;$('historyButton').hidden=!enabled;
     document.body.classList.toggle('historyEnabled',enabled);
 }
 async function flushDocument(){
@@ -1943,7 +1943,7 @@ function menuViewport(m){
 }
 let localClipboard=null, localClipboardPreferred=false, touchMenuAt=0,lastTouchPointerAt=0;
 function touchContextEvent(e){return e.pointerType==='touch'||e.sourceCapabilities?.firesTouchEvents||Date.now()-lastTouchPointerAt<1800}
-const isActionSurface=e=>!!e?.closest?.('#menu,#floatingTools,#headerActions,#exportButton,#exportPanel,.mathPalette,.ML__keyboard,.caretHandle');
+const isActionSurface=e=>!!e?.closest?.('#menu,#floatingTools,#headerActions,#exportPanel,.mathPalette,.ML__keyboard,.caretHandle');
 function editorInteractionTarget(node){
     const target=node?.nodeType===Node.ELEMENT_NODE?node:node?.parentElement;
     if(target?.closest('.reviewGhost,.reviewControls'))return false;
@@ -1957,9 +1957,9 @@ function nativeUiSelection(){
 }
 // With no UI interaction yet, the active document owns the editor shortcuts.
 let editorPointerContext=true;
-document.addEventListener('pointerdown',e=>{if(!isActionSurface(e.target)||e.target.closest?.('#exportButton,#exportPanel'))editorPointerContext=editorInteractionTarget(e.target)},true);
+document.addEventListener('pointerdown',e=>{if(!isActionSurface(e.target)||e.target.closest?.('#exportPanel'))editorPointerContext=editorInteractionTarget(e.target)},true);
 function editorEventContext(e){
-    if(nativeUiSelection()||e.target.closest?.('#exportButton,#exportPanel'))return false;
+    if(nativeUiSelection()||e.target.closest?.('#exportPanel'))return false;
     if(editorInteractionTarget(e.target)||isActionSurface(e.target))return true;
     return (e.target===document.body||e.target===document.documentElement)&&(editorPointerContext||editorInteractionTarget(getSelection()?.anchorNode));
 }
@@ -4244,20 +4244,35 @@ $('clearSearch').onclick=()=>{const input=$('search');input.value='';input.dispa
 $('newNode').onclick=()=>newNode(view);
 $('dual').onclick=()=>{if(view==='blocks')return;captureReading();readingInteracted=true;if(panes.length===1){panes.push(makePane({id:(panes[0].id===DOCUMENT_ROOT||find(panes[0].id))?panes[0].id:defaultHomeLayout().panes[0].id,edit:false}));active=1}else{panes=[panes[active]];active=0}pageLocked=false;renderPanes();renderNav()};
 $('closeDialog').onclick=()=>closeWorkbenchDialog();
+const saveVersion=btn('保存',()=>{closeWorkbenchDialog();markVersion()});
+saveVersion.id='saveVersion';saveVersion.hidden=true;
 $('historyButton').onclick=()=>showHistory();
 $('shortcutSettings').onclick=shortcutSettings;
 async function openWorkspaceDialog(initialCatalog=null){
     if(dialog._commitNote)closeWorkbenchDialog();
-    const d=showDialog('打开文件');
+    const d=showDialog('文件');
+    dialog.scrollTop=0;
+    d.firstElementChild.classList.add('workspaceFiles');
+    if(currentWorkspace&&db){
+        const current=el('section','fileCurrent'),identity=el('div','fileIdentity');
+        identity.append(el('span','small','当前项目'),el('strong','',documentTitle()));
+        if(!publicEditor&&currentWorkspace.path)identity.append(el('span','small',currentWorkspace.path));
+        const tools=el('div','fileTools');
+        tools.append(saveVersion,shareButton,exportPdf);
+        current.append(identity,tools,exportPanel);
+        d.append(current);
+        exportRender();
+        if(!publicEditor&&exportEnabled)pollExports();
+    }
+    d.append(el('strong','',publicEditor?'共享项目':'打开或新建项目'));
     const pathHelp=el('p','small',publicEditor?'\u9009\u62e9\u5df2\u5171\u4eab\u7684\u6587\u6863\u3002':'\u8f93\u5165\u670d\u52a1\u5668\u4e0a PE-TeX \u9879\u76ee\u76ee\u5f55\u6216 main.tex \u7684\u7edd\u5bf9\u8def\u5f84\u3002\u65b0\u5efa\u9879\u76ee\u9700\u6307\u5b9a\u8def\u5f84\u3002');
     d.append(pathHelp);
-    const form=el('form','workspacePathForm'),input=el('input','workspacePath');input.type='text';input.required=true;input.autocomplete='off';input.autocapitalize='off';input.spellcheck=false;input.placeholder='C:\\projects\\paper\\main.tex';input.setAttribute('aria-label','\u6587\u6863\u6587\u4ef6\u8def\u5f84');
+    const form=el('form','workspacePathForm'),input=el('input','workspacePath');input.type='text';input.required=true;input.autocomplete='off';input.autocapitalize='off';input.spellcheck=false;input.placeholder='项目目录或 main.tex 的绝对路径';input.setAttribute('aria-label','服务器文件路径');
     const submit=el('button','','\u6253\u5f00');submit.type='submit';form.append(input,submit);d.append(form);
     const template=el('select');template.setAttribute('aria-label','\u65b0\u5efa\u9879\u76ee\u6a21\u677f');
 
     const create=btn('\u65b0\u5efa\u9879\u76ee',()=>openPath(input.value,'new',catalogData?.nativeProfile?{template:template.value,blank:true}:{}));
-    const nativeImport=btn('\u5bfc\u5165\u901a\u7528 LaTeX',()=>showToast('\u901a\u7528 LaTeX \u5bfc\u5165\u6682\u672a\u5b9e\u73b0'));
-    const actions=el('div','workspaceFileActions');actions.append(template,create,nativeImport);d.append(actions);if(publicEditor){form.hidden=true;actions.hidden=true}
+    const actions=el('div','workspaceFileActions');actions.append(template,create);d.append(actions);if(publicEditor){form.hidden=true;actions.hidden=true}
     const message=el('p','small');d.append(message);
     const filter=el('input','workspacePath');filter.type='search';filter.placeholder='\u641c\u7d22\u6587\u4ef6\u540d\u6216\u8def\u5f84';filter.setAttribute('aria-label','\u641c\u7d22\u6587\u4ef6');d.append(filter);
     const list=el('div','workspaceRecentList');d.append(list);
@@ -4277,6 +4292,49 @@ async function openWorkspaceDialog(initialCatalog=null){
             window.location.assign(documentURL(target.id));
         }catch(e){message.textContent=e.message;input.disabled=submit.disabled=create.disabled=false;for(const button of list.querySelectorAll('button'))button.disabled=false}
     }
+    if(!publicEditor){
+        const panel=el('div','serverFolders'),rows=el('div','serverFolderRows');
+        const back=btn('↑ 上一级',()=>browse(parentPath));
+        const close=btn('收起',()=>{generation++;panel.hidden=true;input.focus()});
+        const launch=btn('浏览',()=>browse(input.value));
+        let parentPath=null,generation=0;
+        panel.hidden=true;panel.append(back,close,rows);form.after(panel);form.insertBefore(launch,submit);
+        async function browse(path){
+            const request=++generation;
+            message.textContent='';panel.hidden=false;back.disabled=true;
+            rows.replaceChildren(el('span','small','正在读取服务器目录…'));
+            try{
+                const data=await api('/api/workspaces/directory',{path});
+                if(request!==generation||!panel.isConnected)return;
+                parentPath=data.parent;back.disabled=!parentPath;
+                input.value=data.path;input.scrollLeft=input.scrollWidth;
+                rows.replaceChildren();
+                for(const item of data.entries){
+                    const row=btn(item.name,()=>item.directory?browse(item.path):openPath(item.path),'serverEntry');
+                    row.dataset.kind=item.directory?'folder':'file';
+                    rows.append(row);
+                }
+                if(!rows.childElementCount)rows.append(el('span','small','没有子目录或 main.tex'));
+                rows.scrollTop=0;
+                (rows.querySelector('button')||close).focus({preventScroll:true});
+            }catch(e){if(request===generation)rows.replaceChildren(el('span','danger',e.message))}
+        }
+        input.addEventListener('input',()=>{generation++;panel.hidden=true});
+        input.addEventListener('keydown',e=>{
+            if(e.key==='ArrowDown'){e.preventDefault();browse(input.value)}
+        });
+        panel.addEventListener('keydown',e=>{
+            if(e.key==='Backspace'){e.preventDefault();if(!back.disabled)browse(parentPath)}
+            if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+                e.preventDefault();
+                const row=e.target.closest('.serverEntry');
+                (row?(e.key==='ArrowDown'?row.nextElementSibling:row.previousElementSibling):rows.querySelector('button'))?.focus();
+            }
+        });
+        for(const target of [form,panel])target.addEventListener('keydown',e=>{
+            if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();form.requestSubmit(submit)}
+        });
+    }
     form.addEventListener('submit',e=>{e.preventDefault();openPath(input.value)});
     async function changeRecords(endpoint,payload){
         if(submit.disabled)return;
@@ -4289,7 +4347,7 @@ async function openWorkspaceDialog(initialCatalog=null){
         catalogData=catalog;list.replaceChildren();
         if(!publicEditor){
             const native=!!catalog.nativeProfile;
-            template.hidden=nativeImport.hidden=!native;
+            template.hidden=!native;
             if(native){
                 const selected=template.value;
                 template.replaceChildren();
@@ -4298,8 +4356,7 @@ async function openWorkspaceDialog(initialCatalog=null){
                 create.disabled=!template.options.length;
             }
             create.textContent=native?'\u65b0\u5efa\u9879\u76ee':'\u65b0\u5efa\u6587\u4ef6';
-            input.placeholder=native?'C:\\projects\\paper\\main.tex':'C:\\projects\\paper.json';
-            pathHelp.textContent=native?'\u8f93\u5165\u9879\u76ee\u76ee\u5f55\u6216 main.tex \u7edd\u5bf9\u8def\u5f84\u3002\u65b0\u5efa\u65f6\u53ef\u7559\u7a7a\uff0c\u521b\u5efa\u7a7a\u767d\u9879\u76ee\u3002':'\u8f93\u5165 .json \u6587\u4ef6\u7edd\u5bf9\u8def\u5f84\u3002';
+            pathHelp.textContent='输入服务器路径，或浏览服务器目录。新建时填写新项目目录。';
         }
         const q=filter.value.trim().toLocaleLowerCase();
         const visible=catalog.files.filter(f=>(!publicEditor&&f.path.toLocaleLowerCase().includes(q))||(f.title||f.name).toLocaleLowerCase().includes(q));
@@ -4374,6 +4431,10 @@ async function openWorkspaceDialog(initialCatalog=null){
     }catch(e){message.textContent=e.message}
 }
 $('openWorkspace').onclick=openWorkspaceDialog;
+$('workspaceName').onclick=openWorkspaceDialog;
+$('workspaceName').onkeydown=e=>{
+    if(e.key==='Enter'||e.key===' '){e.preventDefault();openWorkspaceDialog()}
+};
 context(dialog,e=>dialog.querySelector('.historyList')?[]:simpleContextMenu(e),null,true);
 dialog.addEventListener('close',()=>{if(!dialog.open){releaseReviewNoteRanges();clearNoteLabel();hideFloatingTools();$('menu').hidden=true;dialog._noteId=null}});
 $('headerActions').onclick=toggleFloatingTools;
@@ -4882,51 +4943,31 @@ window.addEventListener('storage',e=>{
 // disabled/hidden state, handlers and native fullscreen activation are shared.
 // Export is independent of the editing surface. Only the initial save is
 // awaited; the server owns the background job and immutable revision.
-const shareButton=btn('分享',shareDocumentDialog);shareButton.id='shareButton';shareButton.hidden=true;$('shortcutSettings').before(shareButton);
-const exportButton=btn('导出',()=>{exportPanel.hidden=!exportPanel.hidden;exportButton.setAttribute('aria-expanded',String(!exportPanel.hidden));if(!exportPanel.hidden){positionExportPanel();pollExports()}});
-exportButton.id='exportButton';exportButton.hidden=true;
-exportButton.setAttribute('aria-haspopup','true');
-exportButton.setAttribute('aria-expanded','false');
-exportButton.setAttribute('aria-controls','exportPanel');
-$('shortcutSettings').before(exportButton);
+const shareButton=btn('分享',shareDocumentDialog);shareButton.id='shareButton';shareButton.hidden=true;
 const exportPanel=el('section');exportPanel.id='exportPanel';exportPanel.hidden=true;
 exportPanel.setAttribute('aria-label','导出任务');
-const exportPdf=btn('\u5f00\u59cb\u7f16\u8bd1',()=>startExport('pdf'));
-const exportOptions=el('div','exportOptions');exportOptions.append(exportPdf);
-const nativeExport=btn('\u5bfc\u51fa\u4e3a\u901a\u7528 LaTeX',()=>showToast('\u901a\u7528 LaTeX \u5bfc\u51fa\u6682\u672a\u5b9e\u73b0'));nativeExport.id='nativeExportButton';nativeExport.hidden=true;exportButton.before(nativeExport);
-const importButton=btn('导入',()=>showToast('\u901a\u7528 LaTeX \u5bfc\u5165\u6682\u672a\u5b9e\u73b0'));importButton.id='importButton';importButton.hidden=true;exportButton.before(importButton);
+const exportPdf=btn('编译 PDF',()=>startExport('pdf'));
+exportPdf.id='compilePdf';exportPdf.hidden=true;
 const exportJobs=el('div','exportJobs');
 const exportNotice=el('div','small');
-exportPanel.append(exportOptions,exportNotice,exportJobs);
-document.body.append(exportPanel);
+exportPanel.append(exportNotice,exportJobs);
 let exportWorkspace=null,exportEnabled=false,exportStarting=false,exportPolling=false,exportTimer=null,exportRows=[];
 let exportGeneration=0;
 const exportStages={queued:'已排队',snapshot:'读取已保存版本',converting:'转换 LaTeX',checking:'自动检查',compiling:'编译 PDF',bibliography:'生成参考文献',rendering:'生成 PDF',compressing:'压缩文件',copying:'保存文件',complete:'已完成',failed:'导出失败',cancelling:'正在取消',cancelled:'已取消'};
 const exportActive=j=>j.state==='running'||j.state==='cancelling';
 const exportCancelling=new Set();
 const exportItems=new Map();
-function exportPanelAnchor(){return compactHeaderQuery.matches?headerMore:exportButton}
-function positionExportPanel(){
-    const rect=exportPanelAnchor().getBoundingClientRect();
-    exportPanel.style.top=(rect.bottom+7)+'px';
-    exportPanel.style.right=Math.max(8,Math.min(innerWidth-exportPanel.offsetWidth-8,innerWidth-rect.right))+'px';
-}
-function hideExportPanel(){exportPanel.hidden=true;exportButton.setAttribute('aria-expanded','false')}
 function exportRender(){
-    const native=!!currentWorkspace?.native;
     shareButton.hidden=!currentWorkspace||!db||!collaborationAvailable;
-    if(publicEditor){exportButton.hidden=importButton.hidden=nativeExport.hidden=true;return}
-    exportButton.hidden=!exportEnabled;importButton.hidden=!native;
-    if(exportButton.hidden)hideExportPanel();
-    exportPdf.hidden=!exportEnabled;
-    nativeExport.hidden=!native;
-    importButton.textContent=native?'\u5bfc\u5165 LaTeX':'\u5bfc\u5165';
-    const running=exportRows.find(exportActive);
-    const verb='\u7f16\u8bd1';
-    const buttonText=running?(running.state==='cancelling'?'\u6b63\u5728\u53d6\u6d88':verb+' '+running.progress+'%'):(verb+' PDF');
-    if(exportButton.textContent!==buttonText)exportButton.textContent=buttonText;
+    exportPdf.hidden=exportPanel.hidden=publicEditor||!exportEnabled;
+    const running=exportEnabled&&exportRows.find(exportActive);
+    const progress=running?(running.state==='cancelling'?'正在取消':'编译 '+running.progress+'%'):'';
+    const fileLabel=progress?'文件 · '+progress:'文件';
+    if($('openWorkspace').textContent!==fileLabel)$('openWorkspace').textContent=fileLabel;
+    if(progress)headerMore.dataset.compile=running.progress+'%';else delete headerMore.dataset.compile;
+    if(publicEditor)return;
     exportPdf.disabled=!!running||exportStarting;
-    const notice=exportStarting?'正在保存当前版本…':'导出开始后可继续编辑，文件对应开始导出时的已保存版本。';
+    const notice=exportStarting?'正在保存当前版本…':running?'正在后台编译，可以关闭文件面板继续编辑。':'';
     if(exportNotice.textContent!==notice&&!nativeUiSelection()?.containsNode(exportNotice,true))exportNotice.textContent=notice;
     const visible=exportRows.filter(j=>j.state!=='cancelled');
     const liveIds=new Set(visible.map(j=>j.id));
@@ -4970,7 +5011,6 @@ function scheduleExportPoll(){
 function bootstrapExports(workspace,result){
     if(publicEditor){exportRender();return}
     exportGeneration++;
-    if(exportWorkspace!==workspace?.id)hideExportPanel();
     exportWorkspace=workspace?.id||null;
     exportEnabled=!!result?.enabled;exportRows=result?.jobs||[];
     exportRender();if(result?.jobsDeferred)pollExports();else scheduleExportPoll();
@@ -4992,7 +5032,7 @@ async function pollExports(){
             const previous=new Map(exportRows.map(j=>[j.id,j.state]));
             const rows=result.jobs||[],enabled=!!result.enabled;
             exportEnabled=enabled;exportRows=rows;
-            for(const j of exportRows)if(['running','cancelling'].includes(previous.get(j.id))&&!exportActive(j))showToast(j.state==='complete'?'导出已完成，点击导出下载':j.state==='cancelled'?'导出已取消':'导出失败，点击导出查看原因');
+            for(const j of exportRows)if(['running','cancelling'].includes(previous.get(j.id))&&!exportActive(j))showToast(j.state==='complete'?'编译完成，请在「文件」中下载':j.state==='cancelled'?'导出已取消':'编译失败，请在「文件」中查看原因');
             exportRender();
         }
     }catch(e){
@@ -5026,11 +5066,6 @@ async function cancelExport(j){
     }catch(e){showToast(e.message)}
     finally{exportCancelling.delete(j.id);exportRender();pollExports()}
 }
-document.addEventListener('pointerdown',e=>{if(!exportPanel.hidden&&!e.target.closest('#exportButton,#exportPanel'))hideExportPanel()},true);
-document.addEventListener('keydown',e=>{
-    if(e.key==='Escape'&&!exportPanel.hidden){hideExportPanel();exportPanelAnchor().focus()}});
-window.addEventListener('resize',()=>{if(!exportPanel.hidden)positionExportPanel()});
-
 const compactHeaderQuery=matchMedia('(width <= 1199px)');
 const compactHeader=document.querySelector('header');
 const headerMore=btn('更多',()=>setHeaderMore(headerMorePanel.hidden));
@@ -5046,7 +5081,7 @@ const headerIdentityItems=['workspaceName','status'].map(id=>{
     control.before(marker);return {control,marker};
 });
 const headerStatusDetail=el('div');headerStatusDetail.id='headerStatusDetail';headerMorePanel.append(headerStatusDetail);
-const headerMoreItems=['headerTabs','headerActions','fullscreenToggle','openWorkspace','shareButton','importButton','nativeExportButton','exportButton','historyButton','dual','pageLock','shortcutSettings','themeToggle','installApp'].map(id=>{
+const headerMoreItems=['headerTabs','headerActions','fullscreenToggle','openWorkspace','historyButton','dual','pageLock','shortcutSettings','themeToggle','installApp'].map(id=>{
     const control=$(id),marker=document.createComment(id);
     control.before(marker);return {control,marker};
 });
@@ -5068,7 +5103,6 @@ function syncCompactHeader(){
         else marker.after(control);
     }
     headerMore.hidden=!compactHeaderQuery.matches;
-    if(!exportPanel.hidden)positionExportPanel();
 }
 function syncHeaderStatus(){
     const value=$('status').textContent;

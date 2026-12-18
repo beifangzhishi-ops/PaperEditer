@@ -78,6 +78,17 @@ class CollaborationTests(unittest.TestCase):
         code,result,_=self.req('/api/workspaces/open',{'path':doc['id']},cookie=cookie)
         self.assertEqual(code,200,result);self.assertEqual(result['id'],doc['id'])
 
+    def test_directory_is_local_only(self):
+        endpoint='/api/workspaces/directory'
+        payload={'path':str(Path(self.tmp.name)/'first')}
+        code,data,_=self.req(endpoint,payload,local=True)
+        self.assertEqual(code,200,data)
+        self.assertIn('main.tex',[row['name'] for row in data['entries']])
+        self.assertEqual(self.req(endpoint,{'path':'relative'},local=True)[0],400)
+        code,data,_=self.req(endpoint,payload,cookie=self.login('Alice'))
+        self.assertIn(code,(400,403,404))
+        self.assertNotIn('entries',data)
+
     def test_retired_agent_endpoints(self):
         a=self.login('Alice')
         for path in ('/api/settings/ai-rules','/api/cli/edit','/api/document','/api/workspaces/register'):

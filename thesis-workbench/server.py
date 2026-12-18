@@ -363,6 +363,24 @@ def save_shortcuts(payload):
         if current['revision']!=payload['revision']:return 409,{'error':'其他设备已修改快捷键，请重新打开设置后再修改。'}
         settings['toolShortcuts']=values;save_personal_settings(settings)
         return 200,shortcut_settings(settings)
+def workspace_directory(value):
+    if not isinstance(value,str):raise ValueError('请输入服务器目录')
+    raw=value.strip().strip('"')
+    folder=Path(raw) if raw else Path.home()
+    if not folder.is_absolute() or folder.anchor.startswith(('\\\\','//')):
+        raise ValueError('请输入服务器本机的绝对路径')
+    if folder.name=='main.tex' and folder.is_file():folder=folder.parent
+    folder=Path(os.path.abspath(folder))
+    entries=[]
+    with os.scandir(folder) as items:
+        for item in items:
+            if item.is_symlink() or (hasattr(os.path,'isjunction') and os.path.isjunction(item.path)):continue
+            directory=item.is_dir(follow_symlinks=False)
+            if directory or (item.name=='main.tex' and item.is_file(follow_symlinks=False)):
+                entries.append(dict(name=item.name,path=item.path,directory=directory))
+    entries.sort(key=lambda row:(row['directory'],row['name'].casefold()))
+    return dict(path=str(folder),parent=str(folder.parent) if folder.parent!=folder else None,entries=entries)
+
 def workspace_path(filename):
     if not isinstance(filename,str):raise ValueError('请输入 PE 项目目录或 main.tex 的绝对路径')
     filename=filename.strip()
@@ -1061,6 +1079,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(200,service_status(self))
             if self.path=='/api/shortcuts':
                 code,result=save_shortcuts(payload);return self.respond(code,result)
+            if self.path=='/api/workspaces/directory':
+                if not self.is_admin():return self.respond(403,{'error':'Management service required'})
+                return self.respond(200,workspace_directory(payload.get('path','')))
             if self.path=='/api/workspaces/open':
                 op=register_workspace if payload.get('browser') else open_workspace
                 result=op(payload['path'],attach_from=payload.get('attachFrom'),new_copy=payload.get('newCopy',False))
