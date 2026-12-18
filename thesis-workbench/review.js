@@ -508,6 +508,15 @@ function reviewControls(pane){
     const exit=btn('退出 Diff',()=>exitPaneDiff(paneIndex()));exit.dataset.reviewAction='exit';controls.append(exit);
     bar.append(controls);updateReviewShortcutHints(controls)
 }
+function updateComparisonToggle(toggle,mode,entry){
+    const additions=mode==='additions';
+    toggle.textContent=additions?'增量':'Diff';
+    toggle.classList.toggle('active',reviewIsDiffMode(mode));
+    const action=mode==='diff'?'当前 Diff · 切换为增量':additions?'当前增量 · 切换为 Diff':'进入 Diff';
+    const basis=entry?[entry.tag?.name,entry.id.slice(0,8)].filter(Boolean).join(' · '):'初始空版本';
+    toggle.title='对照版本：'+basis+' · '+action;
+    toggle.setAttribute('aria-label',toggle.title)
+}
 function updateReviewToolbar(){
     for(const [pi,pane] of [...paneBox.children].entries()){
         const existing=pane.querySelector('.reviewControls');
@@ -516,10 +525,8 @@ function updateReviewToolbar(){
         const c=pane.querySelector('.reviewControls'),mode=reviewPaneMode(pi);
         const units=currentReviewUnits(pi),index=units.findIndex(u=>u.key===reviewSelectedFor(pi));
         const toggle=c.querySelector('[data-review-toggle]');
-        toggle.textContent=mode==='additions'?'增量':'Diff';
-        toggle.classList.toggle('active',reviewIsDiffMode(mode));
-        toggle.title=mode==='diff'?'当前 Diff · 切换为增量':mode==='additions'?'当前增量 · 切换为 Diff':'进入 Diff';
-        toggle.setAttribute('aria-label',toggle.title);toggle.disabled=reviewBusy;
+        const comparison=paneLiveComparison(pi)||liveDiff;
+        updateComparisonToggle(toggle,mode,comparison.entry);toggle.disabled=reviewBusy;
         const exit=c.querySelector('[data-review-action="exit"]');exit.hidden=mode==='normal';exit.disabled=reviewBusy;
         const nav=c.querySelector('.reviewNavigation');nav.hidden=mode==='normal';
         updateReviewCount(c.querySelector('.reviewCount'),units.length,index,mode==='review');
@@ -527,7 +534,7 @@ function updateReviewToolbar(){
             const action=b.dataset.reviewAction;b.hidden=['accept','reject'].includes(action)&&mode!=='review';
             b.disabled=reviewBusy||!units.length||(['accept','reject'].includes(action)&&index<0)||(action==='reject'&&guestEditor)
         }
-        const comparison=paneLiveComparison(pi)||liveDiff;c.title='对照版本：'+(comparison.entry.tag?.name||new Date(comparison.entry.time).toLocaleString())
+        c.title='对照版本：'+(comparison.entry.tag?.name||new Date(comparison.entry.time).toLocaleString())
     }
 }
 function refreshReviewUI(){updateReviewToolbar();refreshReviewProjection()}
@@ -1305,7 +1312,7 @@ function historyReviewPosition(pane,h,units){
 function updateHistoryReviewToolbar(pane,h){
     if(!pane||!h)return;
     const toggle=pane.querySelector('[data-history-review-toggle]');
-    if(toggle){toggle.textContent=h.mode==='additions'?'增量':'Diff';toggle.classList.add('active');toggle.title=h.mode==='additions'?'当前增量 · 切换为 Diff':'当前 Diff · 切换为增量';toggle.setAttribute('aria-label',toggle.title)}
+    if(toggle)updateComparisonToggle(toggle,h.mode,h.comparison?h.comparison.entry:h.entry);
     const units=historyReviewUnits(h),index=units.findIndex(u=>u.key===h.reviewSelected);
     for(const e of pane.querySelectorAll('.reviewSelected'))e.classList.remove('reviewSelected');
     if(index>=0)historyReviewTarget(pane,units[index])?.classList.add('reviewSelected');
