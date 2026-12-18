@@ -21,8 +21,6 @@ MAX_RUNNING=1
 PREPARING=set()
 
 def builtin_command():
-    if getattr(sys,'frozen',False):
-        return [str(Path(sys.executable).with_name('PaperEditer-LaTeX-Worker.exe'))]
     # The Windows source service is hosted by a renamed pythonw executable.
     # Use the console interpreter so the provider's JSON stdout is available.
     executable=Path(sys.base_prefix)/'python.exe' if os.name=='nt' else Path(sys.executable)
@@ -157,7 +155,6 @@ def run(job,command,snap):
     try:
         env=os.environ.copy()
         env['PYTHONIOENCODING']='utf-8'
-        if len(command)==1:env['PYINSTALLER_RESET_ENVIRONMENT']='1'
         with LOCK:
             if job['state']=='cancelling':return
             cwd=Path(command[-1]).parent

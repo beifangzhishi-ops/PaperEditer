@@ -364,7 +364,7 @@ async function serviceSettingsDialog(){
     try{
         const data=await request();
         if(!d.isConnected||!dialog.open||generation!==dialogPlacementVersion)return;
-        message.textContent=data.buildType==='release'?'发行版':'开发版';
+        message.textContent='';
         const local=el('section','networkSettingsSection');local.append(el('h3','','管理服务'));
         const mode=el('select'),port=el('input');
         mode.append(new Option('自动选择端口','auto'),new Option('固定端口','fixed'));

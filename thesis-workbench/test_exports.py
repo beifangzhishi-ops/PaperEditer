@@ -73,10 +73,11 @@ class ExportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'PDF'):
             export_jobs.start('native',Path('main.tex'),{'revision':'r'},'latex',self.fixture_owner())
 
-    def test_frozen_provider_command_uses_private_worker(self):
-        executable=str(Path("release")/"PaperEditer.exe")
-        with patch.object(sys,'frozen',True,create=True),patch.object(sys,'executable',executable):
-            self.assertEqual(export_jobs.builtin_command(),[str(Path(executable).with_name('PaperEditer-LaTeX-Worker.exe'))])
+
+    def test_builtin_provider_uses_python_script(self):
+        command = export_jobs.builtin_command()
+        self.assertEqual(Path(command[1]), Path(export_jobs.latex_provider.__file__).resolve())
+        self.assertTrue(Path(command[0]).is_file())
 
     def test_replace_only_successful_output_of_same_format_and_workspace(self):
         with TemporaryDirectory(prefix='replace-export-test-',dir=Path(__file__).parent) as tmp:

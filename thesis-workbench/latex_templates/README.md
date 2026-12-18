@@ -11,7 +11,7 @@ Article 是通用学术论文排版，不指定期刊。交大模板依赖 [SJTU
 
 ## 安装
 
-发行版与源码版均内置这两个模板。导出 LaTeX 压缩包不需要安装编译器。导出 PDF 需要 [TeX Live](https://tug.org/texlive/)，确保 latexmk、xelatex、biber、xdvipdfmx、kpsewhich 在运行 PaperEditer 的进程 PATH 中。推荐安装完整 TeX Live；精简安装可按需安装以下宏包：
+PaperEditer 内置这两个模板。导出 LaTeX 压缩包不需要安装编译器。导出 PDF 需要 [TeX Live](https://tug.org/texlive/)，确保 latexmk、xelatex、biber、xdvipdfmx、kpsewhich 在运行 PaperEditer 的进程 PATH 中。推荐安装完整 TeX Live；精简安装可按需安装以下宏包：
 
 ```sh
 tlmgr install latexmk collection-latexrecommended collection-latexextra collection-langchinese collection-fontsrecommended newtx biblatex biber biblatex-gb7714-2015 sjtutex

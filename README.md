@@ -1,7 +1,5 @@
 # PaperEditer
 
-**正式发行版 v1.0.0** · [正式发行版 / Releases](https://github.com/beifangzhishi-ops/PaperEditer/releases) · [开发主分支 / main](https://github.com/beifangzhishi-ops/PaperEditer/tree/main)
-
 面向论文写作和知识整理的本地可视化工作台。Local-first visual thesis and knowledge editor.
 
 ## PeTeX
@@ -100,7 +98,7 @@ Windows user data defaults to `%LOCALAPPDATA%/PaperEditer`, outside the checkout
 
 ### 旧 JSON 后端
 
-原 JSON 开发线及旧写作工具、文档包、公网隔离协作等说明保存在 [legacy-json-final](https://github.com/beifangzhishi-ops/PaperEditer/tree/legacy-json-final) 标签；正式发行版见 Releases 及版本标签。日常开发使用唯一长期主分支 `main`，内网和公网按提交部署。
+原 JSON 开发线及旧写作工具、文档包、公网隔离协作等说明保存在 [legacy-json-final](https://github.com/beifangzhishi-ops/PaperEditer/tree/legacy-json-final) 标签。日常开发使用唯一长期主分支 `main`，内网和公网按提交部署。
 
 - 批注采用软删除：原位保留锚点和绑定，恢复无需重新定位。原 Git 历史保留。
 

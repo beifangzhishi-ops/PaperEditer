@@ -28,34 +28,32 @@ class RuntimeTests(unittest.TestCase):
             browser.assert_called_once_with("http://127.0.0.1:12345/")
             start.assert_not_called()
 
-    def test_frozen_desktop_uses_gui_executable_and_profile(self):
-        import packaged_main
+    def test_desktop_launch_passes_service_profile(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {
             "SystemRoot": temp, "PAPEREDITER_PORT": "0", "PAPEREDITER_REPLICA_CONTROL": "excluded",
-        }), patch.object(rt, "FROZEN", True), patch.object(sys, "executable", str(Path(temp) / "petex.exe")), \
+        }), patch.object(sys, "executable", str(Path(temp) / "python.exe")), \
                 patch.object(subprocess, "run") as dispatch, \
                 patch.object(subprocess, "list2cmdline", wraps=subprocess.list2cmdline) as encode:
             profile = Path(temp) / "桌面 test"
             rt._start_from_desktop(profile, "git")
             env = dispatch.call_args.kwargs["env"]
-            self.assertEqual(Path(env["PE_DESKTOP_EXE"]), Path(temp) / "PaperEditer.exe")
+            self.assertEqual(Path(env["PE_DESKTOP_EXE"]), Path(temp) / "pythonw.exe")
             args = encode.call_args.args[0]
-            self.assertEqual(args[0], "--start-service")
-            self.assertNotIn("PAPEREDITER_REPLICA_CONTROL", json.loads(args[1]))
-            with patch.object(sys, "argv", ["PaperEditer.exe", *args]), \
+            self.assertEqual(args[:2], [str(rt.ROOT / "local_runtime.py"), "--start-service"])
+            self.assertNotIn("PAPEREDITER_REPLICA_CONTROL", json.loads(args[2]))
+            with patch.object(sys, "argv", args), \
                     patch.object(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000, create=True), \
                     patch.object(subprocess, "Popen") as spawn:
                 os.environ["PAPEREDITER_PORT"] = "12345"
-                self.assertEqual(packaged_main.main(), 0)
+                rt.main()
                 command = spawn.call_args.args[0]
-                self.assertEqual(command, [env["PE_DESKTOP_EXE"], "--serve"])
+                self.assertEqual(command, [env["PE_DESKTOP_EXE"], args[0], "--serve"])
                 self.assertTrue(spawn.call_args.kwargs["creationflags"] & subprocess.CREATE_BREAKAWAY_FROM_JOB)
                 service_env = spawn.call_args.kwargs["env"]
                 self.assertEqual(service_env["PAPEREDITER_USER_DIR"], str(profile))
                 self.assertEqual(service_env["PAPEREDITER_PORT"], "0")
-                self.assertEqual(service_env["PYINSTALLER_RESET_ENVIRONMENT"], "1")
-            with patch.object(sys, "argv", command), patch.object(rt, "run_logged_service", return_value=0) as serve:
-                self.assertEqual(packaged_main.main(), 0)
+            with patch.object(sys, "argv", command[1:]), patch.object(rt, "run_service_host", return_value=0) as serve:
+                rt.main()
                 serve.assert_called_once_with()
 
     def test_desktop_rejects_unrelated_environment(self):

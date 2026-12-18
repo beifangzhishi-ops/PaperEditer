@@ -18,10 +18,7 @@ ROOT = Path(__file__).resolve().parent
 
 
 def main():
-    release = os.environ.get("PAPEREDITER_RELEASE_DIR")
-    release = Path(release).resolve() if release else None
     source = [sys.executable, str(ROOT / "local_runtime.py"), "--background"]
-    launcher = [str(release / "PaperEditer.exe"), "--background"] if release else source
     with tempfile.TemporaryDirectory(prefix="paperedit-smoke-") as temp:
         profile = Path(temp) / "profile"
         env = {k: v for k, v in os.environ.items() if not k.startswith("PAPEREDITER_") and k not in ("PYTHONHOME", "PYTHONPATH")}
@@ -64,9 +61,9 @@ def main():
                     kernel.CloseHandle(handle)
 
             try:
-                run(launcher)
+                run(source)
                 first = rt.discover()
-                assert first and first["buildType"] == ("release" if release else "source"), first
+                assert first, first
                 if os.name == "nt":
                     import _winapi
                     import ctypes
@@ -81,8 +78,6 @@ def main():
                         _winapi.CloseHandle(handle)
                     names = subprocess.check_output(["tasklist", "/FI", "PID eq " + str(first["pid"]), "/FO", "CSV", "/NH"]).decode("utf-8", "replace")
                     assert "PaperEditer.exe" in names, names
-                # Multiple launches (including source -> release and vice versa) must reuse the same PID.
-                run(launcher)
                 run(source)
                 assert rt.discover()["pid"] == first["pid"]
                 created=json.loads(request("/api/workspaces/new",{"path":str(doc),"browser":True}))
@@ -91,15 +86,12 @@ def main():
                 assert json.loads(request(endpoint))["workspace"]["id"] == created["id"]
                 assert b"PaperEditer" in request("/")
                 assert len(request("/workbench.js")) > 10000
-                if release:
+                if (ROOT / "node_modules").is_dir():
                     for path in ("/vendor/katex/dist/katex.min.js", "/vendor/mathlive/mathlive.min.js", "/vendor/marked/lib/marked.umd.js", "/vendor/dompurify/dist/purify.min.js", "/vendor/diff/dist/diff.min.js"):
                         assert len(request(path)) > 1000, path
                 with ThreadPoolExecutor(max_workers=3) as pool:
                     for result in pool.map(lambda _:json.loads(request(endpoint)),range(3)):
                         assert result["workspace"]["id"]==created["id"]
-                if release:
-                    assert not (release/"paperedit.exe").exists()
-                    run([str(release/"PaperEditer-LaTeX-Worker.exe"),"--help"])
                 # Simulate Task Manager End Task without a graceful cleanup.
                 os.kill(first["pid"], signal.SIGTERM if os.name == "nt" else signal.SIGKILL)
                 for _ in range(100):
@@ -111,17 +103,14 @@ def main():
                 assert doc.exists()
                 run(source)
                 second = rt.discover()
-                assert second and second["buildType"] == "source" and second["instance"] != first["instance"]
+                assert second and second["instance"] != first["instance"]
                 assert json.loads(request(endpoint))["workspace"]["id"] == created["id"]
-                if release:
-                    run(launcher)
-                    assert rt.discover()["pid"] == second["pid"]
                 assert stop_and_wait(second)
                 assert rt.discover() is None and not rt.runtime_path().exists()
-                cli = [str(release / "petex.exe")] if release else [sys.executable, str(ROOT / "petex.py")]
+                cli = [sys.executable, str(ROOT / "petex.py")]
                 output = run(cli)
                 third = rt.discover()
-                assert third and third["buildType"] == first["buildType"] and third["url"].encode() in output
+                assert third and third["url"].encode() in output
                 assert stop_and_wait(third)
                 print("PASS: named service, reuse, document creation, concurrent browser reads, force stop, restart, CLI launch, graceful exit", flush=True)
             finally:

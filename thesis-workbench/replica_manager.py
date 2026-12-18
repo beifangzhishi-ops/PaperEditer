@@ -22,7 +22,7 @@ import threading
 import time
 
 import collaboration
-from local_runtime import FROZEN, user_dir, write_json
+from local_runtime import user_dir, write_json
 from replica_sync import ID, StaleReplica
 from replica_transport import ControlClient, RemoteEndpoint
 import replica_sandbox as sandbox
@@ -54,71 +54,57 @@ def _trusted_stage(root, sid_string):
             h.update(str(p).encode())
             h.update(p.read_bytes())
         return h.hexdigest()[:20]
-    if FROZEN:
-        # The installed onedir bundle contains only application resources.
-        base = Path(sys.executable).parent
-        version = fingerprint([base/"PaperEditer.exe"])
-        code = root / ("release-" + version)
-        if not (code/".ready").is_file():
-            code.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(base/"PaperEditer.exe", code/"PaperEditer.exe")
-            _copy_tree(base/"_internal", code/"_internal", dirs_exist_ok=True)
-            (code/".ready").write_text("ready")
-        sandbox.grant(code, sid_string, False)
-        command = [code/"PaperEditer.exe", "--public-replica"]
-        python_home = code
-    else:
-        base = Path(sys.base_prefix)
-        dependency_versions = "|".join(importlib.metadata.version(n) for n in ("Pillow", "cryptography", "dulwich", "urllib3"))
-        dependency_id = hashlib.sha256(dependency_versions.encode()).hexdigest()[:12]
-        python_home = root / ("python-v3-dulwich-" + fingerprint([base/"python.exe"]) + "-" + dependency_id)
-        if not (python_home/".ready").is_file():
-            python_home.mkdir(parents=True, exist_ok=True)
-            for p in [base/"python.exe", *base.glob("*.dll")]:
-                shutil.copy2(p, python_home/p.name)
-            _copy_tree(base/"Lib", python_home/"Lib", dirs_exist_ok=True,
-                       ignore=shutil.ignore_patterns("site-packages", "__pycache__", "test", "tests", "idlelib", "tkinter", "turtledemo"))
-            _copy_tree(base/"DLLs", python_home/"DLLs", dirs_exist_ok=True)
-            # Copy only the public runtime's own dependencies, not the user's
-            # entire Python site-packages directory or arbitrary .pth files.
-            dst = python_home/"Lib"/"site-packages"
-            dst.mkdir(exist_ok=True)
-            for name in ("PIL", "cryptography", "cffi", "pycparser", "_cffi_backend", "dulwich", "urllib3"):
-                spec = importlib.util.find_spec(name)
-                if spec is None:
-                    if name in ("dulwich", "urllib3"):raise RuntimeError("Install the pinned public history dependencies")
-                    continue
-                origin = Path(spec.origin)
-                if spec.submodule_search_locations:
-                    _copy_tree(origin.parent, dst/name, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
-                else:
-                    shutil.copy2(origin, dst/origin.name)
-                site = origin.parent.parent if spec.submodule_search_locations else origin.parent
-                for lib in ("pillow.libs", "cryptography.libs"):
-                    if (site/lib).is_dir():
-                        _copy_tree(site/lib, dst/lib, dirs_exist_ok=True)
-            (python_home/".ready").write_text("ready")
-        sandbox.grant(python_home, sid_string, False)
-        source=ROOT
-        files = PUBLIC_PY + PUBLIC_STATIC + NATIVE_PUBLIC_FILES
-        # A development worktree can use separately installed trusted assets.
-        vendor = Path(os.environ.get("PAPEREDITER_VENDOR_DIR", str(source/"node_modules"))).resolve()
-        version = fingerprint([source/name for name in files]+[vendor/n/"package.json" for n in VENDORS])
-        code = root / ("app-" + version)
-        if not (code/".ready").is_file():
-            code.mkdir(parents=True, exist_ok=True)
-            for name in files:
-                (code/name).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source/name, code/name)
-            (code/"node_modules").mkdir(exist_ok=True)
-            for name in VENDORS:
-                _copy_tree(vendor/name, code/"node_modules"/name, dirs_exist_ok=True)
-            # Only the one built-in demo image is used by document.py.
-            (code/"example-data"/"assets").mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source/"example-data"/"assets"/"demo.png", code/"example-data"/"assets"/"demo.png")
-            (code/".ready").write_text("ready")
-        sandbox.grant(code, sid_string, False)
-        command = [python_home/"python.exe", "-I", "-B", code/"replica_entry.py"]
+    base = Path(sys.base_prefix)
+    dependency_versions = "|".join(importlib.metadata.version(n) for n in ("Pillow", "cryptography", "dulwich", "urllib3"))
+    dependency_id = hashlib.sha256(dependency_versions.encode()).hexdigest()[:12]
+    python_home = root / ("python-v3-dulwich-" + fingerprint([base/"python.exe"]) + "-" + dependency_id)
+    if not (python_home/".ready").is_file():
+        python_home.mkdir(parents=True, exist_ok=True)
+        for p in [base/"python.exe", *base.glob("*.dll")]:
+            shutil.copy2(p, python_home/p.name)
+        _copy_tree(base/"Lib", python_home/"Lib", dirs_exist_ok=True,
+                   ignore=shutil.ignore_patterns("site-packages", "__pycache__", "test", "tests", "idlelib", "tkinter", "turtledemo"))
+        _copy_tree(base/"DLLs", python_home/"DLLs", dirs_exist_ok=True)
+        # Copy only the public runtime's own dependencies, not the user's
+        # entire Python site-packages directory or arbitrary .pth files.
+        dst = python_home/"Lib"/"site-packages"
+        dst.mkdir(exist_ok=True)
+        for name in ("PIL", "cryptography", "cffi", "pycparser", "_cffi_backend", "dulwich", "urllib3"):
+            spec = importlib.util.find_spec(name)
+            if spec is None:
+                if name in ("dulwich", "urllib3"):raise RuntimeError("Install the pinned public history dependencies")
+                continue
+            origin = Path(spec.origin)
+            if spec.submodule_search_locations:
+                _copy_tree(origin.parent, dst/name, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
+            else:
+                shutil.copy2(origin, dst/origin.name)
+            site = origin.parent.parent if spec.submodule_search_locations else origin.parent
+            for lib in ("pillow.libs", "cryptography.libs"):
+                if (site/lib).is_dir():
+                    _copy_tree(site/lib, dst/lib, dirs_exist_ok=True)
+        (python_home/".ready").write_text("ready")
+    sandbox.grant(python_home, sid_string, False)
+    source=ROOT
+    files = PUBLIC_PY + PUBLIC_STATIC + NATIVE_PUBLIC_FILES
+    # A development worktree can use separately installed trusted assets.
+    vendor = Path(os.environ.get("PAPEREDITER_VENDOR_DIR", str(source/"node_modules"))).resolve()
+    version = fingerprint([source/name for name in files]+[vendor/n/"package.json" for n in VENDORS])
+    code = root / ("app-" + version)
+    if not (code/".ready").is_file():
+        code.mkdir(parents=True, exist_ok=True)
+        for name in files:
+            (code/name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source/name, code/name)
+        (code/"node_modules").mkdir(exist_ok=True)
+        for name in VENDORS:
+            _copy_tree(vendor/name, code/"node_modules"/name, dirs_exist_ok=True)
+        # Only the one built-in demo image is used by document.py.
+        (code/"example-data"/"assets").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source/"example-data"/"assets"/"demo.png", code/"example-data"/"assets"/"demo.png")
+        (code/".ready").write_text("ready")
+    sandbox.grant(code, sid_string, False)
+    command = [python_home/"python.exe", "-I", "-B", code/"replica_entry.py"]
     return command, code, python_home
 
 
@@ -224,7 +210,6 @@ class Supervisor:
                    "USERPROFILE": str(data), "LOCALAPPDATA": str(data), "APPDATA": str(data),
                    "PAPEREDITER_USER_DIR": str(data), "PAPEREDITER_HISTORY_DIR": str(data/"history"),
                    "PAPEREDITER_REPLICA_CONTROL": secret, "PAPEREDITER_REPLICA_HANDSHAKE": str(handshake)}
-            if FROZEN:env["PYINSTALLER_RESET_ENVIRONMENT"]="1"
             with contextlib.ExitStack() as stack:
                 ctrl = stack.enter_context(_listener(0))
                 public = stack.enter_context(_listener(config["port"])) if config["enabled"] else None

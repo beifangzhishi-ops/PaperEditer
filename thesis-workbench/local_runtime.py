@@ -1,4 +1,4 @@
-"""User-owned data and process discovery for source and future packaged builds."""
+"""User-owned data and process discovery for the local browser service."""
 import argparse
 import hashlib
 import hmac
@@ -19,7 +19,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-FROZEN = bool(getattr(sys, "frozen", False))
 
 
 def user_dir():
@@ -314,15 +313,6 @@ def lifecycle(event, pid, **fields):
 def run_logged_service():
     import faulthandler
     import traceback
-    if FROZEN and os.name == "nt":
-        # Only the installed executable needs to block replacement by Setup.
-        # The actual service exclusivity is enforced by the profile file lock.
-        import ctypes
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel.CreateMutexW.restype = ctypes.c_void_p
-        handle = kernel.CreateMutexW(None, False, "PaperEditerReleaseService")
-        if not handle:
-            raise ctypes.WinError(ctypes.get_last_error())
     check_profile()
     logs = prepare_profile(user_dir()) / "logs"
     logs.mkdir(parents=True, exist_ok=True)
@@ -355,9 +345,7 @@ _SERVICE_OPTIONS = {
 
 
 def _windows_entry():
-    if FROZEN:
-        return [str(Path(sys.executable).with_name("PaperEditer.exe"))]
-    return [str(Path(sys.executable).with_name("pythonw.exe")), str(ROOT / "packaged_main.py")]
+    return [str(Path(sys.executable).with_name("pythonw.exe")), str(ROOT / "local_runtime.py")]
 
 
 def start_desktop_service(payload):
@@ -369,8 +357,6 @@ def start_desktop_service(payload):
         raise ValueError("Invalid desktop service settings")
     env = {key: value for key, value in os.environ.items() if key not in _SERVICE_OPTIONS}
     env.update(settings)
-    if FROZEN:
-        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     # Explorer can assign its own job. Leave it before creating the long-lived host.
     subprocess.Popen([*_windows_entry(), "--serve"], cwd=ROOT, env=env,
                      creationflags=NO_WINDOW | subprocess.CREATE_BREAKAWAY_FROM_JOB,
@@ -378,9 +364,6 @@ def start_desktop_service(payload):
 
 
 def run_service_host():
-    if FROZEN:
-        return run_logged_service()
-
     # The desktop interpreter owns the named source service's original handle.
     command, env = _windows_source_command()
     with subprocess.Popen(command, cwd=ROOT, env=env, creationflags=NO_WINDOW,
@@ -453,12 +436,18 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--background", action="store_true", help="Start without opening the browser")
     mode.add_argument("--stop", action="store_true", help="Stop the running local service")
+    mode.add_argument("--start-service", help=argparse.SUPPRESS)
+    mode.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if args.stop:
+    if args.start_service is not None:
+        start_desktop_service(args.start_service)
+    elif args.serve:
+        return run_service_host()
+    elif args.stop:
         print("Stopped" if stop() else "No verified local service")
     else:
         print(launch(args.background))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -4,7 +4,7 @@ from urllib.parse import urlparse, unquote, parse_qs
 import json, hashlib, mimetypes, os, threading, re, datetime, base64, traceback, contextlib
 from document import Document, ProjectionError, content, object_value, create_tex_document, EXAMPLE_IMAGE, REF, path_status, path_key, registered_history_paths
 from document_core import validate_document_state, validate_virtual_paths
-from local_runtime import user_dir, service_settings, validate_port_settings, bind_server, write_json, runtime_path, ensure_git, check_profile, prepare_profile, FROZEN
+from local_runtime import user_dir, service_settings, validate_port_settings, bind_server, write_json, runtime_path, ensure_git, check_profile, prepare_profile
 import secrets, hmac, socket, gzip
 from document import file_lock, COPY_ASSET, IMAGE_TYPES, OPEN_TIMING, open_mark
 import export_jobs
@@ -1388,7 +1388,7 @@ def service_status(handler):
     runtime=RUNTIME or {}
     port=runtime.get('port',handler.server.server_port)
     return {'service':service_settings(settings_load()),'port':port,'listenAddress':'127.0.0.1',
-            'configPath':str(CONFIG),'buildType':runtime.get('buildType','source'),'dataDir':str(user_dir())}
+            'configPath':str(CONFIG),'dataDir':str(user_dir())}
 
 
 def manage_collaboration(payload):
@@ -1951,7 +1951,7 @@ def run_service():
         http=bind_server(lambda address:WorkbenchServer(address,Handler),settings,os.environ.get('PAPEREDITER_PORT'))
         try:
             port=http.server_address[1]
-            RUNTIME={'pid':os.getpid(),'port':port,'host':http.server_address[0],'instance':secrets.token_hex(16),'token':secrets.token_hex(32),'buildType':'release' if FROZEN else 'source'}
+            RUNTIME={'pid':os.getpid(),'port':port,'host':http.server_address[0],'instance':secrets.token_hex(16),'token':secrets.token_hex(32)}
             settings['service']={**service_settings(settings),'lastPort':port}
             settings_save(settings)
             settings=settings_load()

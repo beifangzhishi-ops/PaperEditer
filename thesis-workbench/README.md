@@ -120,8 +120,8 @@ python -m unittest test_tex_document test_tex_snapshot test_tex_storage test_pet
 ## Local-first source application
 
 The source application uses the default browser and runs a local
-Python service in the background. Double-click `start_local.pyw` on Windows,
-run `python local_runtime.py`, or launch PaperEditer.exe.
+Python service in the background. Double-click `start_local.pyw` on Windows
+or run `python local_runtime.py`.
 On Windows, the launcher asks the signed-in user's Explorer desktop to start
 the service. The service keeps running when the starting terminal closes.
 Use `--background` to keep the browser closed. The command line, shortcuts
@@ -148,39 +148,14 @@ Windows launcher downloads the official matching Portable Git asset,
 verifies the GitHub release SHA-256 digest and extracts into the user runtime
 directory. On other platforms install Git separately. No global PATH changes.
 
-## Windows release build
+## License
 
 PaperEditer is licensed under [AGPL-3.0-only](../LICENSE).
 When distributing a binary, provide its exact corresponding source (including
 build scripts) under the license, for example by publishing a source archive
-alongside the installer at the same download location. Preserve third-party
+alongside the binary at the same download location. Preserve third-party
 license notices. Modified network-accessible versions must offer corresponding
 source to remote users as required by section 13.
-
-The developer entry is `start_local.pyw` and the release entry is `PaperEditer.exe`. The service uses profile-specific runtime discovery and OS service locks. The running PeTeX source service uses an isolated profile, as described in [PE-TEX-DEVELOPMENT.md](PE-TEX-DEVELOPMENT.md). On Windows the executable is named PaperEditer.exe in both modes. Set PAPEREDITER_USER_DIR to an isolated directory for tests. Stop the corresponding profile before switching implementations.
-Forced termination leaves a stale runtime record, but the next launch verifies
-the service identity and starts fresh. Unsent browser edits are not guaranteed
-to survive forced termination.
-
-Build a Windows x64 trial release with Python, the normal project dependencies,
-PyInstaller 6.22.3 and Inno Setup 6.3+:
-
-    npm ci
-    python -m pip install pyinstaller==6.22.3
-    python -m PyInstaller --noconfirm PaperEditer.spec
-    python test_process_runtime.py
-    # PowerShell, optional: run the same tests against the frozen distribution
-    $env:PAPEREDITER_RELEASE_DIR = (Resolve-Path dist/PaperEditer).Path
-    python test_process_runtime.py
-    ISCC.exe PaperEditer.iss
-
-The installer name includes the release version. Keep the installer version
-and npm package version in sync with the release tag.
-Only program resources are included; no user settings, history, documents,
-logs or test outputs are packaged. The installer creates a user-level
-shortcut and optionally starts the service on sign-in, preserves the user
-data directory on uninstall, and includes a private LaTeX worker. It does not change PATH or Tailscale configuration. The unsigned
-trial installer may trigger Windows SmartScreen.
 
 编辑型 Diff 中，批注变化在原批注标签上标记；打开当前批注浮窗即可查看红绿差异并直接编辑，与正文共用实时新增着色和停笔后的删除投影。未修改批注也支持直接输入并显示差异。已删除的批注使用单独的紧凑标签打开只读历史内容，历史版本的批注仍然只读。正文和历史差异导航计数预留当前总数对应的最大显示宽度，避免选中差异时工具栏换行导致正文和批注点击目标移动。
 

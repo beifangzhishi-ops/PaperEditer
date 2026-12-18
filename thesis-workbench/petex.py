@@ -62,14 +62,10 @@ def _validator_fingerprint():
     try:
         # Conservative source-build invalidation includes the validator's
         # transitive local dependencies, rather than a hand-maintained version.
-        if getattr(sys, "frozen", False):
-            with Path(sys.executable).open("rb") as stream:
-                digest.update(hashlib.file_digest(stream, "sha256").digest())
-        else:
-            for path in sorted(root.glob("*.py")):
-                if not path.name.startswith("test_"):
-                    digest.update(path.name.encode())
-                    digest.update(hashlib.sha256(path.read_bytes()).digest())
+        for path in sorted(root.glob("*.py")):
+            if not path.name.startswith("test_"):
+                digest.update(path.name.encode())
+                digest.update(hashlib.sha256(path.read_bytes()).digest())
     except OSError:
         return None
     return digest.hexdigest()
