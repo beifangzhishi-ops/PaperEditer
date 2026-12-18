@@ -41,7 +41,11 @@ class NativeStorageTests(unittest.TestCase):
         import io
         import petex
         entry = self.root/"虚构项目"/"main.tex"
-        create_document(entry,server.validate_document_state,server.example_content(),template="article")
+        initial = server.example_content()
+        initial["blocks"].append(dict(id="note-subfig",parent=None,level=1,number="",
+            file="blocks/note-subfig.md",source="",order=len(initial["blocks"]),body="第二幅子图",
+            objectBindings=[dict(targetId="demo-subfig-2",floatOffset=dict(x=14,y=8))]))
+        create_document(entry,server.validate_document_state,initial,template="article")
         with patch.object(server,"NATIVE_LOCAL_ONLY",True), server.WorkbenchServer(("127.0.0.1",0),server.Handler) as http:
             ident = server.open_workspace(str(entry))["id"]
             doc = server.PACKAGE
@@ -59,7 +63,19 @@ class NativeStorageTests(unittest.TestCase):
                 self.assertEqual(tree["doc"],ident)
                 self.assertIn("demo-eq",[x["id"] for x in tree["items"]])
                 self.assertTrue(cli("read","demo-eq")["items"][0]["refs"])
-                self.assertTrue(cli("notes","--section","1")["items"])
+                def subfigure_target(*args):
+                    notes = cli(*args)["items"]
+                    return next(n for n in notes if n["id"]=="note-subfig")["targets"][0]
+                target = subfigure_target("notes","--section","1","--context","1")
+                self.assertEqual(target["targetId"],"demo-subfig-2")
+                self.assertEqual(target["id"],"demo-fig")
+                self.assertEqual(target["body"],cli("read","demo-fig")["items"][0]["body"])
+                self.assertIn("wb-id:demo-subfig-2",target["body"])
+                self.assertEqual([r["id"] for r in target["context"]],["demo-eq","demo-table"])
+                brief = subfigure_target("notes","--brief")
+                self.assertEqual(brief["targetId"],"demo-subfig-2")
+                self.assertNotIn("body",brief)
+                self.assertEqual(subfigure_target("read","note-subfig")["body"],target["body"])
                 pid = cli("search","fictional")["items"][0]["id"]
                 rev = tree["revision"]
                 batch = self.root/"操作.json"

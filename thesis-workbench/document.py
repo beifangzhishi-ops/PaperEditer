@@ -490,6 +490,7 @@ def read_object(doc, object_id, historical=False):
         obj = next(m for m in OBJECT.finditer(body) if m[2] == object_id)
         start, end = obj.span()
     targets = {owner_id: -1} if whole else {}
+    parent_figures = {}
     for obj in OBJECT.finditer(body):
         if start <= obj.start() and obj.end() <= end:
             targets[obj[2]] = obj.start()
@@ -498,6 +499,7 @@ def read_object(doc, object_id, historical=False):
                     subfigure = re.search(r'(?:^|\s)wb-id:([^\s"]+)', img[3] or "")
                     if subfigure:
                         targets[subfigure[1]] = obj.start() + img.start()
+                        parent_figures[subfigure[1]] = obj[2]
     notes = {n["id"]: n for n in active_annotations(doc)}
     entries = []
     markers = list(REF.finditer(body))
@@ -524,6 +526,7 @@ def read_object(doc, object_id, historical=False):
                 entries.append((targets[target], 1, {
                     "id": note["id"], "type": "object", "owner": owner_id,
                     "targetId": target, "body": note["body"],
+                    **({"figureId": parent_figures[target]} if target in parent_figures else {}),
                 }))
         if whole:
             for placement in note.get("freePlacements") or []:

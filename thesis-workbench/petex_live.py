@@ -230,7 +230,7 @@ def query(doc, q):
                 continue
             for anchor in read_object(doc,oid)["annotations"]:
                 note = notes[anchor["id"]]
-                hit = rows.get(anchor.get("targetId"))
+                hit = rows.get(anchor.get("figureId") or anchor.get("targetId"))
                 if not hit:
                     hit = next((r for r in groups[oid] if r["start"]<=anchor.get("start",-1)<r["end"]),None)
                 target = {k:v for k,v in anchor.items() if k not in ("body","id")}
