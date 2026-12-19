@@ -514,11 +514,12 @@ function emptyProseLine(block){
 function placeInProseLine(host,block){
     focusEditorControl(host,{preventScroll:true});const s=getSelection();s.collapse(block,0)
 }
-function visualRich(raw,changed,compact=false,note=false){
+function visualRich(raw,changed,compact=false,note=false,cell=false){
     const host=el('div','richText'+(compact?' compact':''));host.contentEditable='true';host.spellcheck=false;host.setAttribute('role','textbox');host.setAttribute('aria-multiline','true');
     if(note){host._noteEditor=true;host.dataset.noteEditor=""}
     setEditorControlMode(host);
-    for(const [p,t] of markdownSlots(host,raw)){
+    if(cell)host.classList.add('cellText');
+    for(const [p,t] of markdownSlots(host,raw,{},null,cell)){
         if(t.kind==='math'||t.kind==='display'){
             const f=visualMath(t.value,false,()=>changed(),note);p.replaceWith(inlineMathAtom(f));
         }else p.replaceWith(visualRef(t.kind,t.value))
@@ -569,6 +570,7 @@ function visualRich(raw,changed,compact=false,note=false){
     return host
 }
 function richMarkdown(host,fragment=false){
+    const cell=host.classList.contains('cellText')&&!fragment;
     function walk(n){
         if(n.nodeType===Node.TEXT_NODE)return (n.textContent||'').replace(/\u00a0/g,' ');
         if(n.nodeType!==Node.ELEMENT_NODE)return '';
@@ -584,6 +586,10 @@ function richMarkdown(host,fragment=false){
         if(/^H[1-6]$/.test(n.tagName))return '\n'+'#'.repeat(+n.tagName[1])+' '+inner+'\n\n';
         if(n.tagName==='LI')return '- '+inner+'\n';
         if(['P','DIV','UL','OL','BLOCKQUOTE'].includes(n.tagName)){
+            if(cell&&n.parentElement===host&&n.matches('p,div')){
+                const separator=n.hasAttribute('data-cell-html-break')?'<br>':'\n';
+                return (n.previousSibling?separator:'')+(inner==='\n'?'':inner)
+            }
             if(!fragment&&!host.classList.contains('compact')&&['P','DIV'].includes(n.tagName)&&n.parentElement===host&&
                 !inner.replace(refPattern(),(m,k)=>['embed','endembed'].includes(k)?'':m).trim()){
                 // Preserve point annotations on an otherwise empty line too.
@@ -595,7 +601,9 @@ function richMarkdown(host,fragment=false){
         if(n.tagName==='IMG'&&assetSource(n).startsWith('/assets/'))return '!['+(n.alt||'图片')+']('+assetSource(n)+')';
         return inner;
     }
-    const text=[...host.childNodes].map(walk).join('');return fragment?text.replace(/^\n+|\n+$/g,''):text.trim()
+    const text=[...host.childNodes].map(walk).join('');
+    if(cell)return host.childNodes.length===1&&host.firstChild.nodeName==='BR'?'':text;
+    return fragment?text.replace(/^\n+|\n+$/g,''):text.trim()
 }
 // Clip to a content host and expand endpoints inside rendered atomic objects.
 function rangeContent(range,host){

@@ -211,7 +211,7 @@ function editAcademicTable(p,content,card,root,internal,bindRich,save){
     }
     function draw(){
         style.value=m.style;align.value=valign.value=border.value='';academicTableFrame(frame,m.width);frame.replaceChildren();
-        table=tableLayout(m,(td,cell)=>{const area=visualRich(cell.text,edit=>{cell.text=richMarkdown(area);commit(edit)},false,internal);bindRich(area,p);td.append(area);
+        table=tableLayout(m,(td,cell)=>{const area=visualRich(cell.text,edit=>{cell.text=richMarkdown(area);commit(edit)},false,internal,true);bindRich(area,p);td.append(area);
             area.addEventListener('keydown',e=>{if(!editable()||e.target.closest('math-field'))return;if(e.key==='Tab'){e.preventDefault();e.stopPropagation();nextCell(cell,e.shiftKey?-1:1)}else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();select(cell);frame.focus({preventScroll:true})}},true);
         });frame.append(table);axisControls();paint();
     }

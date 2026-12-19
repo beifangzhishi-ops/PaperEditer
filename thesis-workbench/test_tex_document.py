@@ -259,7 +259,7 @@ class CodecTests(unittest.TestCase):
         import tables
         from PIL import Image
         cap, model = tables.parse(tables.from_markdown("Table caption\n| A | B |\n| --- | --- |\n| value | $x^2$ |"))
-        model["cells"][2]["text"]="one\nsecond<br>third"
+        model["cells"][2]["text"]="one\n\nsecond<br>third\n$x$"
         model["cells"][2]["edges"]={"bottom":1.5}
         model["note"]="A note."
         model["rows"][1]["height"]=25
@@ -273,6 +273,7 @@ class CodecTests(unittest.TestCase):
         body=figure+"\n:::figure fig:empty\nPending image\n\nA note.\n:::\n\nSee [[ref:fig:empty]].\n\n:::table table:one\n"+table+":::\n"
         encoded=tex.encode_body(body)
         self.assertIn(r"\includegraphics",encoded)
+        self.assertIn(r"one\PEcellbreak{}\PEcellbreak{}second\PEcellhtmlbreak{}third\PEcellbreak{}$x$",encoded)
         self.assertIn(r"\begin{longtable}",encoded)
         self.assertNotIn(tables.PREFIX,encoded)
         self.assertEqual(tex.decode_body(encoded),body)

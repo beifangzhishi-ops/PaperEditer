@@ -350,8 +350,33 @@ const {chromium}=require(path.join(modules,'playwright-core'));
                 const m=newTableData(2,7);
                 m.cells[0].text='A1 长度/μm';
                 m.cells[7].text='Test Case III';
-                editAcademicTable({body:tableSource('示例',m)},host,host,host,false,()=>{},()=>{});
+                m.cells[1].text='甲\n乙';
+                m.cells[2].text='甲\n\n乙';
+                m.cells[3].text='\n甲\n';
+                m.cells[4].text='甲<br>乙';
+                m.cells[5].text='甲\n$x$';
+                host._example={body:tableSource('示例',m)};
+                editAcademicTable(host._example,host,host,host,false,()=>{},()=>{});
             });
+            const example=page.locator('#table-test');
+            assert.deepEqual(await example.evaluate(host=>{
+                const cells=[...host.querySelectorAll('th .richText')].slice(1,6);
+                return cells.map(e=>[richMarkdown(e),e.children.length])
+            }),[['甲\n乙',2],['甲\n\n乙',3],['\n甲\n',3],['甲<br>乙',2],['甲\n$x$',2]]);
+            await example.locator('th .richText').nth(1).evaluate(e=>{
+                focusEditorControl(e);
+                getSelection().collapse(e.firstChild.firstChild,1)
+            });
+            await page.keyboard.press('Enter');
+            await page.keyboard.press('Shift+Enter');
+            await page.keyboard.type('B');
+            assert.deepEqual(await example.evaluate(host=>{
+                const raw=tableData(host._example.body).cells[1].text;
+                const preview=el('div');
+                renderAcademicTable(host._example.body,preview,markdown);
+                const lines=[...preview.querySelectorAll('th')[1].children].map(p=>p.textContent);
+                return [raw,lines]
+            }),['甲\n\nB\n乙',['甲','','B','乙']]);
             for(const width of [824,644,380]){
                 const metrics=await page.locator('#table-test').evaluate((host,w)=>{
                     host.style.width=w+'px';

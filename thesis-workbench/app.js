@@ -55,13 +55,19 @@ function setMarkdownHTML(host,html,imageLookup=null){
 // Markdown code spans escape inline HTML. Recover protected tokens from both
 // actual DOM slots and escaped text before constructing editor/reference nodes.
 function inlineTokenPattern(){return /(?<!\\)\$\$([\s\S]+?)\$\$|(?<!\\)\$([^\n$]+?)\$|(?<!\\)\\\[([\s\S]+?)\\\]|(?<!\\)\\\(([\s\S]+?)\\\)|\[\[(ref|eqref|embed|endembed|cite):([^\]\n]+)\]\]/g}
-function markdownSlots(host,raw,sanitizeOptions={},imageLookup=null){
+function markdownSlots(host,raw,sanitizeOptions={},imageLookup=null,cell=false){
     const tokens=[];
     let prefix='wb-slot:';
     while(raw.includes(prefix))prefix+=':';
     const hold=(kind,value)=>'<span data-wb-token="'+prefix+(tokens.push({kind,value})-1)+'"></span>';
     const src=raw.replace(inlineTokenPattern(),(m,dm,im,bd,bi,k,id)=>dm!=null?hold('display',dm):im!=null?hold('math',im):bd!=null?hold('display',bd):bi!=null?hold('math',bi):hold(k,id));
-    setMarkdownHTML(host,DOMPurify.sanitize(proseMarkdown.parse(src,{gfm:true,breaks:false}),{...sanitizeOptions,ADD_ATTR:['data-wb-token']}),imageLookup);
+    // Each TeX cell break starts a line, including leading and trailing empty lines.
+    const html=cell?src.split(/(\n|<br>)/).map((line,i,parts)=>{
+        if(i%2)return '';
+        const tag=parts[i-1]==='<br>'?'<p data-cell-html-break>':'<p>';
+        return tag+(proseMarkdown.parseInline(line)||'<br>')+'</p>'
+    }).join(''):proseMarkdown.parse(src,{gfm:true,breaks:false});
+    setMarkdownHTML(host,DOMPurify.sanitize(html,{...sanitizeOptions,ADD_ATTR:['data-wb-token']}),imageLookup);
     if(!tokens.length)return [];
     const walker=document.createTreeWalker(host,NodeFilter.SHOW_TEXT),escaped=[];
     while(walker.nextNode())if(walker.currentNode.data.includes(prefix))escaped.push(walker.currentNode);
@@ -3824,9 +3830,10 @@ function showImagePreview(src,alt){
 }
 function markdown(raw,host,trail=[],onImageResize=null){
     raw=visibleAnnotationBody(raw,deletedAnnotationTargets);
-    if(!raw.trim())return;
+    const cell=host.matches('[data-cell]');
+    if(!cell&&!raw.trim())return;
     const fragment=el('div');
-    for(const [p,t] of markdownSlots(fragment,raw)){
+    for(const [p,t] of markdownSlots(fragment,raw,{},null,cell)){
         if(t.kind==='math'||t.kind==='display'){const a=el(t.kind==='math'?'span':'div',t.kind==='display'?'mathscroll':'previewInlineMath');math(a,t.value,t.kind==='display');p.replaceWith(a)}
         else if(t.kind==='endembed')p.remove();
         else if(t.kind==='embed'){
