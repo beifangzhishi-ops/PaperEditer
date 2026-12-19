@@ -2359,8 +2359,23 @@ function toggleMobileMathKeyboard(){
     else if(field&&canEditControl(field)){focusEditorControl(field);window.mathVirtualKeyboard?.show()}
     scheduleToolbarUpdate()
 }
+function proseBoldAction(target){
+    const area=target?.closest('.richText'),s=getSelection();
+    if(!area?.closest('.part-text')||!canEditControl(area)||target.closest('math-field')||!s?.rangeCount)return null;
+    const range=s.getRangeAt(0);
+    if(!area.contains(range.commonAncestorContainer))return null;
+    const saved=range.cloneRange();
+    return [document.queryCommandState('bold')?'取消加粗':'加粗',()=>{
+        if(!area.isConnected||!canEditControl(area)||!area.contains(saved.commonAncestorContainer))return;
+        focusEditorControl(area,{preventScroll:true});
+        s.removeAllRanges();s.addRange(saved);
+        document.execCommand('bold');
+    }]
+}
 function toolbarMoreItems(items,context=toolbarContext()){
     const result=items.filter(i=>MORE_ACTIONS.has(i[0]));
+    const bold=proseBoldAction(context?.event.target);
+    if(bold)result.unshift(bold);
     if(mobileMathQuery.matches&&canEditControl(context?.event.target))result.push([mobileMathKeyboardEnabled?'关闭公式键盘':'开启公式键盘',toggleMobileMathKeyboard]);
     return result
 }
@@ -4522,7 +4537,6 @@ $('workspaceName').onkeydown=e=>{
 context(dialog,e=>dialog.querySelector('.historyList')?[]:simpleContextMenu(e),null,true);
 dialog.addEventListener('close',()=>{if(!dialog.open){releaseReviewNoteRanges();clearNoteLabel();hideFloatingTools();$('menu').hidden=true;dialog._noteId=null}});
 $('headerActions').onclick=toggleFloatingTools;
-initFloatingTools();
 dialog.addEventListener('cancel',e=>{if(dialog._commitNote){e.preventDefault();closeWorkbenchDialog()}});
 document.addEventListener('pointerdown',e=>{
     if(!dialog.open||isActionSurface(e.target))return;
@@ -4786,7 +4800,6 @@ function shortcutSettings(){
     row.append(reset,saveButton);
     d.append(desc,list,msg,row)
 }
-updateShortcutHints();
 document.addEventListener('keydown',e=>{
     const previewCopy=dialog.open&&dialog.querySelector('.imagePreviewCopy');
     if(previewCopy&&!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&(e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==='c'){
@@ -4795,6 +4808,13 @@ document.addEventListener('keydown',e=>{
     if(e.defaultPrevented||e.isComposing||e.keyCode===229||!db||e.target.closest?.('.shortcutList'))return;
     const key=e.key.toLowerCase(),matches=s=>s&&s.ctrl===(e.ctrlKey||e.metaKey)&&s.alt===e.altKey&&s.shift===e.shiftKey&&s.key===key;
     let label=Object.keys(toolShortcuts).find(k=>matches(toolShortcuts[k]));
+    if(!label&&matches(combo('b'))){
+        const bold=proseBoldAction(e.target);
+        if(!bold)return;
+        e.preventDefault();e.stopImmediatePropagation();
+        if(!e.repeat)bold[1]();
+        return
+    }
     if(!label&&shortcutLabel(toolShortcuts['重做'])==='Ctrl+Y'&&(e.ctrlKey||e.metaKey)&&e.shiftKey&&!e.altKey&&key==='z')label='重做';
     if(!label)return;
     if(reviewShortcutTools.has(label)){
@@ -5294,6 +5314,8 @@ window.addEventListener('keydown',e=>{
 window.addEventListener('online',()=>syncNow());
 window.addEventListener('beforeunload',e=>{captureReading();flushReading();if(dirty){if(currentWorkspace?.native&&!saving)save();e.preventDefault();e.returnValue=''}});
 document.addEventListener('DOMContentLoaded',async()=>{
+    initFloatingTools();
+    updateShortcutHints();
     if(typeof editor!=='function'||typeof newNode!=='function'||!window.marked||!window.DOMPurify){
         status('\u6587\u6863\u52a0\u8f7d\u5931\u8d25');
         paneBox.replaceChildren(el('p','empty','\u6587\u6863\u52a0\u8f7d\u5931\u8d25'));
