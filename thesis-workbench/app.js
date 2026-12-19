@@ -4815,6 +4815,13 @@ document.addEventListener('keydown',e=>{
     if(e.defaultPrevented||e.isComposing||e.keyCode===229||!db||e.target.closest?.('.shortcutList'))return;
     const key=e.key.toLowerCase(),matches=s=>s&&s.ctrl===(e.ctrlKey||e.metaKey)&&s.alt===e.altKey&&s.shift===e.shiftKey&&s.key===key;
     let label=Object.keys(toolShortcuts).find(k=>matches(toolShortcuts[k]));
+    if(!label&&matches(combo('i'))){
+        const field=e.target.closest?.('math-field');
+        if(!field||field.readOnly||field.mode==='latex'||!canEditControl(field))return;
+        e.preventDefault();e.stopImmediatePropagation();
+        if(!e.repeat)toggleMathStyle(field);
+        return
+    }
     if(!label&&matches(combo('b'))){
         const bold=proseBoldAction(e.target);
         if(!bold)return;
