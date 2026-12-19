@@ -6513,6 +6513,17 @@ async function run(){
                 await d.evaluate(()=>{find('demo-start').body='Destination';change(true);select('demo-start',0)});
                 const before=await d.evaluate(()=>find('demo-start').body);
                 const area=d.locator('.pane .richText').first();
+                await p.bringToFront();
+                await src.locator('.resizeImage img').dblclick();
+                await p.locator('.imagePreviewCopy').click();
+                await p.waitForFunction(()=>document.querySelector('.imagePreviewStatus')?.textContent==='图像已复制');
+                assert(await p.evaluate(async()=> (await navigator.clipboard.read())[0].types.includes('image/png')));
+                await d.bringToFront();await area.click();await d.keyboard.press('End');await d.keyboard.press('Control+v');
+                await d.waitForFunction(()=>find('demo-start').body.includes('/assets/pe-copy-'));
+                await d.waitForFunction(()=>!dirty);
+                assert(Object.values(shared.state.assetPaths||{}).includes('C:/source/original.png'));
+                assert.deepEqual(shared.imageUploads||[],[]);
+                await d.keyboard.press('Control+z');await d.waitForFunction(b=>find('demo-start').body===b,before);
                 await area.click();await d.keyboard.press('End');await d.evaluate(text=>navigator.clipboard.writeText(text),imageClip);
                 await d.keyboard.press('Control+v');
                 await d.waitForFunction(()=>/\/assets\/pe-copy-[0-9a-f]{32}--image\.png/.test(find('demo-start').body));

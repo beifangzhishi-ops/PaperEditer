@@ -3777,7 +3777,12 @@ function refSpan(kind,id){
     s.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();jump(id,e.shiftKey||e.ctrlKey||e.metaKey)});
     context(s,()=>refMenu(t),()=>resolve(t.id)||t,true);return s
 }
-function showImagePreview(src,alt){
+function subfigureClipboard(image,cut=false){
+    const m=[...image.matchAll(figureImagePattern())][0];
+    const markup=cut?image:figureImageMarkup(m[1],m[2],m[3],'subfig-'+uid());
+    return objectTransferClipboard(':::subfigure\n'+markup+'\n:::')
+}
+function showImagePreview(src,alt,image){
     src=nativeImageURL(src);
     const name=decodeURIComponent(new URL(src,location.href).pathname.split('/').pop());
     const d=showDialog(alt||name||'图片'),f=el('img','imagefull'),actions=el('div','imagePreviewActions'),status=el('div','imagePreviewStatus');
@@ -3804,7 +3809,13 @@ function showImagePreview(src,alt){
                 }finally{bitmap.close()}
             });
             png.catch(()=>{});
-            await navigator.clipboard.write([new ClipboardItem({'image/png':png})]);
+            const formats={'image/png':png};
+            // Only live local figures with a known original can reuse the asset.
+            const transfer=image&&Object.keys(clipboardAssetPaths(image)).length?subfigureClipboard(image):null;
+            if(transfer)formats['text/plain']=new Blob([transfer],{type:'text/plain'});
+            await navigator.clipboard.write([new ClipboardItem(formats)]);
+            localClipboardPreferred=false;
+            if(transfer)localClipboard=transfer;
             status.textContent='图像已复制';
         }catch{status.textContent='复制失败，请检查剪贴板权限，或右键/长按图片复制'}
         finally{copyButton.disabled=false}
@@ -3853,7 +3864,7 @@ function markdown(raw,host,trail=[],onImageResize=null){
         wrap._setImageWidth=value=>{w=value;wrap.style.width=wrap.parentElement?.matches('.figureImageRow')?figureRowWidthStyle(w):w+'%'};
         wrap._getImageWidth=()=>w;
         function activate(){document.querySelectorAll('.resizeImage.selectedImage').forEach(x=>{if(x!==wrap)x.classList.remove('selectedImage')});wrap.classList.add('selectedImage');wrap.closest('.visualCard')?._selectImage?.(wrap);wrap.closest('.visualDocument')?.focus({preventScroll:true})}
-        function full(){showImagePreview(img.getAttribute('src'),img.alt)}
+        function full(){showImagePreview(img.getAttribute('src'),img.alt,wrap.closest('.visualCard')?._selectedImageRaw?.(wrap))}
         function commit(widths=null){if(onImageResize)onImageResize(src,w,index,widths);else localStorage.setItem(key,String(w))}
         // Freeze every other image's displayed width. The selected image can
         // only use the unoccupied width of its explicit row.

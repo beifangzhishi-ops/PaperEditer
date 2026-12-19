@@ -2380,8 +2380,8 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                 };
                 card._appendImages=images=>card._appendImageMarkup(images.map(imageMarkup));
                 card._clipboardRaw=()=>(':::figure '+p.id+(p.flags?' '+p.flags:'')+'\n'+richMarkdown(cap).replace(/\n+/g,' ')+'\n\n'+imageSource+'\n:::');
-                card._selectedImageRaw=()=>{
-                    const wrappers=[...imgs.querySelectorAll('.resizeImage')],index=wrappers.findIndex(w=>w.classList.contains('selectedImage'));
+                card._selectedImageRaw=(target=imgs.querySelector('.selectedImage'))=>{
+                    const wrappers=[...imgs.querySelectorAll('.resizeImage')],index=wrappers.indexOf(target);
                     return index<0?null:[...imageSource.matchAll(figureImagePattern())][index]?.[0]||null
                 };
                 card._deleteSelectedImage=()=>{
@@ -2416,15 +2416,12 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     function objectClipboardData(p,card,cut){
         const image=card._selectedImageRaw?.();
         let text;
-        if(image){
-            const m=[...image.matchAll(figureImagePattern())][0];
-            const markup=cut?image:figureImageMarkup(m[1],m[2],m[3],'subfig-'+uid());
-            text=':::subfigure\n'+markup+'\n:::'
-        }else{
+        if(image)text=subfigureClipboard(image,cut);
+        else{
             const raw=card._clipboardRaw?.()||p.raw;
-            text=cut?raw:remapCopiedObjects(raw,owner,true)
+            text=objectTransferClipboard(cut?raw:remapCopiedObjects(raw,owner,true))
         }
-        return {text:objectTransferClipboard(text),remove:()=>{if(!canEditControl(root)||!root.isConnected||!parts.includes(p))return;if(!image||!card._deleteSelectedImage?.())removePart(p,false,true)}};
+        return {text,remove:()=>{if(!canEditControl(root)||!root.isConnected||!parts.includes(p))return;if(!image||!card._deleteSelectedImage?.())removePart(p,false,true)}};
     }
     function objectClipboard(e,cut){
         if(!editorEventContext(e))return;
