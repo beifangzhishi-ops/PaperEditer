@@ -4144,7 +4144,6 @@ async function run(){
                         assert.match(await p.evaluate(()=>navigator.clipboard.readText()),/\/assets\/demo\.png/);
                     };
                     await copyObject();
-                    const objectClipboard=await p.evaluate(()=>localClipboard);
                     await open();
                     const appearance=await modal.evaluate(d=>({background:getComputedStyle(d).backgroundColor,backdrop:getComputedStyle(d,'::backdrop').backgroundColor,fit:d.querySelector('.imagefull').getBoundingClientRect().width<=innerWidth}));
                     assert.equal(appearance.background,'rgba(0, 0, 0, 0)');assert.equal(appearance.backdrop,'rgba(0, 0, 0, 0.76)');assert(appearance.fit);
@@ -4156,7 +4155,8 @@ async function run(){
                         await p.waitForFunction(()=>document.querySelector('.imagePreviewStatus')?.textContent==='图像已复制');
                         const copied=await p.evaluate(async()=>{const items=await navigator.clipboard.read();const blob=await items[0].getType('image/png');const img=await createImageBitmap(blob);return [img.width,img.height]});
                         assert.deepEqual(copied,await preview.evaluate(i=>[i.naturalWidth,i.naturalHeight]));
-                        assert.equal(await p.evaluate(()=>localClipboard),objectClipboard);
+                        assert.equal(await p.evaluate(()=>localClipboard),null);
+                        assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),'');
                     };
                     await checkImageCopy(()=>p.keyboard.press('Control+C'));
                     await checkImageCopy(()=>p.keyboard.press('Meta+C'));
@@ -6517,13 +6517,23 @@ async function run(){
                 await src.locator('.resizeImage img').dblclick();
                 await p.locator('.imagePreviewCopy').click();
                 await p.waitForFunction(()=>document.querySelector('.imagePreviewStatus')?.textContent==='图像已复制');
-                assert(await p.evaluate(async()=> (await navigator.clipboard.read())[0].types.includes('image/png')));
-                await d.bringToFront();await area.click();await d.keyboard.press('End');await d.keyboard.press('Control+v');
-                await d.waitForFunction(()=>find('demo-start').body.includes('/assets/pe-copy-'));
+                assert.deepEqual(await p.evaluate(async()=> (await navigator.clipboard.read())[0].types),['image/png']);
+                await d.bringToFront();
+                let uploaded;
+                await d.route('**/api/upload',route=>{
+                    uploaded=route.request().postDataBuffer();
+                    shared.state.revision='upload-before-save';
+                    return route.fulfill({json:{version:'preview'}})
+                });
+                await d.route('**/assets/upload-*',route=>uploaded?route.fulfill({body:uploaded,contentType:'image/png'}):route.fulfill({status:404}));
+                await area.click();await d.keyboard.press('End');await d.keyboard.press('Control+v');
+                await d.waitForFunction(()=>document.querySelector('img[src*="/assets/upload-"]')?.naturalWidth>0);
+                assert.equal(uploaded.subarray(1,4).toString(),'PNG');
                 await d.waitForFunction(()=>!dirty);
-                assert(Object.values(shared.state.assetPaths||{}).includes('C:/source/original.png'));
-                assert.deepEqual(shared.imageUploads||[],[]);
+                assert(await d.evaluate(()=>!lostDraft&&find('demo-start').body.includes('/assets/upload-')));
+                assert(shared.state.thesis.find(n=>n.id==='demo-start').body.includes('/assets/upload-'));
                 await d.keyboard.press('Control+z');await d.waitForFunction(b=>find('demo-start').body===b,before);
+                await d.unroute('**/api/upload');
                 await area.click();await d.keyboard.press('End');await d.evaluate(text=>navigator.clipboard.writeText(text),imageClip);
                 await d.keyboard.press('Control+v');
                 await d.waitForFunction(()=>/\/assets\/pe-copy-[0-9a-f]{32}--image\.png/.test(find('demo-start').body));

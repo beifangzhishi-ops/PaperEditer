@@ -32,14 +32,17 @@ function reportProjectionError(message){
     if(dirty)persistDraft();
     syncStatus();
 }
+function adoptSyncMetadata(remote){
+    Object.assign(db,{revision:remote.revision,restoreEpoch:remote.restoreEpoch||null,chapterSeries:remote.chapterSeries,originalLabels:remote.originalLabels,importReport:remote.importReport,paragraphs:remote.paragraphs,annotationAuthors:remote.annotationAuthors||{},historyPending:remote.historyPending||null,sourcePending:!!remote.sourcePending,sourceError:remote.sourceError||null,projectionError:remote.projectionError||null,syncStatus:remote.syncStatus||null});
+    acceptAssetPaths(remote.assetPaths);
+}
 function applySynced(remote,next,preserveEditor=false){
     const before=editableSnapshot();syncBase=next;
     const local=clone(next),redraw=!syncEqual(before,local)||!syncEqual(db.chapterSeries,remote.chapterSeries);
     const caret=redraw&&!preserveEditor?captureSyncCaret():null;
     if(redraw&&preserveEditor){for(const space of ['thesis','blocks'])for(let i=0;i<db[space].length;i++){const n=db[space][i],next=local[space][i];if(!syncEqual(n,next)){for(const k of Object.keys(n))if(!Object.hasOwn(next,k))delete n[k];Object.assign(n,next)}}db.trash=local.trash}
     else if(redraw){Object.assign(db,local);if(!local.title)delete db.title;if(!local.cover)delete db.cover;updateDocumentIdentity()}
-    Object.assign(db,{revision:remote.revision,restoreEpoch:remote.restoreEpoch||null,chapterSeries:remote.chapterSeries,originalLabels:remote.originalLabels,importReport:remote.importReport,paragraphs:remote.paragraphs,annotationAuthors:remote.annotationAuthors||{},historyPending:remote.historyPending||null,sourcePending:!!remote.sourcePending,sourceError:remote.sourceError||null,projectionError:remote.projectionError||null,syncStatus:remote.syncStatus||null});
-    acceptAssetPaths(remote.assetPaths);
+    adoptSyncMetadata(remote);
     dirty=false;syncNeeded=false;version++;
     if(redraw){undoStack=[];redoStack=[];panes.forEach(p=>{if(!p.history&&p.id&&p.id!==DOCUMENT_ROOT&&(!find(p.id)||deletedAnnotation(p.id)))p.id=null});reindex();renderNav();if(preserveEditor){refreshObjectLabels();refreshObjectAnnotations();refreshFreeNotes();refreshAnnotationLists()}else{renderPanes();restoreSyncCaret(caret)}}
     if(!redraw&&view==='blocks')refreshAnnotationLists();
@@ -48,6 +51,11 @@ function applySynced(remote,next,preserveEditor=false){
 function followServer(remote){
     if(editorComposing){syncNeeded=true;return}
     const next=snapshotContent(remote),local=editableSnapshot();
+    // An upload may advance the revision before the figure save.
+    // Retry pending edits when the server still has our editable base.
+    if(dirty&&(remote.restoreEpoch??null)===(db.restoreEpoch??null)&&syncEqual(syncBase,next)){
+        adoptSyncMetadata(remote);syncNeeded=false;persistDraft();syncStatus();return
+    }
     if(dirty&&!syncEqual(local,next))keepLostDraft(browserDraft(local));
     if((remote.restoreEpoch??null)!==(db.restoreEpoch??null))applyRestoredState(remote);
     else applySynced(remote,next,syncCanPreserve(local,next));

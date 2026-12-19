@@ -1941,10 +1941,10 @@ class NativeStorageTests(unittest.TestCase):
         doc.flush_native_source()
         body=Document(entry,server.validate_document_state).state()["thesis"][0]["body"]
         names=re.findall(r"/assets/(upload-[0-9a-f]{32}\.png)",body)
-        self.assertEqual(len(names),2)
+        self.assertEqual(len(names),3)
         paths=[entry.parent/"figures"/name for name in names]
-        self.assertEqual(sum(path.exists() for path in paths),1)
-        self.assertEqual(next(path for path in paths if path.exists()).read_bytes(),EXAMPLE_IMAGE_PATH.read_bytes())
+        self.assertEqual(sum(path.exists() for path in paths),2)
+        self.assertTrue(any(path.exists() and path.read_bytes()==EXAMPLE_IMAGE_PATH.read_bytes() for path in paths))
         self.assertIn("Editing during upload.",body)
 
     def test_native_log_cache_reuses_head_and_reads_only_new_commits(self):

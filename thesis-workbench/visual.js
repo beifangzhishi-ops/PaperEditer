@@ -1505,6 +1505,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     for(const type of ['copy','cut','paste'])root.addEventListener(type,e=>{
         if(!editorEventContext(e))return;
         const r=clipboardRange();if(!r||!e.clipboardData||e.target.closest('math-field'))return;e.preventDefault();e.stopImmediatePropagation();
+        if(type==='paste'&&canEditControl(root)&&pasteImage(e,cardOf(r.startContainer)?._part||selectedPart))return;
         if(type==='paste'){if(canEditControl(root)){const text=clipboardText(e.clipboardData),tex=formulaClipboardLatex(e.clipboardData,text);if(tex)pasteFormulaRange(r,tex,text);else replaceMixed(r,text)}return}
         if(type==='cut'&&!canEditControl(root))return;const prepared=mixedSelection(r),text=mixedClipboard(r,type==='cut',prepared);e.clipboardData.setData('text/plain',text);localClipboard=text;localClipboardPreferred=false;if(type==='cut')replaceMixed(r,'',true,false,prepared)
     },true);
@@ -2380,8 +2381,8 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                 };
                 card._appendImages=images=>card._appendImageMarkup(images.map(imageMarkup));
                 card._clipboardRaw=()=>(':::figure '+p.id+(p.flags?' '+p.flags:'')+'\n'+richMarkdown(cap).replace(/\n+/g,' ')+'\n\n'+imageSource+'\n:::');
-                card._selectedImageRaw=(target=imgs.querySelector('.selectedImage'))=>{
-                    const wrappers=[...imgs.querySelectorAll('.resizeImage')],index=wrappers.indexOf(target);
+                card._selectedImageRaw=()=>{
+                    const wrappers=[...imgs.querySelectorAll('.resizeImage')],index=wrappers.findIndex(w=>w.classList.contains('selectedImage'));
                     return index<0?null:[...imageSource.matchAll(figureImagePattern())][index]?.[0]||null
                 };
                 card._deleteSelectedImage=()=>{
@@ -2416,12 +2417,15 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     function objectClipboardData(p,card,cut){
         const image=card._selectedImageRaw?.();
         let text;
-        if(image)text=subfigureClipboard(image,cut);
-        else{
+        if(image){
+            const m=[...image.matchAll(figureImagePattern())][0];
+            const markup=cut?image:figureImageMarkup(m[1],m[2],m[3],'subfig-'+uid());
+            text=':::subfigure\n'+markup+'\n:::'
+        }else{
             const raw=card._clipboardRaw?.()||p.raw;
-            text=objectTransferClipboard(cut?raw:remapCopiedObjects(raw,owner,true))
+            text=cut?raw:remapCopiedObjects(raw,owner,true)
         }
-        return {text,remove:()=>{if(!canEditControl(root)||!root.isConnected||!parts.includes(p))return;if(!image||!card._deleteSelectedImage?.())removePart(p,false,true)}};
+        return {text:objectTransferClipboard(text),remove:()=>{if(!canEditControl(root)||!root.isConnected||!parts.includes(p))return;if(!image||!card._deleteSelectedImage?.())removePart(p,false,true)}};
     }
     function objectClipboard(e,cut){
         if(!editorEventContext(e))return;
