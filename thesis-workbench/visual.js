@@ -1035,7 +1035,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     let rangeComposing=false;
     function releaseRangeInput(){if(rangeInput.hidden)return;rangeComposing=false;rangeInput.value='';if(document.activeElement===rangeInput)rangeInput.blur();rangeInput.hidden=true}
     function focusRangeInput(){
-        if(!canEditControl(root)||!activeMixed()||!root.isConnected)return;
+        if(!canEditControl(root)||!root.isConnected||!(activeMixed()||objectTarget()))return;
         if(document.activeElement===rangeInput&&rangeInput.value==='\u200b'&&rangeInput.selectionStart===0&&rangeInput.selectionEnd===1)return;
         rangeInput.hidden=false;prepareSystemKeyboardTarget(rangeInput);rangeInput.value='\u200b';rangeInput.focus({preventScroll:true});rangeInput.select()
     }
@@ -1113,7 +1113,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     root._clearMixed=clearMixed;
     function syncRange(){
         const cross=mixed&&!mixed.collapsed&&body.contains(mixed.startContainer)&&body.contains(mixed.endContainer)?mixed:null,r=cross||nativeRange(),pieces=selectedPieces(r);
-        if(!cross||!canEditControl(root))releaseRangeInput();
+        if(!rangeInput.hidden&&(!canEditControl(root)||!cross&&!objectTarget()))releaseRangeInput();
         syncReadingCaret(r);
         syncCaretHandle(r);
         const selectedCards=new Set(cross?pieces.filter(x=>!x.local).map(x=>x.card):[]);
@@ -1266,7 +1266,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         if(e.button===0&&e.pointerType!=='touch'){clearMixed();if(!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.altKey)beginMouseRange(e)}
     },true);
     root.addEventListener('pointermove',e=>{if(touchTap?.id===e.pointerId&&Math.hypot(e.clientX-touchTap.x,e.clientY-touchTap.y)>10&&!touchTap.word){touchTap.moved=true;clearTimeout(touchLongPressTimer)}},true);
-    root.addEventListener('pointerup',e=>{const t=touchTap;if(!t||e.pointerId!==t.id||!e.isPrimary)return;clearTimeout(touchLongPressTimer);touchTap=null;if(!t.moved&&!t.longPress&&Date.now()-t.time<550){clearMixed();if(t.object?.isConnected&&!canEditControl(root)){clearTimeout(longTimer);e.preventDefault();e.stopImmediatePropagation();suppressDragClick=true;objectTouchRelease=true;clearNoteLabel();if(t.object.matches('.visualCard'))t.object._selectWhole();else selectInlineObject(t.object);scheduleToolbarUpdate()}}},true);
+    root.addEventListener('pointerup',e=>{const t=touchTap;if(!t||e.pointerId!==t.id||!e.isPrimary)return;clearTimeout(touchLongPressTimer);touchTap=null;if(!t.moved&&!t.longPress&&Date.now()-t.time<550){clearMixed(!!objectTarget());if(t.object?.isConnected&&!canEditControl(root)){clearTimeout(longTimer);e.preventDefault();e.stopImmediatePropagation();suppressDragClick=true;objectTouchRelease=true;clearNoteLabel();if(t.object.matches('.visualCard'))t.object._selectWhole();else selectInlineObject(t.object);scheduleToolbarUpdate()}}},true);
     root.addEventListener('touchstart',e=>{
         rangeTouchRelease=objectTouchRelease=false;
         if(e.touches.length!==1){finishProseTouch();return}
@@ -1567,6 +1567,31 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         if(e.target===rangeInput)return;
         if(e.inputType?.startsWith('insert')){e.preventDefault();if(e.inputType==='insertText'&&e.data)replaceMixed(r,e.data)}
     },true);
+    function objectTarget(){
+        if(!selectedObject)return null;
+        const card=cards().find(c=>c._part===selectedObject);
+        return card?.querySelector('.selectedImage')||(card?.classList.contains('selectedObject')?card:null)
+    }
+    root._focusObjectInput=()=>{
+        if(!objectTarget()||!canEditControl(root))return false;
+        focusRangeInput();return document.activeElement===rangeInput
+    };
+    function focusObject(){
+        if(mobileKeyboardRequested&&root._focusObjectInput())return;
+        root.focus({preventScroll:true})
+    }
+    function deleteObject(target,cut=false){
+        if(!target?.isConnected||target.closest('.visualDocument')!==root||!canEditControl(root))return;
+        const card=target.closest('.visualCard');
+        if(target===card)removePart(card._part,false,cut);
+        else card?._deleteImage?.(target)
+    }
+    function objectDeleteMenu(e){
+        const target=e.target.closest('.resizeImage,.visualCard');
+        if(!target||target.closest('.visualDocument')!==root||e.target.closest('.richText,math-field,input,textarea,button,.academicTableFrame,.academicTableTools,.figureEmptyRow'))return [];
+        const label=target.matches('.resizeImage')?'删除图片':{figure:'删除组图',table:'删除表格',equation:'删除独立公式'}[target._part?.kind];
+        return label?[[label,()=>deleteObject(target)]]:[]
+    }
     function selectObject(p,card){
         activateAcademicTable(canEditControl(root)?card:null);
         clearInlineObject();
@@ -1585,12 +1610,12 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         if(field)return formulaClipboardText(field.dataset.tex??field.value);
         const host=el('div');host.append(selectedInline.cloneNode(true));return richMarkdown(host)
     }
-    function clearObject(){clearInlineObject();selectedObject=null;for(const c of body.children){c.classList.remove('selectedObject');c.querySelectorAll('.selectedImage').forEach(x=>x.classList.remove('selectedImage'))}}
+    function clearObject(){if(selectedObject)releaseRangeInput();clearInlineObject();selectedObject=null;for(const c of body.children){c.classList.remove('selectedObject');c.querySelectorAll('.selectedImage').forEach(x=>x.classList.remove('selectedImage'))}}
     function activateAcademicTable(card){
         if(activeAcademicTable&&activeAcademicTable!==card)activeAcademicTable._tableDeactivate?.();
         if(card?._tableActivate)card._tableActivate();
     }
-    root._clearObject=()=>{clearObject();activateAcademicTable(null)};
+    root._clearObject=()=>{clearObject();if(activeAcademicTable?.closest('.visualDocument')===root)activateAcademicTable(null)};
     root.addEventListener('focusin',e=>{const card=e.target.closest('.visualCard');if(card)activateAcademicTable(canEditControl(root)?card:null)},true);
     root._clearInlineObject=clearInlineObject;
     root.addEventListener('pointerdown',e=>{if(!e.target.closest('.visualCard'))clearObject()},true);
@@ -1792,31 +1817,35 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         if(neighbor.kind!=='text'){removePart(neighbor,true);return true}
         return forward?joinProse(p,neighbor):joinProse(neighbor,p)
     }
+    function objectKey(key,shift=false){
+        if(!selectedObject||!['Backspace','Delete','Enter','ArrowLeft','ArrowRight','ArrowDown'].includes(key))return false;
+        const target=objectTarget();if(!target)return false;
+        if(key==='Backspace'||key==='Delete'){deleteObject(target);return true}
+        if(target.closest('.visualCard')._imageKey?.(key))return true;
+        if(['figure','equation','table'].includes(selectedObject.kind)&&(key==='Enter'||key==='ArrowDown'&&!shift)){
+            return focusBoundary(parts.indexOf(selectedObject)+1,key==='Enter')
+        }
+        return false
+    }
     root.addEventListener('keydown',e=>{
         if(!canEditControl(root)||e.defaultPrevented||e.isComposing||e.keyCode===229)return;
         const inMath=e.composedPath().some(x=>x.tagName==='MATH-FIELD');
         const area=e.target.closest?.('.richText'),inControl=e.target.closest?.('input,textarea,select,button');
-        if(e.ctrlKey||e.metaKey||e.altKey||inMath||inControl)return;
+        if(e.ctrlKey||e.metaKey||e.altKey||inMath||(inControl&&e.target!==rangeInput))return;
         if(area&&!e.shiftKey&&['ArrowLeft','ArrowRight'].includes(e.key)&&enterNeighboringDisplayMath(area,e.key==='ArrowLeft')){
             e.preventDefault();e.stopPropagation();return
         }
-        if(!area&&selectedObject&&cards().find(c=>c._part===selectedObject)?._imageKey?.(e)){e.preventDefault();return}
-        if(!area&&selectedObject&&['figure','equation','table'].includes(selectedObject.kind)&&(editorEnterAction(e)==='break'||e.key==='ArrowDown'&&!e.shiftKey)){
-            const index=parts.indexOf(selectedObject)+1;
-            if(focusBoundary(index,e.key==='Enter'))e.preventDefault();return
-        }
-        if(!['Backspace','Delete'].includes(e.key))return;
-        if(area){if(deleteInRich(area,e.key==='Delete'))e.preventDefault();return}
-        if(selectedObject){
-            e.preventDefault();const card=cards().find(c=>c._part===selectedObject);
-            if(!card?._deleteSelectedImage?.())removePart(selectedObject)
-        }
+        if(!area){if(objectKey(e.key,e.shiftKey))e.preventDefault();return}
+        if(['Backspace','Delete'].includes(e.key)&&deleteInRich(area,e.key==='Delete'))e.preventDefault()
     });
-    // Mobile soft keyboards may send beforeinput without a keydown.
+    // Software keyboards can send editing intentions without a usable keydown.
     root.addEventListener('beforeinput',e=>{
-        if(!canEditControl(root)||e.defaultPrevented||e.isComposing||!['deleteContentBackward','deleteContentForward'].includes(e.inputType)||e.composedPath().some(x=>x.tagName==='MATH-FIELD'))return;
+        if(!canEditControl(root)||e.defaultPrevented||e.isComposing||e.composedPath().some(x=>x.tagName==='MATH-FIELD'))return;
+        const key={deleteContentBackward:'Backspace',deleteContentForward:'Delete',insertLineBreak:'Enter',insertParagraph:'Enter'}[e.inputType];
+        if(!key)return;
+        if(e.target===rangeInput||e.target===root){if(objectKey(key))e.preventDefault();return}
         const area=e.target.closest?.('.richText');
-        if(area&&deleteInRich(area,e.inputType==='deleteContentForward'))e.preventDefault()
+        if(area&&key!=='Enter'&&deleteInRich(area,key==='Delete'))e.preventDefault()
     });
     function remember(){const s=window.getSelection();if(focused&&s?.rangeCount&&focused.contains(s.getRangeAt(0).commonAncestorContainer))selection=s.getRangeAt(0).cloneRange()}
     function insertInline(node){
@@ -2060,7 +2089,9 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             ['添加公式',()=>addFormula(area,position,anchor)],
             ...(area?[['添加独立公式',()=>addFormula(null,null,anchor,true)]]:[])
         ];
-        return [...(card?._tableMenu?.(e)||[]),...(card?._subfigureCaptionMenu?.(e)||[]),...formulas,...(card?._figureEmptyRowMenu?.(e)||[]),...insertMenu().map(([name,action])=>[name,()=>{
+        return [...objectDeleteMenu(e),...(e.preview?[]:card?._tableMenu?.(e)||[]),...(card?._subfigureCaptionMenu?.(e)||[]),...formulas,
+            ...(e.mobileToolbar&&['text','figure'].includes(anchor?.kind)&&!e.target.closest('math-field')?[['插入图片',()=>chooseImages(anchor)]]:[]),
+            ...(card?._figureEmptyRowMenu?.(e)||[]),...insertMenu().map(([name,action])=>[name,()=>{
             clearMixed();
             selectedPart=anchor;focused=area&&root.contains(area)?area:null;selection=focused?caret:null;
             action()
@@ -2149,9 +2180,9 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     function* drawCards(items=parts,before=null){
         let paragraphIndex=0;
             for(const p of items){
-            const card=el('section','visualCard');card._part=p;if(p.kind==='text'&&/^(?:\s*\[\[endembed:[^\]\n]+\]\]\s*)+$/.test(p.raw))card.hidden=true;card.addEventListener('pointerdown',e=>{if(e.pointerType==='touch'&&e.target.closest('.academicTableFrame'))return;selectedPart=p;if(e.button===0&&!e.target.closest('.richText,math-field,button,input,textarea,select,.resizeHandle,.visualRef,.figureEmptyRow')){selectObject(p,card);if(p.kind!=='text'&&!e.target.closest('summary'))root.focus({preventScroll:true})}else if(e.button===0&&!e.target.closest('.resizeHandle'))clearObject()});
-            card._selectImage=wrap=>{clearInlineObject();selectedPart=selectedObject=p;for(const c of body.children)c.classList.remove('selectedObject');document.querySelectorAll('.selectedImage').forEach(x=>{if(x!==wrap)x.classList.remove('selectedImage')});getSelection()?.removeAllRanges();root.focus({preventScroll:true});wrap.classList.add('selectedImage')};
-            card._selectWhole=()=>{selectedPart=p;selectObject(p,card);root.focus({preventScroll:true})};
+            const card=el('section','visualCard');card._part=p;if(p.kind==='text'&&/^(?:\s*\[\[endembed:[^\]\n]+\]\]\s*)+$/.test(p.raw))card.hidden=true;card.addEventListener('pointerdown',e=>{if(e.pointerType==='touch'&&e.target.closest('.academicTableFrame'))return;selectedPart=p;if(e.button===0&&!e.target.closest('.richText,math-field,button,input,textarea,select,.resizeHandle,.visualRef,.figureEmptyRow')){selectObject(p,card);if(p.kind!=='text'&&!e.target.closest('summary'))focusObject()}else if(e.button===0&&!e.target.closest('.resizeHandle'))clearObject()});
+            card._selectImage=wrap=>{clearInlineObject();selectedPart=selectedObject=p;for(const c of body.children)c.classList.remove('selectedObject');document.querySelectorAll('.selectedImage').forEach(x=>{if(x!==wrap)x.classList.remove('selectedImage')});getSelection()?.removeAllRanges();wrap.classList.add('selectedImage');focusObject()};
+            card._selectWhole=()=>{selectedPart=p;selectObject(p,card);focusObject()};
             if(p.kind==='figure')card.addEventListener('contextmenu',e=>{if(!e.target.closest('.resizeImage,.richText,.visualRef,button'))card._selectWhole()},true);
             const head=el('div','visualCardHead'),handle=el('span','visualHandle','⠿');handle.draggable=true;handle.title='拖动调整顺序';
             const title=p.kind==='text'?'正文':p.kind==='embed'?'批注':p.kind==='equation'?'公式':p.kind==='figure'?'图片':'表格';
@@ -2369,10 +2400,10 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                         updateRows(rows)
                     }else{imageSource=[imageSource,...markups].filter(Boolean).join('\n\n');saveImages();displayImages()}
                 };
-                card._imageKey=e=>{
+                card._imageKey=key=>{
                     const wrap=imgs.querySelector('.selectedImage'),rows=figureImageRows(imageSource);if(!wrap||!rows)return false;
-                    const r=Number(wrap.dataset.row),i=Number(wrap.dataset.slot),before=e.key==='ArrowLeft',after=e.key==='ArrowRight';
-                    if(editorEnterAction(e)==='break'){if(i+1<rows[r].length)splitRow(r,i+1);else insertEmptyRow(r);return true}
+                    const r=Number(wrap.dataset.row),i=Number(wrap.dataset.slot),before=key==='ArrowLeft',after=key==='ArrowRight';
+                    if(key==='Enter'){if(i+1<rows[r].length)splitRow(r,i+1);else insertEmptyRow(r);return true}
                     if(before||after){
                         const slot=before?i:i+1,selector=slot>0&&slot<rows[r].length?'.figureImageGap[data-row="'+r+'"][data-slot="'+slot+'"]':'.figureRowBreak[data-row="'+(before?r-1:r)+'"]';
                         const b=imgs.querySelector(selector);if(b){b.focus({preventScroll:true});return true}
@@ -2385,10 +2416,10 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                     const wrappers=[...imgs.querySelectorAll('.resizeImage')],index=wrappers.findIndex(w=>w.classList.contains('selectedImage'));
                     return index<0?null:[...imageSource.matchAll(figureImagePattern())][index]?.[0]||null
                 };
-                card._deleteSelectedImage=()=>{
-                    const wrappers=[...imgs.querySelectorAll('.resizeImage')],index=wrappers.findIndex(w=>w.classList.contains('selectedImage'));
+                card._deleteImage=wrap=>{
+                    const index=[...imgs.querySelectorAll('.resizeImage')].indexOf(wrap);
                     if(index<0)return false;
-                    const rows=figureImageRows(imageSource),wrap=wrappers[index];
+                    const rows=figureImageRows(imageSource);
                     if(rows){const r=Number(wrap.dataset.row);rows[r].splice(Number(wrap.dataset.slot),1);if(!rows[r].length)rows.splice(r,1);updateRows(rows);return true}
                     let i=-1;imageSource=imageSource.replace(figureImagePattern(),m=>++i===index?'':m).trim();
                     p.body=p.body.split('\n')[0]+'\n\n'+imageSource;objectRaw(p);displayImages();clearObject();root.focus({preventScroll:true});return true
@@ -2415,7 +2446,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     root.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault()});
     root.addEventListener('drop',e=>{if(e.dataTransfer.files.length){e.preventDefault();const dest=e.target.closest('.visualCard')?._part;uploadImages([...e.dataTransfer.files],dest||selectedPart)}});
     function objectClipboardData(p,card,cut){
-        const image=card._selectedImageRaw?.();
+        const image=card._selectedImageRaw?.(),target=image?card.querySelector('.selectedImage'):card;
         let text;
         if(image){
             const m=[...image.matchAll(figureImagePattern())][0];
@@ -2425,13 +2456,13 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             const raw=card._clipboardRaw?.()||p.raw;
             text=cut?raw:remapCopiedObjects(raw,owner,true)
         }
-        return {text:objectTransferClipboard(text),remove:()=>{if(!canEditControl(root)||!root.isConnected||!parts.includes(p))return;if(!image||!card._deleteSelectedImage?.())removePart(p,false,true)}};
+        return {text:objectTransferClipboard(text),remove:()=>deleteObject(target,true)};
     }
     function objectClipboard(e,cut){
         if(!editorEventContext(e))return;
         if(cut&&!canEditControl(root)){e.preventDefault();return}
         const inline=inlineObjectClipboard();if(inline&&e.clipboardData){e.clipboardData.setData('text/plain',inline);localClipboard=inline;localClipboardPreferred=false;e.preventDefault();e.stopPropagation();return}
-        if(!selectedObject||e.target.closest('.richText,math-field,input,textarea')||!e.clipboardData)return;
+        if(!selectedObject||(e.target!==rangeInput&&e.target.closest('.richText,math-field,input,textarea'))||!e.clipboardData)return;
         const p=selectedObject,card=[...body.children].find(c=>c._part===p);if(!card)return;
         const data=objectClipboardData(p,card,cut);
         e.clipboardData.setData('text/plain',data.text);localClipboard=data.text;localClipboardPreferred=false;e.preventDefault();e.stopPropagation();
@@ -2466,7 +2497,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         const wrap=e.target.closest('.resizeImage');
         if(!e.preview){
             if(wrap&&card?._selectImage)card._selectImage(wrap);
-            else if(card&&p.kind!=='text'&&!area&&!math)card._selectWhole();
+            else if(card&&p.kind!=='text'&&!area&&!math&&!e.target.closest('.academicTableFrame'))card._selectWhole();
         }
         const s=getSelection(),prior=e.useCurrentSelection?null:previousContextSelection;
         let r=prior&&Date.now()-prior.time<2000&&Math.hypot(e.clientX-prior.x,e.clientY-prior.y)<32?prior.range:s?.rangeCount?s.getRangeAt(0).cloneRange():null;

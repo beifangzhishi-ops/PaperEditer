@@ -5364,6 +5364,74 @@ async function run(){
             assert.deepEqual(errors,[]);await context.close();
             console.log('PASS: mobile status visibility and header offsets at 320/390/600px, with and without history; floating toolbar omits cross-reference');return
         }
+        if(process.argv.includes('--object-actions-only')){
+            const {p,context,errors}=await fixture(browser,true);
+            p.setDefaultTimeout(12000);
+            const area=p.locator('.pane .part-text .richText').first();
+            await area.tap();await p.locator('#toolbarMore').tap();
+            const chooserPromise=p.waitForEvent('filechooser');
+            await menu(p,'插入图片').tap();
+            const chooser=await chooserPromise;
+            assert(chooser.isMultiple());
+            await p.route('**/api/upload',route=>route.fulfill({json:{version:'preview'}}));
+            await p.route('**/assets/upload-*',route=>route.fulfill({body:Buffer.from(data.image,'base64'),contentType:'image/png'}));
+            await chooser.setFiles(['first.png','second.png'].map(name=>({name,mimeType:'image/png',buffer:Buffer.from(data.image,'base64')})));
+            await p.waitForFunction(()=>{
+                const images=document.querySelector('.pane .part-text').nextElementSibling.querySelectorAll('img[src*="/assets/upload-"]');
+                return images.length===2&&[...images].every(img=>img.naturalWidth>0)
+            });
+            const fig=p.locator('.pane .part-text + .part-figure').first(),images=fig.locator('.resizeImage img');
+            const second=await images.nth(1).getAttribute('src');
+            await images.first().tap();
+            await p.locator('#systemKeyboardToggle').tap();
+            await p.waitForSelector('.rangeInput:focus');
+            await p.evaluate(()=>document.activeElement.dispatchEvent(new InputEvent('beforeinput',{inputType:'deleteContentBackward',bubbles:true,cancelable:true})));
+            assert.equal(await images.count(),1);
+            assert.equal(await images.first().getAttribute('src'),second);
+            await p.locator('#floatingTools [data-tool="撤销"]').tap();
+            await p.waitForFunction(()=>document.querySelectorAll('.pane .part-text + .part-figure img[src*="upload-"]').length===2);
+            await images.last().scrollIntoViewIfNeeded();
+            const box=await images.last().boundingBox(),cdp=await context.newCDPSession(p);
+            await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:box.x+box.width/2,y:box.y+box.height/2}]});
+            await menu(p,'删除图片').waitFor();
+            await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+            assert.equal(await menu(p,'删除组图').count(),0);
+            await menu(p,'删除图片').tap();
+            assert.equal(await images.count(),1);
+            assert.notEqual(await images.first().getAttribute('src'),second);
+            await images.first().tap();await p.locator('#toolbarMore').tap();
+            await menu(p,'插入图片').waitFor();
+            const append=p.waitForEvent('filechooser');
+            await menu(p,'插入图片').tap();
+            await (await append).setFiles({name:'extra.png',mimeType:'image/png',buffer:Buffer.from(data.image,'base64')});
+            await images.nth(1).waitFor();
+            await images.first().tap();await p.locator('#systemKeyboardToggle').tap();
+            await p.locator('.rangeInput:focus').evaluate(t=>t.dispatchEvent(new InputEvent('beforeinput',{inputType:'insertLineBreak',bubbles:true,cancelable:true})));
+            assert.equal(await fig.locator('.figureImageRow').count(),2);
+            await fig.locator('.visualCardHead').tap();
+            await p.locator('#toolbarMore').tap();
+            await menu(p,'删除组图').tap();
+            assert.equal(await p.locator('img[src*="upload-"]').count(),0);
+            assert.deepEqual(errors,[]);await context.close();
+            const desktop=await fixture(browser);
+            for(const [kind,label] of [['table','删除表格'],['equation','删除独立公式']]){
+                const card=desktop.p.locator('.pane .part-'+kind).first();
+                await card.locator('.visualCardHead').click({button:'right'});
+                await menu(desktop.p,label).click();
+                assert.equal(await card.count(),0);
+            }
+            await desktop.p.evaluate(()=>{
+                const m=newTableData(2,2);m.cells.forEach((c,i)=>c.text='V'+i);
+                find('demo-start').body=':::table cells-test\n'+tableSource('Caption',m)+'\n:::';reindex();select('demo-start')
+            });
+            const cells=desktop.p.locator('.pane [data-object="cells-test"] [data-cell]');
+            await cells.first().click();await desktop.p.keyboard.press('Backspace');
+            assert.deepEqual(await cells.allTextContents(),['','V1','V2','V3']);
+            await cells.nth(1).click({button:'right'});
+            assert.equal(await menu(desktop.p,'删除表格').count(),0);
+            assert.deepEqual(desktop.errors,[]);await desktop.context.close();
+            console.log('PASS: mobile image picker, soft backspace, undo, long press, group deletion and desktop object menus');return
+        }
         if(process.argv.includes('--selection-toolbar-only')){
             const {p,context,errors}=await fixture(browser,true);
             await p.evaluate(()=>{find('demo-start').body=find('demo-start').body.replace('A fictional example','Alpha beta gamma');reindex();select('demo-start')});
@@ -5375,17 +5443,17 @@ async function run(){
             await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
             await p.waitForTimeout(600);
             assert(!(await p.locator('#menu').isVisible()));
-            assert.equal(await more.getAttribute('aria-disabled'),'true');
+            assert.equal(await more.getAttribute('aria-disabled'),'false');
             await p.locator('#floatingTools [data-tool="复制"]').tap();
             await p.waitForFunction(()=>localClipboard==='Alpha');
-            const caret=()=>area.evaluate(a=>{a.closest('.visualDocument')._clearMixed();a.focus();const t=a.querySelector('p').firstChild,r=document.createRange();r.setStart(t,1);r.collapse(true);getSelection().removeAllRanges();getSelection().addRange(r);scheduleToolbarUpdate()});
+            const caret=()=>area.evaluate(a=>{a.closest('.visualDocument')._clearMixed();focusEditorControl(a);const t=a.querySelector('p').firstChild,r=document.createRange();r.setStart(t,1);r.collapse(true);getSelection().removeAllRanges();getSelection().addRange(r);scheduleToolbarUpdate()});
             await caret();
             await p.waitForFunction(()=>document.querySelector('#toolbarMore').getAttribute('aria-disabled')==='false');
             await more.tap();await p.locator('#menu').waitFor({state:'visible'});
-            assert.deepEqual(await p.locator('#menu button').allTextContents(),['添加公式','添加独立公式','插入交叉引用','开启公式键盘']);
+            assert.deepEqual(await p.locator('#menu button').allTextContents(),['加粗','复制上下文','添加公式','添加独立公式','插入图片','插入交叉引用','开启公式键盘']);
             const n=await area.locator('math-field').count();
             await menu(p,'添加公式').tap();assert.equal(await area.locator('math-field').count(),n+1);
-            await caret();await more.tap();await menu(p,'添加独立公式').tap();
+            await area.tap({position:{x:110,y:14}});await caret();await more.tap();await menu(p,'添加独立公式').tap();
             assert.equal(await p.locator('.pane .part-equation').count(),2);
             await caret();await more.tap();await menu(p,'插入交叉引用').tap();
             await p.locator('#dialog .visualPickList button').filter({hasText:'Example measurements'}).tap();

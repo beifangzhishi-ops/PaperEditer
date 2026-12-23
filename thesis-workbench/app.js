@@ -2228,7 +2228,7 @@ function editorClipboardMenu(e){
 const FLOATING_TOOLS_KEY='wb:floating-tools:v2';
 let floatingToolsEnabled=(()=>{try{const stored=localStorage.getItem(FLOATING_TOOLS_KEY);if(stored!==null)return stored==='1'}catch{}return matchMedia('(pointer:coarse)').matches||innerWidth<=760})();
 const MORE_TOOL='更多操作';
-const MORE_ACTIONS=new Set(['分屏打开','复制上下文','复制为图片','复制章节','粘贴章节','添加公式','添加独立公式','插入交叉引用','插入空行','删除空行','添加子图题','编辑子图题','仅显示子图编号','删除子图题']);
+const MORE_ACTIONS=new Set(['分屏打开','复制上下文','复制为图片','复制章节','粘贴章节','添加公式','添加独立公式','插入图片','删除图片','删除组图','删除表格','删除独立公式','插入交叉引用','插入空行','删除空行','添加子图题','编辑子图题','仅显示子图编号','删除子图题']);
 const mobileMathQuery=matchMedia('(pointer:coarse), (max-width:760px)');
 // The system IME is an explicit mobile tool, not a side effect of a caret,
 // logical range or MathLive focus.
@@ -2265,6 +2265,8 @@ for(const event of ['pointerdown','focusin'])document.addEventListener(event,e=>
 function systemKeyboardTarget(){
     const scope=dialog.open?dialog:paneBox.children[active];
     if(!scope)return null;
+    const object=scope.querySelector('.selectedImage,.selectedObject')?.closest('.visualDocument');
+    if(object?._focusObjectInput?.())return document.activeElement;
     const mixed=activeMixedDocument?.isConnected&&scope.contains(activeMixedDocument)&&canEditControl(activeMixedDocument)?activeMixedDocument:null;
     if(mixed){mixed._focusMixedForEdit?.();return document.activeElement}
     const s=getSelection();
@@ -2608,8 +2610,9 @@ function currentToolbarItems(preview=false,c=toolbarContext()){
         const n=find(treeRow.dataset.nodeId);
         if(n)return permissionMenuItems(treeNodeMenu(n),treeRow);
     }
-    if(c)c.event.preview=preview;
     if(!c)return [];
+    c.event.preview=preview;
+    c.event.mobileToolbar=mobileMathQuery.matches;
     const items=simpleContextMenu(c.event,c.explicit);
     const row=!dialog.open&&document.activeElement?.closest('.annotationRow');
     if(row&&paneBox.children[active]?.contains(row)&&find(row.dataset.noteId)&&!items.some(i=>i[0]==='删除批注'))items.push(['删除批注',()=>deleteNode(find(row.dataset.noteId)),!canEditAnnotation(row.dataset.noteId,row)]);
@@ -2760,18 +2763,24 @@ function context(e,items,target=null,exact=false){
     const get=ev=>exact?items(ev):simpleContextMenu(ev,typeof target==='function'?target():target);
     const show=ev=>{hideFloatingTools();if(touchContextEvent(ev)){touchMenuAt=Date.now();ev.useCurrentSelection=true;showFloatingTools(ev,get(ev))}else menuAt(ev,get(ev))};
     e.addEventListener('contextmenu',ev=>{if(isActionSurface(ev.target)||nativeUiSelection()||e===dialog&&!editorInteractionTarget(ev.target))return;ev.preventDefault();ev.stopPropagation();clearTimeout(longTimer);show(ev)});
-    let start=null;
+    let start=null,held=false;
+    // A long press can synthesize a click on the menu that just opened under the finger.
+    e.addEventListener('touchend',ev=>{
+        if(held&&ev.cancelable)ev.preventDefault();
+        held=false
+    },{passive:false});
     e.addEventListener('pointerdown',ev=>{
+        held=false;
         if(isActionSurface(ev.target)||e===dialog&&!editorInteractionTarget(ev.target))return;
         if(ev.pointerType==='touch'&&!ev.target.closest('.resizeHandle,.noteResizeHandle')){
             if(ev.target.closest('.visualDocument')?._isProseTouchTarget?.(ev.target)&&window.CSS?.highlights&&window.Highlight){ev.stopPropagation();return}
-            clearTimeout(longTimer);start={x:ev.clientX,y:ev.clientY,fired:false};longTimer=setTimeout(()=>{if(start)start.fired=true;touchMenuAt=Date.now();ev.useCurrentSelection=true;showFloatingTools(ev,get(ev))},550);ev.stopPropagation()
+            clearTimeout(longTimer);start={x:ev.clientX,y:ev.clientY,fired:false};longTimer=setTimeout(()=>{if(start)held=start.fired=true;touchMenuAt=Date.now();ev.useCurrentSelection=true;showFloatingTools(ev,get(ev))},550);ev.stopPropagation()
         }
     });
     e.addEventListener('pointermove',ev=>{if(start&&Math.hypot(ev.clientX-start.x,ev.clientY-start.y)>10){clearTimeout(longTimer);start=null}});
     for(const type of ['pointerup','pointercancel'])e.addEventListener(type,()=>{if(start?.fired)touchMenuAt=Date.now();clearTimeout(longTimer);start=null});
 }
-document.addEventListener('pointerdown',e=>{lastTouchPointerAt=e.pointerType==='touch'?Date.now():0;if(!isActionSurface(e.target)){hideToolHint();rememberToolbarTarget(e);$('menu').hidden=true}},true);
+document.addEventListener('pointerdown',e=>{touchMenuAt=0;lastTouchPointerAt=e.pointerType==='touch'?Date.now():0;if(!isActionSurface(e.target)){hideToolHint();rememberToolbarTarget(e);$('menu').hidden=true}},true);
 document.addEventListener('click',e=>{if(Date.now()-touchMenuAt<500&&!isActionSurface(e.target)){e.preventDefault();e.stopImmediatePropagation()}},true);
 document.addEventListener('pointerup',e=>{if(e.button===0)rememberToolbarTarget(e)});
 for(const type of ['selectionchange','focusin','focusout','input','pointerup','click','keyup','scroll'])document.addEventListener(type,scheduleToolbarUpdate,true);
@@ -3853,7 +3862,7 @@ function markdown(raw,host,trail=[],onImageResize=null){
         const wrap=el('div','imgwrap resizeImage');let w=figureWidth(img.title,onImageResize?100:localStorage.getItem(key)||100);wrap.style.width=w+'%';img.removeAttribute('title');
         wrap._setImageWidth=value=>{w=value;wrap.style.width=wrap.parentElement?.matches('.figureImageRow')?figureRowWidthStyle(w):w+'%'};
         wrap._getImageWidth=()=>w;
-        function activate(){document.querySelectorAll('.resizeImage.selectedImage').forEach(x=>{if(x!==wrap)x.classList.remove('selectedImage')});wrap.classList.add('selectedImage');wrap.closest('.visualCard')?._selectImage?.(wrap);wrap.closest('.visualDocument')?.focus({preventScroll:true})}
+        function activate(){document.querySelectorAll('.resizeImage.selectedImage').forEach(x=>{if(x!==wrap)x.classList.remove('selectedImage')});wrap.classList.add('selectedImage');wrap.closest('.visualCard')?._selectImage?.(wrap)}
         function full(){showImagePreview(img.getAttribute('src'),img.alt)}
         function commit(widths=null){if(onImageResize)onImageResize(src,w,index,widths);else localStorage.setItem(key,String(w))}
         // Freeze every other image's displayed width. The selected image can
