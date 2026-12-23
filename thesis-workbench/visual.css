@@ -393,6 +393,9 @@ header>#status[role="button"]{flex-shrink:0}
 #dialog:has(.imagePreviewActions) h2{margin:0;max-width:90vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:500}
 #dialog:has(.imagePreviewActions) .imagefull{display:block;max-width:min(90vw,100%);max-height:var(--preview-height);width:auto;height:auto;object-fit:contain;margin:0}
 #dialog:has(.imagePreviewActions) #closeDialog{display:none}
+.imagePreviewViewport{overflow:clip;max-width:90vw;flex:none}
+.imagePreviewViewport.zoomed .imagefull{cursor:grab;touch-action:none}
+.imagePreviewViewport.zoomed .imagefull:active{cursor:grabbing}
 .imagePreviewFrame.sideways{position:relative;overflow:clip;width:min(90vw,var(--photo-width),calc(var(--preview-height)*var(--photo-ratio)));aspect-ratio:var(--photo-ratio)}
 #dialog .imagePreviewFrame.sideways .imagefull{position:absolute;left:50%;top:50%;translate:-50% -50%;height:auto;width:calc(100% / var(--photo-ratio));max-width:none;max-height:none}
 .imagePreviewActions{display:flex;justify-content:center;gap:8px;flex-wrap:wrap}

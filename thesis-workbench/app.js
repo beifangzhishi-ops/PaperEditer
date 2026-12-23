@@ -3822,9 +3822,41 @@ function showImagePreview(src,alt,wrap=null){
     const name=decodeURIComponent(new URL(src,location.href).pathname.split('/').pop());
     const d=showDialog(alt||name||'图片'),f=el('img','imagefull'),actions=el('div','imagePreviewActions'),status=el('div','imagePreviewStatus');
     const frame=el('div','imagePreviewFrame');
+    const viewport=el('div','imagePreviewViewport');
+    viewport.append(frame);
     frame.append(f);
-    let turns=0;
+    let turns=0,zoom=1,x=0,y=0,drag=null;
+    function setZoom(scale,dx,dy){
+        const limit=(offset,size)=>{
+            const edge=size*(scale-1)/2;
+            return Math.max(-edge,Math.min(edge,offset))
+        };
+        zoom=scale;
+        x=limit(dx,viewport.clientWidth);
+        y=limit(dy,viewport.clientHeight);
+        frame.style.transform=zoom===1?'':`translate(${x}px,${y}px) scale(${zoom})`;
+        viewport.classList.toggle('zoomed',zoom>1)
+    }
+    viewport.addEventListener('wheel',e=>{
+        if(!f.naturalWidth||!e.deltaY)return;
+        e.preventDefault();
+        const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?viewport.clientHeight:1);
+        const scale=Math.max(1,Math.min(8,zoom*Math.exp(-delta*.002)));
+        const rect=viewport.getBoundingClientRect(),ratio=scale/zoom;
+        const px=e.clientX-rect.left-rect.width/2,py=e.clientY-rect.top-rect.height/2;
+        setZoom(scale,px+(x-px)*ratio,py+(y-py)*ratio)
+    },{passive:false});
+    f.addEventListener('pointerdown',e=>{
+        if(zoom===1||e.button!==0||!e.isPrimary)return;
+        f.setPointerCapture(e.pointerId);
+        drag={id:e.pointerId,x:e.clientX-x,y:e.clientY-y}
+    });
+    f.addEventListener('pointermove',e=>{
+        if(drag?.id===e.pointerId)setZoom(zoom,e.clientX-drag.x,e.clientY-drag.y)
+    });
+    f.addEventListener('lostpointercapture',()=>{drag=null});
     function rotate(step){
+        setZoom(1,0,0);
         turns=(turns+step+4)%4;
         status.textContent='';
         frame.classList.toggle('sideways',turns%2===1);
@@ -3885,7 +3917,7 @@ function showImagePreview(src,alt,wrap=null){
     actions.append(left,right);
     if(wrap?._replaceImage&&canEditControl(wrap))actions.append(applyButton);
     actions.append(copyButton,saveButton,btn('关闭',closeWorkbenchDialog));
-    d.append(frame,actions,status);
+    d.append(viewport,actions,status);
     copyButton.focus({preventScroll:true});
 }
 function markdown(raw,host,trail=[],onImageResize=null){
