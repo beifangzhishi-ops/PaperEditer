@@ -555,7 +555,7 @@ class NativeStorageTests(unittest.TestCase):
         doc._native_due=0
         doc.scan()
         notes=Document(entry,server.validate_document_state).state()["blocks"]
-        self.assertEqual(sum(n["body"].count("[[file:") for n in notes),3)
+        self.assertEqual(sum(n["body"].count("[[file:") for n in notes),5)
 
     @unittest.skipUnless(os.environ.get("PE_NATIVE_BROWSER_MODULES"),"Optional browser test needs installed node modules")
     def test_real_browser_save_and_reload(self):

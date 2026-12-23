@@ -85,6 +85,22 @@ const {chromium}=require(path.join(modules,'playwright-core'));
         }
         const page=await openDocument('cold');
         if(process.argv.includes('--attachments')){
+            await page.locator('.treeNavRow[data-node-id="demo-start"]').click();
+            const prose=page.locator('.pane.activepane .visualDocument .part-text .richText').first();
+            const voice='Control+Shift+d';
+            const stop=page.locator('dialog[open] .noteFileTools').getByText('停止并插入');
+            for(const select of [false,true]){
+                await prose.click();
+                await prose.evaluate((e,select)=>{
+                    const text=document.createTreeWalker(e,NodeFilter.SHOW_TEXT,{acceptNode:n=>n.length>=2&&!n.parentElement.closest("[contenteditable=false]")?1:3}).nextNode();
+                    getSelection().setBaseAndExtent(text,0,text,select?2:0)
+                },select);
+                await page.keyboard.press(voice);
+                await stop.waitFor();await page.waitForTimeout(550);
+                await page.keyboard.press(voice);
+                await page.waitForFunction(()=>!dialog.open&&!pendingVoiceFiles.size);
+                assert(await page.evaluate(()=>db.blocks.at(-1).body.includes('录音-')&&db.thesis[0].body.includes(db.blocks.at(-1).id)))
+            }
             await page.evaluate(()=>newNode('blocks',null,'测试'));
             const box=page.locator('dialog[open] .noteFileTools');
             const [chooser]=await Promise.all([page.waitForEvent('filechooser'),box.getByText('添加附件').click()]);
@@ -106,17 +122,29 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             const download=await cards.filter({hasText:'x.html'}).locator('a').getAttribute('href');
             const html=await context.request.get(new URL(download+'&view=1',url).href);
             assert.match(html.headers()['content-disposition'],/^attachment/);
-            await box.getByText('录音',{exact:true}).click();
+            await page.locator('dialog[open] .richText').first().click();
+            let release;
+            const hold=new Promise(resolve=>release=resolve);
+            await page.route('**/api/attachments',async route=>{await hold;await route.continue()});
+            await page.keyboard.press(voice);
             await box.getByText('停止并插入').waitFor();
             await page.waitForTimeout(550);
-            await box.getByText('停止并插入').click();
+            await page.keyboard.press(voice);
             const recording=cards.filter({hasText:'录音-'}).locator('audio');
             await recording.evaluate(async audio=>{await audio.play();audio.pause()});
+            assert.match(await recording.getAttribute('src'),/^blob:/);
+            release();await page.waitForFunction(()=>!pendingVoiceFiles.size);
             await cards.filter({hasText:'录音-'}).getByText('移除').click();
             assert.equal(await cards.count(),3);
             await page.evaluate(async()=>{dialog._commitNote();await save()});
             await page.reload();await page.waitForFunction(()=>typeof db!=='undefined'&&db?.blocks.some(n=>n.body.includes('[[file:')));
-            assert.equal(await page.evaluate(()=>noteParts(db.blocks.find(n=>n.body.includes('[[file:')).body).map(p=>p.raw).join('').split('[[file:').length),4);
+            assert.equal(await page.evaluate(()=>noteParts(db.blocks.find(n=>n.body.includes('资料')).body).map(p=>p.raw).join('').split('[[file:').length),4);
+            assert.equal(await page.evaluate(()=>db.blocks.filter(n=>n.body.includes('录音-')).length),2);
+            await page.evaluate(async()=>{
+                const note=db.blocks.find(n=>n.body.includes('录音-'));
+                const audio=noteFile(note.body.match(/\[\[file:(.*?)\]\]/)[1],true).querySelector('audio');
+                await audio.play();audio.pause()
+            });
             assert.deepEqual(errors,[]);return
         }
         if(process.argv.includes('--series')){

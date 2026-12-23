@@ -2493,6 +2493,7 @@ const toolPaths={
     copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
     paste:'<rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="3" width="6" height="4" rx="1" fill="white"/><path d="M9 13h6m-6 4h6"/>',
     note:'<path d="M20 15a3 3 0 0 1-3 3H9l-5 3V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3zM9 10h6m-3-3v6"/>',
+    voice:'<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/>',
     noteDelete:'<path d="M20 15a3 3 0 0 1-3 3H9l-5 3V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3zM9 10h6"/>',
     insert:'<path d="M5 3h10l4 4v13H5zM15 3v5h4M9 14h6m-3-3v6"/>',
     undo:'<path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/>',
@@ -2553,7 +2554,7 @@ function installToolHint(button){
         clearTimeout(hintTimer);const fired=press.fired;press=null;
         if(fired){suppressClick=true;hintDismiss=setTimeout(hideToolHint,1400)}
         else if(type!=='pointerup'){suppressClick=true;hideToolHint()}
-        else if(button.getAttribute('aria-disabled')!=='true'&&(button.id==='systemKeyboardToggle'||['剪切','复制','粘贴','新建批注'].includes(button.dataset.tool)&&([...document.querySelectorAll('.visualDocument')].some(d=>d._mixedRange?.())||toolbarContext()?.event.target.closest('.selectedInlineObject,.selectedObject,.selectedImage')))){
+        else if(button.getAttribute('aria-disabled')!=='true'&&(button.id==='systemKeyboardToggle'||['剪切','复制','粘贴','新建批注','语音批注'].includes(button.dataset.tool)&&([...document.querySelectorAll('.visualDocument')].some(d=>d._mixedRange?.())||toolbarContext()?.event.target.closest('.selectedInlineObject,.selectedObject,.selectedImage')))){
             // Chromium may suppress the compatibility click after dragging
             // a touch selection. Execute the short tap once on pointerup.
             button.click();suppressClick=true
@@ -2618,6 +2619,18 @@ function currentToolbarItems(preview=false,c=toolbarContext()){
     c.event.preview=preview;
     c.event.mobileToolbar=mobileMathQuery.matches;
     const items=simpleContextMenu(c.event,c.explicit);
+    if(!publicEditor){
+        const root=c.event.target.closest('.visualDocument')||(dialog.open&&dialog.querySelector('.visualDocument'));
+        const record=root?._recordButton;
+        const create=items.find(i=>i[0]==='新建批注');
+        if(record&&canEditControl(root))items.push(['语音批注',()=>record.click(),record.disabled]);
+        else if(!dialog.open&&create)items.push(['语音批注',()=>{
+            if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder)return showToast('请使用支持录音的浏览器并通过 localhost 或 HTTPS 打开');
+            create[1]();
+            const button=dialog.open&&dialog.querySelector('.visualDocument')?._recordButton;
+            if(button){button.dataset.quick='1';button.click()}
+        },create[2]])
+    }
     const row=!dialog.open&&document.activeElement?.closest('.annotationRow');
     if(row&&paneBox.children[active]?.contains(row)&&find(row.dataset.noteId)&&!items.some(i=>i[0]==='删除批注'))items.push(['删除批注',()=>deleteNode(find(row.dataset.noteId)),!canEditAnnotation(row.dataset.noteId,row)]);
     return items
@@ -2751,7 +2764,7 @@ function showFloatingTools(e,items){
 function initFloatingTools(){
     const bar=$('floatingTools');
     const keyboard=toolIcon(btn('',showSystemKeyboard),'keyboard','弹出键盘');keyboard.id='systemKeyboardToggle';bar.append(keyboard);syncSystemKeyboardControls();
-    for(const [name,label] of [['cut','剪切'],['copy','复制'],['paste','粘贴'],['note','新建批注'],['noteDelete','删除批注']])bar.append(toolIcon(btn('',()=>toolbarAction(label)),name,label));
+    for(const [name,label] of [['cut','剪切'],['copy','复制'],['paste','粘贴'],['note','新建批注'],...(publicEditor?[]:[['voice','语音批注']]),['noteDelete','删除批注']])bar.append(toolIcon(btn('',()=>toolbarAction(label)),name,label));
     bar.append(toolIcon(btn('',()=>toolbarUndo(false)),'undo','撤销'),toolIcon(btn('',()=>toolbarUndo(true)),'redo','重做'));
     const more=toolIcon(btn('',toolbarMore),'more',MORE_TOOL);more.id='toolbarMore';more.setAttribute('aria-haspopup','menu');bar.append(more);
     for(const b of bar.querySelectorAll('button'))b.dataset.tool=b.getAttribute('aria-label');
@@ -4664,7 +4677,7 @@ const SHORTCUT_KEY='wb:tool-shortcuts:v2';
 const combo=(key,alt=false,shift=false)=>({ctrl:true,alt,shift,key});
 const defaultShortcuts={
     '剪切':combo('x'),'复制':combo('c'),'粘贴':combo('v'),
-    '新建批注':combo('f'),
+    '新建批注':combo('f'),'语音批注':combo('d',false,true),
     '添加公式':{ctrl:false,alt:true,shift:false,key:'='},
     '复制交叉引用':combo('r',true),'复制上下文':combo('c',true),'撤销':combo('z'),'重做':combo('y'),
     '显示/隐藏工具栏':combo('t',true),
@@ -4697,7 +4710,9 @@ let shortcutRevision=null,shortcutRefresh=null,shortcutSaving=false;
 let legacyShortcuts=syncEqual(toolShortcuts,defaultShortcuts)?null:clone(toolShortcuts);
 function applySharedShortcuts(result){
     shortcutRevision=result.revision;
-    toolShortcuts=clone(defaultShortcuts);for(const label of Object.keys(toolShortcuts))if(result.shortcuts&&Object.hasOwn(result.shortcuts,label)&&validShortcut(result.shortcuts[label],label))toolShortcuts[label]=result.shortcuts[label];updateShortcutHints();
+    toolShortcuts=clone(defaultShortcuts);for(const label of Object.keys(toolShortcuts))if(result.shortcuts&&Object.hasOwn(result.shortcuts,label)&&validShortcut(result.shortcuts[label],label))toolShortcuts[label]=result.shortcuts[label];
+    if(!Object.hasOwn(result.shortcuts||{},'语音批注')&&Object.entries(toolShortcuts).some(([k,s])=>k!=='语音批注'&&shortcutLabel(s)==='Ctrl+Shift+D'))toolShortcuts['语音批注']=null;
+    updateShortcutHints();
     if(result.shortcuts)legacyShortcuts=null;
 }
 function syncShortcuts(){
@@ -4938,7 +4953,7 @@ document.addEventListener('keydown',e=>{
         return
     }
     if(!label&&shortcutLabel(toolShortcuts['重做'])==='Ctrl+Y'&&(e.ctrlKey||e.metaKey)&&e.shiftKey&&!e.altKey&&key==='z')label='重做';
-    if(!label)return;
+    if(!label||label==='语音批注'&&publicEditor)return;
     if(reviewShortcutTools.has(label)){
         if(dialog.open||e.target.closest?.('input:not(.editableTitle),textarea,select,#menu,#exportPanel,.ML__keyboard'))return;
         const pane=e.target.closest?.('#panes > .pane'),pi=pane?[...paneBox.children].indexOf(pane):active;

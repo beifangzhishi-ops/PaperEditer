@@ -4,6 +4,39 @@ function fileToken(id,size,name){
     const encoded=name.replace(/[^\p{L}\p{N} .-]/gu,c=>encodeURIComponent(c).replace(/[*_!'()]/g,x=>'%'+x.charCodeAt(0).toString(16)));
     return '[[file:'+id+':'+size+':'+encoded+']]'
 }
+const pendingVoiceFiles=new Map();
+function downloadVoice(file){
+    const a=el('a');a.download=file.name;a.href=URL.createObjectURL(file);a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),60000)
+}
+async function uploadNoteFile(file,workspace){
+    const r=await fetch(appURL('/api/attachments'),{method:'POST',headers:{'Content-Type':'application/octet-stream',...documentHeaders(workspace)},body:file});
+    const result=await r.json();
+    if(!r.ok)throw Error(result.error);
+    return result.id
+}
+async function persistVoice(file,workspace,id){
+    const key=workspace+':'+id,url=URL.createObjectURL(file);
+    pendingVoiceFiles.set(key,url);
+    try{
+        for(let attempt=0;;attempt++){
+            try{
+                if(await uploadNoteFile(file,workspace)!==id)throw Error('录音校验失败');
+                break
+            }catch(err){
+                if(attempt>=2||currentWorkspace?.id!==workspace)throw err;
+                await new Promise(resolve=>setTimeout(resolve,1000*(attempt+1)))
+            }
+        }
+        for(const audio of document.querySelectorAll('audio'))if(audio.src===url&&audio.paused&&!audio.currentTime)audio.src=audio.dataset.remote;
+    }catch(err){
+        downloadVoice(file);showToast('录音上传失败，已请求下载原音，请重新添加附件：'+err.message);
+    }finally{
+        if(pendingVoiceFiles.get(key)===url)pendingVoiceFiles.delete(key);
+        setTimeout(()=>URL.revokeObjectURL(url),60000)
+    }
+}
+window.addEventListener('beforeunload',e=>{if(pendingVoiceFiles.size){e.preventDefault();e.returnValue=''}});
 function noteFile(value,editable){
     const token='[[file:'+value+']]';
     if(editable===false)return document.createTextNode(token);
@@ -37,7 +70,8 @@ function noteFile(value,editable){
         }),btn('移除',()=>update(null)))
     }
     if(audio||video){
-        const media=el(audio?'audio':'video');media.controls=true;media.preload='none';media.src=view;media.playsInline=true;
+        const media=el(audio?'audio':'video');media.controls=true;media.preload='none';media.src=audio&&pendingVoiceFiles.get(currentWorkspace?.id+':'+id)||view;
+        if(media.src.startsWith('blob:'))media.dataset.remote=view;media.playsInline=true;
         media.addEventListener('error',()=>card.append(el('small','','无法播放，请下载原件或检查本地文件')),{once:true});
         card.append(media)
     }
@@ -1953,6 +1987,10 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         const id='fig-'+uid(),data=images[0].name.replace(/[\r\n]/g,' ')+'\n\n'+images.map(imageMarkup).join(' ');
         add({kind:'figure',id,flags:'',body:data,raw:':::figure '+id+'\n'+data+'\n:::'},after,!pasted)
     }
+    function insertAttachment(token,after){
+        if(focused?.isConnected&&focused.closest('.part-text'))insertInline(noteFile(token.slice(7,-2),true));
+        else add({kind:'text',raw:token},after);
+    }
     async function attachFiles(files,after=selectedPart){
         const workspace=currentWorkspace?.id;
         if(!workspace||!internal||publicEditor||!canEditControl(root))return;
@@ -1960,13 +1998,10 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         try{
             for(const file of files){
                 status.textContent='正在上传 '+file.name;
-                const r=await fetch(appURL('/api/attachments'),{method:'POST',headers:{'Content-Type':'application/octet-stream',...documentHeaders(workspace)},body:file});
-                const result=await r.json();
-                if(!r.ok)throw Error(result.error);
+                const id=await uploadNoteFile(file,workspace);
                 if(!root.isConnected||workspace!==currentWorkspace?.id||!canEditControl(root))throw Error('请重新打开批注并添加附件');
-                const token=fileToken(result.id,file.size,file.name);
-                if(focused?.isConnected&&focused.closest('.part-text'))insertInline(noteFile(token.slice(7,-2),true));
-                else add({kind:'text',raw:token},after);
+                const token=fileToken(id,file.size,file.name);
+                insertAttachment(token,after);
                 after=selectedPart
             }
         }catch(err){showToast('添加附件失败：'+err.message)}
@@ -1979,27 +2014,50 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         tools.append(picker,btn('添加附件',()=>{remember();picker.click()}));
         if(navigator.mediaDevices?.getUserMedia&&window.MediaRecorder){
             const record=btn('录音',async()=>{
-                if(record._recorder){record._recorder.stop();return}
-                record.disabled=true;
-                let stream;
+                if(record._recorder){
+                    record.disabled=true;record.textContent='正在插入…';
+                    if(record._recorder.state==='recording')record._recorder.stop();
+                    return
+                }
+                const workspace=currentWorkspace?.id,quick=record.dataset.quick;
+                delete record.dataset.quick;
+                record.disabled=true;record.textContent='正在准备麦克风…';
+                let stream,watcher,timer;
+                function release(){
+                    clearInterval(timer);watcher?.disconnect();stream?.getTracks().forEach(t=>t.stop());
+                    record._recorder=null;record.disabled=false;record.textContent='录音';scheduleToolbarUpdate()
+                }
+                const available=()=>root.isConnected&&workspace===currentWorkspace?.id&&canEditControl(root)&&(!root.closest('dialog')||dialog.open);
                 try{
                     stream=await navigator.mediaDevices.getUserMedia({audio:true});
-                    if(!root.isConnected){stream.getTracks().forEach(t=>t.stop());return}
+                    if(!available()){release();return}
                     const recorder=new MediaRecorder(stream),chunks=[];
-                    const watcher=new MutationObserver(()=>{if(!root.isConnected&&recorder.state==='recording')recorder.stop()});
-                    recorder.ondataavailable=e=>chunks.push(e.data);
-                    recorder.onstop=()=>{
-                        watcher.disconnect();stream.getTracks().forEach(t=>t.stop());record._recorder=null;record.textContent='录音';
+                    watcher=new MutationObserver(()=>{if(!available()&&recorder.state==='recording')recorder.stop()});
+                    recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+                    recorder.onerror=()=>showToast('录音中断，请检查麦克风');
+                    recorder.onstop=async()=>{
+                        clearInterval(timer);watcher.disconnect();stream.getTracks().forEach(t=>t.stop());
+                        record.disabled=true;record.textContent='正在插入…';
                         const ext=recorder.mimeType.includes('mp4')?'m4a':recorder.mimeType.includes('ogg')?'ogg':'weba';
                         const file=new File(chunks,['录音-'+Date.now()+'.'+ext],{type:recorder.mimeType});
-                        if(root.isConnected)attachFiles([file]);
-                        else{const a=el('a');a.download=file.name;a.href=URL.createObjectURL(file);a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}
+                        try{
+                            if(!file.size)return showToast('没有录到声音，请重试');
+                            const digest=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());
+                            const id=Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');
+                            if(!available())return downloadVoice(file);
+                            persistVoice(file,workspace,id);
+                            insertAttachment(fileToken(id,file.size,file.name),selectedPart);
+                            if(quick&&dialog.contains(root))closeWorkbenchDialog()
+                        }catch(err){downloadVoice(file);showToast('录音插入失败，已请求下载原音：'+err.message)}
+                        finally{release()}
                     };
-                    recorder.start();record._recorder=recorder;record.textContent='停止并插入';
-                    watcher.observe(document.body,{childList:true,subtree:true})
-                }catch(err){stream?.getTracks().forEach(t=>t.stop());showToast('录音失败：'+err.message)}
-                finally{record.disabled=false}
+                    recorder.start();record._recorder=recorder;record.disabled=false;
+                    const start=performance.now(),tick=()=>{record.textContent='停止并插入 · '+Math.floor((performance.now()-start)/1000)+' 秒'};
+                    tick();timer=setInterval(tick,1000);scheduleToolbarUpdate();
+                    watcher.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['open']})
+                }catch(err){release();showToast('录音失败：'+err.message)}
             });
+            root._recordButton=record;
             tools.append(record)
         }
         root.append(tools)

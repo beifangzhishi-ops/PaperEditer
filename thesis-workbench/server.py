@@ -334,7 +334,7 @@ def document_sharing(payload):
         notify_change()
         return {'shared':enabled}
 REVIEW_SHORTCUTS={'上一处':{'ctrl':False,'alt':False,'shift':False,'key':'pageup'},'下一处':{'ctrl':False,'alt':False,'shift':False,'key':'pagedown'}}
-SHORTCUT_TOOLS={'剪切','复制','粘贴','新建批注','添加公式','复制交叉引用','复制上下文','撤销','重做','显示/隐藏工具栏'}|set(REVIEW_SHORTCUTS)
+SHORTCUT_TOOLS={'剪切','复制','粘贴','新建批注','语音批注','添加公式','复制交叉引用','复制上下文','撤销','重做','显示/隐藏工具栏'}|set(REVIEW_SHORTCUTS)
 def shortcut_settings(settings):
     values=settings.get('toolShortcuts')
     if isinstance(values,dict):
@@ -635,7 +635,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy','no-referrer')
         if etag:self.send_header('ETag',etag)
         self.send_header('Connection','close');self.close_connection=True
-        self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers();self.wfile.write(data)
         open_mark("response_write")
     def image_response(self,data,name):
