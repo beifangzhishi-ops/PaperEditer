@@ -3786,14 +3786,43 @@ function refSpan(kind,id){
     s.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();jump(id,e.shiftKey||e.ctrlKey||e.metaKey)});
     context(s,()=>refMenu(t),()=>resolve(t.id)||t,true);return s
 }
+async function previewImageBlob(src,turns,original=false){
+    const response=await fetch(src);
+    if(!response.ok)throw new Error('图片读取失败');
+    const blob=await response.blob();
+    if(!turns&&(original||blob.type==='image/png'))return blob;
+    const worker=new Worker(appURL('/image-worker.js'));
+    try{
+        return await new Promise((resolve,reject)=>{
+            const fail=()=>reject(new Error('图片转换失败'));
+            worker.onerror=worker.onmessageerror=fail;
+            worker.onmessage=({data})=>data?resolve(data):fail();
+            worker.postMessage({blob,turns})
+        })
+    }finally{worker.terminate()}
+}
+async function applyImageRotation(wrap,src,turns){
+    const workspace=currentWorkspace?.id,job=Symbol();
+    wrap._rotationJob=job;
+    const current=()=>workspace===currentWorkspace?.id&&wrap._rotationJob===job;
+    const valid=()=>wrap.isConnected&&canEditControl(wrap)&&wrap.querySelector('img')?.getAttribute('src')===src;
+    try{
+        const image=pendingImage(await previewImageBlob(src,turns));
+        if(!current())return;
+        if(!valid())throw new Error('原图已变化，未应用旋转');
+        const uploaded=await visualImageUpload(image,workspace);
+        if(!current())return;
+        if(!uploaded)throw new Error('图片上传失败，正文未修改');
+        if(!valid()||!wrap._replaceImage(image.url))throw new Error('原图已变化，未应用旋转')
+    }catch(error){if(current())showToast(error.message)}
+    finally{if(wrap._rotationJob===job)delete wrap._rotationJob}
+}
 function showImagePreview(src,alt,wrap=null){
     src=nativeImageURL(src);
     const name=decodeURIComponent(new URL(src,location.href).pathname.split('/').pop());
     const d=showDialog(alt||name||'图片'),f=el('img','imagefull'),actions=el('div','imagePreviewActions'),status=el('div','imagePreviewStatus');
     const frame=el('div','imagePreviewFrame');
     frame.append(f);
-    const workspace=currentWorkspace?.id;
-    const canApply=()=>wrap?.isConnected&&wrap._replaceImage&&canEditControl(wrap)&&workspace===currentWorkspace?.id&&dialog.open&&f.isConnected;
     let turns=0;
     function rotate(step){
         turns=(turns+step+4)%4;
@@ -3814,23 +3843,6 @@ function showImagePreview(src,alt,wrap=null){
         left.disabled=right.disabled=false
     };
     f.src=src;f.alt=alt||name;f.draggable=false;
-    async function imageBlob(angle,original=false){
-        const response=await fetch(src);
-        if(!response.ok)throw new Error('Image unavailable');
-        const blob=await response.blob();
-        if(!angle&&(original||blob.type==='image/png'))return blob;
-        const bitmap=await createImageBitmap(blob);
-        try{
-            const canvas=document.createElement('canvas');
-            canvas.width=angle%2?bitmap.height:bitmap.width;
-            canvas.height=angle%2?bitmap.width:bitmap.height;
-            const ctx=canvas.getContext('2d');
-            ctx.translate(canvas.width/2,canvas.height/2);
-            ctx.rotate(angle*Math.PI/2);
-            ctx.drawImage(bitmap,-bitmap.width/2,-bitmap.height/2);
-            return await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error('PNG conversion failed')),'image/png'))
-        }finally{bitmap.close()}
-    }
     // Preserve the browser's native image menu (also useful on HTTP clients
     // that cannot use the async system clipboard).
     for(const type of ['contextmenu','pointerdown'])f.addEventListener(type,e=>e.stopPropagation());
@@ -3841,7 +3853,7 @@ function showImagePreview(src,alt,wrap=null){
         try{
             // Start the clipboard write during the click, before awaiting
             // network/decoding work, to retain browser user activation.
-            const png=imageBlob(turns);
+            const png=previewImageBlob(src,turns);
             png.catch(()=>{});
             await navigator.clipboard.write([new ClipboardItem({'image/png':png})]);
             localClipboard=null;localClipboardPreferred=false;
@@ -3856,7 +3868,7 @@ function showImagePreview(src,alt,wrap=null){
         saveButton.disabled=true;status.textContent='';
         try{
             const angle=turns;
-            const url=URL.createObjectURL(await imageBlob(angle,true)),a=el('a');a.href=url;
+            const url=URL.createObjectURL(await previewImageBlob(src,angle,true)),a=el('a');a.href=url;
             const extension=name.match(/\.[^.]+$/)?.[0];
             a.download=alt&&extension&&alt.toLowerCase().endsWith(extension.toLowerCase())&&!/[\\/:*?"<>|]/.test(alt)?alt:name;
             if(angle)a.download=a.download.replace(/\.[^.]+$/,'')+'-rotated.png';
@@ -3864,20 +3876,10 @@ function showImagePreview(src,alt,wrap=null){
         }catch{status.textContent='保存失败，请重试'}
         finally{saveButton.disabled=false}
     });
-    const applyButton=btn('应用到正文',async()=>{
-        if(!turns)return;
-        left.disabled=right.disabled=applyButton.disabled=true;
-        status.textContent='正在保存旋转后的图片…';
-        try{
-            const image=pendingImage(await imageBlob(turns));
-            if(!canApply())throw new Error('原图已变化，请重新打开预览');
-            if(!await visualImageUpload(image,workspace))throw new Error('图片上传失败，正文未修改');
-            if(!canApply()||!wrap._replaceImage(image.url))throw new Error('原图已变化，请重新打开预览');
-            closeWorkbenchDialog()
-        }catch(error){
-            status.textContent=error.message;
-            left.disabled=right.disabled=applyButton.disabled=false
-        }
+    const applyButton=btn('应用到正文',()=>{
+        if(!turns||!wrap?.isConnected||!canEditControl(wrap))return;
+        closeWorkbenchDialog();
+        void applyImageRotation(wrap,src,turns)
     },'imagePreviewApply');
     applyButton.disabled=true;
     actions.append(left,right);

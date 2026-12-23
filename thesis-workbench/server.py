@@ -879,7 +879,7 @@ class Handler(BaseHTTPRequestHandler):
                 data,etag=static_bytes(WORKBENCH_SOURCES)
                 return self.static_response(data,etag,'text/javascript; charset=utf-8')
             if p=='/manifest.webmanifest':return self.respond(200,(ROOT/'manifest.webmanifest').read_bytes(),'application/manifest+json')
-            if p in ['/','/index.html','/app.js','/visual.js','/style.css','/visual.css','/app-icon-192.png','/app-icon-512.png']:return self.file(ROOT/('index.html' if p=='/' else p[1:]),ROOT)
+            if p in ['/','/index.html','/app.js','/visual.js','/image-worker.js','/style.css','/visual.css','/app-icon-192.png','/app-icon-512.png']:return self.file(ROOT/('index.html' if p=='/' else p[1:]),ROOT)
             return self.respond(404,{'error':'Not found'})
         except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):pass
         except TimeoutError as e:self.respond(503,{'error':str(e)})
@@ -1427,7 +1427,7 @@ class PublicHandler(Handler):
     GET_ROUTES={'/api/state','/api/events','/api/history','/api/history/item','/api/annotation-order','/api/shortcuts'}
     POST_ROUTES={'/api/document-sync','/api/save','/api/reading','/api/review','/api/shortcuts','/api/history/tag','/api/history/restore',
                  '/api/upload'}
-    STATIC={'/','/index.html','/workbench.js','/app.js','/visual.js','/style.css','/visual.css','/manifest.webmanifest','/app-icon-192.png','/app-icon-512.png'}
+    STATIC={'/','/index.html','/workbench.js','/app.js','/visual.js','/image-worker.js','/style.css','/visual.css','/manifest.webmanifest','/app-icon-192.png','/app-icon-512.png'}
 
     def valid_origin(self):
         origin=self.headers.get('Origin')
@@ -1479,7 +1479,7 @@ class PublicHandler(Handler):
         # Discover a path-preserving reverse proxy mount from the request,
         # independently of the address used to share invitations.
         path=urlparse(self.path).path
-        reserved={'api','assets','vendor','mcp','index.html','workbench.js','app.js','visual.js','style.css','visual.css','session.js','manifest.webmanifest','app-icon-192.png','app-icon-512.png','login.css','login.js'}
+        reserved={'api','assets','vendor','mcp','index.html','workbench.js','app.js','visual.js','image-worker.js','style.css','visual.css','session.js','manifest.webmanifest','app-icon-192.png','app-icon-512.png','login.css','login.js'}
         parts=path.split('/')[1:];boundary=next((i for i,p in enumerate(parts) if p in reserved),None)
         if boundary is None:
             prefix=path.rstrip('/')

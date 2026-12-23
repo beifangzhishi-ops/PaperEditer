@@ -25,6 +25,7 @@
 !/thesis-workbench/history-ui.js
 !/thesis-workbench/collaboration-ui.js
 !/thesis-workbench/visual.js
+!/thesis-workbench/image-worker.js
 !/thesis-workbench/review.js
 !/thesis-workbench/index.html
 !/thesis-workbench/manifest.webmanifest

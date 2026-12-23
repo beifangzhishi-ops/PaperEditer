@@ -2367,13 +2367,15 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                         const id=figureImageId(m[3],p.id,i);wrap.dataset.object=id;wrap.dataset.subfigure=id;wrap.title=internal?(m[1]||'图片'):'子图 '+(resolve(id)?.number||subfigureLetter(i));
                         if(!internal)wrap._replaceImage=url=>{
                             if(!imgs.contains(wrap)||!canEditControl(root))return false;
+                            const img=wrap.querySelector('img'),previous=assetSource(img);
                             let index=0;
                             const next=imageSource.replace(figureImagePattern(),(mark,alt,src,title)=>{
                                 const current=figureImageId(title,p.id,index++);
-                                return current===id&&src===m[2]?figureImageMarkup(alt,url,title,id):mark
+                                return current===id&&src===previous?figureImageMarkup(alt,url,title,id):mark
                             });
                             if(next===imageSource)return false;
-                            imageSource=next;saveImages();displayImages();clearObject();
+                            imageSource=next;saveImages();
+                            img.src=nativeImageURL(url);prepareLazyImage(img)
                             return true
                         };
                         const value=subfigureCaption(m[3]);
