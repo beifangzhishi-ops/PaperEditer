@@ -4134,8 +4134,8 @@ async function run(){
             for(const mobile of [false,true]){
                 const {p,context,errors}=await fixture(browser,mobile);
                 try{
-                    await p.evaluate(()=>{find('demo-start').body=':::figure preview-fig\nCaption\n\n![demo.png](/assets/demo.png "wb-id:preview-image")\n:::';select('demo-start',0)});
-                    const image=p.locator('.pane [data-object="preview-fig"] .resizeImage img'),modal=p.locator('#dialog'),preview=modal.locator('.imagefull');
+                    await p.evaluate(()=>{find('demo-start').body=':::figure preview-fig\nCaption\n\n![demo.png](/assets/demo.png "wb-width:60 wb-caption:First wb-id:preview-image") ![same](/assets/demo.png "wb-width:40 wb-id:same")\n:::\n';select('demo-start',0)});
+                    const image=p.locator('.pane [data-object="preview-fig"] [data-subfigure="preview-image"] img'),modal=p.locator('#dialog'),preview=modal.locator('.imagefull');
                     const open=async()=>{await image.dblclick();await preview.waitFor({state:'visible'});await p.waitForFunction(()=>document.querySelector('.imagefull')?.naturalWidth>0)};
                     const closed=()=>modal.waitFor({state:'hidden'});
                     const copyObject=async()=>{
@@ -4183,6 +4183,22 @@ async function run(){
                     await copyObject();
                     await open();assert.equal(await angle(),'');await p.keyboard.press('Escape');await closed();
                     await open();await p.mouse.click(2,2);await closed();
+                    const apply=modal.getByRole('button',{name:'应用到正文'});
+                    const original=await p.evaluate(()=>find('demo-start').body);
+                    await open();assert(await apply.isDisabled());
+                    await turn('左');
+                    await p.route('**/api/upload',r=>r.fulfill({status:500,json:{error:'Failed'}}),{times:1});
+                    await apply.click();
+                    await p.waitForFunction(()=>document.querySelector('.imagePreviewStatus').textContent.includes('上传失败'));
+                    assert.equal(await p.evaluate(()=>find('demo-start').body),original);
+                    await p.route('**/api/upload',r=>r.fulfill({json:{version:'rotated'}}));
+                    await p.route('**/assets/upload-*',r=>r.fulfill({body:Buffer.from(data.image,'base64'),contentType:'image/png'}));
+                    await apply.click();await closed();
+                    const updated=await p.evaluate(()=>find('demo-start').body);
+                    assert.match(updated,/upload-[a-f0-9]{32}\.png/);
+                    assert.equal(updated.replace(/upload-[a-f0-9]{32}\.png/,'demo.png'),original);
+                    await p.keyboard.press('Control+z');
+                    await p.waitForFunction(body=>find('demo-start').body===body,original);
                     await p.route('**/assets/large.jpg*',async route=>{
                         const large=await p.evaluate(()=>{
                             const c=document.createElement('canvas');c.width=3200;c.height=2400;

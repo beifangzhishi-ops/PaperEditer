@@ -1944,7 +1944,18 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(len(names),3)
         paths=[entry.parent/"figures"/name for name in names]
         self.assertEqual(sum(path.exists() for path in paths),2)
-        self.assertTrue(any(path.exists() and path.read_bytes()==EXAMPLE_IMAGE_PATH.read_bytes() for path in paths))
+        originals=set((entry.parent/"figures").glob("upload-*.png"))-set(paths)
+        self.assertEqual([path.read_bytes() for path in originals],[EXAMPLE_IMAGE_PATH.read_bytes()])
+        from PIL import Image
+        with Image.open(EXAMPLE_IMAGE_PATH) as source:
+            expected=source.convert("RGBA").transpose(Image.Transpose.ROTATE_270)
+        for path in paths:
+            if path.exists():
+                with Image.open(path) as image:
+                    if image.size==expected.size:
+                        self.assertEqual(image.convert("RGBA").tobytes(),expected.tobytes())
+                        break
+        else:self.fail("Rotated image missing from the saved TeX document")
         self.assertIn("Editing during upload.",body)
 
     def test_native_log_cache_reuses_head_and_reads_only_new_commits(self):

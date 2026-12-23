@@ -3786,18 +3786,21 @@ function refSpan(kind,id){
     s.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();jump(id,e.shiftKey||e.ctrlKey||e.metaKey)});
     context(s,()=>refMenu(t),()=>resolve(t.id)||t,true);return s
 }
-function showImagePreview(src,alt){
+function showImagePreview(src,alt,wrap=null){
     src=nativeImageURL(src);
     const name=decodeURIComponent(new URL(src,location.href).pathname.split('/').pop());
     const d=showDialog(alt||name||'图片'),f=el('img','imagefull'),actions=el('div','imagePreviewActions'),status=el('div','imagePreviewStatus');
     const frame=el('div','imagePreviewFrame');
     frame.append(f);
+    const workspace=currentWorkspace?.id;
+    const canApply=()=>wrap?.isConnected&&wrap._replaceImage&&canEditControl(wrap)&&workspace===currentWorkspace?.id&&dialog.open&&f.isConnected;
     let turns=0;
     function rotate(step){
         turns=(turns+step+4)%4;
         status.textContent='';
         frame.classList.toggle('sideways',turns%2===1);
-        f.style.rotate=turns*90+'deg'
+        f.style.rotate=turns*90+'deg';
+        applyButton.disabled=!turns
     }
     function rotationButton(step,label){
         const button=btn(step<0?'↶':'↷',()=>rotate(step));
@@ -3861,7 +3864,25 @@ function showImagePreview(src,alt){
         }catch{status.textContent='保存失败，请重试'}
         finally{saveButton.disabled=false}
     });
-    actions.append(left,right,copyButton,saveButton,btn('关闭',closeWorkbenchDialog));
+    const applyButton=btn('应用到正文',async()=>{
+        if(!turns)return;
+        left.disabled=right.disabled=applyButton.disabled=true;
+        status.textContent='正在保存旋转后的图片…';
+        try{
+            const image=pendingImage(await imageBlob(turns));
+            if(!canApply())throw new Error('原图已变化，请重新打开预览');
+            if(!await visualImageUpload(image,workspace))throw new Error('图片上传失败，正文未修改');
+            if(!canApply()||!wrap._replaceImage(image.url))throw new Error('原图已变化，请重新打开预览');
+            closeWorkbenchDialog()
+        }catch(error){
+            status.textContent=error.message;
+            left.disabled=right.disabled=applyButton.disabled=false
+        }
+    },'imagePreviewApply');
+    applyButton.disabled=true;
+    actions.append(left,right);
+    if(wrap?._replaceImage&&canEditControl(wrap))actions.append(applyButton);
+    actions.append(copyButton,saveButton,btn('关闭',closeWorkbenchDialog));
     d.append(frame,actions,status);
     copyButton.focus({preventScroll:true});
 }
@@ -3890,7 +3911,7 @@ function markdown(raw,host,trail=[],onImageResize=null){
         wrap._setImageWidth=value=>{w=value;wrap.style.width=wrap.parentElement?.matches('.figureImageRow')?figureRowWidthStyle(w):w+'%'};
         wrap._getImageWidth=()=>w;
         function activate(){document.querySelectorAll('.resizeImage.selectedImage').forEach(x=>{if(x!==wrap)x.classList.remove('selectedImage')});wrap.classList.add('selectedImage');wrap.closest('.visualCard')?._selectImage?.(wrap)}
-        function full(){showImagePreview(img.getAttribute('src'),img.alt)}
+        function full(){showImagePreview(img.getAttribute('src'),img.alt,wrap)}
         function commit(widths=null){if(onImageResize)onImageResize(src,w,index,widths);else localStorage.setItem(key,String(w))}
         // Freeze every other image's displayed width. The selected image can
         // only use the unoccupied width of its explicit row.

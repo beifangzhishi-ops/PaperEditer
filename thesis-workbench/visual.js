@@ -810,7 +810,8 @@ async function visualImageUpload(image,workspace){
             if(assetSource(img)!==image.url||new URL(img.src,location.href).searchParams.has('history'))continue;
             if(img.complete&&!img.naturalWidth)img.src=nativeImageURL(image.url)
         }
-    }catch(e){showToast(e.message)}
+        return true
+    }catch(e){showToast(e.message);return false}
 }
 function visualPick(onSelect){
     const existing=dialog.open,d=existing?$('dialogBody'):showDialog('选择引用对象');
@@ -2364,6 +2365,17 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                         const m=records[i];if(!m)return;
                         wrap.dataset.imageIndex=i;
                         const id=figureImageId(m[3],p.id,i);wrap.dataset.object=id;wrap.dataset.subfigure=id;wrap.title=internal?(m[1]||'图片'):'子图 '+(resolve(id)?.number||subfigureLetter(i));
+                        if(!internal)wrap._replaceImage=url=>{
+                            if(!imgs.contains(wrap)||!canEditControl(root))return false;
+                            let index=0;
+                            const next=imageSource.replace(figureImagePattern(),(mark,alt,src,title)=>{
+                                const current=figureImageId(title,p.id,index++);
+                                return current===id&&src===m[2]?figureImageMarkup(alt,url,title,id):mark
+                            });
+                            if(next===imageSource)return false;
+                            imageSource=next;saveImages();displayImages();clearObject();
+                            return true
+                        };
                         const value=subfigureCaption(m[3]);
                         if(records.length>1||value!==null){
                             const line=subfigureCaptionLine(i,null);
