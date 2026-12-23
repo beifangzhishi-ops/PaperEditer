@@ -3852,7 +3852,9 @@ function showImagePreview(src,alt,wrap=null){
     const viewport=el('div','imagePreviewViewport');
     viewport.append(frame);
     frame.append(f);
-    let turns=0,zoom=1,x=0,y=0,drag=null;
+    let turns=0,zoom=1,x=0,y=0,gesture=null;
+    const pointers=new Map();
+    const clampZoom=value=>Math.max(.1,Math.min(8,value));
     function setZoom(scale,dx,dy){
         // Keep a draggable patch visible even when the image passes behind the toolbar.
         const area=viewport.getBoundingClientRect(),bar=actions.getBoundingClientRect();
@@ -3872,7 +3874,7 @@ function showImagePreview(src,alt,wrap=null){
         if(!f.naturalWidth||!e.deltaY)return;
         e.preventDefault();
         const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?viewport.clientHeight:1);
-        const scale=Math.max(.1,Math.min(8,zoom*Math.exp(-delta*.002)));
+        const scale=clampZoom(zoom*Math.exp(-delta*.002));
         const rect=viewport.getBoundingClientRect(),ratio=scale/zoom;
         const px=e.clientX-rect.left-rect.width/2,py=e.clientY-rect.top-rect.height/2;
         if(scale===zoom)return;
@@ -3880,15 +3882,39 @@ function showImagePreview(src,alt,wrap=null){
         else if(e.target===viewport)setZoom(scale,x,y);
         else setZoom(scale,px+(x-px)*ratio,py+(y-py)*ratio)
     },{passive:false});
-    f.addEventListener('pointerdown',e=>{
-        if(e.button!==0||!e.isPrimary)return;
-        f.setPointerCapture(e.pointerId);
-        drag={id:e.pointerId,x:e.clientX-x,y:e.clientY-y}
+    function measureGesture(){
+        const [a,b=a]=pointers.values();
+        return {cx:(a.clientX+b.clientX)/2,cy:(a.clientY+b.clientY)/2,
+            distance:Math.max(1,Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY))}
+    }
+    function startGesture(blank=false){
+        gesture=pointers.size?{...measureGesture(),x,y,zoom,blank}:null
+    }
+    viewport.addEventListener('pointerdown',e=>{
+        if(e.button!==0||pointers.size>=2)return;
+        e.target.setPointerCapture(e.pointerId);
+        pointers.set(e.pointerId,e);
+        startGesture(pointers.size===1&&e.target===viewport)
+    },true);
+    viewport.addEventListener('pointermove',e=>{
+        if(!pointers.has(e.pointerId))return;
+        pointers.set(e.pointerId,e);
+        const {cx,cy,distance}=measureGesture(),g=gesture;
+        const dx=cx-g.cx,dy=cy-g.cy;
+        if(g.blank&&Math.hypot(dx,dy)<8)return;
+        g.blank=false;
+        const scale=clampZoom(g.zoom*distance/g.distance),ratio=scale/g.zoom;
+        const rect=viewport.getBoundingClientRect();
+        const px=g.cx-rect.left-rect.width/2,py=g.cy-rect.top-rect.height/2;
+        setZoom(scale,dx+px+(g.x-px)*ratio,dy+py+(g.y-py)*ratio)
     });
-    f.addEventListener('pointermove',e=>{
-        if(drag?.id===e.pointerId)setZoom(zoom,e.clientX-drag.x,e.clientY-drag.y)
-    });
-    f.addEventListener('lostpointercapture',()=>{drag=null});
+    function endGesture(e){
+        if(!pointers.delete(e.pointerId))return;
+        const dismiss=gesture.blank&&e.type==='pointerup';
+        startGesture();
+        if(dismiss)closeWorkbenchDialog()
+    }
+    for(const type of ['pointerup','pointercancel','lostpointercapture'])viewport.addEventListener(type,endGesture);
     function rotate(step){
         setZoom(1,0,0);
         turns=(turns+step+4)%4;
@@ -4679,7 +4705,7 @@ dialog.addEventListener('cancel',e=>{if(dialog._commitNote){e.preventDefault();c
 document.addEventListener('pointerdown',e=>{
     if(!dialog.open||isActionSurface(e.target))return;
     const r=dialog.getBoundingClientRect();
-    const imageBlank=dialog.querySelector('.imagePreviewActions')&&(e.target===dialog||e.target===$('dialogBody')||e.target.classList.contains('imagePreviewViewport'));
+    const imageBlank=dialog.querySelector('.imagePreviewActions')&&(e.target===dialog||e.target===$('dialogBody')||(e.pointerType!=='touch'&&e.target.classList.contains('imagePreviewViewport')));
     if(imageBlank||e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom){
         if(dialog._commitNote&&dialog.querySelector('.visualDocument')?._recordButton?._finishOnClose){
             // Keep the original selection and consume the dismissing tap while the note finishes.

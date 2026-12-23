@@ -4148,6 +4148,41 @@ async function run(){
                     const appearance=await modal.evaluate(d=>({background:getComputedStyle(d).backgroundColor,backdrop:getComputedStyle(d,'::backdrop').backgroundColor,fit:d.querySelector('.imagefull').getBoundingClientRect().width<=innerWidth}));
                     assert.equal(appearance.background,'rgba(0, 0, 0, 0)');assert.equal(appearance.backdrop,'rgba(0, 0, 0, 0.76)');assert(appearance.fit);
                     await preview.click();assert(await modal.isVisible());
+                    if(mobile){
+                        const cdp=await context.newCDPSession(p);
+                        const touch=(type,...touchPoints)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints});
+                        const base=await preview.boundingBox(),cx=base.x+base.width/2,cy=base.y+base.height/2;
+                        const waitScale=scale=>p.waitForFunction(width=>Math.abs(document.querySelector('.imagefull').getBoundingClientRect().width-width)<2,base.width*scale);
+                        const pair=(mid,r)=>[{id:1,x:mid-r,y:cy},{id:2,x:mid+r,y:cy}];
+                        await touch('touchStart',...pair(cx,36));
+                        await touch('touchMove',...pair(cx+15,72));
+                        await waitScale(2);
+                        const big=await preview.boundingBox();
+                        assert(Math.abs(big.width-2*base.width)<2);
+                        assert(Math.abs(big.x+big.width/2-cx-15)<2);
+                        await touch('touchMove',...pair(cx,18));
+                        await waitScale(.5);
+                        await touch('touchEnd');
+                        await p.evaluate(()=>{
+                            const area=document.querySelector('.imagePreviewViewport');
+                            area.addEventListener('pointerdown',e=>{area.lastTouch=e.pointerId},true)
+                        });
+                        await touch('touchStart',...pair(cx,85));
+                        await touch('touchMove',...pair(cx,170));
+                        await waitScale(1);
+                        // CDP ends all touches together. Lift only the second pointer first.
+                        await p.evaluate(()=>{
+                            const area=document.querySelector('.imagePreviewViewport');
+                            area.dispatchEvent(new PointerEvent('pointerup',{pointerId:area.lastTouch,pointerType:'touch'}))
+                        });
+                        const beforeDrag=await preview.boundingBox();
+                        await touch('touchMove',{id:1,x:cx-140,y:cy},{id:2,x:cx+170,y:cy});
+                        await p.waitForFunction(left=>Math.abs(document.querySelector('.imagefull').getBoundingClientRect().left-left)<2,beforeDrag.x+30);
+                        await waitScale(1);
+                        await touch('touchEnd');
+                        assert.equal(await p.evaluate(()=>visualViewport.scale),1);
+                        await p.touchscreen.tap(10,cy);await closed();await open()
+                    }
                     const checkImageCopy=async (action,sideways=false)=>{
                         await p.evaluate(()=>navigator.clipboard.writeText('stale'));
                         await action();
