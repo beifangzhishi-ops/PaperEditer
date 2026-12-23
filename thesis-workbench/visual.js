@@ -75,6 +75,13 @@ function noteFile(value,editable){
         media.addEventListener('error',()=>card.append(el('small','','无法播放，请下载原件或检查本地文件')),{once:true});
         card.append(media)
     }
+    if(!pendingVoiceFiles.has(currentWorkspace?.id+':'+id)){
+        fetch(url,{method:'HEAD',cache:'no-store'}).then(response=>{
+            if(response.status!==404)return;
+            card.querySelectorAll('a,audio,video').forEach(node=>node.remove());
+            card.append(el('small','','本地文件不存在'))
+        }).catch(()=>card.append(el('small','','无法检查本地文件')))
+    }
     for(const event of ['click','pointerdown','mousedown','keydown'])card.addEventListener(event,e=>e.stopPropagation());
     return card
 }

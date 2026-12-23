@@ -111,6 +111,16 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             ]);
             const cards=page.locator('dialog[open] .noteFile');
             await cards.nth(2).waitFor();
+            await page.evaluate(()=>{
+                const missing=noteFile('a'.repeat(64)+':123:missing.wav',true);
+                missing.id='missing-file';document.body.append(missing)
+            });
+            const missing=page.locator('#missing-file');
+            await missing.getByText('本地文件不存在').waitFor();
+            assert.match(await missing.innerText(),/missing.wav/);
+            assert.equal(await missing.locator('a,audio,video').count(),0);
+            assert.equal(await missing.locator('button').count(),2);
+            await missing.evaluate(node=>node.remove());
             const pdf=cards.filter({hasText:'资料_1.pdf'}).locator('a').first();
             assert.equal(await pdf.getAttribute('target'),'_blank');
             const [response]=await Promise.all([context.waitForEvent('response',r=>r.url().includes('/api/attachments/')&&r.url().includes('view=1')),pdf.click()]);

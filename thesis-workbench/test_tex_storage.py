@@ -556,6 +556,10 @@ class NativeStorageTests(unittest.TestCase):
         doc.scan()
         notes=Document(entry,server.validate_document_state).state()["blocks"]
         self.assertEqual(sum(n["body"].count("[[file:") for n in notes),5)
+        tree=doc.history._tree(doc.history.head())
+        self.assertFalse(any(path.startswith("attachments/") for path in tree))
+        self.assertTrue(any(b"[[file:" in doc.history.run("cat-file","blob",oid)
+                            for path,oid in tree.items() if path.startswith("annotations/")))
 
     @unittest.skipUnless(os.environ.get("PE_NATIVE_BROWSER_MODULES"),"Optional browser test needs installed node modules")
     def test_real_browser_save_and_reload(self):
@@ -1794,6 +1798,24 @@ class NativeStorageTests(unittest.TestCase):
         self.assertNotEqual(result["items"][0]["id"],first)
         self.assertEqual(doc.state()["revision"],saved["revision"])
         self.assertEqual(result["total"],2)
+
+    def test_attachment_local_only(self):
+        entry=self.root/"local-files"/"main.tex"
+        doc=create_document(entry,server.validate_document_state,server.example_content())
+        folder=entry.parent/"attachments"
+        folder.mkdir()
+        original=folder/("a"*64+".bin")
+        original.write_bytes(b"local")
+        self.assertEqual(subprocess.check_output(["git","-C",str(entry.parent),"status","--porcelain"]),b"")
+        # A custom project ignore file may omit the default exclusion.
+        ignore=entry.parent/".gitignore"
+        ignore.write_bytes(ignore.read_bytes().replace(b"/attachments/\n",b""))
+        state=doc.state()
+        state["title"]="Changed title"
+        self.assertEqual(doc.save(state,"edit","editor")[0],200)
+        self.assertFalse(doc.history.worktree_dirty())
+        self.assertFalse(any(path.startswith("attachments/") for path in doc.history._tree(doc.history.head())))
+        self.assertEqual(original.read_bytes(),b"local")
 
     def test_incremental_git_agent_coordination(self):
         import subprocess

@@ -26,7 +26,7 @@ LOCAL = ".pe-local/local.tex"
 RESTORE_EPOCH = ".git/paperediter-restore-epoch"
 RESOURCES = "metadata/resources.tex"  # retired on-disk registry
 RESOURCE_VIEW = "@figures"  # transient source snapshot inventory; never a file
-IGNORE = b"/.pe-local/\n/main.tex.lock\n/main.aux\n/main.log\n/main.out\n/main.toc\n/main.pdf\n/main.xdv\n/main.fls\n/main.fdb_latexmk\n/main.synctex.gz\n"
+IGNORE = b"/.pe-local/\n/attachments/\n/main.tex.lock\n/main.aux\n/main.log\n/main.out\n/main.toc\n/main.pdf\n/main.xdv\n/main.fls\n/main.fdb_latexmk\n/main.synctex.gz\n"
 
 
 def checksum(data):

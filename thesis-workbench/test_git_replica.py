@@ -33,6 +33,20 @@ class GitReplicaTests(unittest.TestCase):
                      "--author=" + author + " <test@example.invalid>", "-m", message)
         return repo.version().commit
 
+    def test_local_attachments_do_not_block_sync(self):
+        folder = self.replica.root / "attachments"
+        folder.mkdir()
+        original = folder / ("a" * 64 + ".bin")
+        original.write_bytes(b"local")
+        self.assertTrue(self.replica.clean())
+        self.write(self.master, "main.tex", "updated")
+        self.commit(self.master, "Update", "Agent")
+        self.assertEqual(self.coordinator.sync(self.master, self.replica)["status"], "synced")
+        self.assertEqual(original.read_bytes(), b"local")
+        self.assertFalse((self.master.root / "attachments").exists())
+        self.replica.command("add", "attachments")
+        self.assertFalse(self.replica.clean())
+
     def test_separate_commits_and_bidirectional_merge(self):
         self.write(self.master, "main.tex", "AI")
         a = self.commit(self.master, "Agent changes", "Agent")

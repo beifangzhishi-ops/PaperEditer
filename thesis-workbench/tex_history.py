@@ -34,7 +34,7 @@ class PreparedSnapshotChanged(ValueError):
 
 
 def runtime_path(name):
-    return name.startswith(b".pe-local/") or name.decode("utf-8") in RUNTIME_FILES
+    return name.startswith((b".pe-local/", b"attachments/")) or name.decode("utf-8") in RUNTIME_FILES
 
 
 class NativeHistory(History):

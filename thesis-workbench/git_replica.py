@@ -138,8 +138,10 @@ class Repository:
                ("index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
                 "rebase-merge", "rebase-apply", "sequencer", "BISECT_START")):
             return False
-        return not self.command("status", "--porcelain=v1", "-z",
-                                "--untracked-files=all", "--ignore-submodules=none").stdout
+        status = self.command("status", "--porcelain=v1", "-z", "--no-renames",
+                              "--untracked-files=all", "--ignore-submodules=none").stdout
+        # Existing projects may have their own ignore rules. Never hide staged changes.
+        return all(row.startswith(b"?? attachments/") for row in status.split(b"\0") if row)
 
     def recent_ancestor(self, older, newer):
         timing=_sync_timing.get()

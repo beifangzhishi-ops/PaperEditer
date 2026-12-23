@@ -152,7 +152,7 @@ Article 模板使用 `\section*`。条目之间保留空行；符号与释义各
 其他批注头部宏：
 
 - `\PEauthor{created或modified}{账号ID}{姓名}`：创建和修改归属；两种记录成对保留。
-- 批注段落中的 `[[file:SHA256:字节数:文件名]]` 引用项目内的 `attachments/SHA256.bin`。SHA256 使用 64 位小写十六进制。文件名保留字母、数字、空格、点和连字符，其他字符按 UTF-8 百分号编码，再按普通段落规则转义 TeX。迁移项目时一并复制 attachments 目录。
+- 批注段落中的 `[[file:SHA256:字节数:文件名]]` 引用项目内的 `attachments/SHA256.bin`。SHA256 使用 64 位小写十六进制。文件名保留字母、数字、空格、点和连字符，其他字符按 UTF-8 百分号编码，再按普通段落规则转义 TeX。Git 记录批注文字和附件引用，原件保存在本机。迁移项目时一并复制 `attachments/` 目录。
 - `\PEfloatsize{宽度}{高度}`：批注浮窗尺寸，正整数 CSS 像素。
 - `\PEdeleted{时间戳}`：放在文件首行，软删除标记；恢复时移除该行。保留原锚点和对象。
 - `\PEemptyplacement{objectBindings或freePlacements}`：保留明确的空放置集合；`\PElegacyfield{file}{blocks/note-example.md}`：批注的唯一 GUI 逻辑路径，不创建实际 Markdown 文件；其他已有来源元数据保留。
