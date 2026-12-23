@@ -3921,7 +3921,9 @@ function showImagePreview(src,alt,wrap=null){
     actions.append(left,right);
     if(wrap?._replaceImage&&canEditControl(wrap))actions.append(applyButton);
     actions.append(copyButton,saveButton,btn('关闭',closeWorkbenchDialog));
-    d.append(viewport,actions,status);
+    const controls=el('div','imagePreviewControls');
+    controls.append(status,actions);
+    d.append(viewport,controls);
     copyButton.focus({preventScroll:true});
 }
 function markdown(raw,host,trail=[],onImageResize=null){

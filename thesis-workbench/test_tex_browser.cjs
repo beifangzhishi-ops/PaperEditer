@@ -279,7 +279,9 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             await page.waitForFunction(w=>document.querySelector('.imagefull').getBoundingClientRect().width>w,base.width);
             assert(await page.locator('.imagePreviewActions').evaluate(bar=>{
                 const area=document.querySelector('.imagePreviewViewport').getBoundingClientRect();
-                return area.bottom<=bar.getBoundingClientRect().top&&[...bar.querySelectorAll('button')].every(button=>{
+                const bounds=bar.getBoundingClientRect();
+                return area.bottom===innerHeight&&bounds.bottom<=area.bottom&&
+                    document.querySelector('.imagefull').getBoundingClientRect().bottom>bounds.top&&[...bar.querySelectorAll('button')].every(button=>{
                     const r=button.getBoundingClientRect();
                     return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===button
                 })

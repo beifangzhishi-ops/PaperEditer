@@ -4169,8 +4169,8 @@ async function run(){
                     };
                     const angle=()=>preview.evaluate(i=>i.style.rotate);
                     await turn('右');assert.equal(await angle(),'90deg');
-                    const box=await preview.boundingBox(),bar=await modal.locator('.imagePreviewActions').boundingBox();
-                    assert(box.height>box.width&&box.y>=0&&box.y+box.height<=bar.y);
+                    const box=await preview.boundingBox();
+                    assert(box.height>box.width&&box.y>=0&&box.y+box.height<=p.viewportSize().height+1);
                     await checkImageCopy(()=>p.keyboard.press('Control+C'),true);
                     const rotated=p.waitForEvent('download');
                     await modal.getByRole('button',{name:'保存图像'}).click();
@@ -4223,7 +4223,7 @@ async function run(){
                         await turn('右');
                         assert(await modal.evaluate(d=>{
                             const r=d.querySelector('.imagefull').getBoundingClientRect();
-                            return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=d.querySelector('.imagePreviewActions').getBoundingClientRect().top&&d.scrollWidth<=d.clientWidth+1
+                            return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight+1&&d.scrollWidth<=d.clientWidth+1
                         }))
                     }
                     await p.keyboard.press('Escape');await closed();
