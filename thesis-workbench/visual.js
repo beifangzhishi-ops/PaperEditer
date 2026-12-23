@@ -2143,10 +2143,10 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                 delete record.dataset.quick;
                 record.disabled=true;record.textContent='正在准备麦克风…';
                 const meter=voiceMeter(record);
-                let stream,watcher,timer;
+                let stream,watcher,timer,closeAfterInsert=quick;
                 function release(){
                     meter.close();clearInterval(timer);watcher?.disconnect();stream?.getTracks().forEach(t=>t.stop());
-                    record._recorder=null;record.disabled=false;record.textContent='录音';scheduleToolbarUpdate()
+                    record._finishOnClose=null;record._recorder=null;record.disabled=false;record.textContent='录音';scheduleToolbarUpdate()
                 }
                 const available=()=>root.isConnected&&workspace===currentWorkspace?.id&&canEditControl(root)&&(!root.closest('dialog')||dialog.open);
                 try{
@@ -2168,11 +2168,16 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                             if(!available())return downloadVoice(file);
                             persistVoice(file,workspace,id);
                             insertAttachment(fileToken(id,file.size,file.name),selectedPart);
-                            if(quick&&dialog.contains(root))closeWorkbenchDialog()
+                            record._finishOnClose=null;
+                            if(closeAfterInsert&&dialog.contains(root))closeWorkbenchDialog()
                         }catch(err){downloadVoice(file);showToast('录音插入失败，已请求下载原音：'+err.message)}
                         finally{release()}
                     };
                     recorder.start();record._recorder=recorder;record.disabled=false;meter.start(stream);
+                    record._finishOnClose=()=>{
+                        closeAfterInsert=true;
+                        if(recorder.state==='recording')record.click()
+                    };
                     const start=performance.now(),tick=()=>{record.textContent='停止并插入 · '+Math.floor((performance.now()-start)/1000)+' 秒'};
                     tick();timer=setInterval(tick,1000);scheduleToolbarUpdate();
                     watcher.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['open']})

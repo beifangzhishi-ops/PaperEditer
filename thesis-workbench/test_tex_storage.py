@@ -555,7 +555,7 @@ class NativeStorageTests(unittest.TestCase):
         doc._native_due=0
         doc.scan()
         notes=Document(entry,server.validate_document_state).state()["blocks"]
-        self.assertEqual(sum(n["body"].count("[[file:") for n in notes),5)
+        self.assertEqual(sum(n["body"].count("[[file:") for n in notes),6)
         tree=doc.history._tree(doc.history.head())
         self.assertFalse(any(path.startswith("attachments/") for path in tree))
         self.assertTrue(any(b"[[file:" in doc.history.run("cat-file","blob",oid)

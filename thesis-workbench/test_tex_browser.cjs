@@ -124,6 +124,17 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             await options.first().click();
             assert.equal(await page.evaluate(()=>preferredMicrophone()),'');
             const stop=page.locator('dialog[open] .noteFileTools').getByText('停止并插入');
+            const dismissVoice=async()=>{
+                const point=await page.evaluate(()=>{
+                    const r=dialog.getBoundingClientRect();
+                    for(const x of [20,innerWidth-20])for(const y of [20,innerHeight-20]){
+                        if((x<r.left||x>r.right||y<r.top||y>r.bottom)&&!isActionSurface(document.elementFromPoint(x,y)))return {x,y}
+                    }
+                    throw Error('no outside point')
+                });
+                await page.mouse.click(point.x,point.y);
+                await page.waitForFunction(()=>!dialog.open&&!pendingVoiceFiles.size)
+            };
             for(const select of [false,true]){
                 await prose.click();
                 await prose.evaluate((e,select)=>{
@@ -132,10 +143,25 @@ const {chromium}=require(path.join(modules,'playwright-core'));
                 },select);
                 await page.keyboard.press(voice);
                 await stop.waitFor();await page.waitForTimeout(550);
-                await page.keyboard.press(voice);
-                await page.waitForFunction(()=>!dialog.open&&!pendingVoiceFiles.size);
+                if(select)await dismissVoice();
+                else{
+                    await page.keyboard.press(voice);
+                    await page.waitForFunction(()=>!dialog.open&&!pendingVoiceFiles.size)
+                }
                 assert(await page.evaluate(()=>db.blocks.at(-1).body.includes('录音-')&&db.thesis[0].body.includes(db.blocks.at(-1).id)))
             }
+            const original=await page.evaluate(()=>{
+                const n=db.blocks.at(-1);
+                const chip=[...document.querySelectorAll('.inlineAnnotation')].find(el=>el.dataset.token==='[[embed:'+n.id+']]');
+                openAnnotationNote(n,chip,chip.getBoundingClientRect());
+                return {id:n.id,body:n.body}
+            });
+            await page.locator('dialog[open] .noteFileTools').getByText('录音',{exact:true}).click();
+            await stop.waitFor();await page.waitForTimeout(550);
+            await dismissVoice();
+            const updated=await page.evaluate(id=>find(id).body,original.id);
+            assert(updated.includes(original.body.trim()));
+            assert.equal(updated.split('[[file:').length,3);
             await page.evaluate(()=>newNode('blocks',null,'测试'));
             const box=page.locator('dialog[open] .noteFileTools');
             const [chooser]=await Promise.all([page.waitForEvent('filechooser'),box.getByText('添加附件').click()]);

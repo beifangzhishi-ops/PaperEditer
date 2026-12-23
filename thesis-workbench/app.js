@@ -3501,6 +3501,9 @@ function showTrash(){
 let dialogPlacementVersion=0;
 function closeWorkbenchDialog(){
     if(!dialog.open)return;
+    // MediaRecorder delivers its last chunk asynchronously, even after stop().
+    const record=dialog._commitNote&&dialog.querySelector('.visualDocument')?._recordButton;
+    if(record?._finishOnClose){record._finishOnClose();return}
     const commit=dialog._commitNote;dialog._commitNote=null;
     if(commit)commit();else dialog.close()
 }
@@ -4677,7 +4680,14 @@ document.addEventListener('pointerdown',e=>{
     if(!dialog.open||isActionSurface(e.target))return;
     const r=dialog.getBoundingClientRect();
     const imageBlank=dialog.querySelector('.imagePreviewActions')&&(e.target===dialog||e.target===$('dialogBody')||e.target.classList.contains('imagePreviewViewport'));
-    if(imageBlank||e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeWorkbenchDialog()
+    if(imageBlank||e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom){
+        if(dialog._commitNote&&dialog.querySelector('.visualDocument')?._recordButton?._finishOnClose){
+            // Keep the original selection and consume the dismissing tap while the note finishes.
+            e.preventDefault();e.stopImmediatePropagation();
+            try{dialog.setPointerCapture(e.pointerId)}catch{}
+        }
+        closeWorkbenchDialog()
+    }
 },true);
 document.addEventListener('click',e=>{if(isActionSurface(e.target))return;$('menu').hidden=true;if(!e.target.closest('.resizeImage'))document.querySelectorAll('.selectedImage').forEach(x=>x.classList.remove('selectedImage'))});
 const SHORTCUT_KEY='wb:tool-shortcuts:v2';
