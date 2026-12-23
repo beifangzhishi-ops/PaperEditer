@@ -3836,8 +3836,8 @@ function showImagePreview(src,alt,wrap=null){
             return Math.max(-edge,Math.min(edge,offset))
         };
         zoom=scale;
-        x=limit(dx,viewport.clientWidth);
-        y=limit(dy,viewport.clientHeight);
+        x=limit(dx,frame.offsetWidth);
+        y=limit(dy,frame.offsetHeight);
         frame.style.transform=zoom===1?'':`translate(${x}px,${y}px) scale(${zoom})`;
         viewport.classList.toggle('zoomed',zoom>1)
     }

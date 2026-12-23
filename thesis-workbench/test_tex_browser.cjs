@@ -267,12 +267,23 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             await page.waitForFunction(w=>document.querySelector('.imagefull').getBoundingClientRect().width>w,base.width);
             const enlarged=await preview.boundingBox();
             assert(Math.abs(enlarged.x+enlarged.width*.7-px)<2);
-            await page.mouse.down();await page.mouse.move(px-10,py);await page.mouse.up();
+            const outside=base.x+base.width+5;
+            await page.mouse.move(outside,py);
+            assert(await preview.evaluate((img,[x,y])=>document.elementFromPoint(x,y)===img,[outside,py]));
+            await page.mouse.down();await page.mouse.move(outside-10,py);await page.mouse.up();
             assert((await preview.boundingBox()).x<enlarged.x);
             await page.mouse.wheel(0,600);
             await page.waitForFunction(w=>document.querySelector('.imagefull').getBoundingClientRect().width===w,base.width);
-            await page.mouse.wheel(0,-120);
+            await page.mouse.move(px,py);
+            await page.mouse.wheel(0,-1200);
             await page.waitForFunction(w=>document.querySelector('.imagefull').getBoundingClientRect().width>w,base.width);
+            assert(await page.locator('.imagePreviewActions').evaluate(bar=>{
+                const area=document.querySelector('.imagePreviewViewport').getBoundingClientRect();
+                return area.bottom<=bar.getBoundingClientRect().top&&[...bar.querySelectorAll('button')].every(button=>{
+                    const r=button.getBoundingClientRect();
+                    return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===button
+                })
+            }));
             await page.keyboard.press('Control+c');
             await page.waitForFunction(()=>document.querySelector('.imagePreviewStatus')?.textContent==='图像已复制');
             assert.deepEqual(await page.evaluate(async()=> (await navigator.clipboard.read())[0].types),['image/png']);
