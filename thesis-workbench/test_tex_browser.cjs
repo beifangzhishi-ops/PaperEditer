@@ -273,9 +273,13 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             await page.mouse.down();await page.mouse.move(outside-10,py);await page.mouse.up();
             assert((await preview.boundingBox()).x<enlarged.x);
             await page.mouse.wheel(0,600);
-            await page.waitForFunction(w=>document.querySelector('.imagefull').getBoundingClientRect().width===w,base.width);
-            await page.mouse.move(px,py);
-            await page.mouse.wheel(0,-1200);
+            await page.waitForFunction(w=>document.querySelector('.imagefull').getBoundingClientRect().width<w,base.width);
+            await page.mouse.wheel(0,1800);
+            await page.waitForFunction(w=>Math.abs(document.querySelector('.imagefull').getBoundingClientRect().width-w*.1)<1,base.width);
+            const small=await preview.boundingBox();
+            assert(Math.abs(small.x+small.width/2-base.x-base.width/2)<1);
+            assert(Math.abs(small.y+small.height/2-py)<1);
+            await page.mouse.wheel(0,-2400);
             await page.waitForFunction(w=>document.querySelector('.imagefull').getBoundingClientRect().width>w,base.width);
             assert(await page.locator('.imagePreviewActions').evaluate(bar=>{
                 const area=document.querySelector('.imagePreviewViewport').getBoundingClientRect();

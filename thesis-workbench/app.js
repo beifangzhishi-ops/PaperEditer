@@ -3832,7 +3832,7 @@ function showImagePreview(src,alt,wrap=null){
     let turns=0,zoom=1,x=0,y=0,drag=null;
     function setZoom(scale,dx,dy){
         const limit=(offset,size)=>{
-            const edge=size*(scale-1)/2;
+            const edge=size*Math.max(0,scale-1)/2;
             return Math.max(-edge,Math.min(edge,offset))
         };
         zoom=scale;
@@ -3845,13 +3845,13 @@ function showImagePreview(src,alt,wrap=null){
         if(!f.naturalWidth||!e.deltaY)return;
         e.preventDefault();
         const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?viewport.clientHeight:1);
-        const scale=Math.max(1,Math.min(8,zoom*Math.exp(-delta*.002)));
+        const scale=Math.max(.1,Math.min(8,zoom*Math.exp(-delta*.002)));
         const rect=viewport.getBoundingClientRect(),ratio=scale/zoom;
         const px=e.clientX-rect.left-rect.width/2,py=e.clientY-rect.top-rect.height/2;
         setZoom(scale,px+(x-px)*ratio,py+(y-py)*ratio)
     },{passive:false});
     f.addEventListener('pointerdown',e=>{
-        if(zoom===1||e.button!==0||!e.isPrimary)return;
+        if(zoom<=1||e.button!==0||!e.isPrimary)return;
         f.setPointerCapture(e.pointerId);
         drag={id:e.pointerId,x:e.clientX-x,y:e.clientY-y}
     });
@@ -4646,7 +4646,7 @@ dialog.addEventListener('cancel',e=>{if(dialog._commitNote){e.preventDefault();c
 document.addEventListener('pointerdown',e=>{
     if(!dialog.open||isActionSurface(e.target))return;
     const r=dialog.getBoundingClientRect();
-    const imageBlank=dialog.querySelector('.imagePreviewActions')&&(e.target===dialog||e.target===$('dialogBody'));
+    const imageBlank=dialog.querySelector('.imagePreviewActions')&&(e.target===dialog||e.target===$('dialogBody')||e.target.classList.contains('imagePreviewViewport'));
     if(imageBlank||e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeWorkbenchDialog()
 },true);
 document.addEventListener('click',e=>{if(isActionSurface(e.target))return;$('menu').hidden=true;if(!e.target.closest('.resizeImage'))document.querySelectorAll('.selectedImage').forEach(x=>x.classList.remove('selectedImage'))});
