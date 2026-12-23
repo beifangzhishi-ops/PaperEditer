@@ -3790,7 +3790,44 @@ function showImagePreview(src,alt){
     src=nativeImageURL(src);
     const name=decodeURIComponent(new URL(src,location.href).pathname.split('/').pop());
     const d=showDialog(alt||name||'图片'),f=el('img','imagefull'),actions=el('div','imagePreviewActions'),status=el('div','imagePreviewStatus');
+    const frame=el('div','imagePreviewFrame');
+    frame.append(f);
+    let turns=0;
+    function rotate(step){
+        turns=(turns+step+4)%4;
+        status.textContent='';
+        frame.classList.toggle('sideways',turns%2===1);
+        f.style.rotate=turns*90+'deg'
+    }
+    function rotationButton(step,label){
+        const button=btn(step<0?'↶':'↷',()=>rotate(step));
+        button.title=label;button.setAttribute('aria-label',label);button.disabled=true;
+        return button
+    }
+    const left=rotationButton(-1,'向左旋转 90°'),right=rotationButton(1,'向右旋转 90°');
+    f.onload=()=>{
+        frame.style.setProperty('--photo-width',f.naturalHeight+'px');
+        frame.style.setProperty('--photo-ratio',f.naturalHeight/f.naturalWidth);
+        left.disabled=right.disabled=false
+    };
     f.src=src;f.alt=alt||name;f.draggable=false;
+    async function imageBlob(angle,original=false){
+        const response=await fetch(src);
+        if(!response.ok)throw new Error('Image unavailable');
+        const blob=await response.blob();
+        if(!angle&&(original||blob.type==='image/png'))return blob;
+        const bitmap=await createImageBitmap(blob);
+        try{
+            const canvas=document.createElement('canvas');
+            canvas.width=angle%2?bitmap.height:bitmap.width;
+            canvas.height=angle%2?bitmap.width:bitmap.height;
+            const ctx=canvas.getContext('2d');
+            ctx.translate(canvas.width/2,canvas.height/2);
+            ctx.rotate(angle*Math.PI/2);
+            ctx.drawImage(bitmap,-bitmap.width/2,-bitmap.height/2);
+            return await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error('PNG conversion failed')),'image/png'))
+        }finally{bitmap.close()}
+    }
     // Preserve the browser's native image menu (also useful on HTTP clients
     // that cannot use the async system clipboard).
     for(const type of ['contextmenu','pointerdown'])f.addEventListener(type,e=>e.stopPropagation());
@@ -3801,17 +3838,7 @@ function showImagePreview(src,alt){
         try{
             // Start the clipboard write during the click, before awaiting
             // network/decoding work, to retain browser user activation.
-            const png=fetch(f.src).then(async response=>{
-                if(!response.ok)throw new Error('Image unavailable');
-                const blob=await response.blob();
-                if(blob.type==='image/png')return blob;
-                const bitmap=await createImageBitmap(blob);
-                try{
-                    const canvas=document.createElement('canvas');canvas.width=bitmap.width;canvas.height=bitmap.height;
-                    canvas.getContext('2d').drawImage(bitmap,0,0);
-                    return await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error('PNG conversion failed')),'image/png'));
-                }finally{bitmap.close()}
-            });
+            const png=imageBlob(turns);
             png.catch(()=>{});
             await navigator.clipboard.write([new ClipboardItem({'image/png':png})]);
             localClipboard=null;localClipboardPreferred=false;
@@ -3825,17 +3852,17 @@ function showImagePreview(src,alt){
     const saveButton=btn('保存图像',async()=>{
         saveButton.disabled=true;status.textContent='';
         try{
-            const response=await fetch(src);
-            if(!response.ok)throw new Error('Image unavailable');
-            const url=URL.createObjectURL(await response.blob()),a=el('a');a.href=url;
+            const angle=turns;
+            const url=URL.createObjectURL(await imageBlob(angle,true)),a=el('a');a.href=url;
             const extension=name.match(/\.[^.]+$/)?.[0];
             a.download=alt&&extension&&alt.toLowerCase().endsWith(extension.toLowerCase())&&!/[\\/:*?"<>|]/.test(alt)?alt:name;
+            if(angle)a.download=a.download.replace(/\.[^.]+$/,'')+'-rotated.png';
             d.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
         }catch{status.textContent='保存失败，请重试'}
         finally{saveButton.disabled=false}
     });
-    actions.append(copyButton,saveButton,btn('关闭',closeWorkbenchDialog));
-    d.append(f,actions,status);
+    actions.append(left,right,copyButton,saveButton,btn('关闭',closeWorkbenchDialog));
+    d.append(frame,actions,status);
     copyButton.focus({preventScroll:true});
 }
 function markdown(raw,host,trail=[],onImageResize=null){

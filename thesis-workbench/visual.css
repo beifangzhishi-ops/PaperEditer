@@ -393,9 +393,13 @@ header>#status[role="button"]{flex-shrink:0}
 #dialog:has(.imagePreviewActions) h2{margin:0;max-width:90vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:500}
 #dialog:has(.imagePreviewActions) .imagefull{display:block;max-width:min(90vw,100%);max-height:calc(90dvh - 112px);width:auto;height:auto;object-fit:contain;margin:0}
 #dialog:has(.imagePreviewActions) #closeDialog{display:none}
+.imagePreviewFrame.sideways{position:relative;overflow:clip;width:min(90vw,var(--photo-width),calc((90dvh - 112px)*var(--photo-ratio)));aspect-ratio:var(--photo-ratio)}
+#dialog .imagePreviewFrame.sideways .imagefull{position:absolute;left:50%;top:50%;translate:-50% -50%;height:auto;width:calc(100% / var(--photo-ratio));max-width:none;max-height:none}
 .imagePreviewActions{display:flex;justify-content:center;gap:8px;flex-wrap:wrap}
 .imagePreviewActions button{background:#0006;color:white;border:1px solid #ffffff50;border-radius:7px;padding:7px 13px}
 .imagePreviewActions button:hover,.imagePreviewActions button:focus-visible{background:#ffffff26}
+.imagePreviewActions button[aria-label]{font:22px/1 sans-serif;min-width:40px;padding:6px}
+@media(max-width:420px){.imagePreviewActions{gap:4px}.imagePreviewActions button{padding:7px 6px;font-size:13px;min-height:40px}}
 .imagePreviewStatus{min-height:1.5em;max-width:90vw;color:white;font-size:12px;text-align:center}
 
 .annotationEnd{display:none!important}

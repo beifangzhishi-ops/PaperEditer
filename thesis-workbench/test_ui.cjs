@@ -4148,13 +4148,13 @@ async function run(){
                     const appearance=await modal.evaluate(d=>({background:getComputedStyle(d).backgroundColor,backdrop:getComputedStyle(d,'::backdrop').backgroundColor,fit:d.querySelector('.imagefull').getBoundingClientRect().width<=innerWidth}));
                     assert.equal(appearance.background,'rgba(0, 0, 0, 0)');assert.equal(appearance.backdrop,'rgba(0, 0, 0, 0.76)');assert(appearance.fit);
                     await preview.click();assert(await modal.isVisible());
-                    const checkImageCopy=async action=>{
+                    const checkImageCopy=async (action,sideways=false)=>{
                         await p.evaluate(()=>navigator.clipboard.writeText('stale'));
                         await action();
                         await p.waitForFunction(async()=> (await navigator.clipboard.read()).some(i=>i.types.includes('image/png')));
                         await p.waitForFunction(()=>document.querySelector('.imagePreviewStatus')?.textContent==='图像已复制');
                         const copied=await p.evaluate(async()=>{const items=await navigator.clipboard.read();const blob=await items[0].getType('image/png');const img=await createImageBitmap(blob);return [img.width,img.height]});
-                        assert.deepEqual(copied,await preview.evaluate(i=>[i.naturalWidth,i.naturalHeight]));
+                        assert.deepEqual(copied,await preview.evaluate((i,swap)=>swap?[i.naturalHeight,i.naturalWidth]:[i.naturalWidth,i.naturalHeight],sideways));
                         assert.equal(await p.evaluate(()=>localClipboard),null);
                         assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),'');
                     };
@@ -4163,14 +4163,47 @@ async function run(){
                     await checkImageCopy(()=>modal.getByRole('button',{name:'复制图像',exact:true}).click());
                     const pending=p.waitForEvent('download');await modal.getByRole('button',{name:'保存图像',exact:true}).click();const download=await pending;
                     assert.equal(download.suggestedFilename(),'demo.png');assert.deepEqual(fs.readFileSync(await download.path()),Buffer.from(data.image,'base64'));
+                    const turn=async side=>{
+                        const button=modal.getByRole('button',{name:'向'+side+'旋转 90°'});
+                        if(mobile)await button.tap();else await button.click()
+                    };
+                    const angle=()=>preview.evaluate(i=>i.style.rotate);
+                    await turn('右');assert.equal(await angle(),'90deg');
+                    const box=await preview.boundingBox(),bar=await modal.locator('.imagePreviewActions').boundingBox();
+                    assert(box.height>box.width&&box.y>=0&&box.y+box.height<=bar.y);
+                    await checkImageCopy(()=>p.keyboard.press('Control+C'),true);
+                    const rotated=p.waitForEvent('download');
+                    await modal.getByRole('button',{name:'保存图像'}).click();
+                    const saved=await rotated,bytes=fs.readFileSync(await saved.path());
+                    assert.equal(saved.suggestedFilename(),'demo-rotated.png');
+                    assert.deepEqual([bytes.readUInt32BE(16),bytes.readUInt32BE(20)],[90,240]);
+                    await turn('左');assert.equal(await angle(),'0deg');
+                    await turn('左');assert.equal(await angle(),'270deg');
                     await modal.getByRole('button',{name:'关闭',exact:true}).click();await closed();
                     await copyObject();
-                    await open();await p.keyboard.press('Escape');await closed();
+                    await open();assert.equal(await angle(),'');await p.keyboard.press('Escape');await closed();
                     await open();await p.mouse.click(2,2);await closed();
+                    await p.route('**/assets/large.jpg*',async route=>{
+                        const large=await p.evaluate(()=>{
+                            const c=document.createElement('canvas');c.width=3200;c.height=2400;
+                            return c.toDataURL('image/jpeg').split(',')[1]
+                        });
+                        await route.fulfill({body:Buffer.from(large,'base64'),contentType:'image/jpeg'})
+                    });
+                    await p.evaluate(()=>showImagePreview('/assets/large.jpg','large.jpg'));
+                    await p.waitForFunction(()=>document.querySelector('.imagefull').naturalWidth===3200);
+                    for(let i=0;i<4;i++){
+                        await turn('右');
+                        assert(await modal.evaluate(d=>{
+                            const r=d.querySelector('.imagefull').getBoundingClientRect();
+                            return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=d.querySelector('.imagePreviewActions').getBoundingClientRect().top&&d.scrollWidth<=d.clientWidth+1
+                        }))
+                    }
+                    await p.keyboard.press('Escape');await closed();
                     assert.deepEqual(errors,[]);
                 }finally{await context.close()}
             }
-            console.log('PASS: immersive image preview, Ctrl/Cmd+C image clipboard, object clipboard outside preview, byte-identical download, close button, Escape and backdrop (desktop/mobile)');return
+            console.log('PASS: immersive image preview, quarter turns, rotated download, Ctrl/Cmd+C image clipboard, object clipboard outside preview, byte-identical download, close button, Escape and backdrop (desktop/mobile)');return
         }
         if(process.argv.includes('--tree-alignment-only')){
             for(const mobile of [false,true]){
