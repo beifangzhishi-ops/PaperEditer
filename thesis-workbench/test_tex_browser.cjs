@@ -6,7 +6,7 @@ const modules=process.env.PE_NATIVE_BROWSER_MODULES;
 const {chromium}=require(path.join(modules,'playwright-core'));
 (async()=>{
     const executablePath=process.env.PAPEREDITER_CHROME_PATH||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':undefined);
-    const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
+    const browser=await chromium.launch({headless:true,args:process.argv.includes('--attachments')?['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']:[],...(executablePath?{executablePath}:{})});
     try{
         const responsive=process.argv.includes('--responsive');
         const context=await browser.newContext(responsive?{viewport:{width:820,height:1180},hasTouch:true,isMobile:true}:process.argv.includes('--symbols')?{viewport:{width:384,height:853},hasTouch:true,isMobile:true}:{viewport:{width:1280,height:900}});
@@ -84,6 +84,41 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             return;
         }
         const page=await openDocument('cold');
+        if(process.argv.includes('--attachments')){
+            await page.evaluate(()=>newNode('blocks',null,'测试'));
+            const box=page.locator('dialog[open] .noteFileTools');
+            const [chooser]=await Promise.all([page.waitForEvent('filechooser'),box.getByText('添加附件').click()]);
+            await chooser.setFiles([
+                {name:'资料_1.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.5')},
+                {name:'test.wav',mimeType:'audio/wav',buffer:Buffer.from('RIFF12345678')},
+                {name:'x.html',mimeType:'text/html',buffer:Buffer.from('<script>throw 1</script>')}
+            ]);
+            const cards=page.locator('dialog[open] .noteFile');
+            await cards.nth(2).waitFor();
+            const pdf=cards.filter({hasText:'资料_1.pdf'}).locator('a').first();
+            assert.equal(await pdf.getAttribute('target'),'_blank');
+            const [response]=await Promise.all([context.waitForEvent('response',r=>r.url().includes('/api/attachments/')&&r.url().includes('view=1')),pdf.click()]);
+            assert.equal(response.headers()['content-type'],'application/pdf');
+            assert.match(response.headers()['content-disposition'],/^inline/);
+            const sound=await cards.locator('audio').getAttribute('src');
+            const range=await context.request.get(new URL(sound,url).href,{headers:{Range:'bytes=4-7'}});
+            assert.equal(range.status(),206);assert.equal((await range.body()).toString(),'1234');
+            const download=await cards.filter({hasText:'x.html'}).locator('a').getAttribute('href');
+            const html=await context.request.get(new URL(download+'&view=1',url).href);
+            assert.match(html.headers()['content-disposition'],/^attachment/);
+            await box.getByText('录音',{exact:true}).click();
+            await box.getByText('停止并插入').waitFor();
+            await page.waitForTimeout(550);
+            await box.getByText('停止并插入').click();
+            const recording=cards.filter({hasText:'录音-'}).locator('audio');
+            await recording.evaluate(async audio=>{await audio.play();audio.pause()});
+            await cards.filter({hasText:'录音-'}).getByText('移除').click();
+            assert.equal(await cards.count(),3);
+            await page.evaluate(async()=>{dialog._commitNote();await save()});
+            await page.reload();await page.waitForFunction(()=>typeof db!=='undefined'&&db?.blocks.some(n=>n.body.includes('[[file:')));
+            assert.equal(await page.evaluate(()=>noteParts(db.blocks.find(n=>n.body.includes('[[file:')).body).map(p=>p.raw).join('').split('[[file:').length),4);
+            assert.deepEqual(errors,[]);return
+        }
         if(process.argv.includes('--series')){
             const row=page.locator('.treeNavRow[data-node-id="demo-start"]');
             await row.click();

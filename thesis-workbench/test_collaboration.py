@@ -104,6 +104,8 @@ class CollaborationTests(unittest.TestCase):
             self.assertIn(b'/another-mount/login.js',response.read())
         a=self.login('Alice');self.assertEqual(self.req('/api/collaboration',cookie=a)[0],404)
         self.assertEqual(self.req('/api/collaboration/credentials',cookie=a)[0],404)
+        self.assertEqual(self.req('/api/attachments/'+'a'*64+'?doc='+self.first['id'],cookie=a)[0],404)
+        self.assertEqual(self.req('/api/attachments',{},cookie=a)[0],404)
         self.assertEqual(self.req('/api/state?doc='+self.first['id'],cookie=a,headers={'Host':'papers.example.test','Origin':'https://papers.example.test'})[0],200)
         self.assertIn(b'/paperediter/workbench.js',self.req('/',cookie=a)[1])
         self.assertIn(b'/paperediter/',self.req('/manifest.webmanifest',cookie=a)[1])

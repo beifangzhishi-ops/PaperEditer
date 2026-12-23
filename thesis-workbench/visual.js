@@ -1,5 +1,49 @@
 /* Visual editor. Markdown and TeX are internal persistence formats. */
 'use strict';
+function fileToken(id,size,name){
+    const encoded=name.replace(/[^\p{L}\p{N} .-]/gu,c=>encodeURIComponent(c).replace(/[*_!'()]/g,x=>'%'+x.charCodeAt(0).toString(16)));
+    return '[[file:'+id+':'+size+':'+encoded+']]'
+}
+function noteFile(value,editable){
+    const token='[[file:'+value+']]';
+    if(editable===false)return document.createTextNode(token);
+    const match=value.match(/^([a-f0-9]{64}):(\d{1,12}):(.+)$/);
+    if(!match)return document.createTextNode(token);
+    const [,id,size,encoded]=match;
+    let name;
+    try{name=decodeURIComponent(encoded)}catch{return document.createTextNode(token)}
+    const card=el('span','noteFile');
+    card.contentEditable='false';card.dataset.token=token;
+    card.append(el('strong','',name),el('small','',Number(size).toLocaleString()+' B'));
+    if(publicEditor){card.append(el('small','','本地附件'));return card}
+    const url=appURL('/api/attachments/'+id+'?'+new URLSearchParams({name}),currentWorkspace?.id),view=url+'&view=1';
+    function link(label,href){
+        const a=el('a','',label);a.href=href;a.target='_blank';a.rel='noopener';card.append(a);return a
+    }
+    const audio=/\.(wav|mp3|ogg|oga|flac|m4a|aac|opus|weba)$/i.test(name);
+    const video=/\.(mp4|webm|ogv|mov|m4v)$/i.test(name);
+    if(audio||video||/\.(pdf|txt|md|csv|log)$/i.test(name))link('新标签页打开',view);
+    link('下载',url).download=name;
+    if(editable){
+        function update(next){
+            const host=card.closest('.richText');
+            if(!host||!canEditControl(host))return;
+            if(next)card.replaceWith(noteFile(next.slice(7,-2),true));else card.remove();
+            host.dispatchEvent(new Event('input',{bubbles:true}))
+        }
+        card.append(btn('改名',()=>{
+            const next=prompt('附件名称',name)?.trim();
+            if(next&&next.length<=255&&!/[\\/\x00-\x1f]/.test(next))update(fileToken(id,size,next))
+        }),btn('移除',()=>update(null)))
+    }
+    if(audio||video){
+        const media=el(audio?'audio':'video');media.controls=true;media.preload='none';media.src=view;media.playsInline=true;
+        media.addEventListener('error',()=>card.append(el('small','','无法播放，请下载原件或检查本地文件')),{once:true});
+        card.append(media)
+    }
+    for(const event of ['click','pointerdown','mousedown','keydown'])card.addEventListener(event,e=>e.stopPropagation());
+    return card
+}
 function visualParts(raw){
     const list=[];
     function prose(s){for(const x of s.trim().split(/\r?\n[ \t]*\r?\n+/))if(x.trim()){const m=x.trim().match(/^\[\[embed:([^\]\n]+)\]\]$/);list.push(m?{kind:'embed',ref:m[1],raw:x.trim()}:{kind:'text',raw:x});}}
@@ -521,7 +565,8 @@ function placeInProseLine(host,block){
 }
 function visualRich(raw,changed,compact=false,note=false,cell=false){
     const host=el('div','richText'+(compact?' compact':''));host.contentEditable='true';host.spellcheck=false;host.setAttribute('role','textbox');host.setAttribute('aria-multiline','true');
-    if(note){host._noteEditor=true;host.dataset.noteEditor=""}
+    host._noteEditor=note;
+    if(note)host.dataset.noteEditor=""
     setEditorControlMode(host);
     if(cell)host.classList.add('cellText');
     for(const [p,t] of markdownSlots(host,raw,{},null,cell)){
@@ -1908,9 +1953,65 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         const id='fig-'+uid(),data=images[0].name.replace(/[\r\n]/g,' ')+'\n\n'+images.map(imageMarkup).join(' ');
         add({kind:'figure',id,flags:'',body:data,raw:':::figure '+id+'\n'+data+'\n:::'},after,!pasted)
     }
+    async function attachFiles(files,after=selectedPart){
+        const workspace=currentWorkspace?.id;
+        if(!workspace||!internal||publicEditor||!canEditControl(root))return;
+        const status=el('span','small');tools.append(status);
+        try{
+            for(const file of files){
+                status.textContent='正在上传 '+file.name;
+                const r=await fetch(appURL('/api/attachments'),{method:'POST',headers:{'Content-Type':'application/octet-stream',...documentHeaders(workspace)},body:file});
+                const result=await r.json();
+                if(!r.ok)throw Error(result.error);
+                if(!root.isConnected||workspace!==currentWorkspace?.id||!canEditControl(root))throw Error('请重新打开批注并添加附件');
+                const token=fileToken(result.id,file.size,file.name);
+                if(focused?.isConnected&&focused.closest('.part-text'))insertInline(noteFile(token.slice(7,-2),true));
+                else add({kind:'text',raw:token},after);
+                after=selectedPart
+            }
+        }catch(err){showToast('添加附件失败：'+err.message)}
+        finally{status.remove()}
+    }
+    const tools=el('div','noteFileTools');
+    if(internal&&!publicEditor){
+        const picker=el('input');picker.type='file';picker.multiple=true;picker.hidden=true;
+        picker.onchange=()=>{attachFiles([...picker.files]);picker.value=''};
+        tools.append(picker,btn('添加附件',()=>{remember();picker.click()}));
+        if(navigator.mediaDevices?.getUserMedia&&window.MediaRecorder){
+            const record=btn('录音',async()=>{
+                if(record._recorder){record._recorder.stop();return}
+                record.disabled=true;
+                let stream;
+                try{
+                    stream=await navigator.mediaDevices.getUserMedia({audio:true});
+                    if(!root.isConnected){stream.getTracks().forEach(t=>t.stop());return}
+                    const recorder=new MediaRecorder(stream),chunks=[];
+                    const watcher=new MutationObserver(()=>{if(!root.isConnected&&recorder.state==='recording')recorder.stop()});
+                    recorder.ondataavailable=e=>chunks.push(e.data);
+                    recorder.onstop=()=>{
+                        watcher.disconnect();stream.getTracks().forEach(t=>t.stop());record._recorder=null;record.textContent='录音';
+                        const ext=recorder.mimeType.includes('mp4')?'m4a':recorder.mimeType.includes('ogg')?'ogg':'weba';
+                        const file=new File(chunks,['录音-'+Date.now()+'.'+ext],{type:recorder.mimeType});
+                        if(root.isConnected)attachFiles([file]);
+                        else{const a=el('a');a.download=file.name;a.href=URL.createObjectURL(file);a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}
+                    };
+                    recorder.start();record._recorder=recorder;record.textContent='停止并插入';
+                    watcher.observe(document.body,{childList:true,subtree:true})
+                }catch(err){stream?.getTracks().forEach(t=>t.stop());showToast('录音失败：'+err.message)}
+                finally{record.disabled=false}
+            });
+            tools.append(record)
+        }
+        root.append(tools)
+    }
     function uploadImages(files,after=selectedPart,pasted=false){
         const workspace=currentWorkspace?.id;
         if(!workspace||!canEditControl(root)||!root.isConnected)return;
+        if(internal&&!publicEditor){
+            const attachments=files.filter(f=>!/^image\/(png|jpeg|gif|webp)$/.test(f.type));
+            if(attachments.length)attachFiles(attachments,after);
+            files=files.filter(f=>!attachments.includes(f))
+        }
         const queue=files.filter(f=>f?.type?.startsWith('image/')),images=queue.map(pendingImage).filter(Boolean);
         if(images.length!==queue.length)showToast('不支持的图片格式');
         if(!images.length)return;
@@ -1920,6 +2021,9 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         for(const image of images)void visualImageUpload(image,workspace)
     }
     function pasteImage(e,after){
+        if(internal&&!publicEditor&&e.clipboardData?.files.length){
+            e.preventDefault();e.stopImmediatePropagation();uploadImages([...e.clipboardData.files],after,true);return true
+        }
         const items=[...(e.clipboardData?.items||[])].filter(x=>x.kind==='file'&&x.type.startsWith('image/')).map(x=>x.getAsFile()).filter(Boolean);
         const files=items.length?items:[...(e.clipboardData?.files||[])].filter(x=>x.type.startsWith('image/'));
         if(!files.length)return false;e.preventDefault();e.stopImmediatePropagation();uploadImages(files,after,true);return true
@@ -2609,7 +2713,7 @@ function editor(n,host,pi,summary=null,progressivePane=null){
     if(summary){summary.append(heading);title.addEventListener('click',e=>e.stopPropagation());refreshObjectAnnotations(heading)}else host.append(heading);
     host.append(doc.root);refreshObjectAnnotations(host)
 };
-function blockLabel(body,limit=36){const t=body.replace(refPattern(),(m,k,id)=>k==='embed'||k==='endembed'||(k!=='cite'&&db.blocks.some(n=>n.id===id))?'':referenceLabel(k,id)).replace(/!\[[^\]]*\]\([^)]*\)/g,'').replace(/^:::[^\n]*$/gm,'').replace(/^<br>$/gm,'').replace(/\s+/g,' ').trim();return t.slice(0,limit)||'批注'}
+function blockLabel(body,limit=36){const t=body.replace(/\[\[file:[a-f0-9]{64}:\d+:([^\]\n]+)\]\]/g,(_,s)=>{try{return decodeURIComponent(s)}catch{return '附件'}}).replace(refPattern(),(m,k,id)=>k==='embed'||k==='endembed'||(k!=='cite'&&db.blocks.some(n=>n.id===id))?'':referenceLabel(k,id)).replace(/!\[[^\]]*\]\([^)]*\)/g,'').replace(/^:::[^\n]*$/gm,'').replace(/^<br>$/gm,'').replace(/\s+/g,' ').trim();return t.slice(0,limit)||'批注'}
 function setupNoteResize(d,size,onResize){
     const clamp=(v,min,max)=>Math.round(Math.max(Math.min(min,max),Math.min(v,max)));
     const apply=(w,h)=>{dialog.style.width=clamp(w,220,innerWidth-16)+'px';dialog.style.height=clamp(h,145,innerHeight-16)+'px'};
