@@ -138,10 +138,26 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             await page.route('**/api/attachments',async route=>{await hold;await route.continue()});
             await page.keyboard.press(voice);
             await box.getByText('停止并插入').waitFor();
-            await page.waitForTimeout(550);
-            await page.keyboard.press(voice);
+            await page.setViewportSize({width:390,height:844});
+            const meter=page.getByRole('button',{name:'停止录音并插入'});
+            await meter.waitFor();
+            await page.waitForFunction(()=>[...document.querySelectorAll('.voiceWave i')].some(b=>b.offsetHeight>3));
+            const rect=await meter.boundingBox();
+            assert(rect.x>=0&&rect.x+rect.width<=390&&rect.y+rect.height<=844);
+            await meter.click();
+            await meter.waitFor({state:'detached'});
             const recording=cards.filter({hasText:'录音-'}).locator('audio');
-            await recording.evaluate(async audio=>{await audio.play();audio.pause()});
+            const clip=cards.filter({hasText:'录音-'});
+            const speaker=clip.getByRole('button',{name:'播放录音'});
+            await speaker.waitFor();
+            assert((await clip.boundingBox()).width<=40);
+            assert.equal(await recording.isVisible(),false);
+            await speaker.click();
+            await recording.waitFor();
+            await recording.evaluate(audio=>audio.paused?Promise.reject(Error('preview did not start')):null);
+            await clip.getByRole('button',{name:'收起录音'}).click();
+            assert(await recording.evaluate(audio=>audio.paused));
+            await speaker.click();
             assert.match(await recording.getAttribute('src'),/^blob:/);
             release();await page.waitForFunction(()=>!pendingVoiceFiles.size);
             await cards.filter({hasText:'录音-'}).getByText('移除').click();
@@ -152,8 +168,11 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             assert.equal(await page.evaluate(()=>db.blocks.filter(n=>n.body.includes('录音-')).length),2);
             await page.evaluate(async()=>{
                 const note=db.blocks.find(n=>n.body.includes('录音-'));
-                const audio=noteFile(note.body.match(/\[\[file:(.*?)\]\]/)[1],true).querySelector('audio');
-                await audio.play();audio.pause()
+                const card=noteFile(note.body.match(/\[\[file:(.*?)\]\]/)[1],true);
+                document.body.append(card);
+                const audio=card.querySelector('audio');
+                card.querySelector('.voiceToggle').click();
+                await audio.play();audio.pause();card.remove()
             });
             assert.deepEqual(errors,[]);return
         }

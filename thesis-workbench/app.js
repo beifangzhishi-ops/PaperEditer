@@ -1978,7 +1978,7 @@ function menuViewport(m){
 }
 let localClipboard=null, localClipboardPreferred=false, touchMenuAt=0,lastTouchPointerAt=0;
 function touchContextEvent(e){return e.pointerType==='touch'||e.sourceCapabilities?.firesTouchEvents||Date.now()-lastTouchPointerAt<1800}
-const isActionSurface=e=>!!e?.closest?.('#menu,#floatingTools,#headerActions,#exportPanel,.mathPalette,.ML__keyboard,.caretHandle');
+const isActionSurface=e=>!!e?.closest?.('#menu,#floatingTools,.voiceMeter,#headerActions,#exportPanel,.mathPalette,.ML__keyboard,.caretHandle');
 function editorInteractionTarget(node){
     const target=node?.nodeType===Node.ELEMENT_NODE?node:node?.parentElement;
     if(target?.closest('.reviewGhost,.reviewControls'))return false;
@@ -2493,6 +2493,7 @@ const toolPaths={
     copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
     paste:'<rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="3" width="6" height="4" rx="1" fill="white"/><path d="M9 13h6m-6 4h6"/>',
     note:'<path d="M20 15a3 3 0 0 1-3 3H9l-5 3V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3zM9 10h6m-3-3v6"/>',
+    speaker:'<path d="M3 9h4l5-4v14l-5-4H3zM16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14"/>',
     voice:'<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/>',
     noteDelete:'<path d="M20 15a3 3 0 0 1-3 3H9l-5 3V6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3zM9 10h6"/>',
     insert:'<path d="M5 3h10l4 4v13H5zM15 3v5h4M9 14h6m-3-3v6"/>',

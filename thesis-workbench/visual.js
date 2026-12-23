@@ -37,6 +37,56 @@ async function persistVoice(file,workspace,id){
     }
 }
 window.addEventListener('beforeunload',e=>{if(pendingVoiceFiles.size){e.preventDefault();e.returnValue=''}});
+function voiceMeter(record){
+    const meter=btn('',()=>record.click(),'voiceMeter');
+    const label=el('span','','准备麦克风…'),wave=el('span','voiceWave');
+    const bars=Array.from({length:32},()=>el('i'));
+    wave.append(...bars);wave.hidden=true;
+    meter.append(wave,label);meter.disabled=true;
+    meter.addEventListener('pointerdown',e=>e.preventDefault());
+    document.body.append(meter);
+    let context,timer,analyser,samples;
+    function position(){
+        const v=visualViewport,scale=v?.scale||1;
+        const bar=$('floatingTools').getBoundingClientRect();
+        const bottom=(v?.offsetTop||0)+(v?.height||innerHeight);
+        meter.style.left=((v?.offsetLeft||0)+(v?.width||innerWidth)/2)+'px';
+        meter.style.top=(Math.min(bottom,bar.height&&bar.top>bottom-140/scale?bar.top:bottom)-8/scale)+'px';
+        meter.style.transform='translate(-50%,-100%) scale('+1/scale+')'
+    }
+    position();
+    try{context=new AudioContext();context.resume().catch(()=>{})}catch{}
+    return {
+        start(stream){
+            meter.disabled=false;meter.setAttribute('aria-label','停止录音并插入');
+            try{
+                const node=context.createAnalyser();node.fftSize=2048;
+                context.createMediaStreamSource(stream).connect(node);
+                samples=new Float32Array(node.fftSize);analyser=node;wave.hidden=false
+            }catch{}
+            const start=performance.now();
+            function tick(){
+                position();
+                const seconds=Math.floor((performance.now()-start)/1000);
+                const time=(analyser?'':'录音中 ')+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+                if(label.textContent!==time)label.textContent=time;
+                if(!analyser)return;
+                analyser.getFloatTimeDomainData(samples);
+                let sum=0;
+                for(const x of samples)sum+=x*x;
+                const rms=Math.sqrt(sum/samples.length);
+                const bar=wave.firstElementChild;
+                bar.style.height=Math.round(2+22*Math.min(1,Math.sqrt(Math.max(0,rms-0.002)*5)))+'px';
+                wave.append(bar)
+            }
+            tick();timer=setInterval(tick,55)
+        },
+        close(){
+            clearInterval(timer);meter.remove();
+            if(context){context.close().catch(()=>{});context=null}
+        }
+    }
+}
 function noteFile(value,editable){
     const token='[[file:'+value+']]';
     if(editable===false)return document.createTextNode(token);
@@ -73,11 +123,24 @@ function noteFile(value,editable){
         const media=el(audio?'audio':'video');media.controls=true;media.preload='none';media.src=audio&&pendingVoiceFiles.get(currentWorkspace?.id+':'+id)||view;
         if(media.src.startsWith('blob:'))media.dataset.remote=view;media.playsInline=true;
         media.addEventListener('error',()=>card.append(el('small','','无法播放，请下载原件或检查本地文件')),{once:true});
-        card.append(media)
+        if(audio){
+            card.classList.add('voiceClip');
+            const toggle=btn('',()=>{
+                const open=card.classList.toggle('expanded');
+                toggle.setAttribute('aria-expanded',String(open));
+                toggle.setAttribute('aria-label',open?'收起录音':'播放录音');
+                if(open)media.play().catch(err=>{if(err.name!=='AbortError')showToast('无法播放录音')});
+                else media.pause()
+            },'voiceToggle');
+            setToolIcon(toggle,'speaker');
+            toggle.setAttribute('aria-expanded','false');toggle.setAttribute('aria-label','播放录音');
+            card.prepend(toggle,media)
+        }else card.append(media)
     }
     if(!pendingVoiceFiles.has(currentWorkspace?.id+':'+id)){
         fetch(url,{method:'HEAD',cache:'no-store'}).then(response=>{
             if(response.status!==404)return;
+            card.classList.remove('voiceClip');card.querySelector('.voiceToggle')?.remove();
             card.querySelectorAll('a,audio,video').forEach(node=>node.remove());
             card.append(el('small','','本地文件不存在'))
         }).catch(()=>card.append(el('small','','无法检查本地文件')))
@@ -2029,9 +2092,10 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                 const workspace=currentWorkspace?.id,quick=record.dataset.quick;
                 delete record.dataset.quick;
                 record.disabled=true;record.textContent='正在准备麦克风…';
+                const meter=voiceMeter(record);
                 let stream,watcher,timer;
                 function release(){
-                    clearInterval(timer);watcher?.disconnect();stream?.getTracks().forEach(t=>t.stop());
+                    meter.close();clearInterval(timer);watcher?.disconnect();stream?.getTracks().forEach(t=>t.stop());
                     record._recorder=null;record.disabled=false;record.textContent='录音';scheduleToolbarUpdate()
                 }
                 const available=()=>root.isConnected&&workspace===currentWorkspace?.id&&canEditControl(root)&&(!root.closest('dialog')||dialog.open);
@@ -2043,7 +2107,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                     recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
                     recorder.onerror=()=>showToast('录音中断，请检查麦克风');
                     recorder.onstop=async()=>{
-                        clearInterval(timer);watcher.disconnect();stream.getTracks().forEach(t=>t.stop());
+                        meter.close();clearInterval(timer);watcher.disconnect();stream.getTracks().forEach(t=>t.stop());
                         record.disabled=true;record.textContent='正在插入…';
                         const ext=recorder.mimeType.includes('mp4')?'m4a':recorder.mimeType.includes('ogg')?'ogg':'weba';
                         const file=new File(chunks,['录音-'+Date.now()+'.'+ext],{type:recorder.mimeType});
@@ -2058,7 +2122,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                         }catch(err){downloadVoice(file);showToast('录音插入失败，已请求下载原音：'+err.message)}
                         finally{release()}
                     };
-                    recorder.start();record._recorder=recorder;record.disabled=false;
+                    recorder.start();record._recorder=recorder;record.disabled=false;meter.start(stream);
                     const start=performance.now(),tick=()=>{record.textContent='停止并插入 · '+Math.floor((performance.now()-start)/1000)+' 秒'};
                     tick();timer=setInterval(tick,1000);scheduleToolbarUpdate();
                     watcher.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['open']})
