@@ -37,6 +37,56 @@ async function persistVoice(file,workspace,id){
     }
 }
 window.addEventListener('beforeunload',e=>{if(pendingVoiceFiles.size){e.preventDefault();e.returnValue=''}});
+const microphoneKey='wb:microphone';
+function preferredMicrophone(){
+    try{return localStorage.getItem(microphoneKey)||''}catch{return ''}
+}
+async function showMicrophones(button,authorize=false){
+    const devices=navigator.mediaDevices;
+    if(!devices?.enumerateDevices||!devices.getUserMedia)return showToast('当前浏览器无法选择麦克风');
+    const menu=$('menu');
+    menuAt({},[['正在查找麦克风…',null,true]],button);
+    const pending=menu.firstChild;
+    const active=()=>!menu.hidden&&menu.firstChild===pending;
+    try{
+        if(authorize){
+            const stream=await devices.getUserMedia({audio:true});
+            stream.getTracks().forEach(track=>track.stop())
+        }
+        const inputs=(await devices.enumerateDevices()).filter(d=>d.kind==='audioinput');
+        if(!active())return;
+        const selected=preferredMicrophone();
+        function option(id,label){
+            return [label,()=>{
+                try{
+                    if(id)localStorage.setItem(microphoneKey,id);
+                    else localStorage.removeItem(microphoneKey)
+                }catch{return showToast('浏览器无法保存麦克风设置')}
+                showToast('下次录音使用：'+label)
+            },false,id===selected]
+        }
+        const items=[['选择麦克风',null,true],option('','系统默认')];
+        const named=inputs.filter(d=>d.deviceId&&d.deviceId!=='default'&&d.deviceId!=='communications');
+        named.forEach((d,i)=>items.push(option(d.deviceId,d.label||'麦克风 '+(i+1))));
+        if(!authorize&&!inputs.some(d=>d.label))items.push(['授权并查看麦克风',()=>showMicrophones(button,true)]);
+        else if(!named.length)items.push(['浏览器只提供系统默认输入',null,true]);
+        if(selected&&!named.some(d=>d.deviceId===selected))items.push(['首选设备不可用，将使用系统默认',null,true]);
+        menuAt({},items,button)
+    }catch(err){
+        if(active()){menu.hidden=true;showToast('无法读取麦克风，请检查浏览器权限：'+err.message)}
+    }
+}
+async function openVoiceStream(){
+    const id=preferredMicrophone();
+    if(id){
+        try{return await navigator.mediaDevices.getUserMedia({audio:{deviceId:{exact:id}}})}
+        catch(err){
+            if(!['OverconstrainedError','NotFoundError'].includes(err.name))throw err;
+            showToast('首选麦克风不可用，本次使用系统默认')
+        }
+    }
+    return navigator.mediaDevices.getUserMedia({audio:true})
+}
 function voiceMeter(record){
     const meter=btn('',()=>record.click(),'voiceMeter');
     const label=el('span','','准备麦克风…'),wave=el('span','voiceWave');
@@ -2100,7 +2150,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                 }
                 const available=()=>root.isConnected&&workspace===currentWorkspace?.id&&canEditControl(root)&&(!root.closest('dialog')||dialog.open);
                 try{
-                    stream=await navigator.mediaDevices.getUserMedia({audio:true});
+                    stream=await openVoiceStream();
                     if(!available()){release();return}
                     const recorder=new MediaRecorder(stream),chunks=[];
                     watcher=new MutationObserver(()=>{if(!available()&&recorder.state==='recording')recorder.stop()});

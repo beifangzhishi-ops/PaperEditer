@@ -2528,7 +2528,7 @@ function showToolHint(button,touch){
     hideToolHint();hintButton=button;hintTouch=touch;
     const tip=$('toolHint'),host=button.closest('dialog')||document.body;
     if(tip.parentElement!==host)host.append(tip);
-    tip.textContent=button.getAttribute('aria-label')+(touch?'':button.dataset.shortcutHint||'');
+    tip.textContent=button.getAttribute('aria-label')+(touch?'':button.dataset.shortcutHint||'')+(button.dataset.tool==='语音批注'?' · 长按选择麦克风':'');
     tip.hidden=false;positionToolHint()
 }
 function installToolHint(button){
@@ -2540,10 +2540,16 @@ function installToolHint(button){
     button.addEventListener('pointerleave',e=>{if(e.pointerType!=='touch'&&!press)hideToolHint()});
     button.addEventListener('pointerdown',e=>{
         hideToolHint();suppressClick=false;
-        if(e.pointerType!=='touch')return;
+        const voice=button.dataset.tool==='语音批注';
+        if(e.pointerType!=='touch'&&(!voice||e.button!==0))return;
         press={id:e.pointerId,x:e.clientX,y:e.clientY,fired:false};
         try{button.setPointerCapture(e.pointerId)}catch{}
-        hintTimer=setTimeout(()=>{if(!press)return;press.fired=true;suppressClick=true;showToolHint(button,true)},500)
+        hintTimer=setTimeout(()=>{
+            if(!press)return;
+            press.fired=true;suppressClick=true;
+            if(voice)showMicrophones(button);
+            else showToolHint(button,true)
+        },500)
     });
     button.addEventListener('pointermove',e=>{
         if(press&&e.pointerId===press.id&&Math.hypot(e.clientX-press.x,e.clientY-press.y)>10){

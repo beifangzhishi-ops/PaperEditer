@@ -88,6 +88,41 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             await page.locator('.treeNavRow[data-node-id="demo-start"]').click();
             const prose=page.locator('.pane.activepane .visualDocument .part-text .richText').first();
             const voice='Control+Shift+d';
+            await context.grantPermissions(['microphone']);
+            if(!await page.locator('#toolbarMore').isVisible())await page.locator('#headerActions').click();
+            await prose.click();
+            const mic=page.locator('#floatingTools [data-tool="语音批注"]');
+            const cdp=await context.newCDPSession(page);
+            await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:true});
+            async function holdMic(){
+                const {x,y,width,height}=await mic.boundingBox();
+                await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:x+width/2,y:y+height/2}]});
+                await page.locator('#menu').getByText('选择麦克风',{exact:true}).waitFor();
+                await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+                assert.equal(await page.locator('.voiceMeter').count(),0)
+            }
+            await holdMic();
+            const options=page.locator('#menu [role=menuitemcheckbox]');
+            await options.nth(1).click();
+            const chosen=await page.evaluate(()=>preferredMicrophone());
+            assert(chosen);
+            await holdMic();
+            assert.equal(await options.nth(1).getAttribute('aria-checked'),'true');
+            await options.nth(1).click();
+            await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:false});
+            await page.evaluate(async()=>{
+                const stream=await openVoiceStream();
+                const actual=stream.getAudioTracks()[0].getSettings().deviceId;
+                stream.getTracks().forEach(t=>t.stop());
+                if(actual!==preferredMicrophone())throw Error('wrong input');
+                localStorage.setItem(microphoneKey,'disconnected');
+                const fallback=await openVoiceStream();
+                fallback.getTracks().forEach(t=>t.stop())
+            });
+            await mic.hover();await page.mouse.down();
+            await options.first().waitFor();await page.mouse.up();
+            await options.first().click();
+            assert.equal(await page.evaluate(()=>preferredMicrophone()),'');
             const stop=page.locator('dialog[open] .noteFileTools').getByText('停止并插入');
             for(const select of [false,true]){
                 await prose.click();
