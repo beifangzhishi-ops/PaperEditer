@@ -17,7 +17,7 @@ const mountedURL=path=>appBasePath&&path.startsWith('/')&&!path.startsWith('//')
 function appURL(path,id=documentId){
     const url=mountedURL(path);
     if(id&&nativeProfile&&path==='/api/events'){const u=new URL(url,window.location.href);u.searchParams.set('doc',id);return u.pathname+u.search}
-    if(!id||!/^\/(?:assets\/|api\/(?:state|history(?:\/item)?|annotation-order|exports(?:\/download\/[^?]+)?)(?:\?|$))/.test(path))return url;
+    if(!id||!/^\/(?:assets\/|api\/(?:attachments\/[a-f0-9]+|state|history(?:\/item)?|annotation-order|exports(?:\/download\/[^?]+)?)(?:\?|$))/.test(path))return url;
     const u=new URL(url,window.location.href);u.searchParams.set('doc',id);return u.pathname+u.search;
 }
 function documentHeaders(id=currentWorkspace?.id){return {'X-PaperEditer-Workspace':id||'',...(id?{'X-PaperEditer-Document':id}:{})}}
@@ -54,7 +54,7 @@ function setMarkdownHTML(host,html,imageLookup=null){
 }
 // Markdown code spans escape inline HTML. Recover protected tokens from both
 // actual DOM slots and escaped text before constructing editor/reference nodes.
-function inlineTokenPattern(){return /(?<!\\)\$\$([\s\S]+?)\$\$|(?<!\\)\$([^\n$]+?)\$|(?<!\\)\\\[([\s\S]+?)\\\]|(?<!\\)\\\(([\s\S]+?)\\\)|\[\[(ref|eqref|embed|endembed|cite):([^\]\n]+)\]\]/g}
+function inlineTokenPattern(){return /(?<!\\)\$\$([\s\S]+?)\$\$|(?<!\\)\$([^\n$]+?)\$|(?<!\\)\\\[([\s\S]+?)\\\]|(?<!\\)\\\(([\s\S]+?)\\\)|\[\[(ref|eqref|embed|endembed|cite|file):([^\]\n]+)\]\]/g}
 function markdownSlots(host,raw,sanitizeOptions={},imageLookup=null,cell=false){
     const tokens=[];
     let prefix='wb-slot:';
@@ -85,6 +85,10 @@ function markdownSlots(host,raw,sanitizeOptions={},imageLookup=null,cell=false){
     return [...host.querySelectorAll('[data-wb-token]')].flatMap(marker=>{
         const key=marker.dataset.wbToken;
         const token=key.startsWith(prefix)&&tokens[Number(key.slice(prefix.length))];
+        if(token?.kind==='file'){
+            const file=noteFile(token.value,host._noteEditor);
+            marker.replaceWith(file);return []
+        }
         return token?[[marker,token]]:[]
     })
 }

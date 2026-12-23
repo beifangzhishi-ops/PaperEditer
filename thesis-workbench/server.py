@@ -642,7 +642,58 @@ class Handler(BaseHTTPRequestHandler):
         etag='"'+hashlib.sha256(data).hexdigest()+'"'
         if self.headers.get('If-None-Match')==etag:return self.respond(304,b'',etag=etag)
         return self.respond(200,data,mimetypes.guess_type(name)[0] or 'application/octet-stream',etag=etag)
-    def export_download(self,result):
+    def attachment_path(self,key):
+        doc=current_package()
+        if not self.is_admin() or not isinstance(doc,Document) or doc._tex is None or request_document_id(self)!=doc.id:
+            raise ValueError("Local document required")
+        if not re.fullmatch('[0-9a-f]{64}',key):raise ValueError("Invalid attachment ID")
+        path=doc._tex.root/'attachments'/(key+'.bin')
+        if path.resolve()!=path or path.is_symlink():raise ValueError("Linked attachment path")
+        return path
+
+    def upload_attachment(self,size):
+        import tempfile
+        folder=self.attachment_path('0'*64).parent
+        folder.mkdir(exist_ok=True)
+        digest=hashlib.sha256()
+        with tempfile.NamedTemporaryFile(dir=folder,delete=False) as out:
+            temp=Path(out.name)
+            try:
+                while size:
+                    chunk=self.rfile.read(min(size,1024*1024))
+                    if not chunk:raise ValueError("Incomplete attachment")
+                    out.write(chunk)
+                    digest.update(chunk)
+                    size-=len(chunk)
+                out.close()
+                target=self.attachment_path(digest.hexdigest())
+                try:os.link(temp,target)
+                except FileExistsError:pass
+            finally:
+                out.close()
+                temp.unlink(missing_ok=True)
+        return self.respond(200,{'id':digest.hexdigest()})
+
+    def serve_attachment(self,u):
+        query=parse_qs(u.query)
+        path=self.attachment_path(u.path.split('/')[-1])
+        if not path.is_file():return self.respond(404,{'error':'Attachment unavailable'})
+        name=query.get('name',['attachment'])[0]
+        if len(name)>255 or re.search(r'[\\/\x00-\x1f\x7f]',name):raise ValueError('Invalid filename')
+        mime='application/octet-stream'
+        if query.get('view')==['1']:
+            ext=Path(name).suffix.lower()
+            if ext=='.pdf':
+                with path.open('rb') as f:
+                    if f.read(5)==b'%PDF-':mime='application/pdf'
+            elif ext in ('.txt','.md','.csv','.log'):mime='text/plain; charset=utf-8'
+            elif ext in ('.mp3','.wav','.ogg','.oga','.m4a','.aac','.flac','.opus','.mp4','.webm','.ogv','.mov','.m4v','.weba'):
+                kind=mimetypes.guess_type(name)[0] or ''
+                if kind.startswith(('audio/','video/')):mime=kind
+                elif ext in ('.weba','.m4a','.opus'):mime={'.weba':'audio/webm','.m4a':'audio/mp4','.opus':'audio/ogg'}[ext]
+        return self.export_download((path,name),mime)
+
+    def export_download(self,result,mime=None):
         if not result:return self.respond(404,{'error':'Export file unavailable'})
         path,name=result
         with path.open('rb') as f:
@@ -661,11 +712,13 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_response(416);self.send_header('Content-Range',f'bytes */{size}');self.send_header('Content-Length','0');self.send_header('Cache-Control','no-store');self.send_header('Connection','close');self.close_connection=True;self.end_headers();return
             length=end-start+1
             self.send_response(206 if requested else 200)
-            self.send_header('Content-Type','application/pdf' if path.suffix=='.pdf' else 'application/zip')
+            self.send_header('Content-Type',mime or ('application/pdf' if path.suffix=='.pdf' else 'application/zip'))
+            disposition='inline' if mime and mime!='application/octet-stream' else 'attachment'
+            if mime:self.send_header('Cross-Origin-Resource-Policy','same-origin')
             self.send_header('Content-Length',str(length))
             from urllib.parse import quote
             fallback=re.sub(r'[^A-Za-z0-9_.-]', '_', name)
-            self.send_header('Content-Disposition',f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(name)}")
+            self.send_header('Content-Disposition',f"{disposition}; filename=\"{fallback}\"; filename*=UTF-8''{quote(name)}")
             self.send_header('Accept-Ranges','bytes')
             if requested:self.send_header('Content-Range',f'bytes {start}-{end}/{size}')
             self.send_header('Cache-Control','private, no-store, no-transform');self.send_header('X-Content-Type-Options','nosniff')
@@ -857,6 +910,7 @@ class Handler(BaseHTTPRequestHandler):
                 elapsed=(time.perf_counter()-started)*1000
                 if elapsed>=100:self.log_message("History item: %.1fms",elapsed)
                 return self.respond(200,past)
+            if p.startswith('/api/attachments/') and self.is_admin():return self.serve_attachment(u)
             if p.startswith('/assets/'):
                 package=current_package()
                 name=p[len('/assets/'):]
@@ -885,7 +939,7 @@ class Handler(BaseHTTPRequestHandler):
         except TimeoutError as e:self.respond(503,{'error':str(e)})
         except Exception as e: traceback.print_exc();self.respond(500,{'error':str(e)})
     def do_HEAD(self):
-        if urlparse(self.path).path.startswith('/api/exports/download/'):
+        if urlparse(self.path).path.startswith(('/api/exports/download/','/api/attachments/')):
             return self.do_GET()
         self.send_response(405);self.send_header('Content-Length','0');self.end_headers()
     def session_script(self,public,actor):
@@ -963,6 +1017,9 @@ class Handler(BaseHTTPRequestHandler):
             ct=self.headers.get('Content-Type','').split(';')[0]
             if (not collaboration_available() and self.path in ('/api/share','/api/collaboration')):
                 return self.respond(404,{'error':'Not found'})
+            if self.path=='/api/attachments' and self.is_admin() and ct=='application/octet-stream':
+                if not 0<=n<=16*1024**3:return self.respond(413,{'error':'Attachment exceeds 16 GiB'})
+                return self.upload_attachment(n)
             if self.path=='/api/upload' and ct=='application/octet-stream':
                 if not 0<n<=20*1024*1024:return self.respond(413,{'error':'Invalid request size'})
                 return self.upload_image(self.rfile.read(n),staged=True,requested_name=self.headers.get('X-PaperEditer-Asset'))

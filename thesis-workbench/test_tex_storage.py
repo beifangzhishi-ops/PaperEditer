@@ -541,6 +541,23 @@ class NativeStorageTests(unittest.TestCase):
             server.document_sharing({"id":info["id"],"shared":True})
 
     @unittest.skipUnless(os.environ.get("PE_NATIVE_BROWSER_MODULES"),"Optional browser test needs installed node modules")
+    def test_attachment_browser(self):
+        entry=self.root/"attachments-example"/"main.tex"
+        info=self.new_example(str(entry))
+        with patch.object(server,"VENDOR_ROOT",Path(os.environ["PE_NATIVE_BROWSER_MODULES"]).resolve()), server.WorkbenchServer(("127.0.0.1",0),server.Handler) as http:
+            thread=threading.Thread(target=http.serve_forever,daemon=True)
+            thread.start()
+            try:
+                subprocess.run(["node",str(Path(__file__).with_name("test_tex_browser.cjs")),f"http://127.0.0.1:{http.server_port}",info["id"],"--attachments"],check=True,timeout=90)
+            finally:
+                http.shutdown();thread.join(timeout=5)
+        doc=server.PACKAGE
+        doc._native_due=0
+        doc.scan()
+        notes=Document(entry,server.validate_document_state).state()["blocks"]
+        self.assertEqual(sum(n["body"].count("[[file:") for n in notes),3)
+
+    @unittest.skipUnless(os.environ.get("PE_NATIVE_BROWSER_MODULES"),"Optional browser test needs installed node modules")
     def test_real_browser_save_and_reload(self):
         entry=self.root/"browser"/"main.tex"
         info=self.new_example(str(entry))
