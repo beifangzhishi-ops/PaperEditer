@@ -403,8 +403,8 @@ header>#status[role="button"]{flex-shrink:0}
 #dialog:has(.imagePreviewActions) #closeDialog{display:none}
 .imagePreviewViewport{container-type:size;display:flex;align-items:center;justify-content:center;overflow:clip;width:100%;min-height:0;flex:1}
 .imagePreviewFrame{flex:none;max-width:90vw;--preview-height:100cqh}
-.imagePreviewViewport.zoomed .imagefull{cursor:grab;touch-action:none}
-.imagePreviewViewport.zoomed .imagefull:active{cursor:grabbing}
+.imagePreviewViewport .imagefull{cursor:grab;touch-action:none}
+.imagePreviewViewport .imagefull:active{cursor:grabbing}
 .imagePreviewFrame.sideways{position:relative;overflow:clip;width:min(90vw,var(--photo-width),calc(var(--preview-height)*var(--photo-ratio)));aspect-ratio:var(--photo-ratio)}
 #dialog .imagePreviewFrame.sideways .imagefull{position:absolute;left:50%;top:50%;translate:-50% -50%;height:auto;width:calc(100% / var(--photo-ratio));max-width:none;max-height:none}
 .imagePreviewControls{position:absolute;bottom:max(14px,env(safe-area-inset-bottom));z-index:1;display:flex;flex-direction:column;align-items:center;gap:8px;max-width:96vw;pointer-events:none}

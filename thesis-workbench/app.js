@@ -3831,15 +3831,19 @@ function showImagePreview(src,alt,wrap=null){
     frame.append(f);
     let turns=0,zoom=1,x=0,y=0,drag=null;
     function setZoom(scale,dx,dy){
-        const limit=(offset,size)=>{
-            const edge=size*Math.max(0,scale-1)/2;
-            return Math.max(-edge,Math.min(edge,offset))
+        // Keep a draggable patch visible even when the image passes behind the toolbar.
+        const area=viewport.getBoundingClientRect(),bar=actions.getBoundingClientRect();
+        const limit=(offset,size,span,inset=0)=>{
+            const edge=(span+size)/2-Math.min(32,size,span/2);
+            return Math.max(-edge,Math.min(Math.max(0,edge-inset),offset))
         };
         zoom=scale;
-        x=limit(dx,frame.offsetWidth);
-        y=limit(dy,frame.offsetHeight);
-        frame.style.transform=zoom===1?'':`translate(${x}px,${y}px) scale(${zoom})`;
-        viewport.classList.toggle('zoomed',zoom>1)
+        const width=frame.offsetWidth*zoom,height=frame.offsetHeight*zoom;
+        x=limit(dx,width,area.width);
+        const center=area.left+area.width/2+x;
+        const overBar=center+width/2>bar.left&&center-width/2<bar.right;
+        y=limit(dy,height,area.height,overBar?area.bottom-bar.top:0);
+        frame.style.transform=`translate(${x}px,${y}px) scale(${zoom})`
     }
     viewport.addEventListener('wheel',e=>{
         if(!f.naturalWidth||!e.deltaY)return;
@@ -3848,10 +3852,13 @@ function showImagePreview(src,alt,wrap=null){
         const scale=Math.max(.1,Math.min(8,zoom*Math.exp(-delta*.002)));
         const rect=viewport.getBoundingClientRect(),ratio=scale/zoom;
         const px=e.clientX-rect.left-rect.width/2,py=e.clientY-rect.top-rect.height/2;
-        setZoom(scale,px+(x-px)*ratio,py+(y-py)*ratio)
+        if(scale===zoom)return;
+        if(scale<=1&&scale<zoom)setZoom(scale,0,0);
+        else if(e.target===viewport)setZoom(scale,x,y);
+        else setZoom(scale,px+(x-px)*ratio,py+(y-py)*ratio)
     },{passive:false});
     f.addEventListener('pointerdown',e=>{
-        if(zoom<=1||e.button!==0||!e.isPrimary)return;
+        if(e.button!==0||!e.isPrimary)return;
         f.setPointerCapture(e.pointerId);
         drag={id:e.pointerId,x:e.clientX-x,y:e.clientY-y}
     });
@@ -3924,6 +3931,9 @@ function showImagePreview(src,alt,wrap=null){
     const controls=el('div','imagePreviewControls');
     controls.append(status,actions);
     d.append(viewport,controls);
+    const resize=new ResizeObserver(()=>setZoom(zoom,x,y));
+    resize.observe(viewport);
+    dialog.addEventListener('close',()=>resize.disconnect(),{once:true});
     copyButton.focus({preventScroll:true});
 }
 function markdown(raw,host,trail=[],onImageResize=null){
