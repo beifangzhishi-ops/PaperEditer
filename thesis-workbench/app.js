@@ -3190,11 +3190,41 @@ function searchBodyText(body,refLabel=null){
     if(live)searchProjectionCache.set(body,text);
     return text;
 }
+// Advance the leftmost occurrence until one term runs out.
+function searchWindow(source,query){
+    const text=source.toLowerCase(),terms=[...new Set(query.trim().toLowerCase().split(/\s+/))];
+    const hits=terms.map(term=>({term,start:text.indexOf(term)}));
+    if(hits.some(h=>h.start<0))return null;
+    if(terms.length===1)return [{start:hits[0].start,end:hits[0].start+terms[0].length}];
+    let best=null,width=Infinity;
+    const limit=96+terms.reduce((n,t)=>n+t.length,0);
+    while(true){
+        let first=hits[0],end=0;
+        for(const h of hits){
+            if(h.start<first.start)first=h;
+            end=Math.max(end,h.start+h.term.length);
+        }
+        const span=end-first.start;
+        if(span<=limit&&span<width){
+            width=span;
+            best=hits.map(({start,term})=>({start,end:start+term.length})).sort((a,b)=>a.start-b.start);
+        }
+        first.start=text.indexOf(first.term,first.start+1);
+        if(first.start<0)return best;
+    }
+}
 function searchExcerpt(source,query){
-    const at=source.toLowerCase().indexOf(query);
-    if(at<0)return '';
-    const start=Math.max(0,at-14),end=Math.min(source.length,at+Math.max(40,query.length));
-    return (start?'\u2026':'')+source.slice(start,end)+(end<source.length?'\u2026':'');
+    const hits=searchWindow(source,query);
+    if(!hits)return '';
+    const at=hits[0].start,start=Math.max(0,at-14),end=Math.min(source.length,Math.max(at+40,...hits.map(h=>h.end+14)));
+    return (start?'…':'')+source.slice(start,end)+(end<source.length?'…':'');
+}
+function numberSearchKey(value){
+    return value.toLowerCase().replace(/(?<=\d)[‐‑–—−－-](?=\d)/g,'.');
+}
+function matchesNumber(name,query){
+    const key=numberSearchKey(name),q=numberSearchKey(query);
+    return key.replace(/\s+/g,'').includes(q.replace(/\s+/g,''))||!!searchWindow(key,q);
 }
 function numberedSearchLabel(t){
     const kind={figure:'\u56fe',subfigure:'\u5b50\u56fe',table:'\u8868',equation:'\u516c\u5f0f'}[t.kind];
@@ -3208,14 +3238,22 @@ function clearSearchJump(){
     searchJumpElement=null;
 }
 // Locate rendered text without changing the editable DOM or native selection.
-function searchTextRange(root,query){
-    const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,{acceptNode:n=>n.parentElement.closest('button,script,style,.katex-mathml,.reviewInlineGhost,.visualCardHead,.textPartTools')?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT});
-    let text='',node;const runs=[];
-    while(node=walker.nextNode()){runs.push({node,start:text.length,end:text.length+node.length});text+=node.data}
-    const at=text.toLowerCase().indexOf(query);if(at<0)return null;
-    const first=runs.find(r=>r.end>at),last=runs.find(r=>r.end>=at+query.length);
-    if(!first||!last)return null;
-    const range=document.createRange();range.setStart(first.node,at-first.start);range.setEnd(last.node,at+query.length-last.start);return range
+function searchTextRanges(roots,query){
+    let text='';const runs=[];
+    for(const root of roots){
+        if(text)text+=' ';
+        const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,{acceptNode:n=>n.parentElement.closest('button,script,style,.katex-mathml,.reviewInlineGhost,.visualCardHead,.textPartTools')?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT});
+        let node;
+        while(node=walker.nextNode()){runs.push({node,start:text.length,end:text.length+node.length});text+=node.data}
+    }
+    const hits=searchWindow(text,query);
+    if(!hits)return null;
+    return hits.map(({start,end})=>{
+        const first=runs.find(r=>r.end>start),last=runs.find(r=>r.end>=end);
+        const range=document.createRange();
+        range.setStart(first.node,start-first.start);range.setEnd(last.node,end-last.start);
+        return range;
+    });
 }
 function openSearchHit(id,query,object=null,other=false){
     const destination=navigationDestination(other);clearSearchJump();
@@ -3223,7 +3261,7 @@ function openSearchHit(id,query,object=null,other=false){
     select(id,destination.pi,null,view==='blocks',true);
     const pane=paneBox.children[active];if(!pane)return;
     const historical=!!panes[active].history;
-    let heading,body,parts,target,range;
+    let heading,body,parts,target,ranges;
     if(historical){
         pane.querySelector('.historyPageDiff')?._finishHistoryLoading?.();
         body=[...pane.querySelectorAll('.historyDiffSection')].find(s=>s._viewportOwner===id&&!s._viewportNote);
@@ -3238,20 +3276,20 @@ function openSearchHit(id,query,object=null,other=false){
     }
     if(!target&&!object){
         const title=heading?.querySelector('.editableTitle');
-        if(title&&((heading.querySelector('.headingNumber')?.textContent||'')+' '+title.value).toLowerCase().includes(query))target=heading;
-        else if(heading&&(range=searchTextRange(heading,query)))target=heading;
-        else for(const part of parts){
-            const scope=part.querySelector('.visualCardContent')||part;
-            const match=searchTextRange(scope,query);
-            if(match){range=match;target=part;break}
+        if(title&&searchWindow((heading.querySelector('.headingNumber')?.textContent||'')+' '+title.value,query))target=heading;
+        else if(heading&&(ranges=searchTextRanges([heading],query)))target=heading;
+        else{
+            ranges=searchTextRanges(parts.map(p=>p.querySelector('.visualCardContent')||p),query);
+            if(ranges)target=parts.find(p=>p.contains(ranges[0].startContainer));
         }
-        if(!target)target=parts.find(p=>searchBodyText(p._part?.raw||p._viewportPart?.raw||'').toLowerCase().includes(query))||heading||parts[0];
+        if(!target)target=parts.find(p=>searchWindow(searchBodyText(p._part?.raw||p._viewportPart?.raw||''),query))||heading||parts[0];
     }
+    const range=ranges?.[0];
     if(!target)return;
     const card=target.closest('.visualCard');if(card?.classList.contains('folded'))card._setFolded?.(false);
     pane._restoringReading=false;
     if(range&&CSS.highlights&&window.Highlight){
-        const highlight=new Highlight(range);highlight.priority=2;CSS.highlights.set('paper-search-hit',highlight);
+        const highlight=new Highlight(...ranges);highlight.priority=2;CSS.highlights.set('paper-search-hit',highlight);
     }else{
         searchJumpElement=target;target.classList.add('searchJumpHighlight','highlight');
     }
@@ -3271,7 +3309,7 @@ function renderHistoricalNav(h){
     const branches=list.filter(n=>kids(n.id).length),collapsed=branches.every(n=>!open.has(n.id));
     const fold=btn(collapsed?'全部展开':'全部折叠',()=>{for(const n of branches){if(collapsed)open.add(n.id);else open.delete(n.id)}renderNav()},'foldAllButton navFoldButton');fold.disabled=!branches.length;
     $('sideTools').append(fold);
-    const query=search.trim().toLowerCase(),compact=s=>s.toLowerCase().replace(/\s+/g,'');
+    const query=search.trim().toLowerCase();
     const title=n=>[current.numbers.get(n.id)||previous.numbers.get(n.id),n.title].filter(Boolean).join(' ');
     function add(n,depth,hit=false,searchSource=''){
         const children=kids(n.id),row=el('div','navrow treeNavRow'+(selectedId===n.id?' selected':'')+(!targetIds.has(n.id)?' historyNavRemoved':''));
@@ -3288,7 +3326,7 @@ function renderHistoricalNav(h){
         const targets=new Map([...previous.targets,...current.targets]);
         for(const t of targets.values()){
             if(!ids.has(t.owner)||h.mode==='additions'&&!current.targets.has(t.id))continue;
-            const name=numberedSearchLabel(t);if(!name||!compact(name).includes(compact(query)))continue;
+            const name=numberedSearchLabel(t);if(!name||!matchesNumber(name,query))continue;
             const row=el('div','navrow objectSearchRow');row.dataset.searchObject=t.id;const items=()=>[['分屏打开',()=>openSearchHit(t.owner,query,t.id,true)]];row.append(el('span','navlabel',name),btn('⋯',e=>menuAt(e,items())));row.addEventListener('click',e=>openSearchHit(t.owner,query,t.id,e.ctrlKey||e.metaKey));context(row,items,null,true);nav.append(row);
         }
         const historicalRef=(kind,id)=>{
@@ -3297,7 +3335,7 @@ function renderHistoricalNav(h){
             const value=target?.number||target?.title||'';
             return kind==='eqref'&&value?'('+value+')':value;
         };
-        for(const n of list){const source=searchBodyText(n.body,historicalRef);if(title(n).toLowerCase().includes(query)||source.toLowerCase().includes(query))add(n,0,true,source)}
+        for(const n of list){const source=searchBodyText(n.body,historicalRef);if(searchWindow(title(n),query)||searchWindow(source,query))add(n,0,true,source)}
     }else for(const n of kids(null))add(n,0);
     if(!list.length)nav.append(el('div','empty','此版本没有章节'));
 }
@@ -3318,7 +3356,7 @@ function renderNav(){
         $('sideTools').replaceChildren();$('newNode').title='新建批注';
         $('sideTools').append(annotationSortControls());
         const query=search.trim().toLowerCase();
-        for(const n of sortedAnnotations().filter(n=>!query||searchBodyText(n.body).toLowerCase().includes(query))){
+        for(const n of sortedAnnotations().filter(n=>!query||searchWindow(searchBodyText(n.body),query))){
             const row=el('div','navrow annotationNavRow'+(selectedId===n.id?' selected':''));row.dataset.nodeId=n.id;
             row.append(el('span','navlabel',query?searchExcerpt(searchBodyText(n.body),query):blockLabel(n.body)),btn('⋯',e=>menuAt(e,nodeMenu(n))));
             bindAnnotationDelete(row,n.id);
@@ -3374,10 +3412,10 @@ function renderNav(){
     }
     if(query){
         const compact=s=>s.toLowerCase().replace(/\s+/g,'');
-        const numberQuery=compact(query);
+        const numberQuery=compact(numberSearchKey(query));
         for(const t of targets.values()){
             const name=numberedSearchLabel(t);
-            if(!name||!compact(name).includes(numberQuery))continue;
+            if(!name||!matchesNumber(name,query))continue;
             // A bare parent figure number already has its own result.
             const parent=t.kind==='subfigure'&&resolve(t.parentId);
             if(parent&&(numberQuery===compact(parent.number)||numberQuery===compact(numberedSearchLabel(parent))))continue;
@@ -3388,7 +3426,7 @@ function renderNav(){
         }
         for(const n of list){
             const source=searchBodyText(n.body);
-            if(label(n).toLowerCase().includes(query)||source.toLowerCase().includes(query))add(n,0,true,source);
+            if(searchWindow(label(n),query)||searchWindow(source,query))add(n,0,true,source);
         }
     }
     else for(const n of children(view,null))add(n,0);
@@ -3449,7 +3487,7 @@ function restoreTrash(entry){
     const n=find(entry.id);if(!n?.deletedAt)return;
     checkpoint(null,n.id);delete n.deletedAt;
     const query=search.trim().toLowerCase();
-    if(view==='blocks'&&query&&!searchBodyText(n.body).toLowerCase().includes(query)){
+    if(view==='blocks'&&query&&!searchWindow(searchBodyText(n.body),query)){
         clearSearchJump();search='';$('search').value=''
     }
     changeSoftAnnotationVisibility();
@@ -4259,7 +4297,7 @@ function renderAnnotationList(host){
     host.replaceChildren(actions);
     const list=el('div','annotationList');
     const query=search.trim().toLowerCase();
-    for(const n of notes.filter(n=>!query||searchBodyText(n.body).toLowerCase().includes(query))){
+    for(const n of notes.filter(n=>!query||searchWindow(searchBodyText(n.body),query))){
         const row=el('article','blockcard annotationRow');row.dataset.noteId=n.id;bindAnnotationDelete(row,n.id);
         row.addEventListener('click',e=>{if(!e.target.closest('button'))row.focus({preventScroll:true})});
         row.append(btn(query?searchExcerpt(searchBodyText(n.body),query):blockLabel(n.body,180),()=>openAnnotationFromList(n.id),'annotationExcerpt'));const attribution=annotationAttribution(n.id);if(attribution)row.append(el('span','annotationAttribution',attribution));

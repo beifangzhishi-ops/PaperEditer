@@ -2411,6 +2411,7 @@ async function run(){
                     reindex();renderNav();renderPanes();
                 });
                 const input=p.locator('#search'),result=id=>p.locator('#nav [data-search-object="'+id+'"]');
+                await input.fill('图 1-26');assert.equal(await result('demo-fig').count(),1);assert.equal(await result('demo-subfig').count(),0);
                 await input.fill('1.26');assert.equal(await result('demo-fig').count(),1);assert.equal(await result('demo-subfig').count(),0);
                 assert.match(await result('demo-fig').innerText(),/1\.26/);
                 await input.fill('\u56fe1.26');await result('demo-fig').click();await p.locator('.pane [data-object="demo-fig"].highlight').waitFor();
@@ -2420,11 +2421,17 @@ async function run(){
                 await p.evaluate(()=>{
                     const n=find('demo-method'),model=newTableData(1,1);
                     model.cols[0].width=12.5;model.cells[0].text='Measured $2.5$ MPa';model.note='Unique table note';
-                    n.body+='\n\n:::table search-private-table\n'+tableSource('Unique table caption',model)+'\n:::\n\n:::figure search-private-figure\nUnique figure caption\n\n'+figureImageMarkup('hidden filename','/assets/demo.png','wb-width:25 wb-caption:'+encodeURIComponent('Unique subcaption'),'search-private-image')+'\n:::';
+                    n.body+='\n\n沸腾'+'远'.repeat(120)+'气泡在壁面附近发生沸腾。\n\n:::table search-private-table\n'+tableSource('Unique table caption',model)+'\n:::\n\n:::figure search-private-figure\nUnique figure caption\n\n'+figureImageMarkup('hidden filename','/assets/demo.png','wb-width:25 wb-caption:'+encodeURIComponent('Unique subcaption'),'search-private-image')+'\n:::';
                     reindex();renderNav();renderPanes();
                 });
                 const method=p.locator('#nav [data-node-id="demo-method"]');
                 assert.equal(await p.evaluate(()=>searchBodyText('Measured $2.5$ MPa, uncertainty $6.3\\%$.')),'Measured 2.5 MPa, uncertainty 6.3%.');
+                await input.fill('沸腾　 气泡');
+                assert.match(await method.locator('.searchhit').innerText(),/气泡在壁面附近发生沸腾/);
+                await method.click();
+                assert.deepEqual(await p.evaluate(()=>[...CSS.highlights.get('paper-search-hit')].map(r=>r.toString())),['气泡','沸腾']);
+                assert.equal(await p.evaluate(()=>searchWindow('沸腾'+'远'.repeat(97)+'气泡','沸腾 气泡')),null);
+                await input.fill('气泡 缺失词');assert.equal(await method.count(),0);
                 for(const term of ['wb-table','valign','12.5','search-private-table','wb-width','search-private-image','hidden filename']){
                     await input.fill(term);assert.equal(await method.count(),0,term);
                 }
@@ -2455,6 +2462,7 @@ async function run(){
                     const past=structuredClone(db);
                     openTestHistory({id:'a'.repeat(40),time:'2026-12-01T10:00:00Z',message:'Search fixture'},past,{entry:null,doc:{thesis:[],blocks:[]}});
                 });
+                await input.fill('沸腾 气泡');assert.equal(await method.count(),1);
                 await input.fill('valign');assert.equal(await method.count(),0);
                 await input.fill('Measured 2.5 MPa');assert.equal(await method.count(),1);assert.match(await method.locator('.searchhit').innerText(),/Measured 2.5 MPa/);
                 await input.fill('cross-references');await p.locator('#nav [data-node-id="demo-method"]').click();
