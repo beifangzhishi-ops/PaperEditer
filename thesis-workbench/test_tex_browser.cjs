@@ -95,6 +95,7 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             const cdp=await context.newCDPSession(page);
             await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:true});
             async function holdMic(){
+                await mic.click({trial:true});
                 const {x,y,width,height}=await mic.boundingBox();
                 await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:x+width/2,y:y+height/2}]});
                 await page.locator('#menu').getByText('选择麦克风',{exact:true}).waitFor();
@@ -258,11 +259,12 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             assert.equal(await page.evaluate(()=>db.blocks.at(-1).body.trim()),token);
             assert(await page.evaluate(()=>annotationLocations(db.blocks.at(-1)).length===1));
             const unbound=await page.evaluate(async()=>{
-                const n=db.blocks.find(n=>n.body.includes('资料_1.pdf'));
+                const n=db.blocks.find(n=>n.body.includes('资料'));
                 await nodeMenu(n).find(([label])=>label==='剪切')[1]();
                 return {id:n.id,count:db.blocks.length}
             });
-            await prose.click();await page.keyboard.press('Control+v');
+            await prose.evaluate(area=>{area.focus();getSelection().collapse(area,0)});
+            await page.keyboard.press('Control+v');
             assert.equal(await page.evaluate(()=>db.blocks.length),unbound.count);
             assert(await page.evaluate(id=>annotationLocations(find(id)).length===1,unbound.id));
             assert.deepEqual(errors,[]);return
