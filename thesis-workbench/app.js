@@ -2925,7 +2925,14 @@ function newAnnotation(binding,e){
 }
 function refToken(t){return '[['+(t.kind==='equation'?'eqref':'ref')+':'+(t.actualId||t.id)+']]'}
 function refMenu(t){return [...(texTarget(t)?[['复制交叉引用',()=>copy(refToken(t))],['复制上下文',()=>copyContext({owner:t.owner,object:t.kind==='node'?null:t.id})]]:[]),['当前页定位',()=>jump(t.id)],['分屏打开',()=>jump(t.id,true)]]}
-function nodeMenu(n){return spaceOf(n.id)==='blocks'?[['复制上下文',()=>copyContext({note:n.id})],...annotationLocationMenu(n),['删除批注',()=>deleteNode(n)]]:treeNodeMenu(n)}
+function annotationClipboardMenu(n){
+    const items=[['复制',()=>writeEditorClipboard(annotationClipboard(n))]];
+    if(!annotationLocations(n).length)items.unshift(['剪切',()=>{
+        if(canEditAnnotation(n.id)&&!annotationLocations(n).length)return writeEditorClipboard(annotationClipboard(n,true))
+    },!canEditAnnotation(n.id)]);
+    return items
+}
+function nodeMenu(n){return spaceOf(n.id)==='blocks'?[...annotationClipboardMenu(n),['复制上下文',()=>copyContext({note:n.id})],...annotationLocationMenu(n),['删除批注',()=>deleteNode(n)]]:treeNodeMenu(n)}
 function createEmptyThesis(parent=null,after=null){
     if(!requireEditAccess())return;
     checkpoint();const id='sec-'+uid(),n={id,title:'',numbered:true,parent,level:1,number:'',file:'thesis/'+id+'.md',source:'',order:db.thesis.length,body:''};
@@ -4179,6 +4186,7 @@ function annotationClipboard(note,cut=false){
     const body=dialog.open&&dialog._noteId===note.id&&dialog._noteValue?dialog._noteValue():note.body;
     return ANNOTATION_CLIPBOARD+JSON.stringify({workspace:currentWorkspace?.id,id:note.id,body,floatSize:note.floatSize,cut})
 }
+function singleFileClipboard(text){return /^\[\[file:[a-f0-9]{64}:\d{1,12}:[^\]\n]+\]\]$/.test(text.trim())}
 function annotationClipboardValue(text){
     if(!text.startsWith(ANNOTATION_CLIPBOARD))return null;
     try{const n=JSON.parse(text.slice(ANNOTATION_CLIPBOARD.length));return typeof n.body==='string'?n:null}catch{return null}
@@ -4217,7 +4225,8 @@ function annotationCopy(n){
     if(n.floatSize)copy.floatSize=clone(n.floatSize);db.blocks.push(copy);return copy
 }
 function prepareAnnotationPaste(text,owner){
-    const payload=annotationClipboardValue(text),internal=spaceOf(owner)!=='thesis';
+    const internal=spaceOf(owner)!=='thesis';
+    const payload=annotationClipboardValue(text)||(!internal&&singleFileClipboard(text)?{body:text.trim()}:null);
     if(payload){
         if(internal)return payload.body.replace(refPattern(),(m,k,id)=>k==='endembed'?'':k==='embed'?(find(id)?blockLabel(find(id).body):id):m);
         const source=payload.workspace===currentWorkspace?.id&&db.blocks.find(n=>n.id===payload.id);
@@ -5053,6 +5062,12 @@ document.addEventListener('keydown',e=>{
     if(label==='复制上下文'){
         const row=e.target.closest?.('.treeNavRow,.annotationNavRow,.annotationRow'),item=row?contextCopyItem({target:row}):currentToolbarItems().find(i=>i[0]===label);
         if(!item||item[2])return;e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)item[1]();return
+    }
+    if(e.target.matches?.('.annotationNavRow,.annotationRow')&&['剪切','复制'].includes(label)){
+        const n=find(e.target.dataset.nodeId||e.target.dataset.noteId);
+        const item=n&&annotationClipboardMenu(n).find(([name])=>name===label);
+        if(item){e.preventDefault();e.stopImmediatePropagation();if(!e.repeat&&!item[2])item[1]()}
+        return
     }
     if(sectionRow&&nav.contains(sectionRow)&&['复制','粘贴'].includes(label)){
         e.preventDefault();e.stopImmediatePropagation();if(e.repeat)return;

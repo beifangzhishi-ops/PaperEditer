@@ -148,6 +148,23 @@ function noteFile(value,editable){
     const card=el('span','noteFile');
     card.contentEditable='false';card.dataset.token=token;
     card.append(el('strong','',name),el('small','',Number(size).toLocaleString()+' B'));
+    function selectFile(){
+        const area=card.closest('.richText');
+        if(!area)return;
+        area.focus({preventScroll:true});
+        const range=document.createRange();range.selectNode(card);
+        const selection=getSelection();selection.removeAllRanges();selection.addRange(range)
+    }
+    card.addEventListener('click',e=>{
+        if(!e.target.closest('a,audio,video,button')||e.target.closest('.voiceToggle'))selectFile()
+    },true);
+    context(card,()=>{
+        selectFile();
+        return [['剪切',async()=>{
+            if(!editable||!canEditControl(card))return;
+            await writeEditorClipboard(token);update(null)
+        },!editable||!canEditControl(card)],['复制',()=>writeEditorClipboard(token)]]
+    },null,true);
     if(publicEditor){card.append(el('small','','本地附件'));return card}
     const url=appURL('/api/attachments/'+id+'?'+new URLSearchParams({name}),currentWorkspace?.id),view=url+'&view=1';
     function link(label,href){
@@ -157,13 +174,13 @@ function noteFile(value,editable){
     const video=/\.(mp4|webm|ogv|mov|m4v)$/i.test(name);
     if(audio||video||/\.(pdf|txt|md|csv|log)$/i.test(name))link('新标签页打开',view);
     link('下载',url).download=name;
+    function update(next){
+        const host=card.closest('.richText');
+        if(!host||!canEditControl(host))return;
+        if(next)card.replaceWith(noteFile(next.slice(7,-2),true));else card.remove();
+        host.dispatchEvent(new Event('input',{bubbles:true}))
+    }
     if(editable){
-        function update(next){
-            const host=card.closest('.richText');
-            if(!host||!canEditControl(host))return;
-            if(next)card.replaceWith(noteFile(next.slice(7,-2),true));else card.remove();
-            host.dispatchEvent(new Event('input',{bubbles:true}))
-        }
         card.append(btn('改名',()=>{
             const next=prompt('附件名称',name)?.trim();
             if(next&&next.length<=255&&!/[\\/\x00-\x1f]/.test(next))update(fileToken(id,size,next))
@@ -630,6 +647,7 @@ function selectNoteLabel(chip){
 function noteLabelMenu(chip){
     const id=chip.dataset.noteId,n=find(id);if(!n)return [];
     const detach=()=>{if(!chip.isConnected||!chip._detachNote||!canEditAnnotation(id,chip))return;clearNoteLabel();if(dialog.open&&dialog._noteId===id&&!chip.matches('.noteWindowHandle'))closeWorkbenchDialog();annotationEdit(()=>{checkpoint(null,id,'annotation');chip._detachNote()})};
+    if(!chip._detachNote&&!annotationLocations(n).length)return nodeMenu(n);
     return [['剪切',async()=>{if(chip._detachNote&&canEditAnnotation(id,chip)){await writeEditorClipboard(annotationClipboard(n,true));preserveClipboardViewport(chip);detach()}},!chip._detachNote],['复制',()=>writeEditorClipboard(annotationClipboard(n))],['复制上下文',()=>copyContext({note:id})],
         ['打开批注',()=>chip._openNote?.()],
         ['删除批注',()=>{if(!canEditAnnotation(id,chip))return;clearNoteLabel();if(dialog.open)closeWorkbenchDialog();deleteNode(find(id))},!canEditAnnotation(id,chip)],
@@ -1211,7 +1229,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     function clipboardRange(){
         const r=activeMixed();if(r)return r;
         const local=nativeRange(),area=localRangeArea(local);
-        return local&&!local.collapsed&&area?.closest('.part-text')&&(mathAtomsInRange(local,area).some(atom=>!atom.contains(local.startContainer)||!atom.contains(local.endContainer))||[...area.querySelectorAll('.reviewInlineGhost')].some(ghost=>local.intersectsNode(ghost)))?local:null
+        return local&&!local.collapsed&&area?.closest('.part-text')&&(mathAtomsInRange(local,area).some(atom=>!atom.contains(local.startContainer)||!atom.contains(local.endContainer))||[...area.querySelectorAll('.reviewInlineGhost,.noteFile')].some(atom=>local.intersectsNode(atom)))?local:null
     }
     // Read-only native Copy events may be targeted at BODY, not this root.
     // Resolve the content from the actual range, independently of focus.
@@ -2222,6 +2240,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             if(m.index>at)frag.append(document.createTextNode(text.slice(at,m.index)));
             const [,dm,im,bd,bi,kind,id]=m,tex=dm??im??bd??bi;
             if(tex!=null)frag.append(inlineMathAtom(visualMath(tex,false,()=>area.dispatchEvent(new Event('input',{bubbles:true})),internal)));
+            else if(kind==='file')frag.append(noteFile(id,internal));
             else frag.append(visualRef(kind,id));
             at=m.index+m[0].length
         }
@@ -2418,8 +2437,11 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             if(tex){e.preventDefault();e.stopImmediatePropagation();pasteFormula(area,tex,p,text);return}
             if(pasteSubfigure(text,p)){e.preventDefault();e.stopImmediatePropagation();return}
             if(pasteImage(e,p))return;
+            if(internal&&/\[\[file:[^\]\n]+\]\]/.test(text)&&!text.includes('\n')&&!annotationClipboardValue(text)){
+                e.preventDefault();e.stopImmediatePropagation();pasteInline(area,text);return
+            }
             if(rangeNoteClipboardValue(text)){e.preventDefault();e.stopImmediatePropagation();insertPaste(text,p);return}
-            if(annotationClipboardValue(text)){e.preventDefault();e.stopImmediatePropagation();if(internal)insertPaste(text,p);else pasteInline(area,text);return}
+            if(annotationClipboardValue(text)||(!internal&&singleFileClipboard(text))){e.preventDefault();e.stopImmediatePropagation();if(internal)insertPaste(text,p);else pasteInline(area,text);return}
             const label=text.trim().match(/^\[\[embed:([^\]\n]+)\]\]$/);
             if(label&&find(label[1])&&label[1]!==owner){e.preventDefault();e.stopImmediatePropagation();pasteInline(area,label[0]);return}
             if(/(^:::(equation|figure|table)\s|^\s*\[\[embed:[^\]\n]+\]\]\s*$)/m.test(text)||(internal&&figureImagePattern().test(text))){e.preventDefault();e.stopImmediatePropagation();insertPaste(text,p);return}

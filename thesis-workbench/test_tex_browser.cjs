@@ -88,7 +88,7 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             await page.locator('.treeNavRow[data-node-id="demo-start"]').click();
             const prose=page.locator('.pane.activepane .visualDocument .part-text .richText').first();
             const voice='Control+Shift+d';
-            await context.grantPermissions(['microphone']);
+            await context.grantPermissions(['microphone','clipboard-read','clipboard-write']);
             if(!await page.locator('#toolbarMore').isVisible())await page.locator('#headerActions').click();
             await prose.click();
             const mic=page.locator('#floatingTools [data-tool="语音批注"]');
@@ -221,7 +221,24 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             await speaker.click();
             assert.match(await recording.getAttribute('src'),/^blob:/);
             release();await page.waitForFunction(()=>!pendingVoiceFiles.size);
-            await cards.filter({hasText:'录音-'}).getByText('移除').click();
+            const token=await clip.getAttribute('data-token');
+            await page.keyboard.press('Control+c');
+            assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),token);
+            const endOfNote=()=>page.locator('dialog[open] .richText').last().evaluate(area=>{
+                area.focus();getSelection().collapse(area,area.childNodes.length)
+            });
+            await endOfNote();await page.keyboard.press('Control+v');
+            assert.equal(await clip.count(),2);
+            assert.equal(await clip.last().getAttribute('data-token'),token);
+            await clip.last().locator('.voiceToggle').click();
+            await page.keyboard.press('Control+x');
+            assert.equal(await clip.count(),1);
+            assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),token);
+            await clip.locator('.voiceToggle').click({button:'right'});
+            await page.locator('#menu').getByText('复制',{exact:true}).click();
+            assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),token);
+            if(!await clip.getByText('移除').isVisible())await clip.locator('.voiceToggle').click();
+            await clip.getByText('移除').click();
             assert.equal(await cards.count(),3);
             await page.evaluate(async()=>{dialog._commitNote();await save()});
             await page.reload();await page.waitForFunction(()=>typeof db!=='undefined'&&db?.blocks.some(n=>n.body.includes('[[file:')));
@@ -235,6 +252,19 @@ const {chromium}=require(path.join(modules,'playwright-core'));
                 card.querySelector('.voiceToggle').click();
                 await audio.play();audio.pause();card.remove()
             });
+            await page.setViewportSize({width:1280,height:900});
+            await page.evaluate(()=>select('demo-start'));
+            await prose.click();await page.keyboard.press('Control+v');
+            assert.equal(await page.evaluate(()=>db.blocks.at(-1).body.trim()),token);
+            assert(await page.evaluate(()=>annotationLocations(db.blocks.at(-1)).length===1));
+            const unbound=await page.evaluate(async()=>{
+                const n=db.blocks.find(n=>n.body.includes('资料_1.pdf'));
+                await nodeMenu(n).find(([label])=>label==='剪切')[1]();
+                return {id:n.id,count:db.blocks.length}
+            });
+            await prose.click();await page.keyboard.press('Control+v');
+            assert.equal(await page.evaluate(()=>db.blocks.length),unbound.count);
+            assert(await page.evaluate(id=>annotationLocations(find(id)).length===1,unbound.id));
             assert.deepEqual(errors,[]);return
         }
         if(process.argv.includes('--series')){
