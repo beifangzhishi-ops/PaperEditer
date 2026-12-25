@@ -2369,11 +2369,20 @@ async function run(){
                 await p.keyboard.press('4');
                 await p.waitForFunction(()=>find('demo-start').body.includes('123\\%+5\\%4'));
                 assert.equal(await converted.evaluate(f=>f.shadowRoot.querySelector('.ML__base').textContent.match(/%/g)?.length),2);
+                await setBody('Before 1~2 after.');
+                await selectText(areas.first(),'1~2');await key();
+                await p.waitForFunction(()=>document.activeElement?.matches('.pane .inlineMathAtom math-field'));
+                assert.equal(await body(),'Before $1\\sim2$ after.');
+                await p.keyboard.press('3');
+                await p.waitForFunction(()=>document.querySelector('.pane .inlineMathAtom math-field').shadowRoot.querySelector('.ML__base').textContent.includes('∼23'));
+                await p.waitForFunction(()=>/1\\sim\s*23/.test(find('demo-start').body));
                 await setBody('Before 123% after.');
                 await selectText(areas.first(),'123%');await key();
                 assert.equal(await body(),'Before $123\\%$ after.');
                 await p.keyboard.press('Control+Z');assert.equal(await body(),'Before 123% after.');
                 for(const [input,expected] of [
+                    ['a~b','$a\\sim b$'],['1～2','$1\\sim2$'],['1〜2','$1\\sim2$'],
+                    ['\\sim x','$\\sim x$'],['$a~b$','$a~b$'],
                     ['A&B#3','$A\\&B\\#3$'],['$5','\\(\\$5\\)'],
                     ['x_1^2+50\\%','$x_1^2+50\\%$'],
                     ['\\begin{matrix}a&b\\end{matrix}','$\\begin{matrix}a&b\\end{matrix}$']

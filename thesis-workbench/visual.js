@@ -2266,10 +2266,12 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         if(field){field._newFormulaPlaceholder=true;field.executeCommand?.('selectAll')}
     }
     function selectedFormulaTex(text){
-        const tex=formulaClipboardLatex(null,text)||text;
+        const wrapped=formulaClipboardLatex(null,text),tex=wrapped||text;
         // Consume escape pairs together. Alignment tabs belong to TeX environments.
         let depth=0;
-        return tex.replace(/\\(?:begin|end)\{[^{}]+\}|\\.|[%#$&]/g,token=>{
+        return tex.replace(/\\(?:begin|end)\{[^{}]+\}|\\.|[%#$&~～〜]/g,(token,index)=>{
+            if(token==='~'&&wrapped)return token;
+            if(token==='~'||token==='～'||token==='〜')return /[a-zA-Z]/.test(tex.charAt(index+1))?'\\sim ':'\\sim';
             if(token.startsWith('\\begin{'))depth++;
             if(token.startsWith('\\end{')&&depth)depth--;
             return token.length>1||token==='&'&&depth?token:'\\'+token
