@@ -2265,6 +2265,16 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         const field=cards().find(c=>c._part.id===id)?.querySelector('math-field');
         if(field){field._newFormulaPlaceholder=true;field.executeCommand?.('selectAll')}
     }
+    function selectedFormulaTex(text){
+        const tex=formulaClipboardLatex(null,text)||text;
+        // Consume escape pairs together. Alignment tabs belong to TeX environments.
+        let depth=0;
+        return tex.replace(/\\(?:begin|end)\{[^{}]+\}|\\.|[%#$&]/g,token=>{
+            if(token.startsWith('\\begin{'))depth++;
+            if(token.startsWith('\\end{')&&depth)depth--;
+            return token.length>1||token==='&'&&depth?token:'\\'+token
+        })
+    }
     function convertFormulaSelection(area,r){
         if(!area?.isConnected||!area.contains(r.commonAncestorContainer))return;
         const fragment=r.cloneContents();
@@ -2273,7 +2283,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         if(!text||/[\r\n]/.test(text)||fragment.querySelector('math-field,.inlineMathAtom,[data-token],img,br,[contenteditable=false]')||fragment.querySelectorAll('p,div,li,blockquote,h1,h2,h3,h4,h5,h6').length>1){
             showToast('请选择同一行的普通文字转换为公式');return
         }
-        const tex=formulaClipboardLatex(null,text)||text;
+        const tex=selectedFormulaTex(text);
         let field;
         endTypingUndo();
         if(formulaOnBlankLine(area,r)){

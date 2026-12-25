@@ -2360,6 +2360,30 @@ async function run(){
                 },text);
                 const key=()=>p.keyboard.press('Alt+Equal');
                 const body=()=>p.evaluate(()=>find('demo-start').body.trim());
+                const setBody=value=>p.evaluate(value=>{find('demo-start').body=value;reindex();select('demo-start',0)},value);
+                await setBody('Before 123%+5% after.');
+                await selectText(areas.first(),'123%+5%');await key();
+                const converted=areas.first().locator('math-field');
+                assert.equal(await converted.evaluate(f=>f.dataset.tex),'123\\%+5\\%');
+                await p.waitForFunction(()=>document.activeElement?.matches('.pane .inlineMathAtom math-field'));
+                await p.keyboard.press('4');
+                await p.waitForFunction(()=>find('demo-start').body.includes('123\\%+5\\%4'));
+                assert.equal(await converted.evaluate(f=>f.shadowRoot.querySelector('.ML__base').textContent.match(/%/g)?.length),2);
+                await setBody('Before 123% after.');
+                await selectText(areas.first(),'123%');await key();
+                assert.equal(await body(),'Before $123\\%$ after.');
+                await p.keyboard.press('Control+Z');assert.equal(await body(),'Before 123% after.');
+                for(const [input,expected] of [
+                    ['A&B#3','$A\\&B\\#3$'],['$5','\\(\\$5\\)'],
+                    ['x_1^2+50\\%','$x_1^2+50\\%$'],
+                    ['\\begin{matrix}a&b\\end{matrix}','$\\begin{matrix}a&b\\end{matrix}$']
+                ]){
+                    await setBody('Before placeholder after.');
+                    await areas.first().evaluate((a,t)=>a.querySelector('p').textContent='Before '+t+' after.',input);
+                    await selectText(areas.first(),input);await key();
+                    assert.equal(await body(),'Before '+expected+' after.')
+                }
+                await setBody(original);
                 await selectText(areas.first(),'x^2+y^2');await key();
                 const inline=areas.first().locator('math-field');assert.equal(await inline.count(),1);assert.equal(await inline.evaluate(f=>f.dataset.tex),'x^2+y^2');
                 await p.waitForFunction(()=>document.activeElement?.matches('.pane .inlineMathAtom math-field'));
