@@ -3344,7 +3344,13 @@ function renderHistoricalNav(h){
         };
         for(const n of list){const source=searchBodyText(n.body,historicalRef);if(searchWindow(title(n),query)||searchWindow(source,query))add(n,0,true,source)}
     }else for(const n of kids(null))add(n,0);
-    if(!list.length)nav.append(el('div','empty','此版本没有章节'));
+    renderNavEmpty(query,'此版本没有章节');
+}
+function renderNavEmpty(query,fallback=''){
+    if(nav.childElementCount||(!query&&!fallback))return;
+    const message=el('div','empty',query?'未找到匹配内容':fallback);
+    message.setAttribute('role','status');
+    nav.append(message);
 }
 function renderNav(){
     $('clearSearch').hidden=!search;
@@ -3375,6 +3381,7 @@ function renderNav(){
             });
             context(row,()=>nodeMenu(n),null,true);nav.append(row)
         }
+        renderNavEmpty(query);
         if(focusedAnnotation)focusAnnotationNav(focusedAnnotation);
         rememberPosition();return
     }
@@ -3437,7 +3444,7 @@ function renderNav(){
         }
     }
     else for(const n of children(view,null))add(n,0);
-    if(!list.length)nav.append(el('div','empty','尚无章节，点击 ＋ 新建。'));
+    renderNavEmpty(query,'尚无章节，点击 ＋ 新建。');
     syncDirectorySelection();
     if(focusedTree===selectedId)nav.querySelector('.treeNavRow.selected')?.focus({preventScroll:true});
     rememberPosition();

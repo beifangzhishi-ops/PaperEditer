@@ -2444,6 +2444,14 @@ async function run(){
                     reindex();renderNav();renderPanes();
                 });
                 const input=p.locator('#search'),result=id=>p.locator('#nav [data-search-object="'+id+'"]');
+                const empty=p.locator('#nav [role="status"]');
+                async function checkEmptySearch(){
+                    await input.fill('不存在的检索词');
+                    assert.equal(await empty.innerText(),'未找到匹配内容');
+                    await p.locator('#clearSearch').click();
+                    assert.equal(await empty.count(),0);
+                }
+                await checkEmptySearch();
                 await input.fill('图 1-26');assert.equal(await result('demo-fig').count(),1);assert.equal(await result('demo-subfig').count(),0);
                 await input.fill('1.26');assert.equal(await result('demo-fig').count(),1);assert.equal(await result('demo-subfig').count(),0);
                 assert.match(await result('demo-fig').innerText(),/1\.26/);
@@ -2465,11 +2473,13 @@ async function run(){
                 assert.deepEqual(await p.evaluate(()=>[...CSS.highlights.get('paper-search-hit')].map(r=>r.toString())),['气泡','沸腾']);
                 assert.equal(await p.evaluate(()=>searchWindow('沸腾'+'远'.repeat(97)+'气泡','沸腾 气泡')),null);
                 await input.fill('气泡 缺失词');assert.equal(await method.count(),0);
+                assert.equal(await empty.innerText(),'未找到匹配内容');
                 for(const term of ['wb-table','valign','12.5','search-private-table','wb-width','search-private-image','hidden filename']){
                     await input.fill(term);assert.equal(await method.count(),0,term);
                 }
                 for(const term of ['Measured 2.5 MPa','Unique table note','Unique table caption','Unique figure caption','Unique subcaption']){
                     await input.fill(term);assert.equal(await method.count(),1,term);
+                    assert.equal(await empty.count(),0);
                     const excerpt=await method.locator('.searchhit').innerText();assert.ok(excerpt.includes(term),excerpt);assert.ok(!excerpt.includes('wb-table:'),excerpt);
                 }
                 await input.fill('cross-references');assert.equal(await p.locator('#nav [data-node-id="demo-method"]').count(),1);
@@ -2495,6 +2505,7 @@ async function run(){
                     const past=structuredClone(db);
                     openTestHistory({id:'a'.repeat(40),time:'2026-12-01T10:00:00Z',message:'Search fixture'},past,{entry:null,doc:{thesis:[],blocks:[]}});
                 });
+                await checkEmptySearch();
                 await input.fill('沸腾 气泡');assert.equal(await method.count(),1);
                 await input.fill('valign');assert.equal(await method.count(),0);
                 await input.fill('Measured 2.5 MPa');assert.equal(await method.count(),1);assert.match(await method.locator('.searchhit').innerText(),/Measured 2.5 MPa/);
@@ -2502,7 +2513,9 @@ async function run(){
                 assert.equal(await p.evaluate(()=>[...CSS.highlights.get('paper-search-hit')][0].toString()),'cross-references');
                 assert.ok(await p.evaluate(()=>document.querySelector('.historicalPane.activepane').contains([...CSS.highlights.get('paper-search-hit')][0].startContainer)));
                 await p.locator('#clearSearch').click();assert.equal(await p.evaluate(()=>CSS.highlights.has('paper-search-hit')),false);
-                assert.deepEqual(errors,[]);console.log('PASS: numbered object search, direct jump, text search and live renumbering');
+                await p.evaluate(()=>setView('blocks'));
+                await checkEmptySearch();
+                assert.deepEqual(errors,[]);console.log('PASS: empty results, numbered object search, direct jump, text search and live renumbering');
             }finally{await context.close()}return;
         }
         if(process.argv.includes('--academic-table-scroll-only')){
