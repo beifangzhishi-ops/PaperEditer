@@ -431,33 +431,7 @@ class Coordinator:
                     mode, oid = entry
                     repo.command("update-index", "--add", "--cacheinfo", mode, oid, path, env=env)
             tree=repo.command("write-tree", env=env).stdout.decode("ascii").strip()
-            if any(isinstance(v,dict) for v in choices.values()):
-                self._update_paragraphs(repo,tree,a,env)
-                tree=repo.command("write-tree", env=env).stdout.decode("ascii").strip()
             return tree
-
-    @staticmethod
-    def _update_paragraphs(repo,tree,parent,env):
-        """Keep paragraph identities in the merged tree aligned with custom prose."""
-        from tex_history import NativeHistory
-        from tex_snapshot import section_meta_path,rec
-        from tex_document import annotation_path
-        from paragraphs import paragraph_index_valid,rebuild
-        history=NativeHistory(repo.root/"main.tex",read_only=True)
-        files=history._text_files(tree)
-        doc=history.storage.project_doc(files)
-        if paragraph_index_valid(doc):return
-        index=rebuild(history._snapshot(parent),doc)
-        sections={n["id"] for n in doc["thesis"]}
-        for owner,rows in index.items():
-            old=doc.get("paragraphs",{}).get(owner,[])
-            if [p["hash"] for p in old]==[p["hash"] for p in rows] and owner in doc.get("paragraphs",{}):continue
-            path=section_meta_path(owner) if owner in sections else annotation_path(owner).replace("annotations/","metadata/",1)
-            lines=files.get(path,b"").decode().splitlines(keepends=True)
-            text="".join(l for l in lines if not l.startswith(("\\PEparagraph{","\\PEparagraphs")))
-            text+=rec("PEparagraphs")+"".join(rec("PEparagraph",r["id"],r["hash"]) for r in rows)
-            blob=repo.command("hash-object","-w","--stdin",data=text.encode()).stdout.decode().strip()
-            repo.command("update-index","--add","--cacheinfo","100644",blob,path,env=env)
 
     def prepare_merge(self, repo, a, b, choices=None):
         """Both inputs are trusted Git commits already in repo.

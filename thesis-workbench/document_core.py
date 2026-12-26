@@ -65,6 +65,67 @@ def annotation_locations(doc):
     return locations
 
 
+def source_targets(doc):
+    """Index the labels visible to the editor and diagnose ambiguous definitions."""
+    targets = {}
+    def define(key, owner, kind):
+        if key in targets:
+            raise ValueError(f"Duplicate target {key} in {targets[key][0]} and {owner}")
+        targets[key] = (owner, kind)
+    for node in doc["thesis"] + doc["blocks"]:
+        owner = node["id"]
+        define(owner, owner, "node")
+        for obj in OBJECT.finditer(node["body"]):
+            define(obj[2], owner, obj[1])
+            if obj[1] == "figure":
+                from workspace import IMAGE
+                for image in IMAGE.finditer(obj[0]):
+                    sub = re.search(r'(?:^|\s)wb-id:([^\s"]+)', image[3] or "")
+                    if sub:
+                        define(sub[1], owner, "subfigure")
+    return targets
+
+
+def validate_source_links(doc):
+    targets = source_targets(doc)
+    notes = {n["id"] for n in doc["blocks"]}
+    pages = notes | {n["id"] for n in doc["thesis"]} | {DOCUMENT_ROOT}
+    for node in doc["thesis"] + doc["blocks"]:
+        owner = node["id"]
+        if node.get("deletedAt"):
+            continue
+        for m in REF.finditer(node["body"]):
+            kind, key = m.groups()
+            if kind == "cite":
+                continue
+            if kind in ("embed", "endembed"):
+                if key not in notes:
+                    raise ValueError(f"Missing annotation {key} in {owner}")
+            elif key not in targets and key not in doc.get("originalLabels", {}):
+                raise ValueError(f"Missing reference target {key} in {owner}")
+        for binding in node.get("objectBindings", []):
+            if binding["targetId"] not in targets:
+                raise ValueError(f"Missing object {binding['targetId']} for {owner}")
+        for placement in node.get("freePlacements", []):
+            if placement["pageId"] not in pages:
+                raise ValueError(f"Missing page {placement['pageId']} for {owner}")
+
+
+def derive_text_owners(doc):
+    """The actual anchor follows the moved text, including anchors inside notes."""
+    locations = annotation_locations(doc)
+    for note in doc["blocks"]:
+        places = locations[note["id"]]
+        if "annotation" in note and not isinstance(note["annotation"], dict):
+            raise ValueError("Invalid annotation")
+        if "annotation" in note and "owner" in note["annotation"]:
+            safe_id(note["annotation"]["owner"])
+        if len(places) == 1 and places[0][0] == "text" and "annotation" in note:
+            note["annotation"]["owner"] = places[0][1]["id"]
+        elif not places:
+            note.pop("annotation", None)
+
+
 def validate_annotation_locations(doc):
     if any(len(places) > 1 for places in annotation_locations(doc).values()):
         raise ValueError("An annotation may have only one placement; copy it to create another")

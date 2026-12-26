@@ -55,7 +55,9 @@ def _copy_history_metadata(master, replica):
 
 def open_local(filename, validator, *, attach_from=None, new_copy=False):
     from git_replica import Repository, create_replica, publish_directory
+    from tex_storage import TexStorage
     filename = Path(filename).resolve()
+    TexStorage(filename).require_schema()
     if attach_from:
         raise ValueError("Native project history is independent")
     # Initial registration of a project without Git is the only time PE
@@ -138,6 +140,7 @@ def sync_closed(ident,filename,**review):
     from star_sync import document_merge_lock
     from tex_storage import TexStorage
     git=ensure_git()
+    TexStorage(Path(filename)).require_schema()
     master=Repository(Path(filename).parent,git)
     entry=account_folder(ident,collaboration.administrator())/"project"/"main.tex"
     replica=Repository(entry.parent,git)
@@ -146,6 +149,7 @@ def sync_closed(ident,filename,**review):
         if store.pending.exists() or not replica.clean():
             # Unfinished editor writes belong to the normal recovery worker.
             return None,None
+        store.require_schema()
         result=Coordinator().sync(master,replica,document_id=ident,**review)
         observation=None
         if result["status"]=="synced":

@@ -9,8 +9,6 @@
     "order": 0,
     "annotation": {
       "owner": "demo-start",
-      "mode": "selection",
-      "quote": "A fictional example",
       "floatOffset": {
         "x": 14,
         "y": 8

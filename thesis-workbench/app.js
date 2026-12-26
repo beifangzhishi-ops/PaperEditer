@@ -4256,7 +4256,7 @@ function annotationClipboardValue(text){
     if(!text.startsWith(ANNOTATION_CLIPBOARD))return null;
     try{const n=JSON.parse(text.slice(ANNOTATION_CLIPBOARD.length));return typeof n.body==='string'?n:null}catch{return null}
 }
-function clearAnnotationPlacement(n){delete n.annotation;delete n.textBindings;delete n.objectBindings;delete n.freePlacements}
+function clearAnnotationPlacement(n){delete n.annotation;delete n.objectBindings;delete n.freePlacements}
 // Keep the Markdown clipboard readable, with a private trailer for the
 // selected annotations. Their content is snapshotted, not a live link.
 const RANGE_NOTE_TRAILER='\n\n<!-- PaperEditer-range-annotations-v1:';

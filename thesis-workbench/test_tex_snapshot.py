@@ -8,7 +8,7 @@ import tex_document as tex
 
 
 def fixture():
-    section=dict(id="ch",title="Example",level=1,parent=None,order=0,
+    section=dict(id="ch",title="Example",numbered=True,level=1,parent=None,order=0,
                  file="old.md",source="original",body="Text [[embed:a]]here[[endembed:a]].\n")
     note=dict(id="a",parent=None,order=0,level=1,body="A note.",
               annotation=dict(owner="ch",floatOffset=dict(x=1,y=2)),floatSize=dict(width=460,height=280))
@@ -19,11 +19,12 @@ def fixture():
                  anchors=[dict(owner="ch",at=1,token="[[embed:b]]",left="a\n",right=r"\textbf{x}")],
                  bindings=[dict(owner="a",field="objectBindings",values=[dict(targetId="eq:1",floatOffset=dict(x=1,y=2))])])
     author=dict(created=dict(id="user-a",name="\u5f20 & A"),modified=dict(id="user-b",name="B"))
+    from paragraphs import rebuild
     return dict(format="paperediter",version=3,id="a"*32,thesis=[section],blocks=[note],trash=[deleted],
                 originalLabels={"eq:1":{"number":"1.1","page":"2"}},importReport={"source":"old","warnings":["one\n two"],"sections":1},
                 assets={"a.png":r"C:\private\a.png"},sources={"source key":r"D:\private\a.docx"},
                 assetHashes={"a.png":"a"*64},sourceHashes={},uploadDirectory=r"C:\private\upload",
-                paragraphs={"ch":[{"id":"para-"+"a"*32,"hash":"b"*64}],"a":[]},
+                paragraphs=rebuild(None,dict(thesis=[section],blocks=[note])),
                 annotationAuthors={"a":author,"b":author,"not-present":author},remoteEdited=True)
 
 

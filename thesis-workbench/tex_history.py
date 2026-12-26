@@ -233,7 +233,7 @@ class NativeHistory(History):
             if head:
                 raw=self.run("log","--full-history","--diff-merges=first-parent",
                              "--format=%H","--name-only","-z","--no-renames",head,
-                             "--","annotations/",":(glob)metadata/note-*.tex")
+                             "--","annotations/")
                 rank=-1
                 for field in raw.split(b"\0"):
                     field=field.lstrip(b"\n")
@@ -246,8 +246,7 @@ class NativeHistory(History):
         order=[]
         for ident in set(ids):
             name=tex.annotation_path(ident)
-            rank=min(ranks.get(name,float("inf")),
-                     ranks.get(name.replace("annotations/","metadata/",1),float("inf")))
+            rank=ranks.get(name,float("inf"))
             if rank!=float("inf"):order.append((rank,ident))
         return {"ids":[ident for _,ident in sorted(order)],"indexing":False}
 

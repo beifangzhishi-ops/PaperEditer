@@ -325,7 +325,7 @@ class PeTeXCommandTests(unittest.TestCase):
     def test_three_independent_errors_and_exit_status(self):
         section = self.root/tex.section_paths([self.section])['sec:method']
         section.write_bytes(section.read_bytes().replace(b'\n', b'\r\n'))
-        meta = snapshot.section_meta_path('sec:method')
+        meta = 'metadata/document.tex'
         (self.root/meta).unlink()
         note = self.root/'annotations/note-note.tex'
         note.write_bytes(note.read_bytes().replace(b'\\%', b'%'))
@@ -340,6 +340,50 @@ class PeTeXCommandTests(unittest.TestCase):
             self.assertEqual(petex.main(['check', str(self.entry)]), 1)
         self.assertIn('FAIL: 3 error(s)', out.getvalue())
         self.assertEqual(self.files(), before)
+
+    def test_source_first_paragraphs_and_direct_section(self):
+        import copy
+        import paragraphs
+        section = self.root/tex.section_path("sec:method")
+        section.write_bytes(section.read_bytes()+b"\n*sample*\n\nOld neighbour.\n")
+        extra = tex.section_path("extra")
+        (self.root/extra).write_bytes(b"\\section{Extra}\n\\label{extra}\nPlain TeX.\n")
+        source = self.entry.read_bytes()
+        old = b"\\input{"+tex.section_path("sec:method").encode()+b"}\n"
+        self.entry.write_bytes(source.replace(old,old+b"\\input{"+extra.encode()+b"}\n"))
+        self.assertEqual(petex.check(self.entry),[])
+        self.assertEqual(petex.project_outline(self.entry)[-1]["id"], "extra")
+        store=TexStorage(self.entry)
+        doc,data=store.read()
+        updated=copy.deepcopy(doc)
+        updated["thesis"][0]["body"]=doc["thesis"][0]["body"].replace("Old neighbour.","New neighbour.")
+        updated["paragraphs"]=paragraphs.rebuild(doc,updated)
+        store.save(updated,doc,data)
+        self.assertIn(b"*sample*",section.read_bytes())
+        self.assertNotIn(b"\\emph{sample}",section.read_bytes())
+        self.assertIn(b"New neighbour.",section.read_bytes())
+        self.assertNotIn(b"PEparagraph",b"".join(p.read_bytes() for p in (self.root/"metadata").glob("*.tex")))
+        self.assertFalse((self.root/snapshot.section_meta_path("extra")).exists())
+        self.assertEqual(store.read()[0],updated)
+
+    def test_reject_old_schema_without_migration(self):
+        meta=self.root/"metadata/document.tex"
+        meta.write_bytes(b"\\PEschema{paperediter}{3}\n")
+        before=self.files()
+        self.assertTrue(petex.check(self.entry))
+        with self.assertRaisesRegex(ValueError,"PeTeX 1"):
+            TexStorage(self.entry).read()
+        self.assertEqual(self.files(),before)
+
+    def test_source_links_and_identity_errors(self):
+        section=self.root/tex.section_path("sec:method")
+        raw=section.read_bytes()
+        eq=b"\n\\begin{equation}\n\\label{same}\nx=1\n\\end{equation}\n"
+        mark=b"% PE-paragraph: para-"+b"a"*32+b"\n"
+        for fragment in (eq+eq, b"\\ref{absent}", b"\\PEanchor{missing}",mark+b"\n\nText.",mark+b"One.\n\n"+mark+b"Two."):
+            with self.subTest(fragment=fragment):
+                section.write_bytes(raw+b"\n"+fragment)
+                self.assertTrue(petex.check(self.entry))
 
     def test_unpaired_end_anchor_is_rejected_by_shared_check(self):
         section = self.root/tex.section_paths([self.section])['sec:method']

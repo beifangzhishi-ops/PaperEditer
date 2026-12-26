@@ -14,6 +14,7 @@ import re
 import shutil
 import zipfile
 
+from paragraphs import paragraph_index_valid, rebuild
 import tex_document as tex
 import tex_snapshot as codec
 from workspace import replace_bytes, save_mark, save_fields
@@ -178,6 +179,9 @@ class TexStorage:
                         self.path("figures/"+item.name)
                         names.append(item.name)
         return sorted(names)
+
+    def require_schema(self):
+        codec.require_schema(self.path("metadata/document.tex").read_bytes().decode("utf-8"))
 
     def project_doc(self, data):
         # The inventory comes only from the actual filesystem or an immutable
@@ -476,13 +480,27 @@ class TexStorage:
         reuse={}
         def keep(target,source):
             if source in data:reuse[target]=data[source].decode("utf-8")
-        def keep_layout(target,source):
-            # A prior save may already have replaced some of the objects.
-            # Reuse only original spans still present in this source version.
-            layout=self._decode_cache.get(("layout",source))
-            if layout:
-                data_bytes=data.get(source,b"")
-                reuse[("layout",target)]=tuple((body,raw) for body,raw in layout if raw.encode("utf-8") in data_bytes)
+        def keep_layout(target,source,previous,node):
+            if source not in data:
+                return
+            raw=data[source].decode("utf-8")
+            if source.startswith("sections/"):
+                header=tex.decode_header(raw,tex.native_headings(data["main.tex"].decode("utf-8")))
+            else:
+                header=tex.decode_annotation_header(raw)
+            body,objects=tex.decode_body_layout(header.body_tex)
+            if body != previous["body"]:
+                raise ValueError("Source no longer matches the saved body: "+source)
+            spans=list(tex.source_paragraphs(header.body_tex,body,objects))
+            before=previous_paragraphs.get(node["id"],[])
+            after=paragraphs.get(node["id"],[])
+            by_id={p["id"]:(text,original) for p,(_,_,text,original,_) in zip(before,spans)}
+            keep=list(objects)
+            for i,(a,b,text) in enumerate(tex.prose_spans(node["body"])):
+                prior=by_id.get(after[i]["id"]) if i<len(after) else None
+                if prior and prior[0]==text:
+                    keep.append(((a,b),prior[1]))
+            reuse[("layout",target)]=tuple(keep)
         def fields(node,keys):return {k:node[k] for k in keys if k in node}
         old_nodes={n["id"]:n for n in old["thesis"]}
         previous_paragraphs=old.get("paragraphs",{})
@@ -492,31 +510,27 @@ class TexStorage:
             ident=n["id"]; previous=old_nodes.get(ident)
             if previous is None:continue
             keys=("id","title","level","numbered","body")
-            if fields(previous,keys)==fields(n,keys) and not SHARED_MATH.get():
+            if fields(previous,keys)==fields(n,keys) and previous_paragraphs.get(ident)==paragraphs.get(ident) and not SHARED_MATH.get():
                 keep(new_paths[ident],old_paths[ident])
-            elif not SHARED_MATH.get():keep_layout(new_paths[ident],old_paths[ident])
-            keys=("number","file","source","numbered")
+            elif not SHARED_MATH.get():keep_layout(new_paths[ident],old_paths[ident],previous,n)
+            keys=("number","file","source")
             if target_layout!="stable":keys+=("order",)
-            if (layout==target_layout and fields(previous,keys)==fields(n,keys)
-                    and previous_paragraphs.get(ident)==paragraphs.get(ident)):
+            if layout==target_layout and fields(previous,keys)==fields(n,keys):
                 meta=codec.section_meta_path(ident);keep(meta,meta)
         previous_notes={n["id"]:n for n in old["blocks"]}
         old_authors=old.get("annotationAuthors",{}); authors=doc.get("annotationAuthors",{})
         for ident in previous_notes:
             owned.add(tex.annotation_path(ident))
-            if ident in previous_paragraphs:owned.add(tex.annotation_path(ident).replace("annotations/","metadata/",1))
         for n in doc["blocks"]:
             ident=n["id"];previous=previous_notes.get(ident); name=tex.annotation_path(ident)
-            if previous==n and old_authors.get(ident)==authors.get(ident) and not SHARED_MATH.get():keep(name,name)
-            elif previous and not SHARED_MATH.get():keep_layout(name,name)
-            if ident in previous_paragraphs and previous_paragraphs.get(ident)==paragraphs.get(ident):
-                meta=name.replace("annotations/","metadata/",1);keep(meta,meta)
+            if previous==n and previous_paragraphs.get(ident)==paragraphs.get(ident) and old_authors.get(ident)==authors.get(ident) and not SHARED_MATH.get():keep(name,name)
+            elif previous and not SHARED_MATH.get():keep_layout(name,name,previous,n)
         def numbering_inputs(nodes):
             return [(n["id"],n["level"],n.get("restart"),n.get("numbered",True)) for n in nodes]
         same_numbering=numbering_inputs(old["thesis"])==numbering_inputs(doc["thesis"])
         if same_numbering and target_layout==layout and old.get("title")==doc.get("title") and list(old_paths.values())==list(new_paths.values()) and not SHARED_MATH.get():keep("main.tex","main.tex")
         keys=("format","version","id","title","originalLabels","annotationAuthors")
-        if (fields(old,keys)==fields(doc,keys) and ("paragraphs" in old)==("paragraphs" in doc)
+        if (fields(old,keys)==fields(doc,keys)
                 and previous_notes.keys()=={n["id"] for n in doc["blocks"]}):
             keep("metadata/document.tex","metadata/document.tex")
         keep("figure-layout.tex","figure-layout.tex")
@@ -527,6 +541,8 @@ class TexStorage:
         save_fields(managed_files=len(current))
         save_mark("reread_source")
         if current!=data:raise RuntimeError("Project changed during save; reopen and retry")
+        if not paragraph_index_valid(doc):
+            doc["paragraphs"] = rebuild(old,doc)
         asset_updates=asset_updates or {}
         assets=self.prepare_assets(doc,old,prepared=asset_updates)
         save_mark("prepare_assets")

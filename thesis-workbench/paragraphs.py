@@ -1,4 +1,4 @@
-"""Persistent IDs for the prose portions of Markdown, without hidden markers."""
+"""Paragraph ranges and identities for PeTeX editor projections."""
 import collections
 import difflib
 import hashlib
@@ -34,6 +34,35 @@ def fingerprint(text):
 
 def nodes(doc):
     return {n["id"]: n for s in ("thesis", "blocks") for n in doc.get(s, [])}
+
+
+def source_index(doc, markers):
+    """Derive identities without writing files or changing a revision on each read."""
+    owners = nodes(doc)
+    used = set(owners)
+    for values in markers.values():
+        for key in values.values():
+            if key in used:
+                raise ValueError("Duplicate paragraph ID: " + key)
+            used.add(key)
+    result = {}
+    for owner, node in owners.items():
+        records = []
+        occurrences = collections.Counter()
+        for start, _, text in prose_spans(node["body"]):
+            digest = fingerprint(text)
+            key = markers.get(owner, {}).get(start)
+            if key is None:
+                while True:
+                    occurrences[digest] += 1
+                    seed = f"petex:{owner}:{digest}:{occurrences[digest]}"
+                    key = "para-" + uuid.uuid5(uuid.NAMESPACE_URL, seed).hex
+                    if key not in used:
+                        break
+                used.add(key)
+            records.append({"id": key, "hash": digest})
+        result[owner] = records
+    return result
 
 
 def paragraph_index_valid(doc):

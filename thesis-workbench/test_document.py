@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import server
-from document import Document, create_tex_document, revision, content, annotation_locations, migrate_current_annotation_ranges, strip_legacy_annotation_ranges, validate_annotation_locations, preserve_range_anchors, collapse_empty_annotation_ranges
+from document import Document, create_tex_document, revision, content, annotation_locations, derive_text_owners, validate_annotation_locations, preserve_range_anchors, collapse_empty_annotation_ranges
 from document import read_object
 from paragraphs import rebuild
 
@@ -71,21 +71,15 @@ class AnnotationAnchorTests(unittest.TestCase):
         first = "A [[embed:note]]first"
         self.assertEqual(preserve_range_anchors(raw, first, "A replacement"), "A [[embed:note]]replacement")
 
-    def test_range_anchor_validation_and_current_migration(self):
-        doc = {"thesis": [{"id": "chapter", "body": "Before [[embed:note]]Alpha $x+1$ beta\n\nSecond paragraph. Rest."}],
-               "blocks": [{"id": "note", "body": "Note", "annotation": {"owner": "chapter", "segments": [
-                   {"partOffset": 0, "mathQuote": 'Alpha '+chr(0xfffc)+'"x+1"'+chr(0xfffc)+' beta'},
-                   {"partOffset": 1, "quote": "Second paragraph."}]}}]}
-        # Only current documents receive this conversion.
-        historical = json.loads(json.dumps(doc))
-        self.assertTrue(migrate_current_annotation_ranges(doc))
-        self.assertIn("Second paragraph.[[endembed:note]] Rest.", doc["thesis"][0]["body"])
-        self.assertEqual(doc["blocks"][0]["annotation"], {"owner": "chapter"})
-        self.assertEqual(len(annotation_locations(doc)["note"]), 1)
+    def test_range_anchor_owns_placement(self):
+        doc = {"thesis": [{"id": "chapter", "body": "[[embed:note]]Alpha[[endembed:note]]"}],
+               "blocks": [{"id": "note", "body": "Note", "annotation": {"owner": "other", "floatOffset": {"x": 2, "y": 3}}}]}
+        derive_text_owners(doc)
+        self.assertEqual(doc["blocks"][0]["annotation"], {"owner": "chapter", "floatOffset": {"x": 2, "y": 3}})
         validate_annotation_locations(doc)
-        self.assertFalse(migrate_current_annotation_ranges(doc))
-        self.assertTrue(strip_legacy_annotation_ranges(historical))
-        self.assertNotIn("endembed", historical["thesis"][0]["body"])
+        doc["thesis"][0]["body"] = "Alpha"
+        derive_text_owners(doc)
+        self.assertEqual(doc["blocks"][0], {"id": "note", "body": "Note"})
         doc["thesis"][0]["body"] = "[[endembed:note]] orphan"
         with self.assertRaisesRegex(ValueError, "Invalid annotation end anchor"):
             validate_annotation_locations(doc)

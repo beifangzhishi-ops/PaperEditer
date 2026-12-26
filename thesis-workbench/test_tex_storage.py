@@ -332,6 +332,7 @@ class NativeStorageTests(unittest.TestCase):
         from tex_storage import TexStorage
         from tex_snapshot import section_meta_path
         data=TexStorage(entry).text_map()
+        self.assertNotIn(section_meta_path("demo-start"), data)
         self.assertNotIn(b"PEsectionfield{file}",data[section_meta_path(node["id"])])
         server.open_workspace(str(entry))
         state=server.state()
@@ -345,7 +346,8 @@ class NativeStorageTests(unittest.TestCase):
         doc=server.PACKAGE
         state=server.state()
         body="Figure [[ref:fig-empty]].\n\n:::figure fig-empty\nPending image\n\n\n:::\n"
-        state["thesis"][0]["body"]=body
+        state["thesis"][0]["body"]+="\n\n"+body
+        body=state["thesis"][0]["body"]
         code,saved=server.save(state)
         self.assertEqual(code,200,saved)
         doc.flush_native_source()

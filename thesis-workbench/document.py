@@ -22,7 +22,7 @@ from local_runtime import user_dir, ensure_git, git_executable
 from workspace import json_bytes, replace_bytes, OBJECT, IMAGE, save_profile, save_mark, save_fields
 from merge import merge_content, block_label, strip_annotation_titles
 from paragraphs import paragraph_index_valid, rebuild, paragraph_value
-from document_core import ProjectionError, VERSION, IMAGE_TYPES, ASSET, REF, annotation_locations, validate_annotation_locations, validate_document_state, check_document, check_editor_request
+from document_core import derive_text_owners, ProjectionError, VERSION, IMAGE_TYPES, ASSET, REF, annotation_locations, validate_annotation_locations, validate_document_state, check_document, check_editor_request
 import collaboration
 
 # Request-local startup diagnostics; idle polling and background scans are untraced.
@@ -53,10 +53,7 @@ TAG = re.compile(r"[0-9a-f]{32}")
 
 
 def split_annotation_locations(doc):
-    """Preserve every legacy placement with a distinct annotation identity.
-
-    Only active placements are migrated. Historical snapshots remain intact.
-    """
+    """Give placements duplicated by a partial restore distinct identities."""
     locations = annotation_locations(doc)
     if not any(len(places) > 1 for places in locations.values()):
         return False
@@ -67,10 +64,10 @@ def split_annotation_locations(doc):
             continue
         note = notes[key]
         original = copy.deepcopy(note)
-        meta = [b for b in [original.get("annotation", {}), *(original.get("textBindings") or [])] if isinstance(b, dict)]
+        meta = original.get("annotation")
         for i, place in enumerate(places):
             current = note if i == 0 else copy.deepcopy(original)
-            for field in ("annotation", "textBindings", "objectBindings", "freePlacements"):
+            for field in ("annotation", "objectBindings", "freePlacements"):
                 current.pop(field, None)
             if i:
                 new_id = "block-" + uuid.uuid4().hex
@@ -79,16 +76,14 @@ def split_annotation_locations(doc):
                 ids.update({m[1]: "subfig-" + uuid.uuid4().hex for m in re.finditer(r'wb-id:([^\s"]+)', current["body"])})
                 body = OBJECT.sub(lambda m: m[0].replace(":::" + m[1] + " " + m[2], ":::" + m[1] + " " + ids[m[2]], 1), current["body"])
                 body = re.sub(r'wb-id:([^\s"]+)', lambda m: "wb-id:" + ids[m[1]], body)
-                # Nested legacy markers belong to the original annotation; do
+                # Nested markers belong to the original annotation; do
                 # not create extra placements by copying its text.
                 current["body"] = REF.sub(lambda m: block_label(notes[m[2]]["body"]) if m[1] == "embed" and m[2] in notes else "[[" + m[1] + ":" + ids.get(m[2], m[2]) + "]]", body)
                 doc["blocks"].append(current)
             if place[0] == "text":
                 _, owner, start, end = place
-                match = next((b for b in meta if b.get("owner") == owner["id"] and b.get("quote") and owner["body"][end:].startswith(b["quote"])), None)
-                match = match or next((b for b in meta if b.get("owner") == owner["id"]), None)
-                if match:
-                    current["annotation"] = dict(copy.deepcopy(match), mode=match.get("mode", "selection" if match.get("quote") else "caret"))
+                if meta and meta.get("owner") == owner["id"]:
+                    current["annotation"] = copy.deepcopy(meta)
                 if i:
                     replacements.setdefault(owner["id"], []).append((owner, start, end, current["id"]))
             elif place[0] == "object":
@@ -177,107 +172,6 @@ def collapse_empty_annotation_ranges(body, *, discard_orphans=False):
     return REF.sub(replace, body)
 
 
-def strip_legacy_annotation_ranges(doc):
-    """Remove obsolete matching metadata, retaining popup positioning."""
-    changed = False
-    for note in doc["blocks"]:
-        if "textBindings" in note:
-            note.pop("textBindings")
-            changed = True
-        meta = note.get("annotation")
-        if isinstance(meta, dict):
-            clean = {k: meta[k] for k in ("owner", "floatOffset") if k in meta}
-            if clean != meta:
-                note["annotation"] = clean
-                changed = True
-    return changed
-
-
-def migrate_current_annotation_ranges(doc):
-    """Convert exact old anchors in the current document once, not on restore."""
-    owners = {n["id"]: n for n in doc["thesis"]}
-    edits = {}
-
-    def parts(body):
-        result = []
-        def prose(start, end):
-            at = start
-            for raw in re.split(r"(\r?\n[ \t]*\r?\n+)", body[start:end]):
-                if raw.strip():
-                    a = at + len(raw) - len(raw.lstrip())
-                    result.append((a, a + len(raw.strip()), True))
-                at += len(raw)
-        at = 0
-        for m in OBJECT.finditer(body):
-            prose(at, m.start())
-            result.append((m.start(), m.end(), False))
-            at = m.end()
-        prose(at, len(body))
-        return result
-
-    math_pattern = re.compile(r"(?<!\\)\$([^\n$]+)\$|\\\((.*?)\\\)")
-    def matched_end(body, start, limit, segment):
-        quote = segment.get("mathQuote")
-        if quote:
-            cursor = start
-            for i, value in enumerate(quote.split("\ufffc")):
-                if i % 2:
-                    try:
-                        tex = json.loads(value)
-                    except (ValueError, TypeError):
-                        return None
-                    m = math_pattern.match(body, cursor, limit)
-                    if not m or (m[1] if m[1] is not None else m[2]) != tex:
-                        return None
-                    cursor = m.end()
-                else:
-                    if i == len(quote.split("\ufffc")) - 1:
-                        value = value.rstrip("\r\n")
-                    if not body.startswith(value, cursor, limit):
-                        return None
-                    cursor += len(value)
-            return cursor if cursor > start else None
-        quote = segment.get("quote", "").rstrip("\r\n")
-        return start + len(quote) if quote and body.startswith(quote, start, limit) else None
-
-    for note in doc["blocks"]:
-        for binding in (note.get("annotation"), *(note.get("textBindings") or [])):
-            if not isinstance(binding, dict):
-                continue
-            owner = owners.get(binding.get("owner"))
-            if not owner:
-                continue
-            body = owner["body"]
-            start_token = "[[embed:" + note["id"] + "]]"
-            end_token = "[[endembed:" + note["id"] + "]]"
-            if body.count(start_token) != 1 or end_token in body:
-                continue
-            start = body.index(start_token) + len(start_token)
-            spans = parts(body)
-            first = next((i for i, (a, b, prose) in enumerate(spans) if prose and a <= start <= b), None)
-            if first is None:
-                continue
-            segments = binding.get("segments") or [binding]
-            end = None
-            for segment in segments:
-                offset = segment.get("partOffset", 0)
-                if not isinstance(offset, int) or offset < 0 or first + offset >= len(spans):
-                    end = None
-                    break
-                a, b, prose = spans[first + offset]
-                end = matched_end(body, start if offset == 0 else a, b, segment) if prose else None
-                if end is None:
-                    break
-            if end is not None and end > start:
-                edits.setdefault(owner["id"], []).append((end, end_token))
-                break
-    for owner, positions in edits.items():
-        n = owners[owner]
-        for at, token in sorted(positions, reverse=True):
-            n["body"] = n["body"][:at] + token + n["body"][at:]
-    return strip_legacy_annotation_ranges(doc) or bool(edits)
-
-
 # A portable, reserved resource for the built-in example. Ordinary user
 # assets remain document-local; never fall back to other users' files.
 EXAMPLE_IMAGE = "paperediter-example-swatches.png"
@@ -315,8 +209,7 @@ def create_tex_document(filename,validator,initial=None,*,record_id=None,templat
                   "assetHashes","sourceHashes","annotationAuthors","remoteEdited"):
             if k in initial:doc[k]=copy.deepcopy(initial[k])
     strip_annotation_titles(doc)
-    split_annotation_locations(doc)
-    migrate_current_annotation_ranges(doc)
+    normalize_projection(doc)
     register_example_resource(doc)
     doc["paragraphs"]=copy.deepcopy(initial.get("paragraphs",{})) if initial else {}
     if not paragraph_index_valid(doc):doc["paragraphs"]=rebuild(None,doc)
@@ -541,8 +434,15 @@ def read_object(doc, object_id, historical=False):
             "value": value, "annotations": [entry[2] for entry in entries]}
 
 
+def normalize_projection(doc):
+    """Use native unstarred headings by default and derive bindings from the body."""
+    for section in doc["thesis"]:
+        section.setdefault("numbered", True)
+    derive_text_owners(doc)
+
+
 def section_numbered(node):
-    return node.get('numbered', not node['id'].startswith(('abstract-', 'front-', 'back-')))
+    return node.get('numbered', True)
 
 
 def objects(doc, *, include_deleted=False):
@@ -883,8 +783,6 @@ class SnapshotDocument:
         if backend.pending.exists() or backend.text_map()!=files:
             raise ValueError("Native project changed during read; retry")
         check_document(doc,self.validator)
-        if not paragraph_index_valid(doc):
-            raise ValueError("Invalid paragraph index; open the document in PaperEditer to repair it")
         return document_state(doc)
 
     def existing_history(self):
@@ -972,12 +870,6 @@ class Document:
             open_mark("git_init")
             if self._native_background:self.history.pending_reason="opening"
             open_mark("initial_metadata")
-            if not paragraph_index_valid(doc):
-                try:prior=self.history.current()
-                except (ValueError,KeyError,IndexError,TypeError,OverflowError,StopIteration):prior=None
-                doc["paragraphs"]=rebuild(prior,doc)
-                self.replace(self._primary_read(),doc)
-            open_mark("paragraph_index")
             self.record(doc,"Initial version","initial")
             open_mark("initial_history")
             self._cached_raw,self._cached_doc=self._tex_raw,copy.deepcopy(doc)
@@ -1388,10 +1280,6 @@ class Document:
                 doc = copy.deepcopy(self._cached_doc)
             else:
                 doc=copy.deepcopy(self._tex_doc)
-                if not self._projection_error and not paragraph_index_valid(doc):
-                    doc["paragraphs"]=rebuild(self._cached_doc,doc)
-                    self.replace(raw,doc)
-                    raw=self._primary_read()
                 self._cached_raw, self._cached_doc = raw, copy.deepcopy(doc)
             self.record(doc, "External modification / recovered save", "external")
             self.local.doc = doc
@@ -1462,9 +1350,9 @@ class Document:
                 if self._native_buffer and isinstance(n.get("body"), str) and "\r" in n["body"]:
                     n["body"] = n["body"].replace("\r\n", "\n").replace("\r", "\n")
         strip_annotation_titles(next_doc)
+        normalize_projection(next_doc)
         next_doc["paragraphs"] = rebuild(doc, next_doc, trusted=True)
         save_mark("rebuild_paragraphs")
-        strip_legacy_annotation_ranges(next_doc)
         register_example_resource(next_doc)
         self.register_staged_images(next_doc)
         clipboard = payload.get("clipboardAssets", {})
@@ -1629,7 +1517,7 @@ class Document:
         if local.get("remoteEdited") or remote.get("remoteEdited"):result["remoteEdited"]=True
         if not conflicts:
             result["paragraphs"]=rebuild(remote,result)
-            strip_legacy_annotation_ranges(result)
+            normalize_projection(result)
             register_example_resource(result)
             self.register_staged_images(result)
             check_document(result,self.validator)
@@ -1676,7 +1564,7 @@ class Document:
             if expected!=revision(doc):
                 return 409,{"error":"Document revision changed; read and retry"}
             next_doc=apply_operations(doc,operations)
-            strip_legacy_annotation_ranges(next_doc)
+            normalize_projection(next_doc)
             register_example_resource(next_doc)
             collaboration.stamp_annotations(doc,next_doc)
             check_document(next_doc,self.validator)
@@ -1820,7 +1708,7 @@ class Document:
             for n in next_doc["thesis"] + next_doc["blocks"]:
                 n["body"] = collapse_empty_annotation_ranges(n["body"], discard_orphans=True)
             split = split_annotation_locations(next_doc)
-            strip_legacy_annotation_ranges(next_doc)
+            normalize_projection(next_doc)
             if split or not paragraph_index_valid(next_doc):
                 next_doc["paragraphs"] = rebuild(doc, next_doc)
             collaboration.stamp_annotations(doc,next_doc)

@@ -41,11 +41,10 @@
 | 文件 | 职责 |
 | --- | --- |
 | `main.tex` | 模板入口、文档标题、按阅读顺序展开的章节 `\input` 列表 |
-| `sections/` | 按稳定 ID 命名的扁平章节 TeX 文件，每章一份 |
+| `sections/` | 按稳定 ID 命名的扁平章节 TeX 文件，每节一份 |
 | `annotations/` | 每条批注一份独立 TeX 文件，不参与论文 PDF 正文 |
-| `metadata/document.tex` | 文档 ID、模式及全局元数据 |
-| `metadata/sec-*.tex` | 章节 ID 对应元数据，每节必须存在 |
-| `metadata/note-*.tex` | 批注段落元数据（存在时保留） |
+| `metadata/document.tex` | 首行 `\PEschema{petex}{1}`，其后为文档身份、归属与全局属性 |
+| `metadata/sec-*.tex` | 可选章节属性。普通新章节只需标题、标签、正文和入口引用 |
 | `figures/` | PNG、JPEG、GIF、WebP 图片资源 |
 | `refs.bib` | BibTeX 文献库 |
 | `figure-layout.tex` | 项目模板使用的排版宏定义 |
@@ -72,10 +71,10 @@ ID 使用 1–160 个 ASCII 字符 `[A-Za-z0-9_.:-]`，文档内唯一。既有 
 
 - 章节源文件的标题和稳定标签，标题命令决定层级；
 - `main.tex` 中的 `\input{sections/sec-<encoded-id>.tex}` 列表。路径相对项目根目录、使用 `/`、每个 `\input` 单独一行；不在章节文件内嵌套 `\input`；
-- `metadata/sec-<encoded-id>.tex`。新章节创建对应文件（无额外元数据时为空）；保留已存在的段落 ID、指纹和其他有效元数据。不写章节顺序 `order` 或派生 Markdown 路径 `file`。ID 文件名编码规则：小写 ASCII 字母、数字、连字符和点原样，其余字符用下划线加两位小写十六进制 ASCII 编码。例如 `sec:c03` 对应 `sections/sec-sec_3ac03.tex` 和 `metadata/sec-sec_3ac03.tex`；
-- 批注所有者、正文锚点和引用。移除有绑定的对象前先检查关联；不能遗留悬空批注父节点。删除章节移除不再使用的章节元数据；不要为了重排章节而重新生成已有 ID。
+- 既有章节的可选属性文件随章节保留。文件名编码规则为小写 ASCII 字母、数字、连字符和点原样，其余字符用下划线加两位小写十六进制 ASCII 编码。例如 `sec:c03` 对应 `sections/sec-sec_3ac03.tex`。
+- 移动带批注的内容时一并移动锚点。删除章节前检查关联目标和引用，删除该节专属的属性文件。
 
-`% PE-layout: stable-v1` 标记的项目采用稳定 ID 路径。修改标题、移动章节或调整层级不改变文件路径；变更顺序只调整主文件的引用顺序。现有编号目录由 PE 在保存时迁移，迁移前使用 outline 输出的实际路径，不自行批量改名。
+`% PE-layout: stable-v1` 标记的项目采用稳定 ID 路径。修改标题、移动章节或调整层级不改变文件路径；变更顺序只调整主文件的引用顺序。
 
 例如：
 
@@ -84,6 +83,19 @@ sections/sec-intro.tex
 sections/sec-background.tex
 sections/sec-methods.tex
 ```
+
+## 段落身份
+
+使用空行分段。Agent 可直接写普通正文。编辑器给段落分配的稳定身份以单行 TeX 注释紧贴在段落前，正文和批注使用相同规则。
+
+```latex
+% PE-paragraph: para-0123456789abcdef0123456789abcdef
+保留已有身份的段落。
+
+直接新增的段落。
+```
+
+编辑内容时保留原标记。移动整段时连同标记剪切。复制时只复制正文。拆段时标记留给首段，合段时只留一个标记。删段时删除对应标记。每个标记使用唯一的 `para-` 加 32 位小写十六进制字符。独立图表、公式和单独成段的位置锚点使用自身 ID。
 
 ## 正文、公式、引用
 
@@ -123,7 +135,7 @@ Article 模板使用 `\section*`。条目之间保留空行；符号与释义各
 图和表具有 PeTeX 编辑语义，不能仅用裸 `figure`、`tabular` 或 `longtable` 替换。
 
 - 图使用 `\PEfigure{题注}{标签}{内容}`，图内保留 `\PEfigurerow{...}`、`\PEimage{alt}{布局元数据}{元数据存在标记}{图像布局}`、`\PEfigshape{形状}`、子图标签、`\PEsubcaption{...}` 和 `\PEfignote{...}`。空图是合法编辑状态，保留图题、标签、编号及 `\PEfigshape`，无图像时不生成 `\includegraphics`。`\includegraphics` 路径形如 `figures/diagram.png`。沿用当前文件或 GUI 创建的同类图件结构，不自行简化宏。图文件名使用 ASCII 字母、数字、点、连字符或下划线。添加图片后保留实体文件；GUI 会发现 `figures/` 中的新资源。
-- 表使用 `\begin{PEtable}`、`\PEtablemeta{表头行数}{宽度}{样式}{单元格ID顺序}`、`\PErow{行ID}{高度}`、`\PEcol{列ID}{宽度}`、带题注和标签的原生 `longtable` 以及 `\PEcell{ID}{行}{列}{跨行数}{跨列数}{水平对齐}{垂直对齐}{边线}{内容}`，最后 `\end{PEtable}`。保留行、列、单元格 ID 和布局；增删行列时同步调整单元格序号、跨行跨列及 ID 顺序。单元格内换行用 `\PEcellbreak{}`，表注用 `\PEtablenote{...}`。新增复杂图表可先通过 GUI 生成可验证的同类结构。无竖线时列内容宽度按版心占比扣除两侧的 `\tabcolsep`；含竖线时每列另留 2 pt，跨列按所跨列数累计。
+- 表使用 `\begin{PEtable}`、`\PEtablemeta{表头行数}{宽度}{样式}`、`\PErow{行ID}{高度}`、`\PEcol{列ID}{宽度}`、带题注和标签的原生 `longtable` 以及 `\PEcell{ID}{行}{列}{跨行数}{跨列数}{水平对齐}{垂直对齐}{边线}{内容}`，最后 `\end{PEtable}`。保留行、列、单元格 ID 和布局；单元格顺序取自实际排列，增删行列时调整坐标和跨度。单元格内换行用 `\PEcellbreak{}`，表注用 `\PEtablenote{...}`。新增复杂图表可先通过 GUI 生成可验证的同类结构。无竖线时列内容宽度按版心占比扣除两侧的 `\tabcolsep`；含竖线时每列另留 2 pt，跨列按所跨列数累计。
 
 ## 批注
 
@@ -132,19 +144,19 @@ Article 模板使用 `\section*`。条目之间保留空行；符号与释义各
 ```latex
 \PEannotation{note-example}{}{0}{1}
 \PElegacyfield{file}{blocks/note-example.md}
-\PEtextplacement{sec-methods}{-}{-}
+\PEtextoffset{-}{-}
 \PEbody{}
 这里需要补充数据来源。
 ```
 
-对应章节或批注正文中使用 `\PEanchor{note-example}被批注的文字\PEendanchor{note-example}`；位置批注只用 `\PEanchor`。移动带批注的正文要一起维护锚点和所有者。修改批注正文只编辑 `\PEbody{}` 之后的内容，保留原身份、归属、偏移和作者信息。
+对应章节或批注正文中使用 `\PEanchor{note-example}被批注的文字\PEendanchor{note-example}`；位置批注只用 `\PEanchor`。移动带批注的正文一并移动起止锚点。修改批注正文只编辑 `\PEbody{}` 之后的内容，保留原身份、归属、偏移和作者信息。
 
 ### 批注定位与章节归属
 
 批注文件独立于章节文件，通过稳定 ID 与正文建立关联。`\PEannotation` 的父批注 ID、顺序和级别描述批注树；正文归属由实际放置位置确定。每条批注最多有一个实际放置位置，也可以尚未放置。三种放置方式为：
 
-- 文字绑定：`\PEtextplacement{所有者ID}{偏移X}{偏移Y}` 记录文字所在章节或批注的 ID 及偏移；实际文字范围或位置由所有者正文中的 `\PEanchor{批注ID}` 和可选的 `\PEendanchor{批注ID}` 确定。
-- 对象绑定：`\PEobjectplacement{对象ID}{偏移X}{偏移Y}` 的首参数为被绑定对象的稳定 ID。目标可以是章节、图、子图、独立公式或表等对象。对象所属章节由其在章节源码中的位置确定；对象 ID 来自对应的 `\label`、`\PEid`，子图还保存在 `\PEimage` 的布局元数据 `wb-id:子图ID` 中。
+- 文字绑定由正文中的 `\PEanchor{批注ID}` 和可选的 `\PEendanchor{批注ID}` 决定位置、范围和归属。`\PEtextoffset{偏移X}{偏移Y}` 记录浮窗偏移。
+- 对象绑定：`\PEobjectplacement{对象ID}{偏移X}{偏移Y}` 的首参数为被绑定对象的稳定 ID。目标可以是章节、图、子图、独立公式或表等对象。对象所属章节由其在章节源码中的位置确定；对象 ID 来自对应的 `\label`、`\PEid`，子图身份取自子图标签。
 - 自由位置绑定使用 `\PEfreeplacement{放置ID}{页面}{X}{Y}{偏移X}{偏移Y}`。首参数标识这条放置记录。第二个参数填章节 ID、批注 ID 或全文页面标记 `@document`。全文自由批注的坐标相对于全文页面，`@document` 专用于这个参数。
 
 指定章节及其下级章节的关联批注集合，包括这些章节正文中的文字锚点所指批注、绑定这些章节自身或其内部对象 ID 的批注，以及页面 ID 指向这些章节的自由位置批注。批注正文也可以包含文字锚点、对象及自由位置关联；其内部关联按相同机制解析。父批注关系本身不是放置记录。文件首行带 `\PEdeleted` 的批注属于回收站，不计入当前有效批注集合。
@@ -159,4 +171,4 @@ Article 模板使用 `\section*`。条目之间保留空行；符号与释义各
 
 ## 检查与提交
 
-`petex check main.tex` 对磁盘源码执行格式、章节和批注解析、元数据与完整文档结构检查。返回 0 才表示检查通过；错误返回 1，并给出文件和可定位时的行号。该命令不替代 PDF 编译、文献与交叉引用核对或学术内容审阅。检查失败时直接修复对应源码，不更改 PE 程序绕过检查。
+`petex check main.tex` 对磁盘源码执行格式、章节和批注解析、段落身份、重复标签、对象引用、批注目标和章节图片检查。返回 0 才表示检查通过；错误返回 1，并给出文件和可定位时的行号。该命令不替代 PDF 编译、文献与交叉引用核对或学术内容审阅。检查失败时直接修复对应源码，不更改 PE 程序绕过检查。

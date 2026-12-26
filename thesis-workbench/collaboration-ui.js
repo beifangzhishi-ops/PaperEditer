@@ -124,7 +124,7 @@ function conflictPartSignature(part,view){
         .map(([name,image])=>[name,image?.identity||null,image?.pending||false]);
     return JSON.stringify([part.raw,images]);
 }
-const conflictFieldLabels={level:'章节级别',numbered:'自动编号',restart:'重新编号',parent:'上级章节',textBindings:'文字绑定',objectBindings:'对象绑定',freePlacements:'自由放置',annotation:'批注属性',deletedAt:'删除时间'};
+const conflictFieldLabels={level:'章节级别',numbered:'自动编号',restart:'重新编号',parent:'上级章节',objectBindings:'对象绑定',freePlacements:'自由放置',annotation:'批注属性',deletedAt:'删除时间'};
 function conflictValueText(value){
     if(value===undefined||value===null)return '（无）';
     if(typeof value==='boolean')return value?'是':'否';

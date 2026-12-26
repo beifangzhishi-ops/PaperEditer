@@ -11,7 +11,7 @@ import tex_document as tex
 
 def template_root():
     from local_runtime import user_dir
-    root = user_dir().resolve() / "templates"
+    root = user_dir().resolve() / "templates-petex-1"
     if root.exists():
         if not root.is_dir() or root.resolve() != root:
             raise ValueError("Invalid template directory")

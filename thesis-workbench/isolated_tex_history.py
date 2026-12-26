@@ -133,7 +133,7 @@ class IsolatedNativeHistory(NativeHistory):
                     current = tree_files(repo, commit.id.decode("ascii"))
                     previous = tree_files(repo, commit.parents[0].decode("ascii")) if commit.parents else {}
                     for name in current.keys() | previous.keys():
-                        if name.startswith((b"annotations/", b"metadata/note-")) and current.get(name) != previous.get(name):
+                        if name.startswith(b"annotations/") and current.get(name) != previous.get(name):
                             ranks.setdefault(name.decode("utf-8"), rank)
             self._annotation_order_cache = cached = (head, ranks)
         import tex_document as tex
@@ -141,7 +141,7 @@ class IsolatedNativeHistory(NativeHistory):
         ordered = []
         for ident in set(ids):
             name = tex.annotation_path(ident)
-            rank = min(ranks.get(name, float("inf")), ranks.get(name.replace("annotations/", "metadata/", 1), float("inf")))
+            rank = ranks.get(name, float("inf"))
             if rank != float("inf"):
                 ordered.append((rank, ident))
         return {"ids": [ident for _, ident in sorted(ordered)], "indexing": False}

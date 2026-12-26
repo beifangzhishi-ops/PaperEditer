@@ -199,11 +199,14 @@ def query(doc, q):
             if not (scope or kinds or q.get("objects")):
                 continue
         parts = [(m.start(), m.end(), m[2], m[1], m[0]) for m in OBJECT.finditer(s["body"])]
-        for record, (a,b,raw) in zip(doc["paragraphs"].get(oid, []), prose_spans(s["body"]), strict=True):
-            parts.append((a,b,record["id"],"paragraph",raw))
+        if not kinds:
+            for record, (a,b,raw) in zip(doc["paragraphs"][oid], prose_spans(s["body"]), strict=True):
+                parts.append((a,b,record["id"],"paragraph",raw))
         groups[oid] = []
         for a,b,key,kind,raw in sorted(parts):
             row = dict(id=key, owner=oid, kind=kind, path=s["path"], body=raw, start=a, end=b)
+            if key in rows or key in notes:
+                raise ValueError(f"重复的对象 ID {key}，请检查 {s['source']}")
             rows[key] = row
             groups[oid].append(row)
             if cmd=="outline" and (not kinds or kind in kinds):

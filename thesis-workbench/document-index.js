@@ -25,7 +25,7 @@ function ownerProjection(n){
 const objectList=n=>ownerProjection(n).objects.map(o=>({...o}));
 function objectIds(n){return objectList(n).flatMap(o=>[o.id,...(o.kind==='figure'?[...o.body.matchAll(figureImagePattern())].map((m,i)=>figureImageId(m[3],o.id,i)):[])])}
 function occupiedObjectIds(){return new Set(all().flatMap(n=>[n.id,...objectIds(n)]))}
-function sectionNumbered(n){return n.numbered??!/^(abstract|front|back)-/.test(n.id)}
+function sectionNumbered(n){return n.numbered??true}
 const numberFormats={arabic:'1, 2, 3',Alph:'A, B, C',alph:'a, b, c',Roman:'I, II, III',chinese:'一、二、三'};
 function numberingDescription(n){
     if(!sectionNumbered(n))return '无编号';

@@ -40,6 +40,8 @@ def project_state(root):
         n=dict(header.metadata,body=tex.decode_body(header.body_tex))
         notes.append((n,None))
         if header.author is not None:authors[n["id"]]=header.author
+    from document_core import derive_text_owners
+    derive_text_owners(dict(thesis=nodes,blocks=[n for n,_ in notes]))
     return dict(title=title,revision=digest.hexdigest(),thesis=nodes,
                 blocks=[n for n,_ in tex.annotation_order(notes,seen)],annotationAuthors=authors)
 

@@ -8,14 +8,15 @@ portable project repository. No document JSON is written.
 import re
 import copy
 
+from paragraphs import source_index
 import tex_document as t
-from document_core import validate_node_fields, ProjectionError
+from document_core import validate_node_fields, ProjectionError, derive_text_owners
 
 # All metadata commands have a fixed field schema. Text is escaped TeX,
 # including line breaks; no JSON serialization or executable metadata.
 ARITY = {
     "PEschema":2,"PEdocumentid":1,"PEtitleabsent":0,"PEsectionfield":2,
-    "PEparagraphs":0,"PEparagraph":2,"PEoriginal":3,
+    "PEoriginal":3,
     "PEreportstring":2,"PEreportint":2,"PEreportlist":1,"PEreportitem":2,
     "PEasset":2,"PEsource":2,"PEassethash":2,"PEsourcehash":2,
     "PEresourcegroup":1,"PEupload":1,"PEremoteedited":1,
@@ -30,7 +31,7 @@ def literal(value):
 
 # Fixed-schema metadata is not general LaTeX. A strict lexical parser
 # recognizes only the writer's literal escapes, avoiding thousands of
-# LatexWalker instances for path registrations and paragraph fingerprints.
+# LatexWalker instances for project attributes.
 LITERAL_ESCAPES = {**t.ESCAPED, r"\PEreturn{}":"\r",
                    r"\PEnewline{}":"\n", r"\PEtab{}":"\t"}
 ESCAPE_PATTERN = "|".join(re.escape(k) for k in sorted(LITERAL_ESCAPES,key=len,reverse=True))
@@ -53,6 +54,11 @@ def records(source):
         match=pattern.fullmatch(line) if pattern else None
         if not match:raise ValueError("Invalid metadata record")
         yield head[1],[LITERAL_TOKEN.sub(lambda m:LITERAL_ESCAPES[m[0]],v) for v in match.groups()]
+
+
+def require_schema(source):
+    if not source.startswith(rec("PEschema","petex",1)) or source.count("\\PEschema{") != 1:
+        raise ProjectionError("metadata/document.tex","Expected PeTeX 1 with inline paragraph IDs; no migration performed")
 
 
 def section_meta_path(ident):
@@ -100,28 +106,26 @@ def encode_snapshot(doc, *, template='legacy-book', layout='stable', entry_sourc
              "importReport","assets","sources","assetHashes","sourceHashes","uploadDirectory",
              "paragraphs","annotationAuthors","remoteEdited","chapterSeries"}
     if set(doc)-allowed:raise ValueError("Unknown document fields: "+str(set(doc)-allowed))
-    if doc["format"]!="paperediter" or doc["version"]!=3:raise ValueError("Unsupported JSON version")
+    if doc["format"]!="paperediter" or doc["version"]!=3:raise ValueError("Unsupported editor projection")
     for space in ("thesis","blocks"):
         for node in doc[space]:validate_node_fields(node,space)
     authors=doc.get("annotationAuthors",{})
     annotations=doc["blocks"]
     if derived_files:
         annotations=[{k:v for k,v in n.items() if k!="file" or v!=virtual_file("blocks",n["id"])} for n in annotations]
-    files=t.project_sources(doc.get("title","PaperEditer"),doc["thesis"],series=doc.get("chapterSeries"),annotations=annotations,authors=authors,template=template,layout=layout,entry_source=entry_source,reuse=reuse)
+    files=t.project_sources(doc.get("title","PaperEditer"),doc["thesis"],series=doc.get("chapterSeries"),annotations=annotations,authors=authors,template=template,layout=layout,entry_source=entry_source,reuse=reuse,paragraphs=doc.get("paragraphs"))
     if "cover" in doc:
         import tex_cover
         files[tex_cover.PATH]=tex_cover.render(doc["cover"])
-    meta=rec("PEschema",doc["format"],doc["version"])
+    meta=rec("PEschema","petex",1)
     if "id" in doc:meta+=rec("PEdocumentid",doc["id"])
     if "title" not in doc:meta+=rec("PEtitleabsent")
-    for k in ("paragraphs","annotationAuthors"):
-        if k in doc:meta+=rec("PEresourcegroup",k)
+    if "annotationAuthors" in doc:meta+=rec("PEresourcegroup","annotationAuthors")
     if "originalLabels" in doc:
         meta+=rec("PEresourcegroup","originalLabels")
         for key,v in doc["originalLabels"].items():
             if set(v)!={"number","page"}:raise ValueError("Unsupported original label")
             meta+=rec("PEoriginal",key,v["number"],v["page"])
-    section_ids={n["id"] for n in doc["thesis"]}
     reuse=reuse or {}
     for n in doc["thesis"]:
         name=section_meta_path(n["id"])
@@ -132,21 +136,11 @@ def encode_snapshot(doc, *, template='legacy-book', layout='stable', entry_sourc
         for k in ("number","file","source"):
             if k in n and not (derived_files and k=="file" and n[k]==virtual_file("thesis",n["id"])):m+=rec("PEsectionfield",k,n[k])
         if layout!="stable":m+=rec("PEsectionfield","order",n["order"])
-        if "numbered" not in n:m+=rec("PEsectionfield","numbered","absent")
-        files[name]=m
+        if m:files[name]=m
     by_id={n["id"] for n in doc["blocks"]}
     for ident,a in authors.items():
         if ident not in by_id:
             meta+=rec("PEattribution",ident,a["created"]["id"],a["created"]["name"],a["modified"]["id"],a["modified"]["name"])
-    for ident,items in doc.get("paragraphs",{}).items():
-        name=section_meta_path(ident) if ident in section_ids else t.annotation_path(ident).replace("annotations/","metadata/",1)
-        if name in reuse:
-            files[name]=reuse[name]
-            continue
-        files[name]=files.get(name,"")+rec("PEparagraphs")
-        for item in items:
-            if set(item)!={"id","hash"}:raise ValueError("Unsupported paragraph metadata")
-            files[name]+=rec("PEparagraph",item["id"],item["hash"])
     files["metadata/document.tex"]=meta
     # Local path registry and import diagnostics stay outside the portable
     # source tree, as do server-owned remote provenance/asset fingerprints.
@@ -188,6 +182,7 @@ def decode_snapshot(files,private,*,derived_files=False,cache=None):
             raise ProjectionError(name,exc) from exc
         next_cache[key]=row
         return row[1]
+    require_schema(files["metadata/document.tex"])
     main=files["main.tex"]
     title,paths,headings,layout=parsed(("entry",),main,lambda:(
         *t.decode_entry(main),t.native_headings(main),t.project_layout(main)))
@@ -205,12 +200,11 @@ def decode_snapshot(files,private,*,derived_files=False,cache=None):
         values=parsed(("cover",),files[tex_cover.PATH],lambda:tex_cover.read(files[tex_cover.PATH]))
         if values:doc["cover"]=copy.deepcopy(values)
     restarts=t.entry_restarts(main)
-    stack=[];seen=set();notes=[];authors={};paragraphs={}
+    stack=[];seen=set();notes=[];authors={};markers={}
     for name in paths:
         if name not in files:raise ProjectionError(name,"Missing section source")
         source=files[name]
         s=parsed(("section",name),(source,headings),lambda:t.decode_section(source,headings))
-        if s.layout:next_cache[("layout",name)]=s.layout
         if s.id in seen or s.level>len(stack)+1:raise ValueError("Invalid section tree")
         seen.add(s.id)
         stack=stack[:s.level-1]
@@ -218,16 +212,14 @@ def decode_snapshot(files,private,*,derived_files=False,cache=None):
                order=len(doc["thesis"]),body=s.body)
         stack.append(s.id)
         meta=section_meta_path(s.id)
-        for macro,a in metadata(meta,files[meta]):
+        for macro,a in metadata(meta,files.get(meta,"")):
             if macro=="PEsectionfield":
                 k,v=a
-                if k=="numbered" and v=="absent":n.pop("numbered",None)
-                elif k=="order" and layout!="stable":n[k]=int(v)
+                if k=="order" and layout!="stable":n[k]=int(v)
                 elif k in ("number","file","source"):n[k]=v
                 else:raise ValueError("Unexpected section field")
-            elif macro=="PEparagraphs":paragraphs[s.id]=[]
-            elif macro=="PEparagraph":paragraphs[s.id].append(dict(id=a[0],hash=a[1]))
             else:raise ValueError("Invalid section metadata")
+        markers[s.id]=parsed(("markers",name),(s.body_tex,s.body),lambda:t.paragraph_markers(s.body_tex,s.body,s.layout))
         if s.id in restarts:
             n["restart"]=restarts[s.id]
             validate_node_fields(n,"thesis")
@@ -243,28 +235,24 @@ def decode_snapshot(files,private,*,derived_files=False,cache=None):
             h=t.decode_annotation_header(source)
             return h,*t.decode_body_layout(h.body_tex)
         h,body,objects=parsed(("annotation",name),source,decode_note)
-        if objects:next_cache[("layout",name)]=objects
         n=dict(copy.deepcopy(h.metadata),body=body)
         if t.annotation_path(n["id"])!=name:raise ValueError("Invalid annotation filename")
         if h.author is not None:authors[n["id"]]=copy.deepcopy(h.author)
         notes.append((n,None))
-        meta=name.replace("annotations/","metadata/",1)
-        for macro,v in metadata(meta,files.get(meta,"")):
-            if macro=="PEparagraphs":paragraphs[n["id"]]=[]
-            elif macro=="PEparagraph":paragraphs[n["id"]].append(dict(id=v[0],hash=v[1]))
-            else:raise ValueError("Invalid annotation paragraph metadata")
+        markers[n["id"]]=parsed(("markers",name),(h.body_tex,body),lambda:t.paragraph_markers(h.body_tex,body,objects))
     doc["blocks"]=[n for n,p in t.annotation_order(notes,seen)]
     for macro,v in metadata("metadata/document.tex",files["metadata/document.tex"]):
-        if macro=="PEschema":doc.update(format=v[0],version=int(v[1]))
+        if macro=="PEschema":doc.update(format="paperediter",version=3)
         elif macro=="PEdocumentid":doc["id"]=v[0]
         elif macro=="PEtitleabsent":doc.pop("title",None)
         elif macro=="PEresourcegroup":
-            if v[0] not in ("paragraphs","annotationAuthors","originalLabels"):raise ValueError("Invalid portable metadata group")
+            if v[0] not in ("annotationAuthors","originalLabels"):raise ValueError("Invalid portable metadata group")
             doc[v[0]]={}
         elif macro=="PEoriginal":doc["originalLabels"][v[0]]=dict(number=v[1],page=v[2])
         elif macro=="PEattribution":authors[v[0]]=dict(created=dict(id=v[1],name=v[2]),modified=dict(id=v[3],name=v[4]))
         else:raise ValueError("Invalid document metadata")
-    if "paragraphs" in doc:doc["paragraphs"]=paragraphs
+    derive_text_owners(doc)
+    doc["paragraphs"]=source_index(doc,markers)
     if "annotationAuthors" in doc:doc["annotationAuthors"]=authors
     groups={"PEasset":"assets","PEsource":"sources","PEassethash":"assetHashes","PEsourcehash":"sourceHashes"}
     for macro,v in records(private["local.tex"]):

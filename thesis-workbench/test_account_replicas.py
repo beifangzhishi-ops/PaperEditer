@@ -77,6 +77,39 @@ class AccountReplicaTests(unittest.TestCase):
             self.assertTrue(doc.flush_native_history(saved,force=True))
         self.assertTrue(doc.account_ready())
 
+    def test_direct_tex_edits_keep_identity_after_live_adoption(self):
+        import petex, petex_live, paragraphs, tex_document
+        from tex_storage import TexStorage
+        master = self.create()
+        account = open_local(master.filename, self.validator)
+        self.finish(account)
+        first = "demo-start"
+        path = tex_document.section_path(first)
+        original = master._tex.path(path).read_bytes()
+        title, label, body = original.split(b"\n", 2)
+        a, b, rest = body.split(b"\n\n", 2)
+        self.assertTrue(a.startswith(b"% PE-paragraph: para-"))
+        before = account.state()["paragraphs"][first]
+        changed = b"\n".join([title,label]) + b"\n" + b"\n\n".join([b,b"Agent insertion.",a,rest])
+        head = self.commit_file(master,path,changed)
+        self.assertEqual(petex.check(master.filename), [])
+        self.assertEqual(sync_local(account)["status"], "synced")
+        current = account.state()
+        self.assertTrue(paragraphs.paragraph_index_valid(current))
+        after = current["paragraphs"][first]
+        self.assertEqual([after[i] for i in (2,0)], before[:2])
+        self.assertEqual(after, TexStorage(master.filename).read()[0]["paragraphs"][first])
+        self.assertEqual(account.history.item(head)["paragraphs"][first],after)
+        for q in [dict(command="outline", target=first),dict(command="notes",section=first),
+                  dict(command="read",ids=["demo-fig"]),dict(command="read",ids=[after[1]["id"]])]:
+            status, reply=petex_live.execute(account,q)
+            self.assertEqual(status,200)
+            self.assertTrue(reply["items"])
+        self.assertEqual(reply["items"][0]["body"],"Agent insertion.")
+        self.assertEqual(account._tex.path(path).read_bytes(), changed)
+        self.assertEqual(account.history.head(),head)
+        self.assertEqual(master._tex.path(path).read_bytes(),changed)
+
     def test_project_sync_flushes_and_adopts_commits(self):
         master=self.create()
         request={"action":"project","entry":str(master.filename)}

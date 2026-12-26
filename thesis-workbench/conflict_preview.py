@@ -38,7 +38,7 @@ def body_images(body):
 def node_view(node, *, note=False):
     return {"title":"批注" if note else node.get("title","章节"),"body":node.get("body",""),
             "id":node.get("id"),"deleted":bool(node.get("deletedAt")),
-            "fields":{k:node[k] for k in ("level","numbered","restart","parent","textBindings","objectBindings","freePlacements","annotation","deletedAt") if k in node}}
+            "fields":{k:node[k] for k in ("level","numbered","restart","parent","objectBindings","freePlacements","annotation","deletedAt") if k in node}}
 
 
 def outline_rows(nodes, at_risk=(), image_lookup=None):

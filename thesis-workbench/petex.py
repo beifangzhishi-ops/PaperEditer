@@ -113,9 +113,11 @@ def _valid_metadata(raw):
     return True
 
 
-def _check_image_references(doc):
-    """Validate actual body image references, not a redundant registry."""
+def _check_source_references(doc):
+    """Check document labels, placements and the actual image inventory."""
+    from document_core import validate_source_links
     from workspace import IMAGE
+    validate_source_links(doc)
     missing={m[2][len("/assets/"):] for node in doc["thesis"]
              for m in IMAGE.finditer(node["body"])}-doc["assets"].keys()
     if missing:
@@ -282,7 +284,7 @@ def _check_uncached(entry, validated, inputs=None):
                 if name == LOCAL or name.startswith("metadata/"):
                     _valid_metadata(raw)
             doc = check_document(store.project_doc(data), validate_document_state)
-            _check_image_references(doc)
+            _check_source_references(doc)
             validated.update(key=key, snapshot=(data, resources),
                              portable=_portable_source_key(data, doc["assets"]))
             return []
@@ -340,7 +342,6 @@ def _check_uncached(entry, validated, inputs=None):
         for name in store.template_paths():read(name)
     except (OSError, ValueError) as exc:
         report("template", exc)
-    meta = set()
     ids = set()
     for name in paths:
         source = read(name)
@@ -351,7 +352,6 @@ def _check_uncached(entry, validated, inputs=None):
             if header.id in ids:
                 report(name, "Duplicate section ID: " + header.id, line=2)
             ids.add(header.id)
-            meta.add(snapshot.section_meta_path(header.id))
         except (ValueError, KeyError) as exc:
             report(name, exc, source, line=1 if str(exc) != "Section requires a stable label" else 2)
             continue
@@ -400,7 +400,7 @@ def _check_uncached(entry, validated, inputs=None):
                     report(name, exc, source, len(header.header))
         except OSError as exc:
             report(folder, exc)
-    for name in sorted(meta | {"metadata/document.tex"}):
+    for name in ("metadata/document.tex",):
         if name not in data and not any(error[0] == name for error in errors):
             report(name, "Missing required metadata file")
     records(LOCAL, read(LOCAL, required=False))
@@ -412,7 +412,7 @@ def _check_uncached(entry, validated, inputs=None):
             from tex_storage import resource_records
             data[RESOURCE_VIEW]=resource_records(store.image_names())
             doc = check_document(store.project_doc(data), validate_document_state)
-            _check_image_references(doc)
+            _check_source_references(doc)
             if store.pending.exists() or store.text_map() != data:
                 report("main.tex", "Source changed during check; retry")
             else:
@@ -520,9 +520,9 @@ def project_outline(entry="main.tex"):
     import tex_document as tex
     import tex_snapshot as snapshot
     from tex_storage import TexStorage
-    from document import section_numbered
     store = TexStorage(Path(entry))
     main = store.path("main.tex").read_bytes().decode("utf-8")
+    snapshot.require_schema(store.path("metadata/document.tex").read_text(encoding="utf-8"))
     headings = tex.native_headings(main)
     stack, rows, seen = [], [], set()
     layout=store.path("template/layout.tex")
@@ -538,12 +538,8 @@ def project_outline(entry="main.tex"):
         seen.add(header.id)
         stack = stack[:header.level-1]
         node = dict(id=header.id, numbered=header.numbered)
-        meta = store.path(snapshot.section_meta_path(header.id)).read_bytes().decode("utf-8")
-        for macro, values in snapshot.records(meta):
-            if macro=="PEsectionfield" and values==["numbered","absent"]:
-                node.pop("numbered",None)
         parent = stack[-1] if stack else None
-        node.update(parent=parent["id"] if parent else None,numbered=section_numbered(node),restart=restarts.get(header.id))
+        node.update(parent=parent["id"] if parent else None,restart=restarts.get(header.id))
         number=counter.advance(node,parent["number"] if parent else None)
         rows.append(dict(number=number,title=header.title,path=path,id=header.id,
                          level=header.level,parent=parent["id"] if parent else None))

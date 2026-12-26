@@ -4,7 +4,7 @@ This document describes implementation, runtime, and maintenance. The fixed
 source-format specification for document agents is [PE-TEX.md](PE-TEX.md),
 printed by `petex rules` together with the user's writing behavior rules.
 The [architecture review](../STATUS.md) traces direct source edits across
-the current implementation and lists proposed changes and acceptance cases.
+the current implementation and lists the verification boundaries.
 
 ## Architecture
 
@@ -95,10 +95,10 @@ and both editable and historical renderers reuse inline formula and prose DOM.
 Each annotation is a separate `annotations/note-<encoded-id>.tex`
 fragment, discovered by filename rather than a shared manifest. The fragment
 begins with PEannotation (identity, parent, order, level), optional PEauthor
-(created/modified attribution), PEtextplacement, PEobjectplacement or
+(created/modified attribution), PEtextoffset, PEobjectplacement or
 PEfreeplacement metadata, and PEbody to delimit the ordinary TeX body.
 Text placement remains anchored in its owning source, while the annotation
-file preserves its owner and popup offset. Object/free placements live only
+file preserves the popup offset. The anchor determines the owner. Object/free placements live only
 in the annotation file. Unbound notes have no placement command.
 
 Order is reconstructed from parent/order with stable ID tie-breaking,
@@ -116,9 +116,13 @@ are not input by main.tex and do not appear in the paper PDF.
 `tex_snapshot.encode_snapshot(doc)` returns two in-memory maps of TeX
 file paths to source text. `decode_snapshot(files, private)` builds the
 editor projection. Native section and annotation sources hold editable
-content. Each section requires a metadata file. Annotation metadata files
-are optional. The decoder reads paragraph IDs and fingerprints in file
-order when the document declares the paragraphs group. It also reads
+content. The first record in `metadata/document.tex` is `\PEschema{petex}{1}`.
+The source decoder checks that record before parsing the section tree.
+Section attributes are optional. A `% PE-paragraph: para-…` line identifies
+the immediately following paragraph. Unmarked prose gets a deterministic
+identity for the current owner, text and occurrence. Fingerprints are computed
+in memory. Storage reuses unchanged paragraph, equation and figure/table
+source fragments by identity and content. The decoder also reads
 original labels, attribution and document identity. Machine-local
 asset/source paths, upload directory, fingerprints, import diagnostics and
 server provenance are in a separate **private** map, not in the portable
@@ -160,7 +164,7 @@ main.tex input list and native section headings define order and hierarchy;
 the editor derives section order and numbering in memory. No order field is
 written to new section metadata. `petex outline` reads the local
 administrator's live projection first. `petex outline --offline` or an
-explicit entry file reads the entry, section headers, section metadata and
+explicit entry file reads the entry, section headers, schema and
 numbering rules from disk. Scoped object queries also inspect body spans.
 See [PE-TEX.md](PE-TEX.md). Template preambles, classes and layout are unchanged.
 
@@ -197,7 +201,7 @@ The public AppContainer owns independent account TeX worktrees and uses in-proce
 
 ## Native templates and compilation
 
-The local user profile owns a templates directory, initialized once with
+The local user profile owns a `templates-petex-1` directory, initialized once with
 blank Article and Book projects. The GUI lists its child projects, and
 `petex template` prints its absolute path. Creation checks the selected
 template with the normal project checker and copies the managed source
@@ -231,7 +235,7 @@ document in a fresh instance retries gaps and reuses saved comparisons.
 The full version list remains available. Reading an affected snapshot or
 requesting node history across a gap reports the error.
 Annotation modification ordering uses Git changes to the independent note
-source and metadata paths, cached by HEAD; it does not decode old chapters
+source files, cached by HEAD; it does not decode old chapters
 or wait for the semantic node index.
 Whole-project native restores now restore source files, template,
 bibliography, private historical metadata and registered image bytes
@@ -323,9 +327,9 @@ the source CLI launcher must select that profile too. The local PeTeX
 settings page reads and atomically saves this file. `petex check`
 collects independent file diagnostics, then uses the existing native
 codec and GUI document validation for a source projection. It checks
-section image references. Paragraph identity validation runs separately
-in `paragraphs.py`. A successful check does not establish that the
-stored records match the prose spans.
+section image references, label uniqueness, annotation and object targets.
+`paragraphs.py` builds the same in-memory index for checked source,
+resident adoption, immutable Git snapshots and trusted portable projections.
 Resource discovery uses the same filesystem inventory as GUI open,
 without persisting a registry or migrating old files. The command does not construct a live
 Document, recover transactions, register projects or modify Git. A pending
