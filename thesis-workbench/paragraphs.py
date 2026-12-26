@@ -9,7 +9,7 @@ from workspace import OBJECT
 
 
 def prose_spans(body):
-    """Match visualParts: split prose on blank lines; explicit objects and embeds are separate."""
+    """Match indexedParagraph: a lone annotation anchor has no prose ID."""
     result = []
     def scan(start, end):
         raw = body[start:end]

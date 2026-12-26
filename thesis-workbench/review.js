@@ -26,8 +26,8 @@ function reviewParts(raw){
     for(const [index,part] of visualParts(raw||'').entries()){
         const start=raw.indexOf(part.raw,cursor),end=start+part.raw.length;cursor=end;
         const clean=reviewStrip(part.raw).trim();
-        const para=part.kind==='text'?paragraphIndex++:null;
-        if(!clean||part.kind==='embed')continue;
+        const para=indexedParagraph(part)?paragraphIndex++:null;
+        if(!clean)continue;
         result.push({...part,raw:clean,original:part.raw,visualIndex:index,paragraphIndex:para,start,end,
             ...(part.body!==undefined?{body:reviewStrip(part.body)}:{})})
     }

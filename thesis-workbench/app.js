@@ -292,10 +292,8 @@ function setPageFold(pi,key,folded){
 function pageFoldTargets(pi){
     const id=panes[pi]?.id,n=find(id);if(!n&&id!==DOCUMENT_ROOT)return [];
     const nodes=id===DOCUMENT_ROOT?db.thesis:spaceOf(n.id)==='blocks'?[n]:[n,...descendants(spaceOf(n.id),n.id)];
-    return [...nodes.slice(id===DOCUMENT_ROOT?0:1).map(x=>'section:'+x.id),...nodes.flatMap(x=>[
-        ...objectList(x).map(o=>'object:'+x.id+':'+o.id),
-        ...[...x.body.matchAll(/^\s*\[\[embed:([^\]\n]+)\]\]\s*$/gm)].map(m=>'object:'+x.id+':'+m[1])
-    ])]
+    return [...nodes.slice(id===DOCUMENT_ROOT?0:1).map(x=>'section:'+x.id),
+        ...nodes.flatMap(x=>objectList(x).map(o=>'object:'+x.id+':'+o.id))]
 }
 function updatePageFoldButton(pi){
     const pane=paneBox.children[pi],b=pane?.querySelector('.pageFoldButton');if(!b)return;
@@ -838,7 +836,6 @@ function historyRenderedPart(p,imageLookup=null){
     const host=el('div','historyRenderedPart');
     const markdown=(raw,target)=>historyMarkdown(raw,target,imageLookup);
     if(p.kind==='text')markdown(p.raw,host);
-    else if(p.kind==='embed'){const line=el('p');line.append(historicalAnnotation(p.ref));host.append(line)}
     else{
         const box=el('section','historicalObject');box.append(el('div','small',({equation:'公式',figure:'图',table:'表'}[p.kind]||'')));
         if(p.kind==='equation'){const m=el('div','mathscroll historicalMath');m.dataset.imageTex=p.body.trim();math(m,p.body.trim(),true);box.append(m)}
@@ -919,7 +916,7 @@ function historyLayoutPairs(before,after){
     return pairs
 }
 // One alignment for visual Diff and coarse review/navigation units.
-function historyPartPairs(before,after,identity=p=>p.kind==='text'?'text:'+p.raw:p.kind+':'+(p.id||p.ref)){
+function historyPartPairs(before,after,identity=p=>p.kind==='text'?'text:'+p.raw:p.kind+':'+p.id){
     const result=[],chunks=window.Diff?.diffArrays(before,after,{comparator:(a,b)=>identity(a)===identity(b),timeout:250})||[{removed:true,value:before},{added:true,value:after}];
     let i=0,j=0;
     for(let k=0;k<chunks.length;){
@@ -1852,8 +1849,8 @@ function contextClipboard({doc=db,owner=null,object=null,part=null,selection='',
         const selectedObjects=new Set(anchors.map(a=>a.object).filter(Boolean));
         let paragraph=0;
         for(const [i,p] of parts.entries()){
-            const pos=p.kind==='text'?paragraph++:null;
-            const hit=anchors.length?selectedParagraphs.has(pos)||selectedObjects.has(p.id||p.ref):
+            const pos=indexedParagraph(p)?paragraph++:null;
+            const hit=anchors.length?selectedParagraphs.has(pos)||selectedObjects.has(p.id):
                 t&&p.id===(t.parentId||t.actualId||t.id)||part&&p.raw===part&&!positions.length;
             if(!hit)continue;
             positions.push(i);
@@ -2608,7 +2605,7 @@ function toolbarContext(){
     else if(usable(focus)&&focus.matches('input,textarea,math-field,.richText'))target=focus;
     else if(!target||target.closest('.toolbar,button:not(.objectNoteMarker,.freeNoteMarker,.figureRowBreak,.figureImageGap),.noteResizeHandle'))target=[...scope.querySelectorAll('.richText,.visualDocument,.page')].find(t=>usable(t)&&t.matches('.richText'))||scope.querySelector('.visualDocument,.page')||scope;
     const rect=target.getBoundingClientRect();
-    const rr=mixedDoc?._mixedRange()?.getBoundingClientRect()||(r&&rangeTarget===target?r.getBoundingClientRect():null);
+    const rr=mixedDoc?._mixedRange()?.getBoundingClientRect()||(r&&rangeTarget===target?(r.collapsed?caretBounds(r):r.getBoundingClientRect()):null);
     const x=rr?.height?rr.left+rr.width/2:target===toolbarTarget&&toolbarPoint?toolbarPoint.x:rect.left+Math.min(rect.width/2,60);
     const y=rr?.height?rr.top+rr.height/2:target===toolbarTarget&&toolbarPoint?toolbarPoint.y:rect.top+Math.min(rect.height/2,16);
     let explicit=null;
@@ -2831,11 +2828,16 @@ function annotationBinding(e,pane){
     const logical=e.target.closest('.visualDocument')?._mixedRange?.();
     let r=logical?.cloneRange()||(prior&&Date.now()-prior.time<2000&&Math.hypot(e.clientX-prior.x,e.clientY-prior.y)<32?prior.range:s?.rangeCount?s.getRangeAt(0).cloneRange():null);
     const rangeDoc=e.target.closest('.visualDocument');
+    const prose=e.target.closest('.part-text .richText');
+    // A toolbar command already has the actual insertion point, including
+    // the new paragraph after Enter. Only pointer actions need hit testing.
+    if(e.useCurrentSelection&&r?.collapsed&&prose?.contains(r.startContainer)&&pane.contains(prose)){
+        return rangeDoc?._rangeAnnotationBinding(r)||null
+    }
     if(!r||r.collapsed||!pane.contains(r.startContainer)||!pane.contains(r.endContainer)){
         // Empty lines have no glyph range, and Chromium may
         // not establish a caret at all. Anchor to the actual blank paragraph.
-        const area=e.target.closest('.part-text .richText');
-        const blank=area&&[...area.children].find(p=>p.matches('p,div')&&!p.textContent.replace(/\u200b/g,'').trim()&&!p.querySelector('math-field,[data-token],img')&&near(p.getBoundingClientRect(),4));
+        const blank=prose&&[...prose.children].find(p=>emptyProseLine(p)&&near(p.getBoundingClientRect(),4));
         if(blank){r=document.createRange();r.selectNodeContents(blank);r.collapse(true);return rangeDoc?._rangeAnnotationBinding(r)||null}
     }
     if(!r||!pane.contains(r.startContainer)||!pane.contains(r.endContainer))return null;
@@ -3749,7 +3751,7 @@ function undoBodyLocation(before,after){
     const old=a[index],part=b[index];
     let offset=old&&part&&old.kind===part.kind?undoOffset(old.raw,part.raw):0;
     if(index>=b.length){index=Math.max(0,b.length-1);offset=b[index]?.raw.length||0}
-    return {index,object:b[index]?.id||b[index]?.ref,offset,...undoObjectField(old,b[index])}
+    return {index,object:b[index]?.id,offset,...undoObjectField(old,b[index])}
 }
 function undoOffset(a,b){
     let i=0;while(i<a.length&&i<b.length&&a[i]===b[i])i++;return i
@@ -4112,7 +4114,7 @@ function showImagePreview(src,alt,wrap=null){
     dialog.addEventListener('close',()=>resize.disconnect(),{once:true});
     copyButton.focus({preventScroll:true});
 }
-function markdown(raw,host,trail=[],onImageResize=null){
+function markdown(raw,host,onImageResize=null){
     raw=visibleAnnotationBody(raw,deletedAnnotationTargets);
     const cell=host.matches('[data-cell]');
     if(!cell&&!raw.trim())return;
@@ -4120,12 +4122,8 @@ function markdown(raw,host,trail=[],onImageResize=null){
     for(const [p,t] of markdownSlots(fragment,raw,{},null,cell)){
         if(t.kind==='math'||t.kind==='display'){const a=el(t.kind==='math'?'span':'div',t.kind==='display'?'mathscroll':'previewInlineMath');math(a,t.value,t.kind==='display');p.replaceWith(a)}
         else if(t.kind==='endembed')p.remove();
-        else if(t.kind==='embed'){
-            const n=find(t.value);const d=el('details','embed');d.append(el('summary','',n?'批注：'+blockLabel(n.body):'失效嵌入：'+t.value));
-            if(n&&!trail.includes(n.id)){d.addEventListener('toggle',()=>{if(d.open&&!d.dataset.loaded){d.dataset.loaded='1';const b=el('div','content');renderBody(n,b,[...trail,n.id]);d.append(b,btn('打开批注',()=>navigateSection(n.id)))}})}
-            else d.append(el('div','muted','循环引用或对象不存在'));
-            p.replaceWith(d)
-        }else p.replaceWith(refSpan(t.kind,t.value))
+        else if(t.kind==='embed')p.replaceWith(visualRef(t.kind,t.value));
+        else p.replaceWith(refSpan(t.kind,t.value))
     }
     if(raw.includes('\u2003'))formatSymbolRows(fragment);
     for(const t of fragment.querySelectorAll('table')){const wrap=el('div','tablescroll');t.replaceWith(wrap);wrap.append(t)}
@@ -4170,21 +4168,6 @@ function markdown(raw,host,trail=[],onImageResize=null){
         }
     }
     host.append(...fragment.childNodes);
-}
-function renderBody(n,host,trail=[n.id]){
-    let pos=0;
-    for(const m of n.body.matchAll(objectPattern())){
-        markdown(n.body.slice(pos,m.index),host,trail);pos=m.index+m[0].length;
-        const [raw,kind,id,flags,body]=m,t=resolve(id)||{id,kind,owner:n.id,title:id,number:''};
-        const box=el('section','object');box.dataset.object=id;
-        const h=el('div','objecthead');h.append(el('span','objnum',(kind==='equation'?'公式':kind==='figure'?'图':'表')+(t.number?' '+t.number:'')),el('div','spacer'));
-        if(resolve(id)){h.append(btn('⋯',e=>menuAt(e,[...refMenu(t),['复制对象源码',()=>copy(raw)]])));context(box,()=>refMenu(t),()=>resolve(t.id))}
-        box.append(h);
-        if(kind==='equation'){const b=el('div','mathscroll');math(b,body.trim(),true);box.append(b)}
-        else if(kind!=='table'||!renderAcademicTable(body,box,(raw,host)=>markdown(raw,host,trail))){const lines=body.split('\n');const cap=lines.shift();const b=el('div');markdown(lines.join('\n'),b,trail);const c=el('div','caption');markdown(cap,c,trail);if(kind==='table')box.append(c,b);else box.append(b,c)}
-        host.append(box)
-    }
-    markdown(n.body.slice(pos),host,trail);
 }
 function annotationLocationIndex(){
     const index=new Map(db.blocks.map(n=>[n.id,[]]));

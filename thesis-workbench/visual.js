@@ -217,12 +217,16 @@ function noteFile(value,editable){
 }
 function visualParts(raw){
     const list=[];
-    function prose(s){for(const x of s.trim().split(/\r?\n[ \t]*\r?\n+/))if(x.trim()){const m=x.trim().match(/^\[\[embed:([^\]\n]+)\]\]$/);list.push(m?{kind:'embed',ref:m[1],raw:x.trim()}:{kind:'text',raw:x});}}
+    function prose(s){for(const x of s.trim().split(/\r?\n[ \t]*\r?\n+/))if(x.trim())list.push({kind:'text',raw:x})}
     let end=0;
     for(const m of raw.matchAll(objectPattern())){prose(raw.slice(end,m.index));list.push({kind:m[1],id:m[2],flags:m[3]||'',raw:m[0],body:m[4]});end=m.index+m[0].length}
     prose(raw.slice(end));
     return list;
 }
+// Match paragraphs.prose_spans. A lone anchor has its own note ID and
+// occupies an editable line without consuming a prose paragraph ID.
+const loneAnnotation=/^\s*\[\[embed:([^\]\n]+)\]\]\s*$/;
+function indexedParagraph(p){return p.kind==='text'&&!loneAnnotation.test(p.raw)}
 // Old notes can contain bare Markdown images. Give standalone image lines the
 // same internal figure representation as pasted files, without rewriting a
 // note merely by opening it. Do not reinterpret Markdown inside code or links.
@@ -699,7 +703,8 @@ function refreshSoftAnnotationTokens(){
         if(!chip.matches('.visualRef,.hiddenAnnotationToken'))continue;
         const hidden=deletedAnnotationTargets.has(m[2]);
         setAnnotationTokenHidden(chip,hidden);
-        const card=chip.closest('.visualCard.part-embed');if(card)card.hidden=hidden
+        const card=chip.closest('.part-text');
+        if(m[1]==='embed'&&card?._part.raw.trim()===chip.dataset.token)card.hidden=hidden
     }
 }
 function visualRef(kind,id){
@@ -814,8 +819,7 @@ function richMarkdown(host,fragment=false){
             }
             if(!fragment&&!host.classList.contains('compact')&&['P','DIV'].includes(n.tagName)&&n.parentElement===host&&
                 !inner.replace(refPattern(),(m,k)=>['embed','endembed'].includes(k)?'':m).trim()){
-                // Preserve point annotations on an otherwise empty line too.
-                // A bare annotation token would be parsed as a separate object.
+                // Keep the explicit line break when a blank line carries annotations.
                 return inner.trim()+'<br>\n\n'
             }
             return inner+'\n\n'
@@ -852,13 +856,12 @@ let verticalCaretX=null;
 function caretBounds(range){
     const r=[...range.getClientRects()].find(r=>r.height>0)||range.getBoundingClientRect();
     if(r.height>0)return r;
-    // Chromium can return an empty rect at a collapsed boundary next to an
-    // atomic inline formula. Measure that boundary, not the whole paragraph.
+    // Chromium reports no glyph box on a blank line or beside an inline atom.
     if(range.collapsed){
         const n=range.startContainer,offset=range.startOffset;
         const adjacent=n.nodeType===Node.ELEMENT_NODE?[n.childNodes[offset-1],n.childNodes[offset]]:[offset===0?n.previousSibling:null,offset===n.length?n.nextSibling:null];
         for(const node of adjacent){
-            if(node?.nodeType!==Node.ELEMENT_NODE||!node.matches('.inlineMathAtom,[contenteditable=false]'))continue;
+            if(node?.nodeType!==Node.ELEMENT_NODE||!node.matches('br,.inlineMathAtom,[contenteditable=false]'))continue;
             const rect=node.getBoundingClientRect();if(rect.height>0)return rect
         }
     }
@@ -1096,7 +1099,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         if(next.length!==parts.length)return null;
         for(let i=0;i<parts.length;i++){
             const a=parts[i],b=next[i];
-            if(a.kind!==b.kind||a.id!==b.id||a.ref!==b.ref)return null;
+            if(a.kind!==b.kind||a.id!==b.id)return null;
             if(a.raw!==b.raw)changed.push(i)
         }
         if(changed.length!==1)return null;
@@ -1467,7 +1470,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         const touchProse=proseTouchTarget(e.target);
         if(e.pointerType==='touch'&&e.isPrimary&&e.button===0&&!isActionSurface(e.target)&&!e.target.closest('.resizeHandle,.noteResizeHandle')){
             const card=e.target.closest('.visualCard'),atom=e.target.closest('.inlineMathAtom,.richText img');
-            const object=!canEditControl(root)&&card?.parentElement===body&&!e.target.closest('button,input,textarea,select,a,[data-token],.objectNoteMarkers,.freeNoteMarker,.resizeImage')?(atom||(card._part.kind!=='text'&&card._part.kind!=='embed'?card:null)):null;
+            const object=!canEditControl(root)&&card?.parentElement===body&&!e.target.closest('button,input,textarea,select,a,[data-token],.objectNoteMarkers,.freeNoteMarker,.resizeImage')?(atom||(card._part.kind!=='text'?card:null)):null;
             const t=touchTap={id:e.pointerId,x:e.clientX,y:e.clientY,time:Date.now(),moved:false,prose:touchProse,object};
             clearTimeout(touchLongPressTimer);touchLongPressTimer=setTimeout(()=>{
                 if(touchTap!==t||t.moved)return;
@@ -1857,12 +1860,21 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         }
         const s=getSelection();s.removeAllRanges();s.addRange(r)
     }
+    function paragraphCount(card){return liveCardParts(card).filter(indexedParagraph).length}
+    function indexParagraphs(card,index){
+        const count=paragraphCount(card);
+        if(count)card.dataset.paragraphIndex=index;
+        else delete card.dataset.paragraphIndex;
+        return index+count
+    }
     function refreshParagraphIndices(){
         let index=0;
-        for(const card of body.querySelectorAll(':scope > .part-text')){
-            card.dataset.paragraphIndex=index;
-            index+=liveCardParts(card).filter(p=>p.kind==='text').length
-        }
+        for(const card of body.querySelectorAll(':scope > .part-text'))index=indexParagraphs(card,index)
+    }
+    function readProse(area){
+        const card=area.closest('.visualCard'),count=paragraphCount(card);
+        card._part.raw=richMarkdown(area);
+        if(paragraphCount(card)!==count){refreshParagraphIndices();chapterIndicesChanged=!!chapterJob}
     }
     // A block boundary is an editable prose position, not part of a figure,
     // formula or table. Mount only the needed host and leave existing cards
@@ -1879,13 +1891,19 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             const p={kind:'text',raw:''};parts.splice(index,0,p);
             const card=drawCards([p],nextCard||null).next().value;
             area=card.querySelector('.richText');
-            area.addEventListener('focusout',()=>queueMicrotask(()=>{
+            const discardEmpty=()=>{
                 if(!card.isConnected||card.contains(document.activeElement)||p.raw.trim()||!parts.includes(p))return;
+                // Enter after an object mounts a transient line. The note
+                // dialog takes focus before its anchor is committed.
+                if(dialog.open&&dialog.classList.contains('blankNoteDialog')){
+                    dialog.addEventListener('close',discardEmpty,{once:true});return
+                }
                 parts.splice(parts.indexOf(p),1);card.remove();
                 if(selectedPart===p)selectedPart=parts[Math.min(index,parts.length-1)];
                 if(focused===area){focused=null;selection=null}
                 refreshParagraphIndices();syncEmptyBody();scheduleViewportLines()
-            }));
+            };
+            area.addEventListener('focusout',()=>queueMicrotask(discardEmpty));
             refreshParagraphIndices();syncEmptyBody()
         }
         clearMixed();clearObject();placeIn(area);remember();
@@ -1995,7 +2013,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         parts.splice(parts.indexOf(right),1);rightCard.remove();selectedPart=left;clearObject();
         focusEditorControl(area,{preventScroll:true});const r=document.createRange();r.setStart(tail,boundary);r.collapse(true);
         const s=getSelection();s.removeAllRanges();s.addRange(r);remember();
-        left.raw=richMarkdown(area);flush();return true
+        left.raw=richMarkdown(area);refreshParagraphIndices();flush();return true
     }
     function deleteInRich(area,forward){
         const card=area.closest('.visualCard'),p=card?._part;
@@ -2425,11 +2443,6 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         focused=null;selection=null;
         return [...insertMenu(),...(root._sectionMenu?root._sectionMenu():[]),['撤销',()=>toolbarUndo(false)],['重做',()=>toolbarUndo(true)]]
     };
-    root._annotationAnchor=y=>{
-        const cards=[...body.children];const before=cards.filter(c=>c.getBoundingClientRect().top<=y).at(-1);
-        return (before||cards[0])?._part||parts.at(-1)
-    };
-    root._insertAnnotation=(id,anchor)=>add({kind:'embed',ref:id,raw:'[[embed:'+id+']]'},anchor||parts.at(-1));
     root._insertBoundAnnotation=(id,binding)=>{
         const {area,range,end,mode}=binding;
         if(!root.isConnected||!area.isConnected||!root.contains(area)||!area.contains(range.startContainer))return false;
@@ -2439,7 +2452,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         if(p?.kind!=='text'||mode==='selection'&&q?.kind!=='text')return false;
         try{if(mode==='selection')end.cloneRange().insertNode(visualRef('endembed',id));
             range.cloneRange().insertNode(visualRef('embed',id));
-            p.raw=richMarkdown(area);if(q&&q!==p)q.raw=richMarkdown(endArea);flush();return true
+            readProse(area);if(q&&q!==p)readProse(endArea);flush();return true
         }catch(err){console.warn(err);return false}
     };
     context(root,e=>root._blankMenu(e));
@@ -2490,9 +2503,9 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             }
             if(rangeNoteClipboardValue(text)){e.preventDefault();e.stopImmediatePropagation();insertPaste(text,p);return}
             if(annotationClipboardValue(text)||(!internal&&singleFileClipboard(text))){e.preventDefault();e.stopImmediatePropagation();if(internal)insertPaste(text,p);else pasteInline(area,text);return}
-            const label=text.trim().match(/^\[\[embed:([^\]\n]+)\]\]$/);
-            if(label&&find(label[1])&&label[1]!==owner){e.preventDefault();e.stopImmediatePropagation();pasteInline(area,label[0]);return}
-            if(/(^:::(equation|figure|table)\s|^\s*\[\[embed:[^\]\n]+\]\]\s*$)/m.test(text)||(internal&&figureImagePattern().test(text))){e.preventDefault();e.stopImmediatePropagation();insertPaste(text,p);return}
+            const label=text.match(loneAnnotation);
+            if(label&&find(label[1])&&label[1]!==owner){e.preventDefault();e.stopImmediatePropagation();pasteInline(area,text.trim());return}
+            if(/^:::(equation|figure|table)\s/m.test(text)||(internal&&figureImagePattern().test(text))){e.preventDefault();e.stopImmediatePropagation();insertPaste(text,p);return}
             if(/\[\[(ref|eqref|cite):[^\]\n]+\]\]/.test(text)&&!/\[\[embed:/.test(text)){e.preventDefault();e.stopImmediatePropagation();pasteInline(area,text);return}
             if(/\[\[embed:/.test(text)){e.preventDefault();e.stopImmediatePropagation();insertPaste(text,p);return}
             if(/(?<!\\)\$\$[\s\S]+?\$\$|(?<!\\)\$[^\n$]+?\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)/.test(text)){
@@ -2544,17 +2557,17 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             card._selectWhole=()=>{selectedPart=p;selectObject(p,card);focusObject()};
             if(p.kind==='figure')card.addEventListener('contextmenu',e=>{if(!e.target.closest('.resizeImage,.richText,.visualRef,button'))card._selectWhole()},true);
             const head=el('div','visualCardHead'),handle=el('span','visualHandle','⠿');handle.draggable=true;handle.title='拖动调整顺序';
-            const title=p.kind==='text'?'正文':p.kind==='embed'?'批注':p.kind==='equation'?'公式':p.kind==='figure'?'图片':'表格';
-            if(p.id||p.ref)card.dataset.object=p.id||p.ref;card.classList.add('part-'+p.kind);
-            if(p.kind==='text'){card.dataset.paragraphIndex=paragraphIndex;paragraphIndex+=visualParts(p.raw).filter(part=>part.kind==='text').length}
+            const title=p.kind==='text'?'正文':p.kind==='equation'?'公式':p.kind==='figure'?'图片':'表格';
+            if(p.id)card.dataset.object=p.id;card.classList.add('part-'+p.kind);
+            if(p.kind==='text')paragraphIndex=indexParagraphs(card,paragraphIndex);
             head.append(handle,el('span','small partLabel',p.kind==='text'?'':title),el('div','spacer'));
             if(p.id&&!internal){const t=resolve(p.id);head.append(el('span','visualNum small',t?.number||''))}
             const content=el('div','visualCardContent');
-            const foldKey=p.id||p.ref?'object:'+owner+':'+(p.id||p.ref):null;
+            const foldKey=p.id?'object:'+owner+':'+p.id:null;
             const fold=btn('▾',()=>card._setFolded(!content.hidden),'partFold');fold.title='折叠／展开';
             card._setFolded=(state,persist=true)=>{content.hidden=!!state;p.folded=!!state;fold.textContent=state?'▸':'▾';card.classList.toggle('folded',!!state);if(persist&&pi!=null&&foldKey)setPageFold(pi,foldKey,!!state)};
             let extra=[];
-            function partMenu(){selectedPart=p;remember();const target=(p.id||p.ref)&&resolve(p.id||p.ref);
+            function partMenu(){selectedPart=p;remember();const target=p.id&&resolve(p.id);
                 return [...(target?refMenu(target):[]),...(p.kind==='text'?[['粗体',()=>format('bold')],['斜体',()=>format('italic')]]:[]),...extra,...insertMenu(),[content.hidden?'展开内容':'折叠内容',()=>fold.click()],['上移',()=>shift(p,-1)],['下移',()=>shift(p,1)],['删除内容块',()=>removePart(p)]]
             }
             head.append(fold);
@@ -2563,12 +2576,10 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             handle.addEventListener('dragstart',e=>{e.dataTransfer.setData('application/x-workbench-part',String(parts.indexOf(p)));e.dataTransfer.effectAllowed='move'});
             card.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('application/x-workbench-part'))e.preventDefault()});
             card.addEventListener('drop',e=>{if(!e.dataTransfer.types.includes('application/x-workbench-part'))return;e.preventDefault();const from=+e.dataTransfer.getData('application/x-workbench-part'),to=parts.indexOf(p);if(from!==to&&parts[from]){const a=parts.splice(from,1)[0];parts.splice(to,0,a);draw();flush()}});
-            if(p.kind==='embed'){
-                if(deletedAnnotation(p.ref))card.hidden=true;
-                const n=find(p.ref),chip=visualRef('embed',p.ref);content.append(chip,el('span','small',' '+(n?blockLabel(n.body):'批注不存在')));
-                if(n){chip._detachNote=()=>annotationEdit(()=>{clearAnnotationPlacement(n);removePart(p)});extra=noteLabelMenu(chip)}
-            }else if(p.kind==='text'){
-                const area=visualRich(p.raw,edit=>{const oldCount=liveCardParts(card).length;p.raw=richMarkdown(area);if(liveCardParts(card).length!==oldCount)refreshParagraphIndices();flush(edit,true)},false,internal);bindRich(area,p);content.append(area)
+            if(p.kind==='text'){
+                const anchor=p.raw.match(loneAnnotation);
+                if(anchor&&deletedAnnotationTargets.has(anchor[1]))card.hidden=true;
+                const area=visualRich(p.raw,edit=>{readProse(area);flush(edit,true)},false,internal);bindRich(area,p);content.append(area)
             }else if(p.kind==='equation'){
                 const field=visualMath(p.body.trim(),true,value=>{p.body=value;objectRaw(p)},internal);content.append(field);
                 field.addEventListener('focusin',()=>{clearMixed();clearObject();selectedPart=p});
@@ -2702,7 +2713,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                                     e.preventDefault();e.stopPropagation();if(e.key==='Enter')insertEmptyRow(r);else removeEmptyRow(r)
                                 });
                             }
-                            markdown(marks.join(' '),tmp,[owner].filter(Boolean),(src,w,i,widths)=>resize(src,w,base+i,widths));
+                            markdown(marks.join(' '),tmp,(src,w,i,widths)=>resize(src,w,base+i,widths));
                             const wraps=[...tmp.querySelectorAll('.resizeImage')];
                             const widths=figureRowWidths(wraps.map(w=>w._getImageWidth()));
                             figureRowGapStyle(row,wraps.length);
@@ -2717,7 +2728,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                             imgs.append(row);offset+=marks.length;
                             if(r<rows.length-1){const b=slotButton('figureRowBreak',r,0,'\u5220\u9664\u6362\u884c (Backspace / Delete)',()=>joinRows(r));b.textContent='\u21b5';imgs.append(b)}
                         })
-                    }else{imgs.classList.remove('figureImageRows');markdown(imageSource,imgs,[owner].filter(Boolean),resize)}
+                    }else{imgs.classList.remove('figureImageRows');markdown(imageSource,imgs,resize)}
                     const records=[...imageSource.matchAll(figureImagePattern())];
                     [...imgs.querySelectorAll('.resizeImage')].forEach((wrap,i)=>{
                         const m=records[i];if(!m)return;
