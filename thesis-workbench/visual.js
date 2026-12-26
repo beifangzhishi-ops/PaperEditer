@@ -1867,7 +1867,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     // A block boundary is an editable prose position, not part of a figure,
     // formula or table. Mount only the needed host and leave existing cards
     // (including their selection and diff projection) in place.
-    function focusBoundary(index,insert=false){
+    function focusBoundary(index,insert=false,scroll=true){
         if(!canEditControl(root))return false;
         root._finishChapterLoading?.();
         const next=parts[index],nextCard=next&&cards().find(c=>c._part===next);
@@ -1889,7 +1889,8 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             refreshParagraphIndices();syncEmptyBody()
         }
         clearMixed();clearObject();placeIn(area);remember();
-        area.scrollIntoView({block:'nearest',inline:'nearest'});scheduleViewportLines();scheduleToolbarUpdate();return true
+        if(scroll)area.scrollIntoView({block:'nearest',inline:'nearest'});
+        scheduleViewportLines();scheduleToolbarUpdate();return true
     }
     root._focusBoundary=focusBoundary;
     root._focusBodyStart=()=>focusBoundary(0,true);
@@ -2962,7 +2963,7 @@ function editor(n,host,pi,summary=null,progressivePane=null){
             if(!numbered&&title.value)return;
             e.preventDefault();e.stopPropagation();
             if(numbered)setSectionNumbered(n,false);
-            else removeEmptyHeading(n,pi)
+            else removeEmptyHeading(n,pi,title)
         };
         const enterBody=e=>{if(e.isComposing||!canEditControl(title)||e.ctrlKey||e.altKey||e.metaKey)return;e.preventDefault();e.stopPropagation();doc.root._focusBodyStart()};
         title.addEventListener('keydown',e=>{if(e.key==='Backspace'&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.shiftKey)return backspaceAtTitleStart(e);if(e.key==='Enter')enterBody(e)});

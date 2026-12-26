@@ -345,6 +345,18 @@ const {chromium}=require(path.join(modules,'playwright-core'));
                 assert.equal(result[0],true);
                 assert.equal(result[2],level);
                 assert(Math.abs(result[1]-y)<3);
+                for(const expected of ['editableTitle','richText']){
+                    await page.keyboard.press('Backspace');
+                    const position=await page.evaluate(async()=>{
+                        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+                        const area=document.activeElement,r=(area.querySelector('p')||area).getBoundingClientRect();
+                        return [area.classList[0],r.top+r.height/2]
+                    });
+                    console.log('Backspace position',level,result[1],position);
+                    assert.equal(position[0],expected);
+                    assert(Math.abs(position[1]-result[1])<3)
+                }
+                await page.keyboard.type('#'.repeat(level)+' ');
                 await page.keyboard.insertText('标题'+level);
                 await page.keyboard.press('Enter');
                 await page.keyboard.insertText('正文');

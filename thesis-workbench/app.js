@@ -2933,11 +2933,19 @@ function annotationClipboardMenu(n){
     return items
 }
 function nodeMenu(n){return spaceOf(n.id)==='blocks'?[...annotationClipboardMenu(n),['复制上下文',()=>copyContext({note:n.id})],...annotationLocationMenu(n),['删除批注',()=>deleteNode(n)]]:treeNodeMenu(n)}
-function finishHeadingEdit(id,pi){
-    normalizeOrder('thesis');
-    const full=panes[pi].id===DOCUMENT_ROOT;
-    change(true);select(id,pi,null,false,full,true);
-    return ensureChapterOwner(paneBox.children[pi],id)
+function alignHeadingEdit(pi,target,location,rect,caretY){
+    const pane=paneBox.children[pi];
+    const top=pane.scrollTop+rect.top+rect.height/2-caretY;
+    const page=target.closest('.page');
+    const missing=Math.ceil(top-pane.scrollTop+pane.getBoundingClientRect().bottom-page.getBoundingClientRect().bottom);
+    if(missing>0){
+        // A short final section may need more room below the caret than
+        // the usual end-of-page padding provides.
+        page.style.paddingBottom=(parseFloat(getComputedStyle(page).paddingBottom)+missing)+'px'
+    }
+    pane.scrollTop=top;
+    rememberScopeTarget(pane,target,location);
+    capturePane(pane);syncDirectorySelection(pi);rememberPosition()
 }
 function splitAtHeading(n,pi,level,title,before,after,enter,caretY){
     const path=[...ancestors(n),n.id];
@@ -2971,21 +2979,11 @@ function splitAtHeading(n,pi,level,title,before,after,enter,caretY){
     else{
         input.focus({preventScroll:true});input.setSelectionRange(0,0)
     }
-    const rect=input.getBoundingClientRect();
-    const top=pane.scrollTop+rect.top+rect.height/2-caretY;
-    const page=heading.closest('.page');
-    const missing=Math.ceil(top-pane.scrollTop+pane.getBoundingClientRect().bottom-page.getBoundingClientRect().bottom);
-    if(missing>0){
-        // A short final section may need more room below the caret than
-        // the usual end-of-page padding provides.
-        page.style.paddingBottom=(parseFloat(getComputedStyle(page).paddingBottom)+missing)+'px'
-    }
-    pane.scrollTop=top;
-    rememberScopeTarget(pane,heading,{owner:node.id,heading:true});
-    capturePane(pane);syncDirectorySelection(pi);rememberPosition()
+    alignHeadingEdit(pi,heading,{owner:node.id,heading:true},input.getBoundingClientRect(),caretY);
     return true
 }
-function removeEmptyHeading(n,pi){
+function removeEmptyHeading(n,pi,title){
+    const rect=title.getBoundingClientRect();
     const outline=flat('thesis'),index=outline.indexOf(n),previous=outline[index-1];
     if(!previous){showToast('首章前没有可合并的正文');return}
     if(all().some(x=>[...x.body.matchAll(refPattern())].some(m=>m[1]==='ref'&&m[2]===n.id))&&!confirm('删除标题会使章节交叉引用失效。仍然删除？'))return;
@@ -2996,7 +2994,15 @@ function removeEmptyHeading(n,pi){
     for(const child of children('thesis',n.id))child.parent=path[n.level-1]||n.parent;
     outline.splice(index,1);db.thesis=outline;
     for(const pane of panes)if(!pane.history&&pane.id===n.id)pane.id=previous.id;
-    finishHeadingEdit(previous.id,pi)?._focusBoundary(boundary,true)
+    normalizeOrder('thesis');
+    change(true);
+    const pane=paneBox.children[pi];
+    pane._restoringReading=false;
+    const doc=ensureChapterOwner(pane,previous.id);
+    if(!doc?._focusBoundary(boundary,true,false))return;
+    const area=document.activeElement,card=area.closest('.visualCard');
+    const line=area.querySelector('p')||area;
+    alignHeadingEdit(pi,card,scopeCardLocation(card),line.getBoundingClientRect(),rect.top+rect.height/2)
 }
 function newThesisNode(parent){
     const id='sec-'+uid();
