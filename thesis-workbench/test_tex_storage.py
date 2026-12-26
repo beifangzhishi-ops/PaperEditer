@@ -562,6 +562,16 @@ class NativeStorageTests(unittest.TestCase):
                             for path,oid in tree.items() if path.startswith("annotations/")))
 
     @unittest.skipUnless(os.environ.get("PE_NATIVE_BROWSER_MODULES"),"Optional browser test needs installed node modules")
+    def test_heading_shortcuts(self):
+        info=self.new_example(str(self.root/'headings'/'main.tex'))
+        with patch.object(server,'VENDOR_ROOT',Path(os.environ['PE_NATIVE_BROWSER_MODULES']).resolve()), server.WorkbenchServer(('127.0.0.1',0),server.Handler) as http:
+            thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+            try:
+                subprocess.run(['node',str(Path(__file__).with_name('test_tex_browser.cjs')),f'http://127.0.0.1:{http.server_port}',info['id'],'--headings'],check=True,timeout=60)
+            finally:
+                http.shutdown();thread.join(timeout=5)
+
+    @unittest.skipUnless(os.environ.get("PE_NATIVE_BROWSER_MODULES"),"Optional browser test needs installed node modules")
     def test_real_browser_save_and_reload(self):
         entry=self.root/"browser"/"main.tex"
         info=self.new_example(str(entry))

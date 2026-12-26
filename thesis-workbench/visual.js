@@ -1891,6 +1891,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         clearMixed();clearObject();placeIn(area);remember();
         area.scrollIntoView({block:'nearest',inline:'nearest'});scheduleViewportLines();scheduleToolbarUpdate();return true
     }
+    root._focusBoundary=focusBoundary;
     root._focusBodyStart=()=>focusBoundary(0,true);
     function neighboringPart(p,backwards){
         let i=parts.indexOf(p)+(backwards?-1:1);
@@ -2441,7 +2442,39 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         }catch(err){console.warn(err);return false}
     };
     context(root,e=>root._blankMenu(e));
+    function headingInput(e,area,p){
+        const enter=e.inputType==='insertParagraph';
+        if(!enter&&!(e.inputType==='insertText'&&e.data===' '))return;
+        if(e.defaultPrevented||!e.cancelable||e.isComposing||e.target!==area||!canEditControl(area))return;
+        const s=getSelection(),index=parts.indexOf(p);
+        if(!s?.isCollapsed||!area.contains(s.anchorNode)||index<0)return;
+        let line=s.anchorNode;
+        while(line!==area&&line.parentNode!==area)line=line.parentNode;
+        if(line===area||line.nodeType===Node.TEXT_NODE)line=area;
+        const formatted=line.querySelector(':scope > :not(br)');
+        if(formatted&&enter)return;
+        const range=s.getRangeAt(0).cloneRange();range.setStart(line,0);
+        const match=range.toString().match(enter?/^(#{1,6})[ \u00a0]+(.+)$/:/^(#{1,6})$/);
+        if(!match||enter&&range.toString()!==line.textContent)return;
+        const side=before=>{
+            if(line===area)return '';
+            const box=area.cloneNode(false),r=document.createRange();r.selectNodeContents(area);
+            if(before)r.setEndBefore(line);else r.setStartAfter(line);
+            box.append(r.cloneContents());return richMarkdown(box)
+        };
+        const join=items=>items.filter(x=>x.trim()).join('\n\n');
+        const before=join([...parts.slice(0,index).map(x=>x.raw),side(true)]);
+        // Rich content belongs in the body. A title input only holds plain text.
+        const source=formatted?richMarkdown(line):'';
+        if(formatted&&!source.startsWith(match[1]))return;
+        const after=join([source.slice(match[1].length),side(false),...parts.slice(index+1).map(x=>x.raw)]);
+        const title=formatted?'':line.textContent.slice(match[1].length).trim();
+        if(splitAtHeading(find(owner),pi,match[1].length,title,before,after,enter)){
+            e.preventDefault();e.stopPropagation()
+        }
+    }
     function bindRich(area,p){
+        if(!internal&&p.kind==='text')area.addEventListener('beforeinput',e=>headingInput(e,area,p));
         area.addEventListener('focusin',()=>{focused=area;selectedPart=p;clearObject()});
         area.addEventListener('keyup',remember);area.addEventListener('pointerup',remember);
         area.addEventListener('paste',e=>{if(!editorEventContext(e)||e.target.closest('math-field'))return;const text=clipboardText(e.clipboardData);
@@ -2921,7 +2954,7 @@ function editor(n,host,pi,summary=null,progressivePane=null){
         heading.insertBefore(addBody,heading.querySelector('.sectionMore'));
         doc.root._emptyBodyChanged=empty=>{addBody.hidden=!empty};
         doc.root._emptyBodyChanged(doc.root.classList.contains('emptySectionBody'));
-        const deleteNumber=e=>{if(e.isComposing||!canEditControl(title)||title.selectionStart!==0||title.selectionEnd!==0||!numbers.get(n.id))return false;e.preventDefault();e.stopPropagation();return setSectionNumbered(n,false)};
+        const deleteNumber=e=>{if(e.isComposing||!canEditControl(title)||title.selectionStart!==0||title.selectionEnd!==0||title.value&&!numbers.get(n.id))return false;e.preventDefault();e.stopPropagation();if(!title.value){removeEmptyHeading(n,pi);return true}return setSectionNumbered(n,false)};
         const enterBody=e=>{if(e.isComposing||!canEditControl(title)||e.ctrlKey||e.altKey||e.metaKey)return;e.preventDefault();e.stopPropagation();doc.root._focusBodyStart()};
         title.addEventListener('keydown',e=>{if(e.key==='Backspace'&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.shiftKey&&deleteNumber(e))return;if(e.key==='Enter')enterBody(e)});
         title.addEventListener('beforeinput',e=>{if(!e.cancelable)return;if(e.inputType==='deleteContentBackward')deleteNumber(e);else if(['insertParagraph','insertLineBreak'].includes(e.inputType))enterBody(e)})

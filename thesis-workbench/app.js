@@ -2933,9 +2933,53 @@ function annotationClipboardMenu(n){
     return items
 }
 function nodeMenu(n){return spaceOf(n.id)==='blocks'?[...annotationClipboardMenu(n),['复制上下文',()=>copyContext({note:n.id})],...annotationLocationMenu(n),['删除批注',()=>deleteNode(n)]]:treeNodeMenu(n)}
+function finishHeadingEdit(id,pi){
+    normalizeOrder('thesis');
+    const full=panes[pi].id===DOCUMENT_ROOT;
+    change(true);select(id,pi,null,false,full,true);
+    return ensureChapterOwner(paneBox.children[pi],id)
+}
+function splitAtHeading(n,pi,level,title,before,after,enter){
+    const path=[...ancestors(n),n.id];
+    if(level>path.length+1)return false;
+    checkpoint(null,n.id);
+    const node=newThesisNode(path[level-2]||null);
+    node.title=title;node.body=after;n.body=before;
+    // Keep reading order when a new heading precedes existing subheadings.
+    const outline=flat('thesis'),index=outline.indexOf(n)+1;
+    for(const child of outline.slice(index)){
+        if(child.level<=level)break;
+        if(child.level===level+1)child.parent=node.id
+    }
+    outline.splice(index,0,node);db.thesis=outline;
+    const doc=finishHeadingEdit(node.id,pi);
+    if(enter)doc?._focusBodyStart();
+    else{
+        const input=[...paneBox.children[pi].querySelectorAll('.editableHeading')].find(h=>h.dataset.bindObject===node.id)?.querySelector('.editableTitle');
+        input?.focus();input?.setSelectionRange(0,0)
+    }
+    return true
+}
+function removeEmptyHeading(n,pi){
+    const outline=flat('thesis'),index=outline.indexOf(n),previous=outline[index-1];
+    if(!previous){showToast('首章前没有可合并的正文');return}
+    if(all().some(x=>[...x.body.matchAll(refPattern())].some(m=>m[1]==='ref'&&m[2]===n.id))&&!confirm('删除标题会使章节交叉引用失效。仍然删除？'))return;
+    checkpoint(null,n.id);
+    const boundary=visualParts(previous.body).length;
+    previous.body=[previous.body.trimEnd(),n.body].filter(Boolean).join('\n\n');
+    const path=[...ancestors(previous),previous.id];
+    for(const child of children('thesis',n.id))child.parent=path[n.level-1]||n.parent;
+    outline.splice(index,1);db.thesis=outline;
+    for(const pane of panes)if(!pane.history&&pane.id===n.id)pane.id=previous.id;
+    finishHeadingEdit(previous.id,pi)?._focusBoundary(boundary,true)
+}
+function newThesisNode(parent){
+    const id='sec-'+uid();
+    return {id,title:'',numbered:true,parent,level:1,number:'',file:'thesis/'+id+'.md',source:'',order:db.thesis.length,body:''}
+}
 function createEmptyThesis(parent=null,after=null){
     if(!requireEditAccess())return;
-    checkpoint();const id='sec-'+uid(),n={id,title:'',numbered:true,parent,level:1,number:'',file:'thesis/'+id+'.md',source:'',order:db.thesis.length,body:''};
+    checkpoint();const n=newThesisNode(parent),id=n.id;
     const list=db.thesis;
     if(after){const sibling=find(after),last=descendants('thesis',after).at(-1)||sibling;list.splice(list.indexOf(last)+1,0,n)}else list.push(n);
     normalizeOrder('thesis');const full=panes[active].id===DOCUMENT_ROOT;change(full);select(id,active,null,false,full,true);return id;

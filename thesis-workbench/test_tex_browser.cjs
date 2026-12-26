@@ -269,6 +269,42 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             assert(await page.evaluate(id=>annotationLocations(find(id)).length===1,unbound.id));
             assert.deepEqual(errors,[]);return
         }
+        if(process.argv.includes('--headings')){
+            await page.evaluate(()=>select('demo-start'));
+            const original=await page.evaluate(()=>db.thesis[0].body.trim());
+            await page.locator('.activepane .editableHeading[data-bind-object=demo-start] .editableTitle').click();
+            await page.keyboard.press('Enter');
+            await page.keyboard.type('## ');
+            assert.equal(await page.evaluate(()=>document.activeElement.classList.contains('editableTitle')),true);
+            await page.keyboard.insertText('正文内容');
+            await page.waitForFunction(()=>db.thesis[1].title==='正文内容'&&!dirty&&!saving);
+            assert.equal(await page.evaluate(()=>db.thesis[1].parent),'demo-start');
+            await page.keyboard.press('Control+a');await page.keyboard.press('Backspace');
+            await page.keyboard.press('Backspace');
+            await page.waitForFunction(()=>db.thesis.length===2&&!dirty&&!saving);
+            assert.equal(await page.evaluate(()=>document.activeElement.classList.contains('richText')),true);
+            await page.keyboard.press('Control+z');
+            await page.waitForFunction(()=>db.thesis.length===3);
+            await page.keyboard.press('Control+y');
+            await page.waitForFunction(()=>db.thesis.length===2);
+            assert.equal(await page.evaluate(()=>db.thesis[0].body.trim()),original);
+            const area=page.locator('.activepane .part-text .richText').first();
+            await area.click();await page.keyboard.press('Control+Home');
+            await page.keyboard.type('## ');
+            assert.equal(await page.evaluate(()=>db.thesis.length),3);
+            assert.equal(await page.evaluate(()=>db.thesis[1].body.trim()),original);
+            await page.keyboard.insertText('第二节');
+            await page.keyboard.press('Enter');
+            await page.keyboard.insertText('前文');
+            await page.keyboard.press('Enter');
+            await page.keyboard.insertText('### 小标题');
+            await page.keyboard.press('Enter');
+            await page.waitForFunction(()=>db.thesis[2]?.title==='小标题'&&!dirty&&!saving);
+            assert.equal(await page.evaluate(()=>db.thesis[1].body.trim()),'前文');
+            assert.equal(await page.evaluate(()=>db.thesis[2].body.trim()),original);
+            assert.equal(await page.evaluate(()=>document.activeElement.classList.contains('richText')),true);
+            assert.deepEqual(errors,[]);return
+        }
         if(process.argv.includes('--series')){
             const row=page.locator('.treeNavRow[data-node-id="demo-start"]');
             await row.click();
