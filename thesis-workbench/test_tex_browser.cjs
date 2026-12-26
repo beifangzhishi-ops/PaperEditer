@@ -323,6 +323,32 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             await page.keyboard.insertText('末章正文');
             await page.waitForFunction(()=>db.thesis.at(-1).body.trim()==='末章正文'&&!dirty&&!saving);
             assert.equal(await page.evaluate(()=>document.activeElement.classList.contains('richText')),true);
+            for(const [level,chapter] of [[2],[3],[4],[5],[6],[6,true],[1,true]]){
+                if(chapter){
+                    await page.evaluate(()=>select(db.thesis.at(-1).id));
+                    await page.locator('.activepane .part-text .richText').first().click();
+                    await page.keyboard.press('End')
+                }
+                await page.keyboard.press('Enter');
+                await page.keyboard.type('#'.repeat(level));
+                const y=await page.evaluate(()=>{
+                    const r=getSelection().getRangeAt(0).getBoundingClientRect();
+                    return r.top+r.height/2
+                });
+                await page.keyboard.press('Space');
+                const result=await page.evaluate(async()=>{
+                    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+                    const input=document.activeElement,r=input.getBoundingClientRect();
+                    return [input.classList.contains('editableTitle'),r.top+r.height/2,db.thesis.at(-1).level]
+                });
+                console.log('Heading position',level,y,result);
+                assert.equal(result[0],true);
+                assert.equal(result[2],level);
+                assert(Math.abs(result[1]-y)<3);
+                await page.keyboard.insertText('标题'+level);
+                await page.keyboard.press('Enter');
+                await page.keyboard.insertText('正文');
+            }
             assert.deepEqual(errors,[]);return
         }
         if(process.argv.includes('--series')){

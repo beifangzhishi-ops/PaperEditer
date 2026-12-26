@@ -2469,7 +2469,9 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         if(formatted&&!source.startsWith(match[1]))return;
         const after=join([source.slice(match[1].length),side(false),...parts.slice(index+1).map(x=>x.raw)]);
         const title=formatted?'':line.textContent.slice(match[1].length).trim();
-        if(splitAtHeading(find(owner),pi,match[1].length,title,before,after,enter)){
+        const caret=s.getRangeAt(0).getBoundingClientRect();
+        const rect=caret.height?caret:line.getBoundingClientRect();
+        if(splitAtHeading(find(owner),pi,match[1].length,title,before,after,enter,rect.top+rect.height/2)){
             e.preventDefault();e.stopPropagation()
         }
     }

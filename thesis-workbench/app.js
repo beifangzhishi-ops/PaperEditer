@@ -2939,7 +2939,7 @@ function finishHeadingEdit(id,pi){
     change(true);select(id,pi,null,false,full,true);
     return ensureChapterOwner(paneBox.children[pi],id)
 }
-function splitAtHeading(n,pi,level,title,before,after,enter){
+function splitAtHeading(n,pi,level,title,before,after,enter,caretY){
     const path=[...ancestors(n),n.id];
     if(level>path.length+1)return false;
     checkpoint(null,n.id);
@@ -2952,12 +2952,37 @@ function splitAtHeading(n,pi,level,title,before,after,enter){
         if(child.level===level+1)child.parent=node.id
     }
     outline.splice(index,0,node);db.thesis=outline;
-    const doc=finishHeadingEdit(node.id,pi);
-    if(enter)doc?._focusBodyStart();
-    else{
-        const input=[...paneBox.children[pi].querySelectorAll('.editableHeading')].find(h=>h.dataset.bindObject===node.id)?.querySelector('.editableTitle');
-        input?.focus();input?.setSelectionRange(0,0)
+    normalizeOrder('thesis');
+    // Keep the surrounding text on screen. Widen the scope only when the
+    // new sibling would be outside the chapter currently being rendered.
+    const parents=ancestors(node),scope=panes[pi].id;
+    if(scope!==DOCUMENT_ROOT&&!parents.includes(scope)){
+        const next=node.parent||DOCUMENT_ROOT,locked=lockedPages();
+        replacePane(pi,next);
+        if(locked)replacePane(1-pi,next)
     }
+    parents.forEach(id=>open.add(id));
+    change(true);
+    const pane=paneBox.children[pi];
+    pane._restoringReading=false;
+    const heading=scopePositionTarget(pane,{owner:node.id,heading:true});
+    const input=heading.querySelector('.editableTitle');
+    if(enter)ensureChapterOwner(pane,node.id)._focusBodyStart();
+    else{
+        input.focus({preventScroll:true});input.setSelectionRange(0,0)
+    }
+    const rect=input.getBoundingClientRect();
+    const top=pane.scrollTop+rect.top+rect.height/2-caretY;
+    const page=heading.closest('.page');
+    const missing=Math.ceil(top-pane.scrollTop+pane.getBoundingClientRect().bottom-page.getBoundingClientRect().bottom);
+    if(missing>0){
+        // A short final section may need more room below the caret than
+        // the usual end-of-page padding provides.
+        page.style.paddingBottom=(parseFloat(getComputedStyle(page).paddingBottom)+missing)+'px'
+    }
+    pane.scrollTop=top;
+    rememberScopeTarget(pane,heading,{owner:node.id,heading:true});
+    capturePane(pane);syncDirectorySelection(pi);rememberPosition()
     return true
 }
 function removeEmptyHeading(n,pi){
