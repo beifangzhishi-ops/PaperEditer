@@ -1959,6 +1959,7 @@ class NativeStorageTests(unittest.TestCase):
         self.assertEqual(server.save(state)[0],200)
         doc.flush_native_source()
         doc.scan()
+        doc.flush_native_history(doc._tex_doc,force=True)
         head=doc.history.head()
         image=entry.parent/"figures"/EXAMPLE_IMAGE
         script=Path(__file__).with_name("test_tex_browser.cjs")

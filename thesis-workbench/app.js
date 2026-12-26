@@ -1068,9 +1068,20 @@ function historyRenderHost(h){
             const ref=e.target.closest('[data-history-ref]');
             if(ref&&(type==='click'||e.key==='Enter')){e.preventDefault();e.stopPropagation();jump(ref.dataset.historyRef,e.shiftKey||e.ctrlKey||e.metaKey)}
         },true);
+        function imagePreview(target){
+            const img=target.closest('img[src]');
+            if(img&&assetSource(img).startsWith('/assets/'))return ()=>showImagePreview(img.getAttribute('src'),img.alt)
+        }
+        host.addEventListener('dblclick',e=>{
+            const preview=imagePreview(e.target);
+            if(preview){e.preventDefault();e.stopPropagation();preview()}
+        });
         context(host,e=>{
             const ref=e.target.closest('[data-history-ref]'),target=ref&&navigationReference(ref.dataset.historyRef);
-            return target&&!historicalSelection(host)?refMenu(target):historicalClipboardMenu(host.closest('.historyPreview')||host)
+            if(target&&!historicalSelection(host))return refMenu(target);
+            const items=historicalClipboardMenu(host.closest('.historyPreview')||host),preview=imagePreview(e.target);
+            if(preview)items.unshift(['查看原图',preview]);
+            return items
         },null,true)
     }
     historyRenderCache.delete(key);historyRenderCache.set(key,host);

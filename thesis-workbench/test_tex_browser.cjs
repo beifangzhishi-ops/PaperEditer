@@ -1034,7 +1034,30 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             assert.equal(after.revision,before.revision);
             assert.equal(after.src,after.rendered);
             assert.deepEqual(Buffer.from(await (await page.request.get(after.src)).body()),fs.readFileSync(file));
+            await page.locator('#historyButton').click();
+            await page.locator('.historyGroup,.historyRow').first().waitFor({state:'attached'});
+            await page.evaluate(()=>document.querySelectorAll('.historyGroup').forEach(g=>g.open=true));
+            const row=page.locator('.historyRow').first(),commit=await row.getAttribute('data-commit');
+            await row.locator('.historyTitle').click();
+            const thumb=page.locator('.historyPreview .historicalFigureImage '+selector+'[src*="history='+commit+'"]').first();
+            await thumb.click();
+            assert(await thumb.evaluate(img=>!!img.closest('.selectedHistoricalObject')));
+            const src=await thumb.evaluate(img=>img.src);
+            assert.equal(new URL(src).searchParams.get('history'),commit);
+            for(const method of ['double','menu']){
+                if(method==='double')await thumb.dblclick();
+                else{
+                    await thumb.click({button:'right'});
+                    await page.locator('#menu').getByText('查看原图',{exact:true}).click();
+                }
+                const full=page.locator('#dialog .imagefull');
+                await full.waitFor();
+                assert.equal(await full.evaluate(async img=>{await img.decode();return img.src}),src);
+                assert.equal(await page.locator('#dialog .imagePreviewApply').count(),0);
+                await page.locator('.imagePreviewActions').getByText('关闭',{exact:true}).click();
+            }
             assert.deepEqual(errors,[]);
+            console.log('PASS: read-only history preview via double-click and context menu');
             console.log('PASS: live image updated in place without Git commit; newly rendered URL matches');
             return;
         }
