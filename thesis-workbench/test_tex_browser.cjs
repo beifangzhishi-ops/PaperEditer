@@ -310,6 +310,19 @@ const {chromium}=require(path.join(modules,'playwright-core'));
             assert.equal(await page.evaluate(()=>db.thesis[1].body.trim()),'前文');
             assert.equal(await page.evaluate(()=>db.thesis[2].body.trim()),original);
             assert.equal(await page.evaluate(()=>document.activeElement.classList.contains('richText')),true);
+            await page.evaluate(()=>select(DOCUMENT_ROOT));
+            await page.locator('#newNode').click();
+            await page.locator('.activepane .editableHeading .editableTitle').last().click();
+            await page.keyboard.insertText('末章');
+            await page.waitForFunction(()=>db.thesis.at(-1).title==='末章');
+            const pane=page.locator('.pane.activepane');
+            await pane.hover();
+            await page.mouse.wheel(0,100000);
+            await page.waitForFunction(()=>document.activeElement.getBoundingClientRect().bottom<=innerHeight/2);
+            await page.keyboard.press('Enter');
+            await page.keyboard.insertText('末章正文');
+            await page.waitForFunction(()=>db.thesis.at(-1).body.trim()==='末章正文'&&!dirty&&!saving);
+            assert.equal(await page.evaluate(()=>document.activeElement.classList.contains('richText')),true);
             assert.deepEqual(errors,[]);return
         }
         if(process.argv.includes('--series')){
