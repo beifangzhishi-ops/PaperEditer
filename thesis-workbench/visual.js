@@ -2954,10 +2954,17 @@ function editor(n,host,pi,summary=null,progressivePane=null){
         heading.insertBefore(addBody,heading.querySelector('.sectionMore'));
         doc.root._emptyBodyChanged=empty=>{addBody.hidden=!empty};
         doc.root._emptyBodyChanged(doc.root.classList.contains('emptySectionBody'));
-        const deleteNumber=e=>{if(e.isComposing||!canEditControl(title)||title.selectionStart!==0||title.selectionEnd!==0||title.value&&!numbers.get(n.id))return false;e.preventDefault();e.stopPropagation();if(!title.value){removeEmptyHeading(n,pi);return true}return setSectionNumbered(n,false)};
+        const backspaceAtTitleStart=e=>{
+            if(e.isComposing||e.keyCode===229||!canEditControl(title)||title.selectionStart!==0||title.selectionEnd!==0)return;
+            const numbered=!!numbers.get(n.id);
+            if(!numbered&&title.value)return;
+            e.preventDefault();e.stopPropagation();
+            if(numbered)setSectionNumbered(n,false);
+            else removeEmptyHeading(n,pi)
+        };
         const enterBody=e=>{if(e.isComposing||!canEditControl(title)||e.ctrlKey||e.altKey||e.metaKey)return;e.preventDefault();e.stopPropagation();doc.root._focusBodyStart()};
-        title.addEventListener('keydown',e=>{if(e.key==='Backspace'&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.shiftKey&&deleteNumber(e))return;if(e.key==='Enter')enterBody(e)});
-        title.addEventListener('beforeinput',e=>{if(!e.cancelable)return;if(e.inputType==='deleteContentBackward')deleteNumber(e);else if(['insertParagraph','insertLineBreak'].includes(e.inputType))enterBody(e)})
+        title.addEventListener('keydown',e=>{if(e.key==='Backspace'&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.shiftKey)return backspaceAtTitleStart(e);if(e.key==='Enter')enterBody(e)});
+        title.addEventListener('beforeinput',e=>{if(!e.cancelable)return;if(e.inputType==='deleteContentBackward')backspaceAtTitleStart(e);else if(['insertParagraph','insertLineBreak'].includes(e.inputType))enterBody(e)})
     }
     bindCommittedTextInput(title,edit=>{if(guestEditor)return;const t=title.value.trim();if(t===n.title)return;checkpoint(edit,n.id);n.title=t;change(false);renderNav();if(summary)summary.querySelector('.childCollapsedTitle').textContent=label(n)});
     doc.root._sectionMenu=sectionMenu;
