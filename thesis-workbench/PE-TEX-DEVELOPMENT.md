@@ -3,6 +3,8 @@
 This document describes implementation, runtime, and maintenance. The fixed
 source-format specification for document agents is [PE-TEX.md](PE-TEX.md),
 printed by `petex rules` together with the user's writing behavior rules.
+The [architecture review](../STATUS.md) traces direct source edits across
+the current implementation and lists proposed changes and acceptance cases.
 
 ## Architecture
 
@@ -22,14 +24,13 @@ the user's source, rather than regenerate an entire project after each edit.
 `document_core.py` owns document-state and annotation-anchor validation; both
 `petex check` and the server use it. `merge.py` merges resident edits with external TeX changes.
 Browsers follow the latest resident revision and retain displaced input as a downloadable draft.
-The former single-file and directory JSON backends and personal branch recovery
-have been removed. Local and public accounts use TeX working copies; the host
-coordinates isolated account replicas, not a shared editor bridge.
-history_core.py owns Git history query, index and tag operations, while
-tex_history.py handles native source-tree history. Whole-document restore
+Local and public accounts use separate TeX working copies. The trusted host
+coordinates their Git merges with the original project.
+`history_core.py` owns Git history query, index and tag operations, while
+`tex_history.py` handles native source-tree history. Whole-document restore
 fences previous browser submissions with a token persisted in the project's
 private Git directory. The restore token and restored files commit together in the native rollback journal; a failed restore preserves both the token and resident draft. After commit the validated source map and projection are published with the new restore token under the live lock, without a second source read. Ordinary prose editing reuses unchanged owner
-projections and immutable draft snapshots. Portable imported versions use only native TeX Git trees; the obsolete JSON archive and SQLite snapshot store are no longer supported. Browser document indexing, sync, navigation, draft persistence, history UI and account administration have separate source modules, delivered in the same workbench bundle.
+projections and immutable draft snapshots. Browser document indexing, sync, navigation, draft persistence, history UI and account administration have separate source modules, delivered in the same workbench bundle.
 
 
 The local account background scheduler probes Git state without loading a clean
@@ -79,7 +80,9 @@ read on every source check.
 Figures reuse the native figure layout, subfigure labels and includegraphics
 commands. Tables reuse the existing longtable renderer. PE macros preserve
 identities and editor-only layout metadata; text is not stored again as
-JSON. Canonical source is required for writes, which reject unrepresented external formatting changes.
+JSON. `TexStorage.source_reuse` preserves unchanged files and can reuse
+unchanged figure and table spans inside an edited file. Other prose in that
+file passes through the inline encoder when the file is regenerated.
 
 Aligned symbol definitions are ordinary paragraph projections, using the em-space
 column separator after the first inline formula. The native writer emits a
@@ -100,8 +103,8 @@ in the annotation file. Unbound notes have no placement command.
 
 Order is reconstructed from parent/order with stable ID tie-breaking,
 allowing independent additions without a shared manifest conflict.
-Legacy annotation file/source/number strings are preserved as metadata,
-not interpreted as paths or commands. Unknown metadata fails closed.
+The codec treats annotation file/source/number strings as metadata.
+Unknown metadata fails validation.
 
 The project revision and exact-source cache include annotation files.
 The reader can retrieve either a section or annotation by ID; updating a
@@ -111,11 +114,12 @@ are not input by main.tex and do not appear in the paper PDF.
 ## Full snapshot codec and soft deletion
 
 `tex_snapshot.encode_snapshot(doc)` returns two in-memory maps of TeX
-file paths to source text. `decode_snapshot(files, private)` reconstructs
-the legacy JSON snapshot without embedding a JSON copy. Native section and
-annotation sources hold editable content; fixed-schema TeX metadata records
-hold paragraph IDs/fingerprints, original labels, legacy fields, authors,
-and document identity. Each node has its own metadata file. Machine-local
+file paths to source text. `decode_snapshot(files, private)` builds the
+editor projection. Native section and annotation sources hold editable
+content. Each section requires a metadata file. Annotation metadata files
+are optional. The decoder reads paragraph IDs and fingerprints in file
+order when the document declares the paragraphs group. It also reads
+original labels, attribution and document identity. Machine-local
 asset/source paths, upload directory, fingerprints, import diagnostics and
 server provenance are in a separate **private** map, not in the portable
 project. Private metadata must not be committed or sent to public replicas.
@@ -123,7 +127,7 @@ The codec does not dereference or copy the registered paths.
 
 New deletions add one PEdeleted{timestamp} line to the existing note fragment,
 without changing the owner source, ID or bindings. This corresponds exactly
-to blocks[].deletedAt in the GUI projection; deleted annotations are hidden. Restoring removes only that line. Older Markdown tables retain their spacing/alignment template and use native longtable cells, with deterministic synthesized IDs, without a second copy of cell text.
+to `blocks[].deletedAt` in the GUI projection. Restoring the note removes that line.
 
 ## Lightweight native parser
 
@@ -140,9 +144,8 @@ workflow; no generic-parser fallback is used for native reads.
 
 The Document interface recognizes an explicitly selected local main.tex entry. New projects require a new empty directory. The native backend uses tex_storage.py to read the portable source map and optional private metadata. The JSON projection is transient and cached, not written as the working document.
 
-Saves compare the old and new canonical maps, leave unrelated files
-unchanged, and reject stale revisions or externally modified source that
-would be overwritten noncanonically. The Document lock serializes PE
+Saves compare the captured and current source maps, reuse unaffected
+files and check expected bytes before replacement. The Document lock serializes PE
 writers. A durable before/after manifest is published before replacing
 target files, with backups for rollback if the process stops before
 commit. On open PE rolls back an unfinished transaction, and refuses
@@ -155,31 +158,29 @@ filesystem or power-loss failures or non-cooperating external writers.
 New projects and saves use the stable ID for every section path. The
 main.tex input list and native section headings define order and hierarchy;
 the editor derives section order and numbering in memory. No order field is
-written to new section metadata. Old source trees remain readable, and
-current projects migrate transactionally on save without rewriting history.
-`petex outline` 优先读取管理员内存目录；`petex outline --offline` 或显式传入
-`main.tex` 时只读磁盘标题及实际路径，兼容尚未迁移的项目。
+written to new section metadata. `petex outline` reads the local
+administrator's live projection first. `petex outline --offline` or an
+explicit entry file reads the entry, section headers, section metadata and
+numbering rules from disk. Scoped object queries also inspect body spans.
 See [PE-TEX.md](PE-TEX.md). Template preambles, classes and layout are unchanged.
 
 ## Native Git
 
-Native documents now use their own non-bare .git, starting at their
-initial PE-TeX source tree. No old JSON commits are imported and no
-parallel JSON history repository is created for native documents.
+Each project has a non-bare Git repository rooted at its source directory.
 Commits track non-ignored project files, including TeX, images,
 bibliography and auxiliary project sources; local-only metadata is retained under
 .git/pe-private/<commit>.tex, not in the commit tree. PE's existing
 history/list/tag/restore API reads these source trees back through the
 codec. PE uses the checked-out branch and Git's index lock, preserves
-staged changes and stages only worktree changes. Historical image reads use Git blobs;
-restoring historical resources whose logical names collide with newer
-bytes still requires explicit validation.
+staged changes and stages only worktree changes. Historical image reads use Git blobs.
+The local attachment store is under `attachments/` in the receiving
+worktree. Native history tracks the reference in the annotation body.
 
 The management service starts the PeTeX project picker and uses the configured `PAPEREDITER_USER_DIR` and `PAPEREDITER_HISTORY_DIR`. `PAPEREDITER_VENDOR_DIR` may point to installed frontend dependencies. Without a trusted `native-public.json` binding, this profile remains local-only. A bound profile owns the public supervisor and explicitly selected sharing registrations; all other native documents remain private. The document catalog contains registered PeTeX projects.
 
-### Account replicas and offline cutover
+### Account replicas
 
-The local administrator and each public account edit a persistent, independent TeX repository. The registered project path and document ID remain unchanged. The original project is the Agent's worktree and the sole merge center; the service never stages or commits its pending edits. A local account clone starts from committed source. The local Git coordinator merges committed source and fast-forwards clean worktrees after checking their revisions. Closed worktrees can exchange commits without opening an editor. The public bridge validates incoming portable data in its isolated staging path. Original human and Agent commits remain in the ancestry. Noncooperating filesystem writers are still subject to ordinary Git concurrency constraints. File-level Git conflict choices require the administrator to review both exact commit IDs; they never force-reset either worktree.
+The local administrator and each public account edit an independent TeX repository. The original project is the Agent's worktree and the merge center. The service exchanges commits and advances clean worktrees after checking their versions. It never stages pending edits in the original project. Editors review their own conflicts and the local administrator can manage all accounts. Resolution requires the exact versions shown during review.
 
 Local synchronization uses fresh in-process Dulwich views for branch and commit queries and immutable tree inspection. Trusted, complete local repositories transfer only missing reachable Git objects, dependencies first; common objects are reused without pack negotiation or changing any refs. Large transfers, unsupported repository features, and transfer failures fall back to native Git. A merge candidate includes both parent histories and need not separately fetch the account head. Native Git performs worktree status checks and merge preparation; its incremental index is faster on large native projects. No cached repository status may be used to authorize a write.
 
@@ -191,7 +192,7 @@ Editor reads and `petex check` share the TeX decoder. The checker adds file diag
 
 Local saves check request bounds, field names, identities, permissions and revision. The writer reuses unchanged source files and intact figures and tables when editing adjacent text. When a new section or annotation cannot be decoded, the live editor keeps the last readable fragment and reports `projectionError` separately from `sourceError`. The writer compares its changed paths against the corresponding source bytes before committing. An overlap leaves the incoming bytes on disk and the editor changes in memory. A new readable source snapshot clears the diagnostic.
 
-The public AppContainer owns independent account TeX worktrees and uses in-process Dulwich Git. The private host never reads its filesystem, accounts database, credentials file or Git objects. The bounded control protocol carries portable editor projections and verified image bytes; private paths, preamble and bibliography are not transferred. Every account synchronizes directly with the original project under its document merge lock. Public registration is metadata only; the first account opens an independent replica initialized from the committed canonical tree. Each public peer has a durable common Git commit, portable snapshot and in-flight CAS journal on the trusted host. Legacy portable baselines migrate only when an exact committed ancestor can be verified. Public changes are encoded onto that common commit in an isolated trusted clone; the host then calls the same native Git merge-tree/merge-file candidate engine as local accounts, with identical rendered conflict choices and PeTeX validation. Only the validated candidate is fetched from the trusted clone, pinned, journaled and fast-forwarded; the isolated worker receives its portable projection and verified immutable image bytes via revision-checked CAS. If a concurrent public edit races the return write, the imported Git parent is the new proven common ancestor, not the already-merged result. Ambiguous acknowledgements preserve the journal rather than guessing or overwriting. A host-initiated event long poll carries document IDs, not source data or executable requests. Existing non-account replica registration is rejected without modification. Imported shared histories retain stable logical version IDs and exact historical figure bytes. Pre-cutover JSON-era versions are preserved as immutable Git archive projections; all new native histories use TeX trees. A portable historical restore does not replace the private master's preamble or bibliography.
+The public AppContainer owns independent account TeX worktrees and uses in-process Dulwich Git. The private host never reads its filesystem, accounts database, credentials file or Git objects. The bounded control protocol carries portable editor projections and verified image bytes; private paths, preamble and bibliography are not transferred. Every account synchronizes directly with the original project under its document merge lock. Public registration is metadata only; the first account opens an independent replica initialized from the committed canonical tree. Each public peer has a durable common Git commit, portable snapshot and in-flight CAS journal on the trusted host. Public changes are encoded onto that common commit in an isolated trusted clone; the host then calls the same native Git merge-tree/merge-file candidate engine as local accounts, with identical rendered conflict choices and PeTeX validation. Only the validated candidate is fetched from the trusted clone, pinned, journaled and fast-forwarded; the isolated worker receives its portable projection and verified immutable image bytes via revision-checked CAS. If a concurrent public edit races the return write, the imported Git parent is the new proven common ancestor, not the already-merged result. Ambiguous acknowledgements preserve the journal rather than guessing or overwriting. A host-initiated event long poll carries document IDs, not source data or executable requests. Existing non-account replica registration is rejected without modification. Imported shared histories retain stable logical version IDs and exact historical figure bytes. A portable historical restore does not replace the private master's preamble or bibliography.
 
 
 ## Native templates and compilation
@@ -209,8 +210,7 @@ layout source files live under template/ and are included in creation,
 validation, history and compilation snapshots. Template modifications do not affect existing
 projects. The project entry defines the class and heading mapping; the compile
 button does not choose an export template. Bibliography lives in
-refs.bib (existing source bibliography entries are collected at
-migration). Existing v1 books remain readable. Compile PDF takes a stable copy of the local project sources and figures.
+`refs.bib`. Compile PDF takes a stable copy of the local project sources and figures.
 The restricted LaTeX toolchain reports errors from the build transcript.
 The compiler runs latexmk on a byte-for-byte snapshot of the saved sources.
 The table writer emits first-page and continuation headers in the project TeX.
@@ -310,21 +310,22 @@ Commit and account events take priority over the periodic discovery queue. The f
 Native automatic-save diagnostics use `Native save profile:` records in the service log. Acceptance records report preparation, request checks and response preparation; pending-source scan records report time since the accepted edit, lateness relative to the persistence deadline, lock wait, source reads, source reuse count, journal preparation/application/commit marker/cleanup, and publication of the saved status. Phases are ordered elapsed durations in milliseconds, not cumulative timestamps; any history work in the same scan is separately labelled. The generation fields correlate the selected snapshot with the accepted edit even if newer edits arrive during a write. These diagnostics contain document IDs, counts, timing and status only, not document text, filenames or request payloads. Idle scans are not profiled.
 
 Source transactions publish a single uncompressed, flushed rollback archive containing the manifest and all previous file bytes before replacing any target. Each new file is atomically written only once; the durable commit marker follows the final replacement. Two existing files therefore require four data flushes instead of eight. Recovery recognizes both the new archive and legacy manifest format, refuses external edits that match neither recorded version, and keeps the journal until rollback or commit is complete.
-Naming the current version or restoring history flushes queued source saves first. Direct explicit edit operations
-retain synchronous history recording.
+Naming the current version or restoring history flushes queued source saves first.
 Concurrent edits to the same source file use revision checks. The Agent
 workflow is specified in the authoring rules.
 
-## Read-only command interface
+## Command interface
 
 `petex rules` prints the fixed authoring specification followed by the
 editable global AI writing behavior rules. The latter are stored as UTF-8
 in `petex-ai-rules.md` within the same `PAPEREDITER_USER_DIR` as the GUI;
 the source CLI launcher must select that profile too. The local PeTeX
-settings page reads and atomically saves this file; public and legacy
-routes do not expose it. `petex check`
+settings page reads and atomically saves this file. `petex check`
 collects independent file diagnostics, then uses the existing native
-codec and GUI document validation for a complete source projection.
+codec and GUI document validation for a source projection. It checks
+section image references. Paragraph identity validation runs separately
+in `paragraphs.py`. A successful check does not establish that the
+stored records match the prose spans.
 Resource discovery uses the same filesystem inventory as GUI open,
 without persisting a registry or migrating old files. The command does not construct a live
 Document, recover transactions, register projects or modify Git. A pending
@@ -347,7 +348,9 @@ Use `--choice PATH=local|remote` per conflict, or `--merged PATH=FILE` for a com
 Add `--preview` to validate the combined result. Apply against the same versions and selections.
 `--conflicts` lists unresolved conflicts, `--log` lists confirmed resolutions, and `--all` synchronizes matching accounts.
 Filter by document, account key and side. Use `--now` with one document, key and side to synchronize that account.
-Run `python -m unittest test_petex` for its focused regression suite.
+The Agent edits files in the original project. The live CLI endpoints
+operate on the administrator replica. Follow [PE-TEX.md](PE-TEX.md)
+for the authoring workflow. Run `python -m unittest test_petex` for CLI tests.
 
 The focused regression suite covers staging, index locking, merge deferral, ordinary Agent commits, clone portability, history restore, and browser save/reopen.
 

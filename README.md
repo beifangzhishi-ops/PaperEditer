@@ -96,13 +96,9 @@ Windows user data defaults to `%LOCALAPPDATA%/PaperEditer`, outside the checkout
 
 每篇文档具有独立网址 `/?doc=ID`，首页自动恢复同一账号最近打开的可访问文档，尚无记录或文档不可访问时打开文档选择界面；访问文档链接直接打开目标文档，`/?list=1` 直接进入文档列表。在文档列表普通单击打开当前标签页，Ctrl+单击、中键和浏览器右键菜单支持新标签页。同一账号按文档同步章节、阅读位置、双页布局、历史与 Diff 模式，不同步打开的标签页。已打开的页面不跟随其他设备跳转，下次打开文档时恢复最近阅读进度。
 
-### 旧 JSON 后端
-
-原 JSON 开发线及旧写作工具、文档包、公网隔离协作等说明保存在 [legacy-json-final](https://github.com/beifangzhishi-ops/PaperEditer/tree/legacy-json-final) 标签。日常开发使用唯一长期主分支 `main`，内网和公网按提交部署。
-
-- 批注采用软删除：原位保留锚点和绑定，恢复无需重新定位。原 Git 历史保留。
-
 ### PeTeX 运行与保存
+
+批注采用软删除，原位保留锚点和绑定，恢复无需重新定位。Git 保存历次修改。各类数据的来源、编辑流程和待解决问题见 [PeTeX 架构审查](STATUS.md)。
 
 PeTeX browser opening reuses the latest in-memory document projection and its revision; cold loading is serialized per document rather than across the service. Static scripts and styles use content-versioned browser caching; document requests start while the application loads, and export job lists load separately. Switching existing panes preserves their DOM and directory selection; mobile editing mode updates hidden pane controls when the pane becomes visible. Browser edits are acknowledged in server memory before TeX persistence; background source writes and Git history continue after the browser closes. Clean documents are evicted after 30 minutes without an active browser connection or document request; pending source writes, conflicts and Git history prevent eviction. Normal service shutdown flushes pending source changes. Whole-document history restoration commits the restored source and browser restore token together, preserving drafts when restoration fails. Git history is checked and cached incrementally, and Git tracks image contents. The history dialog reads background-maintained list metadata, caches recent immutable snapshots, and lazily renders automatic version groups without blocking on Git commits.
 

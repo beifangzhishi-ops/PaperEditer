@@ -35,7 +35,7 @@ PeTeX 直接编译项目 PDF，详见 [开发说明](PE-TEX-DEVELOPMENT.md#nativ
 
 正文或批注右键「插入表格」，在行列网格选择初始尺寸。点击单元格选中，拖选或 Shift 点击扩展矩形；双击、Enter 或直接键入编辑，Tab 切换到下一单元格，末格 Tab 新增行。Esc 返回单元格选择，再按 Esc 选中整个表格对象。未选中时显示正式论文样式；选中后显示工具栏、辅助网格及行列手柄，点击其他内容收起工具。拖动列右边界只调整该列，其他列实际宽度不变，表宽同步变化；总宽滑块等比缩放所有列，总宽范围为 10%–100%。拖动横向分隔线调整行的最小高度。行列手柄支持选择和拖动排序；工具栏使用统一菜单，提供合并、拆分、行列增删、平均分布、表头范围、水平/垂直对齐和边框。合并保留原内容，拆分后内容位于左上格。矩形复制、剪切和 TSV 粘贴使用单元格选区；整表复制使用原对象剪贴板。访客浏览正文时隐藏辅助网格和编辑控件。表格排版以当前正文可用宽度乘以表宽百分比，列宽按相对权重分配；仅当内容实际溢出时显示横向滑动提示。表题、表注和工具栏保留响应式布局。手机横拉滚动、纵拉阅读，点按选中单元格或编辑公式，键盘换格时将目标格滚动到可见区域。正文、批注、历史和 Diff 共用排版规则。
 
-表格正文首行为表题，随后为 `wb-table:` 加一行 JSON（版本 `v:1`、`rows`、`cols`、`cells`、`header`、`width`、`style`、`note`）。行列有稳定 ID，单元格记录稳定 ID、零基坐标 `r/c`、跨行列 `rs/cs`、Markdown 内容 `text`、`align/valign` 和可选 `edges`。表宽是正文百分比，列宽是相对权重，行高是最小 CSS 像素高度，边框线宽为 pt。`tables.py` 提供校验、显式旧表转换及 LaTeX `longtable` 生成函数；提供器使用其文档专用正文转换函数处理单元格内公式与引用。当前正文升级后历史原样保留。相同结构的 Diff 在单元格内比较内容；结构修改以表对象为比较单位。
+项目源码使用 [PeTeX 表格环境](PE-TEX.md#图件与表格)，表题、标签和单元格内容写入 LaTeX。行、列和单元格各有稳定 ID。表宽是正文百分比，列宽是相对权重，行高是最小 CSS 像素高度，边框线宽为 pt。相同结构的 Diff 在单元格内比较内容，结构修改以表对象为比较单位。
 
 网页进度条下方的「取消导出」终止后台提供器及其子编译进程。取消完成后网页恢复导出前的状态，原有成功导出的文件仍可直接下载。每个项目仅显示最近一次成功编译的 PDF；新结果保存成功后替换旧结果，失败或取消保留上一版。下载支持字节范围续传。
 
@@ -113,10 +113,6 @@ python -m unittest test_tex_document test_tex_snapshot test_tex_storage test_pet
 
 顶部「安装」按钮会调用支持的浏览器安装提示，其他浏览器显示添加到主屏幕的操作说明。PWA 使用独立窗口（standalone），适配手机刘海和底部安全区，安装能力取决于浏览器及访问地址（通常需 HTTPS 或 localhost）。部分手机 Edge 可能只创建普通网页快捷方式，可尝试 Android Chrome 或 iOS Safari。不缓存论文数据，不提供离线编辑，仍需连接服务器。部署更新后如 manifest 或图标路由尚未生效，需重启服务。
 
-## 旧 JSON 服务
-
-旧文档包、JSON 持久化、导入器和公网协作的旧架构实现归档于 [legacy-json-final 标签](https://github.com/beifangzhishi-ops/PaperEditer/tree/legacy-json-final)；PeTeX 本地配置不打开 JSON 文档，不启动或配置公网副本。
-
 ## Local-first source application
 
 The source application uses the default browser and runs a local
@@ -139,8 +135,9 @@ Default user data: `%LOCALAPPDATA%/PaperEditer` on Windows,
 `~/.local/share/PaperEditer` (or XDG_DATA_HOME) on Linux, and
 `~/Library/Application Support/PaperEditer` on macOS.
 Use `PAPEREDITER_USER_DIR` for a separate profile, especially in tests.
-Settings, history, runtime record and logs live there. Existing documents
-and external images retain their original absolute paths.
+Settings, project registrations, local account replicas, runtime records and logs live there.
+Each project and account replica stores its own history in Git. See the
+[PeTeX architecture review](../STATUS.md) for ownership and synchronization.
 `PAPEREDITER_HISTORY_DIR`, `PAPEREDITER_PORT` and `PAPEREDITER_URL` remain explicit overrides.
 
 Git >= 2.28 is reused if available; otherwise the
