@@ -125,6 +125,20 @@ def math_tex(value):
     return value
 
 
+SUBCAPTION_MATH = re.compile(r'(?<!\\)\$[^\n$]+?(?<!\\)\$|(?<!\\)\\\([^\n]+?\\\)')
+
+
+def subcaption_tex(encoded):
+    from urllib.parse import unquote
+    text = unquote(encoded)
+    parts = []
+    start = 0
+    for match in SUBCAPTION_MATH.finditer(text):
+        parts.extend((escape(text[start:match.start()]), math_tex(match[0])))
+        start = match.end()
+    return ''.join(parts) + escape(text[start:])
+
+
 def prose(text):
     text = EMBED.sub('',text)
     parts=[]; start=0
@@ -208,7 +222,6 @@ class Converter:
                 self.images=dict(zip(keys,pool.map(self.convert_image,keys)))
 
     def figure(self, ident, caption, content, *, codec=None):
-        from urllib.parse import unquote
         rows=[]; notes=[]
         for line in content.splitlines():
             marks=list(IMAGE.finditer(line))
@@ -240,7 +253,7 @@ class Converter:
                 graphic=r'\includegraphics[width=\linewidth,height=.78\textheight,keepaspectratio]{'+self.image(mark[1])+'}'
                 if codec is not None:graphic=codec.image(mark,graphic)
                 if count>1 or cap:
-                    items.append(r'\begin{subfigure}[c]{'+dim+r'}\centering'+graphic+r'\caption{'+(codec.subcaption(cap[1]) if codec is not None and cap else escape(unquote(cap[1]) if cap else ''))+'}'+label+r'\end{subfigure}')
+                    items.append(r'\begin{subfigure}[c]{'+dim+r'}\centering'+graphic+r'\caption{'+(codec.subcaption(cap[1]) if codec is not None and cap else subcaption_tex(cap[1]) if cap else '')+'}'+label+r'\end{subfigure}')
                 else:
                     items.append(r'\begin{minipage}{'+dim+r'}\centering'+graphic+r'\end{minipage}')
                     aliases.append(label)

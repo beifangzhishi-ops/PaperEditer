@@ -21,7 +21,7 @@ from pe_tex_parser import (
 from functools import lru_cache
 from document_core import free_page_id, safe_id, validate_node_fields
 from latex_provider import SHARED_MATH, HEADINGS, ESC, OBJECT, IMAGE, ROOT, Converter, escape, prose, math_tex
-from latex_provider import SYMBOL_SEPARATOR, body_prose, INLINE, REFERENCE, EMBED, citation_key
+from latex_provider import SYMBOL_SEPARATOR, body_prose, INLINE, REFERENCE, EMBED, citation_key, subcaption_tex
 import tables
 
 VERSION = 1
@@ -259,7 +259,7 @@ class FigureCodec(Converter):
         return encode_prose(value)
 
     def subcaption(self, value):
-        return command("PEsubcaption",escape(unquote(value)))
+        return command("PEsubcaption",subcaption_tex(value))
 
     def note(self,value):
         return command("PEfignote",encode_prose(value))

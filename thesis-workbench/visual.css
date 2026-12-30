@@ -377,6 +377,8 @@ header>#status[role="button"]{flex-shrink:0}
 .figureImageRow img{display:block;width:100%;height:auto;max-width:100%;margin:0}
 .subfigureCaption{display:flex;justify-content:center;align-items:baseline;gap:.3em;margin:4px 0 2px;font-size:13px;line-height:1.5;text-align:center;overflow-wrap:anywhere}
 .subfigureCaptionNumber{flex:none}
+.subfigureCaptionText:has(+.subfigureCaptionInput:focus){display:none}
+.subfigureCaptionText+.subfigureCaptionInput:not(:focus){position:absolute;opacity:0;pointer-events:none;width:1px;height:1px}
 .subfigureCaptionText{min-width:0;white-space:pre-wrap}
 .subfigureCaptionInput{field-sizing:content;min-width:1ch;max-width:100%;flex:0 1 auto;resize:none;overflow:hidden;font:inherit;line-height:inherit;text-align:center;background:transparent;color:inherit;border:1px solid transparent;border-radius:3px;padding:0;box-sizing:border-box}
 .subfigureCaptionInput:focus:not([readonly]){border-color:var(--pe-accent,#3977b5);outline:0}

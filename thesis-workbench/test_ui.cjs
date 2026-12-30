@@ -4635,6 +4635,15 @@ async function run(){
                         return {added:h.querySelector('.subfigureCaption .historyAdded')?.textContent,images:h.querySelectorAll('.historicalFigureImage').length}
                     },source);
                     assert.deepEqual(diff,{added:caption,images:2});
+                    await click(a.locator('.subfigureCaptionText'));
+                    await input.fill('$x_1$ 方向');
+                    await input.press('Enter');
+                    await a.locator('.subfigureCaptionText .katex').waitFor();
+                    await click(a.locator('.subfigureCaptionText .katex'));
+                    assert.equal(await input.inputValue(),'$x_1$ 方向');
+                    assert(await input.evaluate(x=>x===document.activeElement));
+                    await input.fill(caption);
+                    await input.press('Enter');
                     await contextAt(p,a.locator('img'));
                     await p.locator('#menu').getByText('复制',{exact:true}).click();
                     await p.waitForFunction(caption=>localClipboard?.startsWith(':::subfigure')&&subfigureCaption([...localClipboard.matchAll(figureImagePattern())][0][3])===caption,caption);

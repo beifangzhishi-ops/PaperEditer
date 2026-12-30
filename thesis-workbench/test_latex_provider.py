@@ -59,7 +59,7 @@ class LatexProviderTests(unittest.TestCase):
         table=tables.from_markdown('Demo table\n| A | B |\n| --- | --- |\n| 1 | $x^2$ |')
         body='Example [[ref:fig-demo]], [[eqref:eq-demo]], [[ref:table-demo]], [[cite:demo]].\n\n'+r'Inline $x^2$ and **bold**.'+'\n\n'
         body+=':::equation eq-demo\nx^2=1\n:::\n\n'
-        body+=':::figure fig-demo\nDemo figure\n![](/assets/demo.png "wb-id:sub-a wb-width:45 wb-caption:First") ![](/assets/demo.png "wb-id:sub-b wb-width:45 wb-caption:Second")\n:::\n\n'
+        body+=':::figure fig-demo\nDemo figure\n![](/assets/demo.png "wb-id:sub-a wb-width:45 wb-caption:%24x_1%24") ![](/assets/demo.png "wb-id:sub-b wb-width:45 wb-caption:Second")\n:::\n\n'
         body+=':::table table-demo\n'+table+'\n:::\n'
         return dict(revision='demo',thesis=[
             dict(id='abstract',title='Abstract',level=1,order=0,body='A fictional summary.'),
@@ -83,7 +83,7 @@ class LatexProviderTests(unittest.TestCase):
                 warnings=lp.generate(snapshot,ident,self.mapping(ident),out)
                 self.assertEqual(warnings,[])
                 body=(out/'body.tex').read_text(encoding='utf-8')
-                for token in ('\\'+heading+'{Introduction}',r'\begin{equation}',r'\begin{subfigure}',r'\begin{longtable}',r'\cite{demo}','Fictional content.'):
+                for token in ('\\'+heading+'{Introduction}',r'\begin{equation}',r'\begin{subfigure}',r'\caption{$x_1$}',r'\begin{longtable}',r'\cite{demo}','Fictional content.'):
                     self.assertIn(token,body)
                 self.assertNotIn('private',body)
                 self.assertNotIn('A fictional summary',body)

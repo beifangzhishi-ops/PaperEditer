@@ -2806,7 +2806,13 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                                     savedValue=value;
                                     setCaption(id,value,edit)
                                 });
-                                line.append(field)
+                                const updatePreview=()=>{
+                                    line.querySelector('.subfigureCaptionText')?.remove();
+                                    if(field.value)field.before(subfigureCaptionText(field.value))
+                                };
+                                line.append(field);
+                                field.addEventListener('blur',updatePreview);
+                                updatePreview()
                             }
                             wrap.append(line)
                         }

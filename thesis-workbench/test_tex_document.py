@@ -269,12 +269,16 @@ class CodecTests(unittest.TestCase):
         import json
         table=cap+"\n\n"+tables.PREFIX+json.dumps(model,ensure_ascii=False,separators=(",",":"))+"\n"
         figure=(':::figure fig:one\nFigure caption\n\n'
-                '![Image A](/assets/a.png "wb-width:42 wb-id:sub-a wb-caption:First") '
-                '![Image B](/assets/b.png "wb-caption:Second wb-width:42 wb-id:sub-b")\n\n'
+                '![Image A](/assets/a.png "wb-width:42 wb-id:sub-a wb-caption:%24x_1%24%20%26%2050%25") '
+                '![Image B](/assets/b.png "wb-caption:%24y%24 wb-width:42 wb-id:sub-b")\n\n'
                 '![Image A](/assets/a.png "wb-id:sub-c")\n:::\n')
         body=figure+"\n:::figure fig:empty\nPending image\n\nA note.\n:::\n\nSee [[ref:fig:empty]].\n\n:::table table:one\n"+table+":::\n"
         encoded=tex.encode_body(body)
         self.assertIn(r"\includegraphics",encoded)
+        self.assertIn(r"\PEsubcaption{$x_1$ \& 50\%}",encoded)
+        edited=tex.encode_body(tex.decode_body(encoded).replace('%24x_1%24','%24z%24'))
+        self.assertIn(r"\PEsubcaption{$y$}",edited)
+        self.assertIn(r"\PEsubcaption{$z$ \& 50\%}",edited)
         self.assertIn(r"one\PEcellbreak{}\PEcellbreak{}second\PEcellhtmlbreak{}third\PEcellbreak{}$x$",encoded)
         self.assertIn(r"\begin{longtable}",encoded)
         self.assertNotIn(tables.PREFIX,encoded)

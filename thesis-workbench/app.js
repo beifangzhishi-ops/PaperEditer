@@ -153,10 +153,22 @@ function subfigureCaptionMarkup(alt,url,title,id,caption){
     const meta=(title||'').replace(/(?:^|\s)wb-caption:[^\s"]*/g,'').trim();
     return figureImageMarkup(alt,url,[meta,caption===null?'':'wb-caption:'+encodeURIComponent(caption)].filter(Boolean).join(' '),id)
 }
+function subfigureCaptionText(value){
+    const text=el('span','subfigureCaptionText');
+    let start=0;
+    for(const m of value.matchAll(/(?<!\\)\$([^\n$]+?)(?<!\\)\$|(?<!\\)\\\(([^\n]+?)\\\)/g)){
+        const formula=el('span');
+        math(formula,m[1]??m[2]);
+        text.append(value.slice(start,m.index),formula);
+        start=m.index+m[0].length
+    }
+    text.append(value.slice(start));
+    return text
+}
 function subfigureCaptionLine(index,value){
     const line=el('div','subfigureCaption');
     line.append(el('span','subfigureCaptionNumber','('+subfigureLetter(index)+')'));
-    if(value)line.append(el('span','subfigureCaptionText',value));
+    if(value)line.append(subfigureCaptionText(value));
     return line
 }
 let db, view='thesis', panes=[makePane({id:null,edit:false})], active=0, homeLayout=null, open=new Set(), targets=new Map(), numbers=new Map(), aliases=new Map(), search='', dragging=null, timer, saving=false, dirty=false, version=0, toastTimer, longTimer;
@@ -799,14 +811,17 @@ function historyDiffDOM(a,b,host){
         if(a.matches('.historicalFigureImage')&&b.matches('.historicalFigureImage')){
             if(a.dataset.subfigure===b.dataset.subfigure&&a.firstElementChild.isEqualNode(b.firstElementChild)){
                 const copy=b.cloneNode(true),old=a.querySelector('.subfigureCaption'),now=b.querySelector('.subfigureCaption');
-                const before=old?.querySelector('.subfigureCaptionText')?.textContent||'',after=now?.querySelector('.subfigureCaptionText')?.textContent||'';
+                const before=old?.querySelector('.subfigureCaptionText'),after=now?.querySelector('.subfigureCaptionText');
                 host.append(copy);
-                if(before===after&&!!old===!!now)return false;
+                if((before===after||before?.isEqualNode(after??null))&&!!old===!!now)return false;
                 const line=copy.querySelector('.subfigureCaption')||old.cloneNode(true);
                 if(!line.parentNode)copy.append(line);
                 line.querySelector('.subfigureCaptionText')?.remove();
-                if(!old||!now){line.classList.add(now?'historyAdded':'historyRemoved');if(before||after)line.append(el('span','subfigureCaptionText',after||before))}
-                else{const value=el('span','subfigureCaptionText');historyDiffText(before,after,value);line.append(value)}
+                if(!old||!now)line.classList.add(now?'historyAdded':'historyRemoved');
+                if(!(before&&after&&historyDiffInline(before,after,line))){
+                    if(before)line.append(historyDiffMark(before,'remove'));
+                    if(after)line.append(historyDiffMark(after,'add'))
+                }
                 return true
             }
             const slot=el('div','historicalFigureDiffSlot');slot.style.width=b.style.width;
