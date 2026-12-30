@@ -1876,6 +1876,13 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         card._part.raw=richMarkdown(area);
         if(paragraphCount(card)!==count){refreshParagraphIndices();chapterIndicesChanged=!!chapterJob}
     }
+    let splitViewport=null;
+    root.addEventListener('beforeinput',e=>{
+        splitViewport=null;
+        if(e.inputType!=='insertParagraph'&&e.inputType!=='insertLineBreak')return;
+        const pane=root.closest('.pane');
+        if(pane&&e.target.matches('.part-text .richText'))splitViewport={area:e.target,top:pane.scrollTop}
+    },true);
     function commitProse(area,edit,type){
         const card=area.closest('.visualCard');
         if(!card)return;
@@ -1893,11 +1900,18 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
                 card.remove();
                 refreshParagraphIndices();chapterIndicesChanged=!!chapterJob;
                 for(const c of mounted)refreshObjectAnnotations(c,false);
-                const target=mounted[row]||mounted.at(-1);
-                placeIn(target.querySelector('.richText'));remember();
+                const target=mounted[row]||mounted.at(-1),next=target.querySelector('.richText');
+                const pane=root.closest('.pane'),top=splitViewport?.area===area?splitViewport.top:pane?.scrollTop;
+                splitViewport=null;
+                placeIn(next);remember();
                 flush(edit,true);
-                const pane=root.closest('.pane');
-                if(pane)revealUndoRect(pane,target.getBoundingClientRect());
+                // Replacing the native editing host can shift the browser's
+                // scroll anchor. Only the beginning of the new line needs to fit.
+                if(pane){
+                    pane.scrollTop=top;
+                    const line=proseLineRects(next)[0];
+                    if(line)revealUndoRect(pane,line,true)
+                }
                 return
             }
         }

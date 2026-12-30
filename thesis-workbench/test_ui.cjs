@@ -1500,7 +1500,7 @@ async function checkFullTextUndoAnchor(browser,mobile){
         await p.evaluate(()=>{
             db.thesis=Array.from({length:6},(_,i)=>({
                 id:'chapter-'+i,title:'Chapter '+i,order:i,parent:null,level:1,
-                body:Array.from({length:40},(_,j)=>'Line '+i+'-'+j+' sample text.').join('\n\n')+'\n'
+                body:Array.from({length:40},(_,j)=>'Line '+i+'-'+j+' sample text.'.repeat(j===8||j===10?90:1)).join('\n\n')+'\n'
             }));
             reindex();select(DOCUMENT_ROOT,0);renderPanes();
             scrollFullDocumentTarget(0,'chapter-3',null,true)
@@ -1537,6 +1537,26 @@ async function checkFullTextUndoAnchor(browser,mobile){
                     if(key==='x')assert(current.same);
                     assert(Math.abs(current.y-changed.y)<=3,JSON.stringify({mobile,key,shortcut,wait,y:current.y,expected:changed.y}))
                 }
+            }
+        }
+        for(const [i,key,y] of [[11,'Enter',140],[9,'Shift+Enter',740]]){
+            const before=await doc.locator('.part-text .richText').nth(i).evaluate((a,y)=>{
+                a.focus({preventScroll:true});
+                getSelection().collapse(a.querySelector('p').firstChild,320);
+                const pane=a.closest('.pane');
+                pane.scrollTop+=caretBounds(getSelection().getRangeAt(0)).top-y;
+                return a.getBoundingClientRect().top
+            },y);
+            await p.keyboard.press(key);
+            for(const wait of [0,350]){
+                if(wait)await p.waitForTimeout(wait);
+                const after=await p.evaluate(()=>{
+                    const a=document.activeElement,pane=a.closest('.pane');
+                    const card=a.closest('.visualCard'),previous=card.previousElementSibling.querySelector('.richText');
+                    return {top:previous.getBoundingClientRect().top,visible:scopeVisibleRect(pane,proseLineRects(a)[0]),index:card.dataset.paragraphIndex}
+                });
+                assert.equal(+after.index,i+1);
+                assert(after.visible&&Math.abs(after.top-before)<=1,JSON.stringify({mobile,key,wait,before,after}))
             }
         }
         assert.deepEqual(errors,[])
