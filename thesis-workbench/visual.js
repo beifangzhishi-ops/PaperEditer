@@ -731,7 +731,7 @@ function bindCommittedTextInput(host,changed){
     });
     host.addEventListener('input',e=>{
         if(e.target!==host||composing||e.isComposing||!canEditControl(host))return;
-        changed(typingEdit(e,host));
+        changed(typingEdit(e,host),e.inputType);
     });
 }
 function emptyProseLine(block){
@@ -791,7 +791,7 @@ function visualRich(raw,changed,compact=false,note=false,cell=false){
         if(e.inputType==='insertLineBreak'){e.preventDefault();document.execCommand('insertParagraph')}
     });
     host.addEventListener('keydown',e=>enterAdjacentInlineMath(e,host));
-    bindCommittedTextInput(host,edit=>{if(!compact&&(host.textContent.includes('\u2003')||host.querySelector('.symbolRow')))formatSymbolRows(host);changed(edit)});
+    bindCommittedTextInput(host,(edit,type)=>{if(!compact&&(host.textContent.includes('\u2003')||host.querySelector('.symbolRow')))formatSymbolRows(host);changed(edit,type)});
     // Avoid pasting untrusted HTML; recognized structured text is handled by the parent.
     host.addEventListener('paste',e=>{if(e.defaultPrevented||e.target.closest('math-field'))return;const items=[...(e.clipboardData?.items||[])];if(items.some(x=>x.type.startsWith('image/')))return;e.preventDefault();document.execCommand('insertText',false,clipboardText(e.clipboardData));changed()});
     return host
@@ -1876,6 +1876,33 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
         card._part.raw=richMarkdown(area);
         if(paragraphCount(card)!==count){refreshParagraphIndices();chapterIndicesChanged=!!chapterJob}
     }
+    function commitProse(area,edit,type){
+        const card=area.closest('.visualCard');
+        if(!card)return;
+        readProse(area);
+        if(type==='insertParagraph'||type==='insertLineBreak'){
+            // The browser splits the editable host. Commit the same boundaries
+            // as the source parser before another edit takes an undo snapshot.
+            const lines=liveCardParts(card),index=parts.indexOf(card._part);
+            if(index>=0&&lines.length>1&&lines.every(p=>p.kind==='text')){
+                const node=getSelection()?.anchorNode;
+                const row=[...area.children].findIndex(line=>line.contains(node));
+                releaseReviewCardRanges([card]);
+                parts.splice(index,1,...lines);
+                const mounted=[...drawCards(lines,card)];
+                card.remove();
+                refreshParagraphIndices();chapterIndicesChanged=!!chapterJob;
+                for(const c of mounted)refreshObjectAnnotations(c,false);
+                const target=mounted[row]||mounted.at(-1);
+                placeIn(target.querySelector('.richText'));remember();
+                flush(edit,true);
+                const pane=root.closest('.pane');
+                if(pane)revealUndoRect(pane,target.getBoundingClientRect());
+                return
+            }
+        }
+        flush(edit,true)
+    }
     // A block boundary is an editable prose position, not part of a figure,
     // formula or table. Mount only the needed host and leave existing cards
     // (including their selection and diff projection) in place.
@@ -2018,8 +2045,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
     function deleteInRich(area,forward){
         const card=area.closest('.visualCard'),p=card?._part;
         const s=getSelection();if(!s?.rangeCount||!s.isCollapsed||!area.contains(s.anchorNode))return false;
-        // Enter can leave several paragraphs in one host until the next
-        // render. Native Backspace at its first empty paragraph does nothing.
+        // Native Backspace at the first empty block of a multiline host does nothing.
         const first=area.firstElementChild,nextBlock=first?.nextElementSibling;
         if(p?.kind==='text'&&nextBlock&&first.matches('p,div')&&
             !first.textContent.replace(/[\u200b\u00a0]/g,'').trim()&&!first.querySelector('math-field,[data-token],img')&&
@@ -2579,7 +2605,7 @@ function visualDocument(raw,onUpdate,owner=null,pi=null,progressivePane=null){
             if(p.kind==='text'){
                 const anchor=p.raw.match(loneAnnotation);
                 if(anchor&&deletedAnnotationTargets.has(anchor[1]))card.hidden=true;
-                const area=visualRich(p.raw,edit=>{readProse(area);flush(edit,true)},false,internal);bindRich(area,p);content.append(area)
+                const area=visualRich(p.raw,(edit,type)=>commitProse(area,edit,type),false,internal);bindRich(area,p);content.append(area)
             }else if(p.kind==='equation'){
                 const field=visualMath(p.body.trim(),true,value=>{p.body=value;objectRaw(p)},internal);content.append(field);
                 field.addEventListener('focusin',()=>{clearMixed();clearObject();selectedPart=p});

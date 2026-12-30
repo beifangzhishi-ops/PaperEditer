@@ -1494,7 +1494,56 @@ async function checkSoftAnnotationUndoViewport(browser,mobile){
         assert.deepEqual(errors,[]);
     }finally{await context.close()}
 }
+async function checkFullTextUndoAnchor(browser,mobile){
+    const {p,context,errors}=await fixture(browser,mobile);
+    try{
+        await p.evaluate(()=>{
+            db.thesis=Array.from({length:6},(_,i)=>({
+                id:'chapter-'+i,title:'Chapter '+i,order:i,parent:null,level:1,
+                body:Array.from({length:40},(_,j)=>'Line '+i+'-'+j+' sample text.').join('\n\n')+'\n'
+            }));
+            reindex();select(DOCUMENT_ROOT,0);renderPanes();
+            scrollFullDocumentTarget(0,'chapter-3',null,true)
+        });
+        const doc=p.locator('.visualDocument').filter({hasText:'Line 3-0 '}).first();
+        const focus=async (i,end)=>doc.locator('.part-text .richText').nth(i).evaluate((a,end)=>{
+            a.scrollIntoView({block:'center'});a.focus({preventScroll:true});
+            const r=document.createRange();r.selectNodeContents(a.querySelector('p'));r.collapse(!end);
+            getSelection().removeAllRanges();getSelection().addRange(r)
+        },end);
+        await focus(5,true);await p.keyboard.press('Enter');
+        assert.equal(await doc.locator('.part-text').count(),41);
+        await p.keyboard.insertText('New paragraph');
+        assert.equal((await doc.locator('.part-text .richText').nth(6).innerText()).trim(),'New paragraph');
+        const state=()=>p.evaluate(()=>{
+            const a=document.activeElement;
+            return {y:a.getBoundingClientRect().top,owner:a.closest('.visualDocument')?._owner,
+                same:window.originalDoc===a.closest('.visualDocument'),body:find('chapter-3').body}
+        });
+        for(const key of ['x','Backspace']){
+            await focus(16,false);
+            await doc.evaluate(d=>{window.originalDoc=d});
+            const original=await state();
+            await p.keyboard.press(key);
+            const changed=await state();
+            assert.notEqual(changed.body,original.body);
+            for(const shortcut of ['Control+z','Control+y','Control+z']){
+                await p.keyboard.press(shortcut);
+                for(const wait of [0,350]){
+                    if(wait)await p.waitForTimeout(wait);
+                    const current=await state();
+                    assert.equal(current.body,shortcut==='Control+y'?changed.body:original.body);
+                    assert.equal(current.owner,'chapter-3');
+                    if(key==='x')assert(current.same);
+                    assert(Math.abs(current.y-changed.y)<=3,JSON.stringify({mobile,key,shortcut,wait,y:current.y,expected:changed.y}))
+                }
+            }
+        }
+        assert.deepEqual(errors,[])
+    }finally{await context.close()}
+}
 async function checkUndoViewport(browser,mobile){
+    await checkFullTextUndoAnchor(browser,mobile);
     const {p,context,errors}=await fixture(browser,mobile);
     try{
         await p.evaluate(()=>{

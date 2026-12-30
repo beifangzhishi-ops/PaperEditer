@@ -3828,11 +3828,23 @@ function revealUndoRect(scroller,rect,caret=false){
     if(rect.top<top)scroller.scrollTop+=rect.top-top-8;
     else if(rect.bottom>bottom)scroller.scrollTop+=Math.min(rect.bottom-bottom+8,rect.top-top-8);
 }
+function captureUndoAnchor(pane,previous){
+    if(!previous||!previous.top||pane._readingPane.history)return;
+    const card=firstVisibleChapterCard(pane,(pane.querySelector(':scope > .toolbar')?.offsetHeight||0)+8);
+    if(!card)return;
+    const rect=card.getBoundingClientRect(),bounds=pane.getBoundingClientRect();
+    if(rect.top<bounds.bottom)previous.anchor={...scopeCardLocation(card),offset:rect.top-bounds.top}
+}
 function restoreUndoViewport(pane,viewports){
     if(!pane)return;
     pane._restoringReading=false;
     const previous=viewports.get(pane._readingPane);
-    if(previous&&previous.id===pane._readingId){pane.scrollTop=previous.top;pane.scrollLeft=previous.left}
+    if(!previous||previous.id!==pane._readingId)return;
+    const anchor=previous.anchor;
+    const card=anchor&&scopePositionTarget(pane,anchor);
+    if(card?.getClientRects().length)pane.scrollTop+=card.getBoundingClientRect().top-pane.getBoundingClientRect().top-anchor.offset;
+    else pane.scrollTop=previous.top;
+    pane.scrollLeft=previous.left
 }
 function focusUndoCard(doc,location){
     const cards=[...doc.querySelectorAll(':scope > .visualBody > .visualCard')];
@@ -3938,6 +3950,7 @@ function undo(redo){
     if(only){refreshReviewUI();const u=currentReviewUnits().find(u=>u.key===reviewSelected);if(u)jumpReview(u);scheduleToolbarUpdate();return}
     if(restoreSoftAnnotationUndo(current,s))return;
     if(restoreLocalUndoBody(current,s,location)){focusUndoLocation(location,viewports);return}
+    for(const pane of paneBox.children)captureUndoAnchor(pane,viewports.get(pane._readingPane));
     db.thesis=s.thesis;db.blocks=s.blocks;db.trash=s.trash;if(s.title)db.title=s.title;else delete db.title;if(s.cover)db.cover=s.cover;else delete db.cover;updateDocumentIdentity();panes.forEach(p=>{if(!p.history&&p.id!==DOCUMENT_ROOT&&(!find(p.id)||deletedAnnotation(p.id)))p.id=null});change(true);for(const pane of paneBox.children)restoreUndoViewport(pane,viewports);focusUndoLocation(location,viewports);if(dialog.open&&dialog._trashView===true)showTrash()
 }
 function math(e,tex,display=false){
